@@ -57,6 +57,20 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    remains only as the fallback before the first report lands.
 2. **Enqueue** — `libraries/nestjs-libraries/src/media/design-render/video-render.service.ts`
    (`VideoRenderService`):
+   - **A clip's `fileId` alone is not a renderable source.** The document schema keeps
+     `src` and `fileId` independently optional; `fileId` is the File-row reference
+     (retention, poster extraction) while every renderer draws from `src`. A raw-JSON
+     import could therefore carry a visible clip with a valid `fileId` and no `src`,
+     which preflight accepted but the frame renderer silently skipped. Both
+     `enqueueRender` and `enqueueTemplatePreview` now resolve fileId-only visual clips
+     and image backgrounds through the org-owned File row (`File.path`) before the
+     payload is stored (`composition-file-sources.ts`), and refuse the export with a
+     400 when a reference cannot be resolved — an omitted clip is reported, never
+     silently shipped. `DesignService.importDesign` applies the same resolution to a
+     raw `.json` doc before persisting it, so an imported clip is renderable in the
+     editor and previews too (an unresolvable v1 cross-org reference stays verbatim
+     rather than failing the import). Hidden/audio tracks and sticker clips with
+     frames are left untouched.
    - Validates the composition: **180 s duration cap** (`MAX_DURATION_MS`, lockstep with
      `MAX_VIDEO_DURATION_MS` in `media/designer-doc/designer-doc.limits.ts` and the
      frontend store clamp — enforced by `designer-doc.drift.spec.ts`),

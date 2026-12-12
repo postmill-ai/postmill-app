@@ -1,0 +1,125 @@
+/**
+ * Resolve fileId-only visual media to a renderable source.
+ *
+ * A clip/element keeps `src` and `fileId` independently optional in the
+ * document schema: `fileId` is the File-row reference (retention keep-list,
+ * poster extraction), while `src` is what every renderer actually loads.
+ * A raw-JSON import can therefore carry a visible clip whose only media
+ * reference is `fileId`. Preflight accepts `fileId` as proof of media, but
+ * `drawImageOrVideoClip`/`preload` skip a clip with no `src` and
+ * `collectCompositionMediaUrls`/`rewriteCompositionMedia` never look at
+ * `fileId` — so the export silently renders a hole.
+ *
+ * The enqueue path is the last place that holds the organization id, so it
+ * resolves those references through the owning File row (`File.path` is a
+ * renderable storage URL, the same value the server preview uses as an image
+ * `src`). Unresolvable references are returned for the caller to report —
+ * never silently dropped.
+ *
+ * Kept structural/pure so it can be reused by other render entries. Audio
+ * tracks, hidden tracks and sticker clips with animation frames are left
+ * alone: the renderer draws none of them from `src`.
+ */
+
+const VISUAL_TRACK_TYPES = new Set(['video', 'image', 'sticker', 'raster']);
+
+export interface UnresolvedCompositionFileSource {
+  fileId: string;
+  clipId?: string;
+  trackId?: string;
+  /** True for the output background rather than a clip. */
+  background?: boolean;
+}
+
+export interface ResolvedCompositionFileSources {
+  /** The resolved composition (the same reference when nothing changed). */
+  composition: any;
+  resolved: number;
+  unresolved: UnresolvedCompositionFileSource[];
+}
+
+type FilePathResolver = (fileId: string) => Promise<string | null | undefined>;
+
+/** A media clip needs resolution when it is drawable but carries no `src`. */
+function needsFileSource(trackType: string, clip: any): clip is { fileId: string; id?: string } {
+  if (!VISUAL_TRACK_TYPES.has(trackType)) return false;
+  if (!clip || typeof clip !== 'object') return false;
+  if (typeof clip.src === 'string' && clip.src.length > 0) return false;
+  if (typeof clip.fileId !== 'string' || clip.fileId.length === 0) return false;
+  // A sticker renders its frame sequence, not `src`.
+  if (trackType === 'sticker' && Array.isArray(clip.frames) && clip.frames.length > 0) return false;
+  return true;
+}
+
+export async function resolveCompositionFileSources(
+  composition: any,
+  resolveFilePath: FilePathResolver
+): Promise<ResolvedCompositionFileSources> {
+  if (!composition || typeof composition !== 'object') {
+    return { composition, resolved: 0, unresolved: [] };
+  }
+
+  const unresolved: UnresolvedCompositionFileSource[] = [];
+  let resolved = 0;
+  let changed = false;
+
+  const lookup = async (fileId: string): Promise<string | null> => {
+    const path = await resolveFilePath(fileId);
+    return typeof path === 'string' && path.length > 0 ? path : null;
+  };
+
+  let background = composition.bg;
+  if (
+    background &&
+    background.type === 'image' &&
+    !(typeof background.src === 'string' && background.src.length > 0) &&
+    typeof background.fileId === 'string' &&
+    background.fileId.length > 0
+  ) {
+    const src = await lookup(background.fileId);
+    if (src) {
+      background = { ...background, src };
+      changed = true;
+      resolved++;
+    } else {
+      unresolved.push({ fileId: background.fileId, background: true });
+    }
+  }
+
+  const sourceTracks: any[] = Array.isArray(composition.tracks) ? composition.tracks : [];
+  const tracks = await Promise.all(
+    sourceTracks.map(async (track) => {
+      if (!track || typeof track !== 'object') return track;
+      // Hidden and audio tracks contribute no pixels to the rendered frame.
+      if (track.hidden || track.type === 'audio' || !Array.isArray(track.clips)) return track;
+      let trackChanged = false;
+      const clips = await Promise.all(
+        track.clips.map(async (clip: any) => {
+          if (!needsFileSource(track.type, clip)) return clip;
+          const src = await lookup(clip.fileId);
+          if (src) {
+            trackChanged = true;
+            changed = true;
+            resolved++;
+            return { ...clip, src };
+          }
+          unresolved.push({ fileId: clip.fileId, clipId: clip.id, trackId: track.id });
+          return clip;
+        })
+      );
+      return trackChanged ? { ...track, clips } : track;
+    })
+  );
+
+  if (!changed) return { composition, resolved, unresolved };
+
+  return {
+    composition: {
+      ...composition,
+      ...(background !== composition.bg ? { bg: background } : {}),
+      ...(Array.isArray(composition.tracks) ? { tracks } : {}),
+    },
+    resolved,
+    unresolved,
+  };
+}

@@ -1,0 +1,142 @@
+import { describe, it, expect, vi } from 'vitest';
+import { resolveCompositionFileSources } from './composition-file-sources';
+
+const video = (clips: any[], extra: Record<string, any> = {}) => ({
+  id: 'out-1',
+  width: 1080,
+  height: 1920,
+  durationMs: 5000,
+  tracks: [{ id: 'track-1', type: 'image', clips }],
+  ...extra,
+});
+
+const clip = (overrides: Record<string, any> = {}) => ({
+  id: 'clip-1',
+  startMs: 0,
+  endMs: 5000,
+  x: 0,
+  y: 0,
+  width: 1080,
+  height: 1920,
+  ...overrides,
+});
+
+describe('resolveCompositionFileSources', () => {
+  it('resolves a fileId-only clip to the File row path and keeps the fileId', async () => {
+    const resolver = vi.fn().mockResolvedValue('/uploads/org/clip.png');
+    const composition = video([clip({ fileId: 'file-1' })]);
+
+    const result = await resolveCompositionFileSources(composition, resolver);
+
+    expect(resolver).toHaveBeenCalledWith('file-1');
+    expect(result.unresolved).toEqual([]);
+    expect(result.resolved).toBe(1);
+    expect(result.composition.tracks[0].clips[0]).toMatchObject({
+      id: 'clip-1',
+      fileId: 'file-1',
+      src: '/uploads/org/clip.png',
+    });
+    // The caller's document is never mutated.
+    expect(composition.tracks[0].clips[0]).not.toHaveProperty('src');
+  });
+
+  it('returns the same composition reference when every clip already has a src', async () => {
+    const resolver = vi.fn();
+    const composition = video([clip({ fileId: 'file-1', src: 'https://example.com/a.png' })]);
+
+    const result = await resolveCompositionFileSources(composition, resolver);
+
+    expect(resolver).not.toHaveBeenCalled();
+    expect(result.composition).toBe(composition);
+    expect(result.resolved).toBe(0);
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it('leaves sticker clips that render from their frames untouched', async () => {
+    const resolver = vi.fn();
+    const composition = {
+      ...video([]),
+      tracks: [
+        {
+          id: 'track-1',
+          type: 'sticker',
+          clips: [clip({ fileId: 'file-1', frames: [{ url: '/uploads/frame-1.png' }] })],
+        },
+      ],
+    };
+
+    const result = await resolveCompositionFileSources(composition, resolver);
+
+    expect(resolver).not.toHaveBeenCalled();
+    expect(result.composition).toBe(composition);
+  });
+
+  it('ignores hidden and audio tracks', async () => {
+    const resolver = vi.fn();
+    const composition = {
+      ...video([]),
+      tracks: [
+        { id: 'hidden', type: 'image', hidden: true, clips: [clip({ fileId: 'file-1' })] },
+        { id: 'audio', type: 'audio', clips: [clip({ fileId: 'file-2' })] },
+      ],
+    };
+
+    const result = await resolveCompositionFileSources(composition, resolver);
+
+    expect(resolver).not.toHaveBeenCalled();
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it('reports an unresolved clip by id instead of dropping it', async () => {
+    const composition = video([clip({ id: 'clip-missing', fileId: 'file-404' })]);
+
+    const result = await resolveCompositionFileSources(composition, async () => null);
+
+    expect(result.resolved).toBe(0);
+    expect(result.unresolved).toEqual([
+      { fileId: 'file-404', clipId: 'clip-missing', trackId: 'track-1' },
+    ]);
+  });
+
+  it('resolves a fileId-only image background', async () => {
+    const composition = {
+      ...video([]),
+      bg: { type: 'image', fileId: 'bg-file' },
+    };
+
+    const result = await resolveCompositionFileSources(
+      composition,
+      async (fileId) => (fileId === 'bg-file' ? '/uploads/org/bg.png' : null),
+    );
+
+    expect(result.resolved).toBe(1);
+    expect(result.composition.bg).toMatchObject({
+      type: 'image',
+      fileId: 'bg-file',
+      src: '/uploads/org/bg.png',
+    });
+    expect(composition.bg).not.toHaveProperty('src');
+  });
+
+  it('reports an unresolved background', async () => {
+    const composition = {
+      ...video([]),
+      bg: { type: 'image', fileId: 'bg-missing' },
+    };
+
+    const result = await resolveCompositionFileSources(composition, async () => undefined);
+
+    expect(result.unresolved).toEqual([{ fileId: 'bg-missing', background: true }]);
+  });
+
+  it('resolves clips with an empty src as if they had none', async () => {
+    const composition = video([clip({ fileId: 'file-1', src: '' })]);
+
+    const result = await resolveCompositionFileSources(
+      composition,
+      async () => '/uploads/org/clip.png',
+    );
+
+    expect(result.composition.tracks[0].clips[0].src).toBe('/uploads/org/clip.png');
+  });
+});

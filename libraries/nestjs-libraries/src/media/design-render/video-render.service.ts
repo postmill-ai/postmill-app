@@ -26,6 +26,7 @@ import {
 import { capCompositionDuration } from '@postmill-ai/nestjs-libraries/media/designer-doc/composition-cap';
 import { sanitizeDownloadName } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { preloadRenderMedia } from './render-assets';
+import { resolveCompositionFileSources } from './composition-file-sources';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import * as fs from 'fs';
@@ -192,6 +193,41 @@ export class VideoRenderService {
     private _designService: DesignService,
   ) {}
 
+  /**
+   * A doc can carry a visible media clip whose only reference is `fileId`
+   * (`src` and `fileId` are independently optional in the schema). Every
+   * renderer draws from `src`, so a fileId-only clip used to export as a
+   * silent hole while preflight accepted the `fileId` as proof of media.
+   * Resolve those references through the org-owned File row before the payload
+   * is stored; refuse the export when a reference cannot be resolved so the
+   * omission is reported instead of silently shipped.
+   */
+  private async _resolveFileIdOnlySources(orgId: string, composition: any): Promise<any> {
+    const { composition: resolved, unresolved } = await resolveCompositionFileSources(
+      composition,
+      async (fileId) => {
+        const file = await this._fileService.getFileById(orgId, fileId);
+        return file?.path ?? null;
+      },
+    );
+    if (unresolved.length) {
+      const names = unresolved
+        .slice(0, 5)
+        .map((ref) =>
+          ref.background
+            ? `background (file ${ref.fileId})`
+            : `clip ${ref.clipId || 'without an id'} (file ${ref.fileId})`,
+        )
+        .join(', ');
+      const more = unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : '';
+      throw new BadRequestException(
+        `Media for ${names}${more} could not be resolved in this organization. ` +
+          'Re-add the media or remove the clip before exporting.',
+      );
+    }
+    return resolved;
+  }
+
   async enqueueRender(
     orgId: string,
     body: {
@@ -213,10 +249,10 @@ export class VideoRenderService {
       templateStoreSubmissionId?: string;
     },
   ) {
-    const composition = body.composition || {};
+    const inputComposition = body.composition || {};
     const scale = body.scale || 1;
-    const fps = body.fps || composition.fps || 30;
-    const durationMs = composition.durationMs || 10000;
+    const fps = body.fps || inputComposition.fps || 30;
+    const durationMs = inputComposition.durationMs || 10000;
     if (durationMs > MAX_DURATION_MS) {
       throw new Error(
         `Composition duration ${durationMs}ms exceeds the 180 s hard cap`,
@@ -234,11 +270,15 @@ export class VideoRenderService {
     // Bounds apply to the EFFECTIVE render: a 2× 1080×1080 @60fps job must pass
     // (2160 ≤ MAX_DIMENSION, 60 ≤ MAX_FPS) while a 2× near-max canvas is rejected.
     validateVideoComposition({
-      ...composition,
-      width: Math.round((composition.width || 0) * scale),
-      height: Math.round((composition.height || 0) * scale),
+      ...inputComposition,
+      width: Math.round((inputComposition.width || 0) * scale),
+      height: Math.round((inputComposition.height || 0) * scale),
       fps,
     });
+
+    // `fileId` alone is not a renderable source — resolve it before the payload
+    // is stored so the export cannot silently skip the clip.
+    const composition = await this._resolveFileIdOnlySources(orgId, inputComposition);
 
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
@@ -250,7 +290,7 @@ export class VideoRenderService {
 
     const payload = {
       organizationId: orgId,
-      composition: body.composition,
+      composition,
       outputIndex: body.outputIndex,
       format: body.format,
       quality: body.quality,
@@ -305,6 +345,10 @@ export class VideoRenderService {
       fps,
     });
 
+    // Same fileId-only resolution as a real export — a template saved from an
+    // imported doc must not preview with a silently missing clip.
+    const resolved = await this._resolveFileIdOnlySources(orgId, capped);
+
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
       provider: 'chromium-ffmpeg',
@@ -315,7 +359,7 @@ export class VideoRenderService {
 
     const payload = {
       organizationId: orgId,
-      composition: capped,
+      composition: resolved,
       format: 'webp-animated',
       scale,
       fps,
