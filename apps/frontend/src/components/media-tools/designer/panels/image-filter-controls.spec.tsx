@@ -7,6 +7,11 @@ import type { DesignerElement } from '../designer.store';
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
+vi.mock('../elements', () => ({
+  useLoadedImage: (src?: string) => ({
+    src: src?.endsWith('.tif') ? 'blob:proxied-tiff' : src,
+  }),
+}));
 
 const element = (filters: string[] = [], id = 'image-1') => ({
   id,
@@ -46,6 +51,13 @@ beforeEach(() => {
 });
 
 describe('ImageFilterControls', () => {
+  it('uses the proxied source for preset thumbnails on a TIFF element', () => {
+    const tiff = { ...element(), src: '/uploads/scan.tif' } as DesignerElement;
+    render(<ImageFilterControls element={tiff} ids={['image-1']} store={store} />);
+    const vivid = screen.getByRole('button', { name: 'Vivid', exact: true });
+    expect(vivid.querySelector('span')?.getAttribute('style')).toContain('blob:proxied-tiff');
+  });
+
   it('uses the selected image for preset thumbnails and applies a look to every selected image', () => {
     render(<ImageFilterControls element={element(['saturate:1.4', 'contrast:1.1'])} ids={['image-1', 'image-2']} store={store} />);
     const vivid = screen.getByRole('button', { name: 'Vivid', exact: true });

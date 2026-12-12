@@ -1373,7 +1373,25 @@ describe('DesignerProxyController — TIFF rendering', () => {
     await controller.proxyImage(org, undefined, 'https://cdn.example/scan.png', res as any);
 
     expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, max-age=86400');
     expect(res.end).toHaveBeenCalled();
     expect(res.end.mock.calls[0]).toHaveLength(0);
+  });
+
+  it('does not mark a failed TIFF conversion as cacheable', async () => {
+    mockSafeFetch.mockResolvedValue(
+      new Response(Buffer.from('not a tiff'), {
+        status: 200,
+        headers: { 'content-type': 'image/tiff' },
+      })
+    );
+
+    const controller = new DesignerProxyController({} as any);
+    const res = makeRes();
+
+    await controller.proxyImage(org, undefined, 'https://cdn.example/broken.tif', res as any);
+
+    expect(res.status).toHaveBeenCalledWith(415);
+    expect(res.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
   });
 });

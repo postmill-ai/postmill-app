@@ -976,7 +976,6 @@ export class DesignerProxyController {
       }
 
       if (!res) return;
-      res.setHeader('Cache-Control', 'public, max-age=86400');
 
       // Chrome, Edge and Firefox cannot decode TIFF in an <img>, but sharp can.
       // Convert through the proxy so a TIFF picked on the canvas (including the
@@ -995,6 +994,7 @@ export class DesignerProxyController {
           const png = await sharp(source).png().toBuffer();
           res.setHeader('Content-Type', 'image/png');
           res.setHeader('Content-Length', png.length);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
           res.end(png);
         } catch {
           res.status(415).json({ error: 'Could not convert TIFF image' });
@@ -1006,6 +1006,7 @@ export class DesignerProxyController {
       if (contentLength) {
         res.setHeader('Content-Length', contentLength);
       }
+      res.setHeader('Cache-Control', 'public, max-age=86400');
       const reader = upstream.body?.getReader();
       if (reader) {
         const pump = async () => {

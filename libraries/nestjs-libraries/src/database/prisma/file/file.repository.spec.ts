@@ -387,6 +387,35 @@ describe('FileRepository — type filter', () => {
       { type: 'other' },
     ]);
   });
+
+  it('excludes picker-unsupported extensions in SQL so counts stay truthful', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles(
+      'org-1', 1, undefined, undefined, 'image', undefined,
+      undefined, undefined, 24, undefined, 'tif,tiff'
+    );
+
+    expect(findManyArgs(model).where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+      { OR: [{ type: 'image' }, { type: { startsWith: 'image/' } }] },
+      {
+        NOT: {
+          OR: [
+            { path: { endsWith: '.tif', mode: 'insensitive' } },
+            { name: { endsWith: '.tif', mode: 'insensitive' } },
+            { originalName: { endsWith: '.tif', mode: 'insensitive' } },
+            { path: { endsWith: '.tiff', mode: 'insensitive' } },
+            { name: { endsWith: '.tiff', mode: 'insensitive' } },
+            { originalName: { endsWith: '.tiff', mode: 'insensitive' } },
+          ],
+        },
+      },
+    ]);
+  });
 });
 
 describe('FileRepository — AI Designer intermediate visibility', () => {

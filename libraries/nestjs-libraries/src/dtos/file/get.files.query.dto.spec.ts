@@ -34,4 +34,9 @@ describe('GetFilesQueryDto', () => {
     expect(validate({ sort: 'usageCount', order: 'desc' }).errors).toHaveLength(0);
     expect(validate({ sort: 'views' }).errors.map((error) => error.property)).toContain('sort');
   });
+
+  it('accepts an extension exclusion list and rejects path-shaped values', () => {
+    expect(validate({ excludeExtensions: 'tif,tiff' }).errors).toHaveLength(0);
+    expect(validate({ excludeExtensions: '../tif' }).errors.map((error) => error.property)).toContain('excludeExtensions');
+  });
 });

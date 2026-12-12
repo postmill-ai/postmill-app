@@ -26,7 +26,7 @@ import { RenameDialog } from '@postmill-ai/frontend/components/files/rename-dial
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { usePathname, useRouter } from 'next/navigation';
-import { getFilePresentation, hasAnyExtension } from './file-presentation';
+import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
@@ -311,10 +311,16 @@ export const FileManager: FC<{
   if (filterTag) params.set('tag', filterTag);
   if (sortField) params.set('sort', sortField);
   if (sortOrder) params.set('order', sortOrder);
+  if (excludeFileExtensions?.length) {
+    params.set(
+      'excludeExtensions',
+      excludeFileExtensions.map((extension) => extension.replace(/^\./, '').toLowerCase()).join(',')
+    );
+  }
   params.set('limit', '24');
 
   const { data, mutate, isLoading, isValidating } = useSWR(
-    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${refreshKey ?? 0}`,
+    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${excludeFileExtensions?.join(',') || ''}-${refreshKey ?? 0}`,
     async () => (await fetch(`/files?${params.toString()}`)).json(),
     // Keep the previous folder's grid on screen while the next one loads —
     // blanking to a full-area spinner on every folder click made navigation
@@ -571,11 +577,6 @@ export const FileManager: FC<{
   );
 
   const pages = data?.pages || 0;
-  const visibleFiles = useMemo(() => {
-    const files: FileItem[] = data?.results || [];
-    if (!excludeFileExtensions?.length) return files;
-    return files.filter((file: FileItem) => !hasAnyExtension(file, excludeFileExtensions));
-  }, [data?.results, excludeFileExtensions]);
 
   return (
     <div className="flex flex-1 h-full gap-[15px]">
@@ -829,7 +830,7 @@ export const FileManager: FC<{
         <div className="flex-1 relative min-h-0">
           {isLoading && !data ? (
             <LoadingComponent />
-          ) : !visibleFiles.length && !visibleFolders.length ? (
+          ) : !data?.results?.length && !visibleFolders.length ? (
             <EmptyState
               icon={hasActiveFilters ? <FilterIcon /> : <MediaIcon />}
               title={hasActiveFilters
@@ -858,7 +859,7 @@ export const FileManager: FC<{
             // click can't land on a wrong-folder item. Folder tiles are not
             // covered: they already reflect the NEW folder.
             <FileGrid
-              files={visibleFiles}
+              files={data?.results || []}
               filesInert={isLoading}
               selectedFiles={selectedFiles}
               onToggleSelect={toggleFileSelection}
@@ -875,7 +876,7 @@ export const FileManager: FC<{
             />
           ) : (
             <FileList
-              files={visibleFiles}
+              files={data?.results || []}
               selectedFiles={selectedFiles}
               onToggleSelect={toggleFileSelection}
               onFileClick={handleFileClick}

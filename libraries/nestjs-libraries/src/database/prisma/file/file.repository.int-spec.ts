@@ -253,6 +253,12 @@ describe('FileRepository TIFF uploads (integration)', () => {
           dimensions: { width: 37, height: 21 },
         },
       });
+
+      const pickerList = await repository.getFiles(
+        org, 1, undefined, undefined, 'image', undefined,
+        undefined, undefined, 24, undefined, 'tif,tiff'
+      );
+      expect(pickerList.results.map((file) => file.id)).not.toContain(saved.id);
     } finally {
       if (previousUploadDirectory === undefined) {
         delete process.env.UPLOAD_DIRECTORY;

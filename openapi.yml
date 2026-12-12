@@ -4108,6 +4108,15 @@ paths:
             enum:
               - asc
               - desc
+        - name: excludeExtensions
+          required: false
+          in: query
+          description: |-
+            Comma-separated extensions a picker cannot render (e.g. `tif,tiff`). The
+            filter runs in SQL so page counts and empty states stay truthful.
+          schema:
+            pattern: ^[a-z0-9]{1,10}(,[a-z0-9]{1,10})*$
+            type: string
         - name: highlight
           required: false
           in: query
