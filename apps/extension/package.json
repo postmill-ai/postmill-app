@@ -1,6 +1,6 @@
 {
   "name": "postmill-extension",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Postmill browser extension for cookie-based platform authentication",
   "license": "AGPL-3.0",
   "scripts": {
