@@ -1,5 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
+import { Transform, pipeline } from 'node:stream';
 import type { Request, Response } from 'express';
 import type { ServerConfig } from '@reaatech/media-pipeline-mcp-server';
 import type { KeyVault } from '@reaatech/media-pipeline-mcp-keyvault';
@@ -16,11 +17,38 @@ import type { KeyVault } from '@reaatech/media-pipeline-mcp-keyvault';
  * entitlement gates have run.
  */
 
-/** Header the pinned multi-tenant resolver reads to pick the tenant context. */
-export const MEDIA_MCP_TENANT_HEADER = 'x-tenant-id';
+/**
+ * Proxy-only header the pinned multi-tenant resolver reads to pick the tenant
+ * context. It deliberately is NOT `x-tenant-id`: the pinned server copies a
+ * client-supplied `params.arguments._meta.tenantId` into `x-tenant-id` before
+ * resolution (0.3.1, `CallToolRequestSchema` handler), so using that header
+ * would let an authenticated org-A principal run a tool as org B. The proxy
+ * always overwrites this header with the authenticated organization id and
+ * drops any client value.
+ */
+export const MEDIA_MCP_TENANT_HEADER = 'x-postmill-media-tenant';
+
+/** Header the pinned server rewrites from `_meta.tenantId`; never trusted here. */
+const PINNED_TENANT_HEADER = 'x-tenant-id';
 
 /** Relative path the pinned local artifact store writes to (it rejects absolute paths). */
 const DEFAULT_ARTIFACTS_PATH = './artifacts';
+
+/**
+ * Cap request bodies before they cross the loopback boundary. The pinned server
+ * buffers whole POST bodies in memory, and `/media-mcp` is mounted before Nest's
+ * JSON body parser, so without a cap an authenticated admin could exhaust the
+ * backend. 50 MB matches the largest media route limit; override with
+ * `MEDIA_MCP_MAX_BODY_BYTES` when needed.
+ */
+const DEFAULT_MAX_BODY_BYTES = 50 * 1024 * 1024;
+
+export function mediaMcpMaxBodyBytes(): number {
+  const configured = Number(process.env.MEDIA_MCP_MAX_BODY_BYTES);
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_BODY_BYTES;
+}
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -77,6 +105,8 @@ export interface MediaMcpConfigOptions {
   validateConfig: (config: unknown) => ServerConfig;
   /** Relative path for the pinned local artifact store. */
   artifactsPath?: string;
+  /** Override the key vault (tests capture the resolved tenant). */
+  keyVault?: KeyVault;
 }
 
 /**
@@ -93,6 +123,7 @@ export function buildMediaMcpServerConfig({
   port,
   validateConfig,
   artifactsPath = process.env.MEDIA_MCP_ARTIFACTS_PATH || DEFAULT_ARTIFACTS_PATH,
+  keyVault = createMediaMcpKeyVault(),
 }: MediaMcpConfigOptions): ServerConfig {
   const config = validateConfig({
     port,
@@ -133,7 +164,7 @@ export function buildMediaMcpServerConfig({
     ...config,
     multiTenant: {
       enabled: true,
-      keyVault: createMediaMcpKeyVault(),
+      keyVault,
       resolver: { kind: 'header', headerName: MEDIA_MCP_TENANT_HEADER },
       defaultBudgetCaps: { dailyUsd: 10, monthlyUsd: 100 },
       // Cross-tenant artifact access would need an admin token + audit reason
@@ -151,13 +182,16 @@ export interface MediaMcpProxyOptions {
   tenantId: string;
   /** Resolved client IP, forwarded for the pinned server's logs. */
   clientIp?: string;
+  /** Request-body cap in bytes; defaults to `MEDIA_MCP_MAX_BODY_BYTES` or 50 MB. */
+  maxBodyBytes?: number;
 }
 
 /**
  * Reverse-proxy a request to the loopback-only pinned media server. The request
  * body is still an unread stream here (startMcp runs before Nest's body
- * parsers), so it can be piped unchanged. Response headers are copied minus
- * hop-by-hop headers; the body is piped so Streamable HTTP/SSE stays streaming.
+ * parsers), so it is checked against the body cap and piped through a counting
+ * limiter unchanged. Response headers are copied minus hop-by-hop headers; the
+ * body is piped so Streamable HTTP/SSE stays streaming.
  */
 export function proxyMediaMcpRequest({
   port,
@@ -165,13 +199,33 @@ export function proxyMediaMcpRequest({
   res,
   tenantId,
   clientIp,
+  maxBodyBytes = mediaMcpMaxBodyBytes(),
 }: MediaMcpProxyOptions): Promise<void> {
   return new Promise<void>((resolve) => {
+    const tooLargeResponse = () =>
+      res.status(413).json({
+        error: 'payload_too_large',
+        error_description: `Media MCP request body exceeds ${maxBodyBytes} bytes`,
+      });
+
+    // Reject a declared oversized body immediately, before reading or creating
+    // the upstream request. Drain the client stream so it can finish cleanly.
+    const declaredLength = Number(req.headers['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+      req.resume();
+      tooLargeResponse();
+      resolve();
+      return;
+    }
+
     const headers: http.OutgoingHttpHeaders = {};
     for (const [name, value] of Object.entries(req.headers)) {
       if (value === undefined) continue;
       const lower = name.toLowerCase();
       if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'host') continue;
+      // Never trust a client-supplied tenant identity, including the internal
+      // header name. The proxy sets the resolver header itself below.
+      if (lower === MEDIA_MCP_TENANT_HEADER || lower === PINNED_TENANT_HEADER) continue;
       headers[lower] = value;
     }
     headers.host = `127.0.0.1:${port}`;
@@ -187,6 +241,9 @@ export function proxyMediaMcpRequest({
       settled = true;
       resolve();
     };
+
+    let received = 0;
+    let tooLarge = false;
 
     const upstream = http.request(
       {
@@ -213,6 +270,9 @@ export function proxyMediaMcpRequest({
     );
 
     upstream.once('error', (err) => {
+      // A limit rejection destroys the upstream request on purpose; the pipeline
+      // callback below owns the 413 response.
+      if (tooLarge) return;
       if (!res.headersSent) {
         res.status(502).json({
           error: 'bad_gateway',
@@ -224,8 +284,45 @@ export function proxyMediaMcpRequest({
       settle();
     });
 
+    // Counting limiter for chunked/unknown-length bodies. The pinned server
+    // buffers the whole POST body in memory, so stop forwarding as soon as the
+    // cap is crossed and return 413 instead.
+    const limiter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        received += chunk.length;
+        if (received > maxBodyBytes) {
+          tooLarge = true;
+          callback(new Error('MEDIA_MCP_BODY_TOO_LARGE'));
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
+
     // A client disconnect should not leave the upstream request running.
-    req.once('aborted', () => upstream.destroy());
-    req.pipe(upstream);
+    req.once('aborted', () => {
+      upstream.destroy();
+      limiter.destroy();
+    });
+
+    pipeline(req, limiter, upstream, (err) => {
+      if (tooLarge) {
+        if (!res.headersSent) tooLargeResponse();
+        else res.end();
+        settle();
+        return;
+      }
+      if (err) {
+        if (!res.headersSent) {
+          res.status(502).json({
+            error: 'bad_gateway',
+            error_description: `Media MCP upstream unavailable: ${(err as Error).message}`,
+          });
+        } else {
+          res.end();
+        }
+        settle();
+      }
+    });
   });
 }
