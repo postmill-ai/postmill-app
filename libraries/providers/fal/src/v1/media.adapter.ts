@@ -8,6 +8,7 @@ import {
   MediaJobSubmission,
   MediaPollResult,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   validateModelId,
   isTransientStatus,
@@ -232,7 +233,14 @@ export class FalAdapter implements MediaProviderAdapter {
   }
 
   generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
-    return this._submitQueue(options?.model || DEFAULT_VIDEO_MODEL, prompt, options);
+    // The defaults path carries the request image as `sourceUrl`, not in `input`;
+    // fal models read the native `image_url` (normalizeVideoInput folds it into
+    // model-specific fields such as Kling 2.6's `start_image_url`).
+    const source = resolveSourceUrl(options, ['image_url']);
+    return this._submitQueue(options?.model || DEFAULT_VIDEO_MODEL, prompt, {
+      ...options,
+      input: source ? { ...options?.input, image_url: source } : options?.input,
+    });
   }
 
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
