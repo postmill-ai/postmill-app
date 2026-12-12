@@ -852,11 +852,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         return this.emptyAnalyticsWindow(since, until);
       }
 
-      const data = await client.v2.tweets(
-        tweets.map((p) => p.id),
-        {
-          'tweet.fields': ['public_metrics', 'created_at'],
-        }
+      const data = await this.fetchTweetMetrics(
+        client,
+        tweets.map((p) => p.id)
       );
 
       // X public_metrics are lifetime totals per tweet, not a window total.
@@ -882,7 +880,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         ])
       );
 
-      for (const current of data.data || []) {
+      for (const current of data) {
         const createdAt = current.created_at || createdAtById.get(current.id);
         if (!createdAt) continue;
 
@@ -907,6 +905,31 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);
     }
     return [];
+  }
+
+  /**
+   * X's tweet lookup endpoint accepts at most 100 ids per request. Channel
+   * analytics can load up to X_ANALYTICS_MAX_PAGE_DEPTH * 100 tweets, so look
+   * the metrics up in chunks of 100 and merge them.
+   *
+   * Requests are awaited in order, and the first failed chunk rejects the
+   * whole lookup. analytics() then returns [] and the sync writes nothing,
+   * instead of replacing a day's stored rows with partial or zero counts.
+   */
+  private async fetchTweetMetrics(
+    client: TwitterApi,
+    ids: string[]
+  ): Promise<TweetV2[]> {
+    const tweets: TweetV2[] = [];
+
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const response = await client.v2.tweets(ids.slice(offset, offset + 100), {
+        'tweet.fields': ['public_metrics', 'created_at'],
+      });
+      tweets.push(...(response.data || []));
+    }
+
+    return tweets;
   }
 
   private analyticsWindowDates(since: dayjs.Dayjs, until: dayjs.Dayjs): string[] {
