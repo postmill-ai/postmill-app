@@ -412,36 +412,55 @@ export class AiSettingsRepository {
   }
 
   // Pending/processing async jobs across all orgs for the polling sweep (§11.2).
-  // §6.2 sweep-starvation: over-fetch an age-ordered pool and apply a per-org cap so
-  // one org flooding the queue can't monopolize the sweep window; a lightly-loaded
-  // queue is unaffected (the leftover pass fills any remaining slots oldest-first).
-  // Served by the additive (status, createdAt) index.
+  // §6.2 sweep-starvation: apply the per-org cap to the WHOLE eligible queue, not to a
+  // fixed oldest-first candidate window. A `take: limit * 3` candidate pool let a single
+  // org's backlog push every other org out of the sweep entirely — their rows were never
+  // even loaded, so no per-org cap could admit them. The ROW_NUMBER() ranking below is
+  // partitioned per organization, so a starved org's only job is selected however deep
+  // another org's backlog is. Leftover slots after the capped pass are filled oldest-first
+  // from the rest of the queue, so a queue owned by one org still drains at full width.
+  // Each sweep reads and ranks every pending/processing row (the live queue, which the
+  // sweep drains and the 24 h job timeout bounds); the (status, createdAt) index serves
+  // the filter. The former take-limited query read the same rows to order them.
   async getPendingMediaJobs(limit = 100) {
     const perOrgCap = Math.max(1, Math.ceil(limit / 5));
-    const pool = await this._aiMediaJob.model.aIMediaJob.findMany({
-      where: { status: { in: ['pending', 'processing'] } },
-      orderBy: { createdAt: 'asc' },
-      take: limit * 3,
+    const capped = await this._aiMediaJob.$queryRaw<Array<{ id: string }>>`
+      SELECT ranked."id"
+      FROM (
+        SELECT
+          "id",
+          "createdAt",
+          ROW_NUMBER() OVER (
+            PARTITION BY "organizationId" ORDER BY "createdAt" ASC, "id" ASC
+          ) AS "rowNumber"
+        FROM "AIMediaJob"
+        WHERE "status" IN ('pending', 'processing')
+      ) AS ranked
+      WHERE ranked."rowNumber" <= ${perOrgCap}
+      ORDER BY ranked."createdAt" ASC, ranked."id" ASC
+      LIMIT ${limit}
+    `;
+    const cappedIds = capped.map((job) => job.id);
+    // The capped pass covers every organization, so an empty result means the eligible
+    // queue is empty — no need to probe for leftovers.
+    if (cappedIds.length === 0) return [];
+    const selected = await this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { id: { in: cappedIds } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    if (pool.length <= limit) return pool;
 
-    const taken = new Map<string, number>();
-    const selected: typeof pool = [];
-    const leftover: typeof pool = [];
-    for (const job of pool) {
-      const count = taken.get(job.organizationId) ?? 0;
-      if (selected.length < limit && count < perOrgCap) {
-        taken.set(job.organizationId, count + 1);
-        selected.push(job);
-      } else {
-        leftover.push(job);
-      }
-    }
-    for (const job of leftover) {
-      if (selected.length >= limit) break;
-      selected.push(job);
-    }
-    return selected;
+    const remaining = limit - selected.length;
+    if (remaining <= 0) return selected;
+
+    const leftovers = await this._aiMediaJob.model.aIMediaJob.findMany({
+      where: {
+        status: { in: ['pending', 'processing'] },
+        id: { notIn: cappedIds },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: remaining,
+    });
+    return [...selected, ...leftovers];
   }
 
   // ── AIPromptLibraryItem ──
