@@ -132,19 +132,34 @@ export class FileService {
       throw new HttpException('File not found', 404);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      file.folderId,
-      org
-    );
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        file.folderId,
+        org
+      );
 
-    try {
-      await adapter.removeFile(file.path);
-    } catch (err) {
-      // Log but continue: the DB row must still be removable even if the
-      // storage object is already gone. This prevents a missing object from
-      // blocking trash emptying.
+    // Defence in depth: never let a stored row point the adapter at another
+    // org's object, even if the row was created before save-media validated
+    // paths. Only the shared platform base (no provider config, or LOCAL) can
+    // address another org's object; a BYO adapter only reaches the org's own
+    // bucket, so its legacy URLs without an org prefix stay removable.
+    const sharedBase = configId === null || adapter.type === 'LOCAL';
+    const ownsPath =
+      !sharedBase || (await this._storageService.isOrgStoragePath(org, file.path));
+    if (ownsPath) {
+      try {
+        await adapter.removeFile(file.path);
+      } catch (err) {
+        // Log but continue: the DB row must still be removable even if the
+        // storage object is already gone. This prevents a missing object from
+        // blocking trash emptying.
+        this._logger?.warn?.(
+          `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        );
+      }
+    } else {
       this._logger?.warn?.(
-        `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        `Skipping storage removal for file ${id}: path is outside the org's storage namespace`
       );
     }
 
@@ -720,7 +735,7 @@ export class FileService {
 
   /**
    * Validate a client-supplied storage path belongs to the org and read the object.
-   * Throws HttpException(400) when the path does not match an org-owned prefix and
+   * Throws HttpException(400) when the path is outside an org-owned prefix and
    * HttpException(404) when the object cannot be read.
    */
   async importFromPath(
@@ -728,9 +743,8 @@ export class FileService {
     filePath: string,
     folderId?: string | null,
   ): Promise<ImportFromPathResult> {
-    const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
-    const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
-    if (!matchesPrefix) {
+    const isOrgOwned = await this._storageService.isOrgStoragePath(orgId, filePath);
+    if (!isOrgOwned) {
       throw new HttpException('Invalid storage path', 400);
     }
 

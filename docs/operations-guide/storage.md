@@ -48,7 +48,9 @@ quota is raised. The same quota applies in local and platform-S3 mode.
 Files are written to `UPLOAD_DIRECTORY` (e.g. `/uploads/`) on the container's filesystem, served
 at `/uploads`. Simple but not redundant — a single container's disk, not shared across replicas.
 Each tenant's files are written under its own partition,
-`<UPLOAD_DIRECTORY>/<tenantId>/`.
+`<UPLOAD_DIRECTORY>/<tenantId>/`. Client-supplied save-media paths are accepted only
+under the requesting tenant's own `/uploads/<tenantId>/` prefix, and permanent deletion
+never removes an object outside that tenant's namespace.
 
 ```yaml
 STORAGE_PROVIDER: 'local'

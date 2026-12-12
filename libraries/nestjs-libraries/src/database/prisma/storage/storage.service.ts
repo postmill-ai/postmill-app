@@ -12,6 +12,7 @@ import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscript
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 
 type StorageConfigRow = {
   id: string;
@@ -821,28 +822,36 @@ export class StorageService {
   }
 
   /**
-   * Return the set of public URL prefixes that storage objects for this org may
-   * have. Used by /files/save-media and /files/bulk/save to validate that a
-   * client-supplied path actually belongs to the org's storage.
+   * Return the storage path prefixes owned by this org. Used by
+   * /files/save-media, /files/bulk/save and the template-store preflight to
+   * validate that a client-supplied path actually belongs to the requesting
+   * org. Shared roots are never returned: platform local/S3 objects carry the
+   * tenant id in the path, and a BYO config is itself org-scoped.
    */
   async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
-    const prefixes: string[] = [];
-    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    const prefixes: string[] = [`/uploads/${orgId}/`];
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
-      prefixes.push(`${frontendUrl}/uploads/`);
+      prefixes.push(`${frontendUrl}/uploads/${orgId}/`);
     }
 
     const platform = getPlatformStorageConfig();
-    if (platform.provider === 's3') {
-      prefixes.push(`${platform.publicUrl}/`);
-    } else if (process.env.S3_PUBLIC_URL) {
-      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/`);
+    const platformPublicUrl =
+      platform.provider === 's3'
+        ? platform.publicUrl
+        : process.env.S3_PUBLIC_URL;
+    if (platformPublicUrl) {
+      prefixes.push(`${platformPublicUrl.replace(/\/+$/, '')}/${orgId}/`);
     }
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
+      // LOCAL config rows write beneath the frontend uploads prefix already
+      // added above; their publicUrl (when set) is not a storage key root.
+      if (config.type === StorageProviderType.LOCAL) continue;
+
       if (config.publicUrl) {
-        prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
+        prefixes.push(config.publicUrl.replace(/\/+$/, '') + '/');
       } else if (
         config.bucket &&
         config.region &&
@@ -859,6 +868,16 @@ export class StorageService {
     }
 
     return [...new Set(prefixes)];
+  }
+
+  /**
+   * True when a client-supplied path points at an object inside this org's
+   * storage namespace. Paths outside it must never be read, re-saved or
+   * deleted (cross-tenant data destruction guard).
+   */
+  async isOrgStoragePath(orgId: string, filePath: string): Promise<boolean> {
+    const prefixes = await this.getOrgStoragePublicPrefixes(orgId);
+    return isStoragePathWithinPrefixes(filePath, prefixes);
   }
 
   // Resolve the storage adapter for a given folder by walking the parentId

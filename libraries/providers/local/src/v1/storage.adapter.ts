@@ -135,11 +135,19 @@ export class LocalStorage implements StorageCapability {
     );
   }
 
-  // Resolve `relative` against the upload directory and assert the result stays
-  // within it — defends deleteFile/removeFile against `../` path traversal.
+  // Resolve `relative` against the tenant's upload directory and assert the
+  // result stays within it — defends deleteFile/removeFile against `../` path
+  // traversal and prevents a key from crossing into another tenant's folder.
   private _safeJoin(relative: string): string {
-    const root = path.resolve(this.uploadDirectory);
-    const resolved = path.resolve(root, relative);
+    const base = this.tenantId
+      ? path.join(this.uploadDirectory, this.tenantId)
+      : this.uploadDirectory;
+    const root = path.resolve(base);
+    let cleaned = relative.replace(/^\/+/, '');
+    if (this.tenantId && cleaned.startsWith(`${this.tenantId}/`)) {
+      cleaned = cleaned.slice(this.tenantId.length + 1);
+    }
+    const resolved = path.resolve(root, cleaned);
     if (resolved !== root && !resolved.startsWith(root + path.sep)) {
       throw new Error('Invalid storage key: path traversal detected');
     }

@@ -36,6 +36,7 @@ function makeRepo(modelOverrides: Record<string, any> = {}) {
 
 function makeStorageService(adapter: any) {
   return {
+    isOrgStoragePath: vi.fn().mockResolvedValue(true),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({ adapter, configId: null }),
   };
@@ -109,7 +110,10 @@ describe('FilesController — storage cleanup on permanent delete', () => {
     const result = await ctrl.deleteFile(org, 'file-2');
 
     expect(result).toEqual({ success: true });
-    expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-s3', 'org-1');
+    expect(storageService.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
+      'folder-s3',
+      'org-1',
+    );
     expect(s3Adapter.removeFile).toHaveBeenCalledWith(
       'https://bucket.s3.us-east-1.amazonaws.com/key.png',
     );
