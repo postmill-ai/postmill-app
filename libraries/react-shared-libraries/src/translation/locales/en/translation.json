@@ -1568,7 +1568,7 @@
   "provider_field_secretAccessKey": "Secret Access Key",
   "provider_field_region": "Region",
   "provider_field_bucket": "Bucket",
-  "provider_field_endpoint": "Custom Endpoint (optional)",
+  "provider_field_endpoint": "Custom Endpoint",
   "provider_field_publicUrl": "Public URL (optional)",
   "provider_field_placeholder_name": "My Storage",
   "provider_field_placeholder_accessKeyId": "AKIA...",

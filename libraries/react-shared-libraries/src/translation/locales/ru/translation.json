@@ -1539,7 +1539,7 @@
   "provider_field_secretAccessKey": "Secret Access Key",
   "provider_field_region": "Регион",
   "provider_field_bucket": "Bucket",
-  "provider_field_endpoint": "Пользовательский эндпоинт (необязательно)",
+  "provider_field_endpoint": "Пользовательский эндпоинт",
   "provider_field_publicUrl": "Публичный URL (необязательно)",
   "provider_field_placeholder_name": "Моё хранилище",
   "provider_field_placeholder_accessKeyId": "AKIA...",
