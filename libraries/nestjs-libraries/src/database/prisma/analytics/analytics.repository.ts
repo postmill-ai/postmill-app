@@ -212,6 +212,31 @@ export class AnalyticsRepository {
     };
   }
 
+  // Channel-scoped equivalent of the campaign baseline above: latest level
+  // strictly before `before`, one row per post, for ONE metric. Used by the
+  // weekly digest to difference post levels into that week's contribution.
+  async getLatestPostSnapshotsBeforeByIntegrations(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ postId: string; metric: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ postId: string; metric: string; value: number }>
+    >`
+      SELECT DISTINCT ON (pas."postId")
+        pas."postId", pas."metric", pas."value"
+      FROM "PostAnalyticsSnapshot" pas
+      WHERE
+        pas."organizationId" = ${orgId}
+        AND pas."date" < ${before}
+        AND pas."metric" = ${metric}
+        AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+      ORDER BY pas."postId", pas."date" DESC
+    `;
+  }
+
   // Campaign-scoped post list (1.1) — mirrors findPosts but scopes by
   // Post.campaignId instead of channel.
   getPostsByCampaigns(

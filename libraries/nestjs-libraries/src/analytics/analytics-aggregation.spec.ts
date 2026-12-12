@@ -4,6 +4,7 @@ import {
   buildPostSnapshotSeries,
   computeStockGrowth,
   PostSnapshotLike,
+  rankPostSnapshotContributions,
 } from './analytics-aggregation';
 import type { SnapshotLike } from './analytics.types';
 
@@ -123,6 +124,79 @@ describe('computeStockGrowth', () => {
     ]);
     expect(computeStockGrowth(rows, baselines, ['i1', 'i2'])).toBe(0);
     expect(computeStockGrowth([], new Map(), ['i1'])).toBe(0);
+  });
+});
+
+describe('rankPostSnapshotContributions (weekly top post)', () => {
+  it('ranks a new post by in-week growth ahead of an older high-lifetime post', () => {
+    // Old post: 1,000 → 1,001 this week (1 contribution). New post: 0 → 500.
+    const rows = [
+      ...rowsFor('p-old', 'impressions', '2026-01-01', [1000, 1001]),
+      ...rowsFor('p-new', 'impressions', '2026-01-01', [0, 500]),
+    ];
+    const baselines = new Map([['p-old', 1000]]);
+
+    const ranked = rankPostSnapshotContributions(rows, baselines, 'impressions');
+
+    expect(ranked.map((r) => r.postId)).toEqual(['p-new', 'p-old']);
+    expect(ranked.map((r) => r.value)).toEqual([500, 1]);
+    expect(ranked[0].row.value).toBe(500); // latest row travels with the result
+  });
+
+  it('dedups daily snapshots to the post’s latest level in the window', () => {
+    const rows = [
+      ...rowsFor('p1', 'likes', '2026-01-01', [10, 20, 30]),
+      ...rowsFor('p2', 'likes', '2026-01-01', [100, 105]),
+    ];
+    const ranked = rankPostSnapshotContributions(
+      rows,
+      new Map([['p1', 5]]),
+      'likes'
+    );
+
+    expect(ranked).toHaveLength(2);
+    expect(ranked.find((r) => r.postId === 'p1')).toMatchObject({ value: 25 });
+    expect(ranked.find((r) => r.postId === 'p2')).toMatchObject({ value: 105 });
+  });
+
+  it('clamps a dipping level to zero and breaks ties by postId', () => {
+    const rows = [
+      ...rowsFor('p-b', 'likes', '2026-01-01', [50]),
+      ...rowsFor('p-a', 'likes', '2026-01-01', [60]),
+    ];
+    const ranked = rankPostSnapshotContributions(
+      rows,
+      new Map([
+        ['p-a', 100],
+        ['p-b', 50],
+      ]),
+      'likes'
+    );
+
+    expect(ranked.map((r) => [r.postId, r.value])).toEqual([
+      ['p-a', 0],
+      ['p-b', 0],
+    ]);
+  });
+
+  it('ranks percent metrics by last level, never by a meaningless delta', () => {
+    const rows = [
+      ...rowsFor('p1', 'pin_click_rate', '2026-01-01', [0.2, 0.25]),
+      ...rowsFor('p2', 'pin_click_rate', '2026-01-01', [0.4, 0.35]),
+    ];
+    const ranked = rankPostSnapshotContributions(
+      rows,
+      new Map([
+        ['p1', 0.99],
+        ['p2', 0.99],
+      ]),
+      'pin_click_rate'
+    );
+
+    expect(ranked.map((r) => [r.postId, r.value])).toEqual([
+      ['p2', 0.35],
+      ['p1', 0.25],
+    ]);
   });
 });
 

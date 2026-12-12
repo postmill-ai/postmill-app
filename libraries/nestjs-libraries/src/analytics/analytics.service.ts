@@ -562,19 +562,21 @@ export class AnalyticsService {
     return this.analyticsRepository.getSnapshots(orgId, integrationIds, from, to);
   }
 
-  async getMetricDetailTopPosts(
+  async getTopPostContributions(
     orgId: string,
     integrationIds: string[],
     metric: string,
     from: Date,
     to: Date,
+    take = 10,
   ) {
-    return this.analyticsRepository.getMetricDetailTopPosts(
+    return this.detailService.getTopPostContributions(
       orgId,
       integrationIds,
       metric,
       from,
       to,
+      take,
     );
   }
 

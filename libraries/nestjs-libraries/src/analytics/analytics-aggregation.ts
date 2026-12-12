@@ -473,6 +473,54 @@ export function aggregatePostSnapshotTotal(
   return total;
 }
 
+export interface PostSnapshotContribution<
+  T extends PostSnapshotLike = PostSnapshotLike
+> {
+  postId: string;
+  integrationId: string;
+  value: number;
+  row: T;
+}
+
+// Ranks distinct posts by their contribution to `metric` inside the window.
+// For count metrics that contribution is `lastLevelInWindow − baseline(post)`,
+// clamped ≥ 0, so pre-window lifetime accumulation cannot outrank the actual
+// in-window growth. Percent metrics have no additive contribution, so they rank
+// by their last level (matching aggregatePostSnapshotTotal's semantics). Rows
+// are expected to be within one window; ties break by postId for determinism.
+export function rankPostSnapshotContributions<T extends PostSnapshotLike>(
+  rows: T[],
+  baselines: Map<string, number>,
+  metric: string
+): PostSnapshotContribution<T>[] {
+  const def = getMetricDef(metric);
+  const lastByPost = new Map<string, T>();
+  for (const row of rows) {
+    if (row.metric !== metric) continue;
+    const cur = lastByPost.get(row.postId);
+    // `>= cur.date` so equal-date rows keep the later-seen value (rows arrive
+    // ascending, so last-seen wins on a tie).
+    if (!cur || !dayjs(row.date).isBefore(dayjs(cur.date))) {
+      lastByPost.set(row.postId, row);
+    }
+  }
+
+  const ranked = [...lastByPost.values()].map((row) => ({
+    postId: row.postId,
+    integrationId: row.integrationId,
+    value:
+      def.format === 'percent'
+        ? row.value
+        : Math.max(0, row.value - (baselines.get(row.postId) ?? 0)),
+    row,
+  }));
+
+  ranked.sort(
+    (a, b) => b.value - a.value || a.postId.localeCompare(b.postId)
+  );
+  return ranked;
+}
+
 // Per-day series for one metric under level semantics. Count metrics: per-day
 // value = Σ over posts of clamped `(levelOnDay − previousKnownLevel)`, carrying
 // the previous known level forward across gap days (previous level seeds from

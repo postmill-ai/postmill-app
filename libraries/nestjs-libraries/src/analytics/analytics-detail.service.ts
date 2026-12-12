@@ -22,6 +22,7 @@ import {
   computePercentageChange,
   getMetricDef,
   PostSnapshotLike,
+  rankPostSnapshotContributions,
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
@@ -367,6 +368,47 @@ export class AnalyticsDetailService {
       topPosts,
       movers,
     };
+  }
+
+  // Weekly digest top-post selection (6.9): post snapshots are cumulative
+  // lifetime levels, so ordering by raw `value` ranks an old post by its
+  // lifetime total. Rank distinct posts by their in-window contribution
+  // instead, using the latest pre-window level as the baseline (absent ⇒ 0).
+  // Rows keep their `post` relation so callers can render the title; `value` is
+  // replaced with the contribution.
+  async getTopPostContributions(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    from: Date,
+    to: Date,
+    take = 10
+  ) {
+    if (integrationIds.length === 0) return [];
+    const fromDate = dayjs(from).startOf('day').toDate();
+    const toDate = dayjs(to).endOf('day').toDate();
+    const [rows, baselineRows] = await Promise.all([
+      this.analyticsRepository.getDayPostSnapshots(
+        orgId,
+        integrationIds,
+        metric,
+        fromDate,
+        toDate
+      ),
+      this.analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations(
+        orgId,
+        integrationIds,
+        metric,
+        fromDate
+      ),
+    ]);
+    const baselines = new Map<string, number>();
+    for (const row of baselineRows) {
+      baselines.set(row.postId, row.value);
+    }
+    return rankPostSnapshotContributions(rows, baselines, metric)
+      .slice(0, Math.max(0, take))
+      .map(({ row, value }) => ({ ...row, value }));
   }
 
   async getDayDetail(
