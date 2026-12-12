@@ -39,7 +39,8 @@ describe('ColorPicker', () => {
     render(<ColorPicker value={null} onChange={vi.fn()} />);
 
     for (const swatch of screen.getAllByRole('button')) {
-      expect(swatch.className).toContain('focus-visible:outline-btnPrimary');
+      expect(swatch.className).toContain('focus-visible:ring-textColor');
+      expect(swatch.className).not.toContain('focus-visible:outline');
     }
   });
 
@@ -49,9 +50,16 @@ describe('ColorPicker', () => {
 
     const input = screen.getByLabelText('Custom color');
     expect(input.getAttribute('type')).toBe('color');
-    expect(input.parentElement?.className).toContain('focus-within:outline-btnPrimary');
+    expect(input.parentElement?.className).toContain('focus-within:ring-textColor');
+    expect(input.parentElement?.className).not.toContain('focus-within:outline');
 
     fireEvent.change(input, { target: { value: '#123456' } });
     expect(onChange).toHaveBeenLastCalledWith('#123456');
+  });
+
+  it('names the group after the visible label', () => {
+    render(<ColorPicker value={null} onChange={vi.fn()} label="Color on the calendar" />);
+
+    expect(screen.getByRole('group', { name: 'Color on the calendar' })).toBeTruthy();
   });
 });

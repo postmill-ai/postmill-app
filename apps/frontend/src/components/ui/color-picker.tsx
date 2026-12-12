@@ -34,7 +34,7 @@ const Swatch: FC<{
     onClick={onClick}
     style={{ backgroundColor: color }}
     className={clsx(
-      'w-[28px] h-[28px] rounded-full flex items-center justify-center transition-transform hover:scale-110 outline-hidden focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary',
+      'w-[28px] h-[28px] rounded-full flex items-center justify-center transition-transform hover:scale-110 outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-newBgColorInner focus-visible:ring-textColor',
       selected && 'ring-2 ring-offset-2 ring-offset-newBgColorInner ring-btnPrimary'
     )}
   >
@@ -59,7 +59,7 @@ export const ColorPicker: FC<{
     !!normalized && PRESET_COLORS.map((c) => c.toLowerCase()).includes(normalized);
 
   return (
-    <div className="flex flex-col gap-[14px]" role="group" aria-label={t('color', 'Color')}>
+    <div className="flex flex-col gap-[14px]" role="group" aria-label={label || t('color', 'Color')}>
       <div className="flex flex-col gap-[8px]">
         <div className="text-[12px] font-[600] text-newTableText">
           {label || t('color', 'Color')}
@@ -86,7 +86,7 @@ export const ColorPicker: FC<{
       <label className="flex items-center gap-[10px] text-[13px] text-textColor cursor-pointer">
         <span
           className={clsx(
-            'w-[28px] h-[28px] rounded-full border border-newTableBorder overflow-hidden flex items-center justify-center focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-btnPrimary',
+            'w-[28px] h-[28px] rounded-full border border-newTableBorder overflow-hidden flex items-center justify-center focus-within:ring-2 focus-within:ring-offset-2 focus-within:ring-offset-newBgColorInner focus-within:ring-textColor',
             normalized && !isPreset && 'ring-2 ring-offset-2 ring-offset-newBgColorInner ring-btnPrimary'
           )}
           style={{ backgroundColor: normalized && !isPreset ? normalized : 'transparent' }}
