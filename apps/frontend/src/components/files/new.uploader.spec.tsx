@@ -5,6 +5,20 @@ import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.cl
 
 const mockToast = vi.fn();
 const mockSetLocked = vi.fn();
+const mockPendingOperations = new Map<string, number>();
+const mockBeginPendingOperation = vi.fn((operationId: string) => {
+  mockPendingOperations.set(
+    operationId,
+    (mockPendingOperations.get(operationId) || 0) + 1
+  );
+  mockSetLocked(true);
+});
+const mockEndPendingOperation = vi.fn((operationId: string) => {
+  const remaining = (mockPendingOperations.get(operationId) || 0) - 1;
+  if (remaining > 0) mockPendingOperations.set(operationId, remaining);
+  else mockPendingOperations.delete(operationId);
+  mockSetLocked(mockPendingOperations.size > 0);
+});
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
@@ -23,8 +37,16 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: (locked: boolean) => void }) => unknown) =>
-    selector({ setLocked: mockSetLocked }),
+  useLaunchStore: (
+    selector: (state: {
+      beginPendingOperation: (operationId: string) => void;
+      endPendingOperation: (operationId: string) => void;
+    }) => unknown
+  ) =>
+    selector({
+      beginPendingOperation: mockBeginPendingOperation,
+      endPendingOperation: mockEndPendingOperation,
+    }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -166,6 +188,9 @@ beforeEach(() => {
   FakeXMLHttpRequest.requests = [];
   mockToast.mockClear();
   mockSetLocked.mockClear();
+  mockPendingOperations.clear();
+  mockBeginPendingOperation.mockClear();
+  mockEndPendingOperation.mockClear();
   mockFetch.mockReset();
   mockFetch.mockResolvedValue({ ok: true, json: async () => limits });
   vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);

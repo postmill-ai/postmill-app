@@ -52,8 +52,11 @@ interface StoreState {
   current: string;
   comments: boolean | 'no-media';
   locked: boolean;
+  pendingOperations: Record<string, number>;
+  beginPendingOperation: (operationId: string) => void;
+  endPendingOperation: (operationId: string) => void;
+  hasPendingOperations: () => boolean;
   hide: boolean;
-  setLocked: (locked: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
@@ -180,6 +183,7 @@ const initialState = {
   isCreateSet: false,
   current: 'global',
   locked: false,
+  pendingOperations: {} as Record<string, number>,
   hide: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
@@ -216,7 +220,7 @@ const pruneDesignState = (
   return { designAttachments, designManualSelections };
 };
 
-export const useLaunchStore = create<StoreState>()((set) => ({
+export const useLaunchStore = create<StoreState>()((set, get) => ({
   ...initialState,
   bumpSettingsRevision: () =>
     set((state) => ({ settingsRevision: state.settingsRevision + 1 })),
@@ -666,10 +670,34 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       tab: tab,
     })),
-  setLocked: (locked: boolean) =>
-    set((state) => ({
-      locked: locked,
-    })),
+  beginPendingOperation: (operationId: string) =>
+    set((state) => {
+      const pendingOperations = {
+        ...state.pendingOperations,
+        [operationId]: (state.pendingOperations[operationId] || 0) + 1,
+      };
+      return {
+        pendingOperations,
+        locked: true,
+      };
+    }),
+  endPendingOperation: (operationId: string) =>
+    set((state) => {
+      const remaining = (state.pendingOperations[operationId] || 0) - 1;
+      const pendingOperations = { ...state.pendingOperations };
+      if (remaining > 0) {
+        pendingOperations[operationId] = remaining;
+      } else {
+        // Also covers a repeated end/release for an operation that already
+        // finished: it must never influence another operation's lock.
+        delete pendingOperations[operationId];
+      }
+      return {
+        pendingOperations,
+        locked: Object.keys(pendingOperations).length > 0,
+      };
+    }),
+  hasPendingOperations: () => Object.keys(get().pendingOperations).length > 0,
   setHide: (hide: boolean) =>
     set((state) => ({
       hide: hide,

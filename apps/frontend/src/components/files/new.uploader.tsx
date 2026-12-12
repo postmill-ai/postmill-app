@@ -20,6 +20,7 @@ import {
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -210,7 +211,20 @@ export function useUppyUploader(props: {
     validateBeforeAdd = false,
   } = props;
   useUppyDashboardA11y();
-  const setLocked = useLaunchStore((state) => state.setLocked);
+  const beginPendingOperation = useLaunchStore(
+    (state) => state.beginPendingOperation
+  );
+  const endPendingOperation = useLaunchStore(
+    (state) => state.endPendingOperation
+  );
+  // Every hook instance owns one lock key. Releasing this instance's upload
+  // therefore can never clear another editor's (or an AI generation's) lock.
+  const operationIdRef = useRef<string>('');
+  if (!operationIdRef.current) operationIdRef.current = makeId(12);
+  const operationActiveRef = useRef(false);
+  const pendingFileIdsRef = useRef<Set<string>>(new Set());
+  const beginOperationRef = useRef(beginPendingOperation);
+  const endOperationRef = useRef(endPendingOperation);
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =
@@ -237,7 +251,6 @@ export function useUppyUploader(props: {
   const transloaditRef = useRef(transloadit);
   const fetchRef = useRef(fetch);
   const toastRef = useRef(toast);
-  const setLockedRef = useRef(setLocked);
   const tRef = useRef(t);
 
   allowedFileTypesRef.current = allowedFileTypes;
@@ -256,8 +269,25 @@ export function useUppyUploader(props: {
   transloaditRef.current = transloadit;
   fetchRef.current = fetch;
   toastRef.current = toast;
-  setLockedRef.current = setLocked;
+  beginOperationRef.current = beginPendingOperation;
+  endOperationRef.current = endPendingOperation;
   tRef.current = t;
+
+  // An unmount does not cancel the Uppy instance: an editor remount (reorder,
+  // delete, back-to-global) can leave the orphaned upload running. Hold the lock
+  // while files are pending; the instance releases it from complete, error or
+  // file-removed once that upload really finishes. Only a mount with no pending
+  // work releases here.
+  useEffect(
+    () => () => {
+      if (pendingFileIdsRef.current.size > 0) return;
+      if (operationActiveRef.current) {
+        operationActiveRef.current = false;
+        endOperationRef.current(operationIdRef.current);
+      }
+    },
+    []
+  );
 
   const uppyRef = useRef<Uppy | null>(null);
 
@@ -281,6 +311,22 @@ export function useUppyUploader(props: {
   }, [fetch]);
 
   if (!uppyRef.current) {
+    const beginOperation = (fileId: string) => {
+      pendingFileIdsRef.current.add(fileId);
+      if (operationActiveRef.current) return;
+      operationActiveRef.current = true;
+      beginOperationRef.current(operationIdRef.current);
+    };
+
+    const endOperation = () => {
+      // A file may have been added while a previous batch was still saving.
+      // Only release the lock once this instance has no pending files left.
+      if (pendingFileIdsRef.current.size > 0) return;
+      if (!operationActiveRef.current) return;
+      operationActiveRef.current = false;
+      endOperationRef.current(operationIdRef.current);
+    };
+
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
@@ -369,7 +415,7 @@ export function useUppyUploader(props: {
     }
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
-      setLockedRef.current(true);
+      beginOperation(file.id);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
@@ -380,10 +426,15 @@ export function useUppyUploader(props: {
     uppy.on('error', () => {
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
-        setLockedRef.current(false);
         fileOrderIndex = 0;
       }
+      pendingFileIdsRef.current.clear();
+      endOperation();
       callbacksRef.current.onEnd();
+    });
+    uppy.on('file-removed', (file) => {
+      if (!pendingFileIdsRef.current.delete(file.id)) return;
+      endOperation();
     });
     uppy.on('upload-start', () => {
       callbacksRef.current.onStart();
@@ -413,66 +464,72 @@ export function useUppyUploader(props: {
       callbacksRef.current.onFileUploadError?.(file, message);
     });
     uppy.on('complete', async (result) => {
-      removeSuccessfulFiles([...result.successful].map((file) => file.id));
-
-      callbacksRef.current.onEnd();
-      // Sort results by original add order to maintain file sequence
-      const sortedSuccessful = [...result.successful].sort((a, b) => {
-        const orderA = +((a.meta as any)?.addedOrder ?? 0);
-        const orderB = +((b.meta as any)?.addedOrder ?? 0);
-        return orderA - orderB;
-      });
-
-      if (transloaditRef.current.length > 0) {
-        // @ts-ignore
-        const allRes = result.transloadit[0].results;
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
-          // @ts-ignore
-          Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              order: +item.user_meta.addedOrder,
-            }));
-          }),
-          (item) => item.name
-        );
-
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
-
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
-        for (const savedFile of loadAllMedia) {
-          callbacksRef.current.onFileUploadSuccess?.(savedFile);
+      try {
+        for (const file of [...result.successful, ...result.failed]) {
+          pendingFileIdsRef.current.delete(file.id);
         }
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
-        return;
-      }
+        removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
-      setLockedRef.current(false);
-      fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+        callbacksRef.current.onEnd();
+        // Sort results by original add order to maintain file sequence
+        const sortedSuccessful = [...result.successful].sort((a, b) => {
+          const orderA = +((a.meta as any)?.addedOrder ?? 0);
+          const orderB = +((b.meta as any)?.addedOrder ?? 0);
+          return orderA - orderB;
+        });
+
+        if (transloaditRef.current.length > 0) {
+          // @ts-ignore
+          const allRes = result.transloadit[0].results;
+          const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+            // @ts-ignore
+            Object.values(allRes).flatMap((p: any[]) => {
+              return p.flatMap((item) => ({
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                order: +item.user_meta.addedOrder,
+              }));
+            }),
+            (item) => item.name
+          );
+
+          const loadAllMedia = (
+            await Promise.all(
+              toSave.map(async ({ name, path, originalName, order }) => ({
+                file: await (
+                  await fetchRef.current('/files/save-media', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      name,
+                      originalName,
+                      path,
+                    }),
+                  })
+                ).json(),
+                order,
+              }))
+            )
+          )
+            .sort((a, b) => {
+              return a.order - b.order;
+            })
+            .map((p) => p.file);
+
+          for (const savedFile of loadAllMedia) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+          callbacksRef.current.onUploadSuccess(loadAllMedia);
+          return;
+        }
+
+        callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      } finally {
+        // Keep this upload's lock until its media has been attached (or the
+        // save failed), then release only this instance's operation.
+        endOperation();
+        fileOrderIndex = 0;
+      }
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore
