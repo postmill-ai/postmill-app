@@ -32,7 +32,7 @@ Authorization: pm_live_abc123...
 This applies to:
 
 - Public API v1 (`/public/v1/*`)
-- MCP (`/mcp`, `/mcp/:id`, `/sse/:id`; `/media-mcp` is not currently mounted)
+- MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`)
 
 The middleware resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
 

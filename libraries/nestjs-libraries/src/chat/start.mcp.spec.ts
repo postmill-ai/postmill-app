@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
 const mcpServerConfigs = vi.hoisted(() => ({ captured: [] as any[] }));
-const mediaMcpMock = vi.hoisted(() => ({ startHTTP: vi.fn(async () => undefined) }));
+const mediaMcpMock = vi.hoisted(() => ({ proxy: vi.fn(async () => undefined) }));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
@@ -13,17 +13,25 @@ vi.mock('@mastra/mcp', () => ({
 
 // The media surface is mounted only when the optional packages resolve. Keep
 // the test on the Postmill-side guards (scope + RBAC), not the third-party API.
+// The pinned server exposes start()/stop()/validateConfig(), not startHTTP().
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   MCPServer: class MockMediaMCPServer {
-    // The mount guard checks the prototype, so this must be a method rather
-    // than an instance field.
-    startHTTP() {
-      return mediaMcpMock.startHTTP();
-    }
+    async start() {}
+    async stop() {}
   },
-  ProviderRegistry: class MockMediaProviderRegistry {},
-  loadConfig: () => ({}),
+  validateConfig: (config: unknown) => config,
 }));
+
+// The loopback reverse proxy is covered end-to-end in media-mcp.mount.spec.ts.
+vi.mock('./media-mcp', async () => {
+  const actual = await vi.importActual<typeof import('./media-mcp')>('./media-mcp');
+  return {
+    ...actual,
+    findFreeMediaMcpPort: async () => 41234,
+    proxyMediaMcpRequest: mediaMcpMock.proxy,
+  };
+});
+
 
 vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
   createRBACMiddleware: () => ({
@@ -99,6 +107,7 @@ vi.mock('./oauth-types', () => ({
 
 import {
   startMcp,
+  stopMediaMcpServer,
   createMcpScopeStrategy,
   requireScopes,
   mapPersistedScopes,
@@ -258,9 +267,10 @@ describe('startMcp feature-flag scoping', () => {
 });
 
 describe('startMcp /media-mcp scope gate', () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await stopMediaMcpServer();
     vi.unstubAllEnvs();
-    mediaMcpMock.startHTTP.mockClear();
+    mediaMcpMock.proxy.mockClear();
   });
 
   const makeMediaApp = (scope: string, role = 'admin') => {
@@ -347,7 +357,7 @@ describe('startMcp /media-mcp scope gate', () => {
 
     expect(res.statusCode).toBe(403);
     expect(res.body).toMatchObject({ error: 'insufficient_scope' });
-    expect(mediaMcpMock.startHTTP).not.toHaveBeenCalled();
+    expect(mediaMcpMock.proxy).not.toHaveBeenCalled();
   });
 
   it('lets an admin OAuth token with mcp:posts:write reach the RBAC check', async () => {
@@ -358,7 +368,7 @@ describe('startMcp /media-mcp scope gate', () => {
     const handler = handlers.get('/media-mcp');
     await invokeMedia(handler);
 
-    expect(mediaMcpMock.startHTTP).toHaveBeenCalledTimes(1);
+    expect(mediaMcpMock.proxy).toHaveBeenCalledTimes(1);
   });
 });
 

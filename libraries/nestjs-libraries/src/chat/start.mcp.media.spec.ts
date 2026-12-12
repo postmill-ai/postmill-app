@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mediaPackage = vi.hoisted(() => ({
   constructed: 0,
-  loadConfigCalls: 0,
-  startHTTPCalls: 0,
+  validateConfigCalls: 0,
+  startCalls: 0,
+  stopCalls: 0,
+  proxyCalls: 0,
 }));
 
 const auditLogger = vi.hoisted(() => ({
@@ -18,24 +20,28 @@ vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {},
 }));
 
-// The pinned @reaatech/media-pipeline-mcp-server 0.3.x exposes start()/stop()
-// only. The mount guard must notice this from the prototype before loadConfig()
-// or the constructor run — both allocate resources (local storage + timer).
-// `startHTTP` is installed per test so the guard case can remove it.
+// The pinned @reaatech/media-pipeline-mcp-server (0.3.x) exposes start()/stop()
+// and validateConfig(), not startHTTP(). `/media-mcp` must use the supported API.
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   MCPServer: class MockMediaMCPServer {
-    constructor() {
+    config: unknown;
+
+    constructor(config: unknown) {
+      this.config = config;
       mediaPackage.constructed += 1;
     }
 
-    async start() {}
+    async start() {
+      mediaPackage.startCalls += 1;
+    }
 
-    async stop() {}
+    async stop() {
+      mediaPackage.stopCalls += 1;
+    }
   },
-  ProviderRegistry: class MockMediaProviderRegistry {},
-  loadConfig: () => {
-    mediaPackage.loadConfigCalls += 1;
-    return {};
+  validateConfig: (config: unknown) => {
+    mediaPackage.validateConfigCalls += 1;
+    return config;
   },
 }));
 
@@ -46,6 +52,21 @@ vi.mock('@reaatech/media-pipeline-mcp-security', async () => {
     '@reaatech/media-pipeline-mcp-security',
   );
   return { ...actual, createAuditLogger: () => auditLogger };
+});
+
+// The reverse proxy is covered end-to-end by media-mcp.mount.spec.ts; here it
+// is a spy so the security/audit assertions stay focused.
+vi.mock('./media-mcp', async () => {
+  const actual = await vi.importActual<typeof import('./media-mcp')>('./media-mcp');
+  return {
+    ...actual,
+    findFreeMediaMcpPort: async () => 41234,
+    proxyMediaMcpRequest: vi.fn(async ({ res }: any) => {
+      mediaPackage.proxyCalls += 1;
+      res.statusCode = 200;
+      res.end?.();
+    }),
+  };
 });
 
 // Same import-time stubs as start.mcp.spec.ts — start.mcp statically imports
@@ -106,7 +127,7 @@ vi.mock('./oauth-types', () => ({
   extractBearerToken: vi.fn(),
 }));
 
-import { startMcp } from './start.mcp';
+import { startMcp, stopMediaMcpServer } from './start.mcp';
 import { MCPServer as MockMediaMCPServer } from '@reaatech/media-pipeline-mcp-server';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
@@ -152,7 +173,7 @@ const memberOAuth = {
 
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 
-const makeApp = () => {
+const makeApp = (mediaEnabled = true) => {
   const handlers = new Map<string, any>();
   const apiKeys = new Map([
     [tokenHash(OWNER_TOKEN), ownerApiKey],
@@ -169,7 +190,7 @@ const makeApp = () => {
       if (token === AiSettingsManager) {
         return {
           getSettings: async () => ({
-            mcpSettings: { enabled: true, mediaEnabled: true },
+            mcpSettings: { enabled: true, mediaEnabled },
           }),
         };
       }
@@ -200,7 +221,10 @@ const invokeMedia = async (handler: any, token?: string) => {
   const res = {
     statusCode: 200,
     body: undefined as any,
-    setHeader: vi.fn(),
+    headers: {} as Record<string, any>,
+    setHeader(name: string, value: any) {
+      this.headers[name] = value;
+    },
     status(code: number) {
       this.statusCode = code;
       return this;
@@ -215,6 +239,9 @@ const invokeMedia = async (handler: any, token?: string) => {
     },
     sendStatus(code: number) {
       this.statusCode = code;
+      return this;
+    },
+    end() {
       return this;
     },
   };
@@ -234,23 +261,22 @@ const invokeMedia = async (handler: any, token?: string) => {
 beforeEach(() => {
   vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
   mediaPackage.constructed = 0;
-  mediaPackage.loadConfigCalls = 0;
-  mediaPackage.startHTTPCalls = 0;
+  mediaPackage.validateConfigCalls = 0;
+  mediaPackage.startCalls = 0;
+  mediaPackage.stopCalls = 0;
+  mediaPackage.proxyCalls = 0;
   for (const spy of Object.values(auditLogger)) spy.mockClear();
-  // The class method is deliberately absent in the mock: install it per test so
-  // the mount-guard case can simulate the pinned package's real surface.
-  (MockMediaMCPServer.prototype as any).startHTTP = async () => {
-    mediaPackage.startHTTPCalls += 1;
-  };
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await stopMediaMcpServer();
   vi.unstubAllEnvs();
 });
 
 describe('startMcp /media-mcp mount guard', () => {
-  it('does not mount /media-mcp or build the server when startHTTP is missing', async () => {
-    delete (MockMediaMCPServer.prototype as any).startHTTP;
+  it('does not mount /media-mcp or build the server when the pinned start() API is missing', async () => {
+    const start = (MockMediaMCPServer.prototype as any).start;
+    delete (MockMediaMCPServer.prototype as any).start;
 
     const mounts: string[] = [];
     const { app } = makeApp();
@@ -258,10 +284,27 @@ describe('startMcp /media-mcp mount guard', () => {
       mounts.push(...(Array.isArray(path) ? path : [path]));
     };
 
+    try {
+      await startMcp(app);
+    } finally {
+      (MockMediaMCPServer.prototype as any).start = start;
+    }
+
+    expect(mounts).not.toContain('/media-mcp');
+    expect(mediaPackage.validateConfigCalls).toBe(0);
+    expect(mediaPackage.constructed).toBe(0);
+  });
+
+  it('does not mount /media-mcp when mediaEnabled is false', async () => {
+    const mounts: string[] = [];
+    const { app } = makeApp(false);
+    app.use = (path: string | string[]) => {
+      mounts.push(...(Array.isArray(path) ? path : [path]));
+    };
+
     await startMcp(app);
 
     expect(mounts).not.toContain('/media-mcp');
-    expect(mediaPackage.loadConfigCalls).toBe(0);
     expect(mediaPackage.constructed).toBe(0);
   });
 });
@@ -288,7 +331,7 @@ describe('startMcp /media-mcp audit events', () => {
     expect(unknown.body).toMatchObject({ error: 'insufficient_scope' });
     // Same arguments as the missing-header event, so assert the count.
     expect(auditLogger.logAuthentication).toHaveBeenCalledTimes(2);
-    expect(mediaPackage.startHTTPCalls).toBe(0);
+    expect(mediaPackage.proxyCalls).toBe(0);
 
     const member = await invokeMedia(handler, MEMBER_TOKEN);
     expect(member.statusCode).toBe(403);
@@ -307,7 +350,7 @@ describe('startMcp /media-mcp audit events', () => {
       'media-mcp',
       'pipeline:run',
     );
-    expect(mediaPackage.startHTTPCalls).toBe(0);
+    expect(mediaPackage.proxyCalls).toBe(0);
 
     const auditArgs = JSON.stringify([
       auditLogger.log.mock.calls,
@@ -329,7 +372,7 @@ describe('startMcp /media-mcp audit events', () => {
       const res = await invokeMedia(handler, OWNER_TOKEN);
       expect(res.statusCode).toBe(200);
     }
-    expect(mediaPackage.startHTTPCalls).toBe(30);
+    expect(mediaPackage.proxyCalls).toBe(30);
     expect(auditLogger.logAuthentication).toHaveBeenCalledWith(
       'u-1',
       'u-1@postmill.local',
@@ -341,7 +384,7 @@ describe('startMcp /media-mcp audit events', () => {
     const blocked = await invokeMedia(handler, OWNER_TOKEN);
     expect(blocked.statusCode).toBe(429);
     expect(auditLogger.logRateLimitExceeded).toHaveBeenCalledWith('org-1', 'media-mcp');
-    expect(mediaPackage.startHTTPCalls).toBe(30);
+    expect(mediaPackage.proxyCalls).toBe(30);
 
     const auditArgs = JSON.stringify([
       auditLogger.log.mock.calls,
