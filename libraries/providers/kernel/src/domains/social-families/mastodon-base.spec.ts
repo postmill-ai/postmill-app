@@ -1,5 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MastodonProvider } from './mastodon-base';
+import { setSocialFetchPorts } from '../social-base';
+
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: any,
+    message: string
+  ) {
+    super(message);
+  }
+}
 
 describe('MastodonProvider.listPublishedPosts', () => {
   it('paginates to the requested bound and normalizes statuses and media', async () => {
@@ -80,5 +92,60 @@ describe('MastodonProvider.listPublishedPosts', () => {
         thumbnail: 'https://cdn.example.com/poster.jpg',
       }],
     });
+  });
+});
+
+describe('MastodonProvider.post VPN redirect safety', () => {
+  it('blocks a custom-instance redirect to a private target under VPN egress', async () => {
+    const vpnDispatcher = { vpn: true };
+    const privateUrl = 'https://service.vpn.internal/internal';
+    const isSafePublicHttpsUrl = vi.fn(
+      async (url: string) => !url.startsWith('https://service.vpn.internal')
+    );
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: privateUrl },
+        })
+    );
+    setSocialFetchPorts({
+      getVpnDispatcher: () => vpnDispatcher,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl,
+      undiciFetch,
+      RefreshTokenError: class RefreshTokenError extends Error {} as any,
+      BadBodyError: TestBadBodyError as any,
+      timer: async () => undefined,
+      sharp: undefined,
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: vi.fn() as any,
+    });
+
+    const provider = new MastodonProvider();
+
+    await expect(
+      provider.post(
+        'post-id',
+        'access-token',
+        [{ id: 'post-id', message: 'hello', settings: {}, media: [] }] as any,
+        undefined,
+        {
+          client_id: '',
+          client_secret: '',
+          instanceUrl: 'https://attacker.example',
+        }
+      )
+    ).rejects.toThrow('Blocked URL');
+
+    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    expect(undiciFetch.mock.calls[0][0]).toBe(
+      'https://attacker.example/api/v1/statuses'
+    );
+    expect(undiciFetch.mock.calls[0][1]).toMatchObject({
+      dispatcher: vpnDispatcher,
+      redirect: 'manual',
+    });
+    expect(isSafePublicHttpsUrl).toHaveBeenLastCalledWith(privateUrl);
   });
 });

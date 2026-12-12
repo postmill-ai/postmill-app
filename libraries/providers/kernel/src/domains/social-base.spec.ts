@@ -144,6 +144,41 @@ describe('SocialAbstract.fetch', () => {
     expect(undiciFetch.mock.calls[1][0]).toBe(targetUrl);
   });
 
+  it('validates every redirect hop for VPN requests without validateRedirects', async () => {
+    const vpnDispatcher = { vpn: true };
+    const privateUrl = 'https://service.vpn.internal/internal';
+    const isSafePublicHttpsUrl = vi.fn(
+      async (url: string) => url !== privateUrl
+    );
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: privateUrl },
+        })
+    );
+    setPorts(undiciFetch, vpnDispatcher, isSafePublicHttpsUrl);
+
+    await expect(
+      new TestProvider().fetch('https://attacker.example/api/v1/statuses', {
+        method: 'POST',
+        body: 'hello',
+      })
+    ).rejects.toThrow('Blocked URL');
+
+    // The initial request must be manual and the private hop must never be sent.
+    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    expect(undiciFetch.mock.calls[0][1]).toMatchObject({
+      dispatcher: vpnDispatcher,
+      redirect: 'manual',
+    });
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(
+      1,
+      'https://attacker.example/api/v1/statuses'
+    );
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(2, privateUrl);
+  });
+
   it('strips credential headers on a cross-origin redirect hop', async () => {
     const undiciFetch = vi
       .fn()
