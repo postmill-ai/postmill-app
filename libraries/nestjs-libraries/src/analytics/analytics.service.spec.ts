@@ -1478,6 +1478,23 @@ describe('AnalyticsService', () => {
       expect(r.posts).toHaveLength(1);
     });
 
+    it('campaign scope: day value uses the signed level delta, matching the series dip', async () => {
+      // A dip day must drill down to the same negative point the signed campaign
+      // series shows: level 80 against a baseline of 100 is −20, not 0.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: d(2024, 1, 2) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', metric: 'impressions', value: 100 },
+      ]);
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', ['i1'], { campaignIds: ['A'] }
+      );
+      expect(r.value).toBe(-20);
+      expect(r.byChannel[0].value).toBe(-20);
+    });
+
     it('throws NotFoundException for unknown metric', async () => {
       await expect(service.getDayDetail(mockOrg as any, '2024-01-02', 'bogus', ['i1'])).rejects.toThrow(NotFoundException);
     });
