@@ -124,6 +124,11 @@ Two unrelated "utm" codepaths — do not conflate:
   never widen to the whole campaign (`campaignChannelFilter`). The overview passes the resolved
   ids to its campaign snapshot, baseline and published-post reads, so a disabled/deleted channel
   cannot contribute KPIs that its `byChannel` and platform breakdown omit.
+- **Campaign analytics window:** `resolveCampaignAnalyticsRange` in
+  `apps/frontend/src/components/campaigns/hooks/campaign.hooks.ts` clamps the start to
+  `CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS` (400, mirroring the backend `MAX_RANGE_DAYS`) so an old
+  campaign never sends the route a window it will reject with 400. `CampaignAnalyticsSection`
+  labels the exact bounded range and notes when it is capped.
 - **Dashboard widget:** `apps/frontend/src/components/dashboard/widgets/campaigns.widget.tsx`
   + `hooks/useDashboardCampaigns.ts` ← `CampaignsService.getSummaries(orgId, 6)`.
 - **Agent tools:** `libraries/nestjs-libraries/src/chat/tools/campaign.create.tool.ts`,
