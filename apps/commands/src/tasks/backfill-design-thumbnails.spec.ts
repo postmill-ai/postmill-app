@@ -89,7 +89,7 @@ function createMocks() {
     removeFile: vi.fn().mockResolvedValue(undefined),
   };
   const storageService = {
-    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
   };
   const fileService = {
     getFileById: vi.fn(async () => ({
@@ -130,8 +130,14 @@ describe('BackfillDesignThumbnails', () => {
     expect(mocks.designPreviewService.renderPreviewBuffer).toHaveBeenCalledWith(VIDEO_DOC, { orgId: 'org-1' });
     expect(mocks.designPreviewService.uploadPreview).toHaveBeenCalledTimes(2);
     expect(mocks.adapter.readFile).toHaveBeenCalledWith('/uploads/source-preview.png');
-    expect(mocks.storageService.resolveAdapterForFolder).toHaveBeenCalledWith('source-folder', 'org-1');
-    expect(mocks.storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-cloud', 'org-1');
+    expect(mocks.storageService.resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'source-preview' }),
+      'org-1'
+    );
+    expect(mocks.storageService.resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({ folderId: 'folder-cloud' }),
+      'org-1'
+    );
     expect(mocks.fileService.saveMediaInformation).toHaveBeenCalledTimes(2);
   });
 

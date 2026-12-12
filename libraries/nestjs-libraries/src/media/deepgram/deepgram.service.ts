@@ -149,9 +149,7 @@ export class DeepgramService {
     }
     // readFile resolves the bytes for both local (handles full /uploads URLs) and cloud
     // (object key) storage — no outbound HTTP, so no SSRF surface for internal URLs.
-    const adapter = file.folderId
-      ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-      : await this._storage.getLocalAdapterForOrg(orgId, true);
+    const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
     const buffer = await adapter.readFile(file.path);
     // Backstop for a stale/zero fileSize (the row default is 0): a source whose real
     // bytes exceed the ceiling still can't sail through.

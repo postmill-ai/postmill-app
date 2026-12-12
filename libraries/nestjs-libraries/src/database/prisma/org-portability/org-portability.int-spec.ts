@@ -275,6 +275,7 @@ describe('organization portability across two deployments', () => {
         sourceRepository,
         {
           resolveAdapterForFolder: async () => sourceAdapter,
+          resolveAdapterForFile: async () => ({ adapter: sourceAdapter, configId: null }),
           getLocalAdapterForOrg: async () => sourceAdapter,
         } as any,
         encryption,

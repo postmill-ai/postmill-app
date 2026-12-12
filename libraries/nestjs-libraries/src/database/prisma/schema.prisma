@@ -225,12 +225,17 @@ model File {
   alt                String?
   thumbnailTimestamp Int?
   folderId           String?
+  // StorageProviderConfig holding the stored bytes; null = platform base storage.
+  // This is the File's own provenance, independent of where `folderId` points —
+  // folder ancestry may detach or be re-parented, the bytes do not move with it.
+  storageProviderId  String?
   tags               String?    // JSON: string[]
   description        String?
   metadata           Json?
   lastUsedAt         DateTime?
   usageCount         Int                 @default(0)
   folder             FileFolder? @relation(fields: [folderId], references: [id])
+  storageProvider    StorageProviderConfig? @relation(fields: [storageProviderId], references: [id])
   organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   userProfiles       UserProfile[]
   oauthApps          OAuthApp[]
@@ -245,6 +250,7 @@ model File {
   @@index([folderId])
   @@index([organizationId, lastUsedAt])
   @@index([organizationId, usageCount])
+  @@index([storageProviderId])
 }
 
 model FileUsageEvent {
@@ -951,6 +957,7 @@ model StorageProviderConfig {
   updatedAt        DateTime            @updatedAt
   organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   folders          FileFolder[]
+  files            File[]
   mediaProviderConfigs MediaProviderConfig[]
 
   @@unique([organizationId, accountFingerprint])

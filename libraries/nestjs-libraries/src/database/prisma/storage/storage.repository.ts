@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 
 @Injectable()
 export class StorageRepository {
@@ -107,24 +108,29 @@ export class StorageRepository {
   }
 
   // ── Migration source-media resolution (#48/#50) ──
-  // For a LOCAL source, "owned" media is everything not pinned to a cloud-mounted
-  // folder (root files + files in folders with no storageProviderId). For a cloud
-  // source, it is media in folders mapped to that provider.
+  // Source = files whose bytes live on that backend. File.storageProviderId is
+  // the provenance recorded at write time; null means the platform base. Folder
+  // ancestry is deliberately NOT used: a folder can be detached from its mount
+  // without moving the bytes.
   #sourceMediaWhere(
     orgId: string,
     source: { id: string; type: StorageProviderType }
   ): Prisma.FileWhereInput {
-    if (source.type === StorageProviderType.LOCAL) {
-      return {
-        organizationId: orgId,
-        deletedAt: null,
-        OR: [{ folderId: null }, { folder: { storageProviderId: null } }],
-      };
-    }
+    // A LOCAL source is the platform base when the deployment stores the
+    // platform on local disk; new rows normalize to null, and `source.id` covers
+    // rows written before that normalization. With an S3 platform base, LOCAL is
+    // a distinct backend, so only its own id belongs to it.
+    const storageProviderId =
+      source.type === StorageProviderType.LOCAL
+        ? getPlatformStorageConfig().provider === 's3'
+          ? source.id
+          : { in: [null, source.id] }
+        : source.id;
+
     return {
       organizationId: orgId,
       deletedAt: null,
-      folder: { storageProviderId: source.id },
+      storageProviderId,
     };
   }
 
@@ -156,10 +162,22 @@ export class StorageRepository {
     });
   }
 
-  updateMediaLocation(orgId: string, id: string, path: string, folderId: string | null) {
+  updateMediaLocation(
+    orgId: string,
+    id: string,
+    path: string,
+    folderId: string | null,
+    storageProviderId: string | null
+  ) {
     return this._file.model.file.update({
       where: { id, organizationId: orgId },
-      data: { path, folderId },
+      data: { path, folderId, storageProviderId },
+    });
+  }
+
+  countFilesByProvider(orgId: string, providerId: string) {
+    return this._file.model.file.count({
+      where: { organizationId: orgId, storageProviderId: providerId },
     });
   }
 
@@ -176,7 +194,14 @@ export class StorageRepository {
     });
   }
 
-  async removeOrDetachMountFolders(orgId: string, providerId: string) {
+  /**
+   * Drop only the empty mount roots. Non-empty roots keep their provider link:
+   * nulling it would make every file inside resolve to platform storage while
+   * its bytes stayed on the unmounted backend. Files retain their own
+   * `storageProviderId`, so keeping the folder attached is what preserves
+   * reads/moves/deletes through the real backend.
+   */
+  async removeEmptyMountFolders(orgId: string, providerId: string) {
     const folders = await this._folder.model.fileFolder.findMany({
       where: { organizationId: orgId, storageProviderId: providerId },
       include: { _count: { select: { files: true, children: true } } },
@@ -184,19 +209,10 @@ export class StorageRepository {
     const emptyIds = folders
       .filter((f) => f._count.files === 0 && f._count.children === 0)
       .map((f) => f.id);
-    const nonEmptyIds = folders
-      .filter((f) => f._count.files > 0 || f._count.children > 0)
-      .map((f) => f.id);
 
     if (emptyIds.length) {
       await this._folder.model.fileFolder.deleteMany({
         where: { id: { in: emptyIds }, organizationId: orgId },
-      });
-    }
-    if (nonEmptyIds.length) {
-      await this._folder.model.fileFolder.updateMany({
-        where: { id: { in: nonEmptyIds }, organizationId: orgId },
-        data: { storageProviderId: null },
       });
     }
   }

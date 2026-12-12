@@ -1723,7 +1723,7 @@ export class AiMediaService {
     }
     const file = await this._fileService?.getFileByPath(orgId, url).catch(() => null);
     if (file && this._storageService) {
-      const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+      const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       if (buffer.length > cap) throw new BadRequestException('A Magic Grab image is too large.');
       return buffer;

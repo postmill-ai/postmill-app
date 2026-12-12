@@ -162,6 +162,7 @@ export class BackfillDesignThumbnails {
           id: true,
           organizationId: true,
           folderId: true,
+          storageProviderId: true,
           metadata: true,
         },
         orderBy: { id: 'asc' },
@@ -186,8 +187,8 @@ export class BackfillDesignThumbnails {
           const png = existingPreview ?? await this._designPreviewService.renderPreviewBuffer(source.doc, {
             orgId: artifact.organizationId,
           });
-          const adapter = await this._storageService.resolveAdapterForFolder(
-            artifact.folderId,
+          const { adapter } = await this._storageService.resolveAdapterForFile(
+            artifact,
             artifact.organizationId
           );
           const thumbnail = await adapter.writeBuffer(png, 'image/png');
@@ -234,7 +235,7 @@ export class BackfillDesignThumbnails {
     try {
       const file = await this._fileService.getFileById(orgId, fileId);
       if (!file) return null;
-      const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+      const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
       return await adapter.readFile(file.path);
     } catch {
       return null;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StorageProviderType } from '@prisma/client';
 
 const mockModel = {
@@ -108,6 +108,96 @@ describe('StorageRepository', () => {
       expect(result.count).toBe(3);
       expect(result.totalBytes).toBe(BigInt(2048));
     });
+
+    // KAN-1244: a descendant folder inherits its mount root's provider. The
+    // File row records that backend, so selecting by `Folder.storageProviderId`
+    // would omit every nested file and silently finish the migration early.
+    it('selects a cloud source by the File provenance, not the folder relation', async () => {
+      mockModel.file.count.mockResolvedValue(2);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 20 } });
+      const repo = makeRepo();
+
+      await repo.countSourceMedia('org-1', {
+        id: 'cloud-1',
+        type: StorageProviderType.S3,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          storageProviderId: 'cloud-1',
+        },
+      });
+    });
+  });
+
+  describe('LOCAL source selection (KAN-1171)', () => {
+    const envKeys = [
+      'STORAGE_PROVIDER',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'S3_BUCKET',
+      'S3_REGION',
+      'S3_PUBLIC_URL',
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+
+    beforeEach(() => {
+      for (const key of envKeys) saved.set(key, process.env[key]);
+    });
+
+    afterEach(() => {
+      for (const key of envKeys) {
+        const value = saved.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      saved.clear();
+    });
+
+    it('selects null and the LOCAL id when local disk is the platform base', async () => {
+      for (const key of envKeys) delete process.env[key];
+      mockModel.file.count.mockResolvedValue(1);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 0 } });
+
+      await makeRepo().countSourceMedia('org-1', {
+        id: 'local-1',
+        type: StorageProviderType.LOCAL,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          storageProviderId: { in: [null, 'local-1'] },
+        },
+      });
+    });
+
+    it('selects only the LOCAL id when the platform base is S3', async () => {
+      process.env.STORAGE_PROVIDER = 's3';
+      process.env.S3_ACCESS_KEY_ID = 'key';
+      process.env.S3_SECRET_ACCESS_KEY = 'secret';
+      process.env.S3_BUCKET = 'bucket';
+      process.env.S3_REGION = 'us-east-1';
+      process.env.S3_PUBLIC_URL = 'https://bucket.example.com';
+      mockModel.file.count.mockResolvedValue(1);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 0 } });
+
+      await makeRepo().countSourceMedia('org-1', {
+        id: 'local-1',
+        type: StorageProviderType.LOCAL,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          storageProviderId: 'local-1',
+        },
+      });
+    });
   });
 
   describe('findSourceMediaPage', () => {
@@ -146,18 +236,48 @@ describe('StorageRepository', () => {
       expect(call).not.toHaveProperty('cursor');
       expect(call).not.toHaveProperty('skip');
     });
+
+    // KAN-1244: nested folders are not part of the predicate, so a file in a
+    // descendant folder is paged as long as its File row carries the source id.
+    it('pages a cloud source by File provenance without a folder filter', async () => {
+      mockModel.file.findMany.mockResolvedValue([]);
+      const repo = makeRepo();
+
+      await repo.findSourceMediaPage('org-1', {
+        id: 'cloud-1',
+        type: StorageProviderType.S3,
+      }, undefined, 25);
+
+      const call = mockModel.file.findMany.mock.calls[0][0];
+      expect(call.where).toEqual({
+        organizationId: 'org-1',
+        deletedAt: null,
+        storageProviderId: 'cloud-1',
+      });
+      expect(call.where).not.toHaveProperty('folder');
+    });
   });
 
   describe('updateMediaLocation', () => {
-    it('updates a media item path and folder scoped by org', async () => {
+    it('stamps the destination provider on the migrated file', async () => {
       mockModel.file.update.mockResolvedValue({ id: 'm1' });
       const repo = makeRepo();
 
-      await repo.updateMediaLocation('org-1', 'm1', 'new-path', 'folder-1');
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'target-provider'
+      );
 
       expect(mockModel.file.update).toHaveBeenCalledWith({
         where: { id: 'm1', organizationId: 'org-1' },
-        data: { path: 'new-path', folderId: 'folder-1' },
+        data: {
+          path: 'new-path',
+          folderId: 'folder-1',
+          storageProviderId: 'target-provider',
+        },
       });
     });
   });
@@ -176,7 +296,7 @@ describe('StorageRepository', () => {
     });
   });
 
-  describe('removeOrDetachMountFolders', () => {
+  describe('removeEmptyMountFolders', () => {
     it('deletes empty mount folders in one batch scoped to org', async () => {
       mockModel.fileFolder.findMany.mockResolvedValue([
         {
@@ -195,7 +315,7 @@ describe('StorageRepository', () => {
       mockModel.fileFolder.deleteMany = vi.fn().mockResolvedValue({ count: 2 });
       const repo = makeRepo();
 
-      await repo.removeOrDetachMountFolders('org-1', 'provider-1');
+      await repo.removeEmptyMountFolders('org-1', 'provider-1');
 
       expect(mockModel.fileFolder.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', storageProviderId: 'provider-1' },
@@ -206,7 +326,7 @@ describe('StorageRepository', () => {
       });
     });
 
-    it('detaches non-empty folders in one batch instead of deleting scoped to org', async () => {
+    it('keeps non-empty folders attached so their files keep resolving to the provider', async () => {
       mockModel.fileFolder.findMany.mockResolvedValue([
         {
           id: 'folder-1',
@@ -221,17 +341,14 @@ describe('StorageRepository', () => {
           _count: { files: 0, children: 1 },
         },
       ]);
-      mockModel.fileFolder.updateMany = vi
-        .fn()
-        .mockResolvedValue({ count: 2 });
+      mockModel.fileFolder.updateMany = vi.fn();
+      mockModel.fileFolder.deleteMany = vi.fn();
       const repo = makeRepo();
 
-      await repo.removeOrDetachMountFolders('org-1', 'provider-1');
+      await repo.removeEmptyMountFolders('org-1', 'provider-1');
 
-      expect(mockModel.fileFolder.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['folder-1', 'folder-2'] }, organizationId: 'org-1' },
-        data: { storageProviderId: null },
-      });
+      expect(mockModel.fileFolder.updateMany).not.toHaveBeenCalled();
+      expect(mockModel.fileFolder.deleteMany).not.toHaveBeenCalled();
     });
   });
 

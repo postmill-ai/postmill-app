@@ -801,6 +801,10 @@ export class OrgImportService {
     if (model === 'File') {
       row.thumbnail = null;
       row.thumbnailTimestamp = null;
+      // Imported assets are staged through the platform base
+      // (`_stageAssets` → `getLocalAdapterForOrg`), so their bytes are not on
+      // the archived BYO backend the exported row pointed at.
+      row.storageProviderId = null;
     }
 
     for (const field of ORG_PORTABILITY_SECRET_FIELDS[model] || []) {

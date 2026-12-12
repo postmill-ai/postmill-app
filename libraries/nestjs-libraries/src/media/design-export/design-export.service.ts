@@ -478,7 +478,7 @@ export class DesignExportService {
         await this._writeProgress(jobId, done, total);
         continue;
       }
-      const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+      const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
       const bytes = await adapter.readFile(file.path);
       cache.assetBytes += bytes.length;
       if (cache.assetBytes > DESIGN_EXPORT_MAX_ASSET_BYTES) {

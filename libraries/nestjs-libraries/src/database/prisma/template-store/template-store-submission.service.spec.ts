@@ -97,6 +97,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     getLocalAdapterForOrg: vi.fn(async () => local),
     resolveAdapterForFolder: vi.fn(async () => local),
     resolveAdapterForFolderWithConfigId: vi.fn(async () => ({ adapter: local, configId: null })),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter: local, configId: null })),
     getAdapter: vi.fn(async () => bound),
   };
   const files = {
@@ -449,7 +450,7 @@ describe('TemplateStoreSubmissionService reviewer regressions', () => {
       id: 'file-1', folderId: 'folder-current', path: 'shared.mp4', fileSize: renderBytes.length,
       metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
     });
-    f.storage.resolveAdapterForFolderWithConfigId.mockResolvedValue({ adapter: f.local, configId: 'current-provider' });
+    f.storage.resolveAdapterForFile.mockResolvedValue({ adapter: f.local, configId: 'current-provider' });
 
     await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
     expect(f.local.removeFile).toHaveBeenCalledWith('shared.mp4');

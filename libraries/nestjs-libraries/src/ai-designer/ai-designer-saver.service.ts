@@ -136,6 +136,13 @@ export class AiDesignerSaverService {
     options: SaveOptions = {}
   ): Promise<AiDesignerRenderResult['outputPreviews']> {
     const baseName = options.name || 'ai-design';
+    // The buffers were written by _renderAndPersistFiles through the adapter the
+    // save folder resolves to; record that same backend as the row's provenance.
+    const storageProviderId =
+      await this._storageService.resolveStorageConfigIdForFolder(
+        options.saveFolderId ?? null,
+        orgId
+      );
     const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
     let pageIndex = 0;
     for (const preview of result.outputPreviews) {
@@ -144,6 +151,7 @@ export class AiDesignerSaverService {
         path: preview.url,
         type: 'image/png',
         folderId: options.saveFolderId ?? null,
+        storageProviderId,
       });
       outputPreviews.push({ ...preview, fileId: file.id });
       pageIndex++;
@@ -242,7 +250,15 @@ export class AiDesignerSaverService {
 
     const contrastViolations = violations.length > 0 ? violations : undefined;
 
-    const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    // Write delivery files to the backend the save folder belongs to — the
+    // folder picker may target a BYO mount, and recording the file under that
+    // folder while writing to platform storage would break later reads/deletes.
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        options.saveFolderId ?? null,
+        orgId,
+        { forWrite: true }
+      );
     const register = options.registerPreviews !== false;
 
     // The caller-supplied name is the FULL base — do not append the variantId
@@ -264,6 +280,7 @@ export class AiDesignerSaverService {
           path,
           type: 'image/png',
           folderId: options.saveFolderId ?? null,
+          storageProviderId: configId,
           fileSize: page.length,
         });
         outputPreviews.push({

@@ -111,6 +111,7 @@ const makeService = (over: {
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => assetAdapter),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter: assetAdapter, configId: null })),
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
   };
   const brandsService = {

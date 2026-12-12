@@ -965,7 +965,7 @@ export class DesignService {
       throw new BadRequestException('Design file is too large (max 1 GB).');
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+    const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
     const bytes = await adapter.readFile(file.path);
     if (bytes.length > DESIGN_IMPORT_MAX_BYTES) {
       throw new BadRequestException('Design file is too large (max 1 GB).');

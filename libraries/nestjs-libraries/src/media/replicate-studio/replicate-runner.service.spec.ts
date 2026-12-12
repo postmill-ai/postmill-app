@@ -58,6 +58,13 @@ describe('ReplicateRunnerService', () => {
         getFileUrl: vi.fn().mockReturnValue('https://public.example.com/file.png'),
         readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
       }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: {
+          getFileUrl: vi.fn().mockReturnValue('https://public.example.com/file.png'),
+          readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
+        },
+        configId: null,
+      }),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         getFileUrl: vi.fn().mockReturnValue('https://local.example.com/file.png'),
         readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
@@ -498,8 +505,11 @@ describe('ReplicateRunnerService', () => {
         folderId: 'folder-1',
         organizationId: 'org1',
       }));
-      mockStorage.resolveAdapterForFolder.mockResolvedValue({
-        getFileUrl: vi.fn((path: string) => `https://public.example.com/${path}`),
+      mockStorage.resolveAdapterForFile.mockResolvedValue({
+        adapter: {
+          getFileUrl: vi.fn((path: string) => `https://public.example.com/${path}`),
+        },
+        configId: null,
       });
 
       await runVideo('google/veo-3.1', {
