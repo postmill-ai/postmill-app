@@ -1,4 +1,4 @@
-import { Agent, ProxyAgent, buildConnector, Dispatcher } from 'undici';
+import { Agent, Pool, ProxyAgent, buildConnector, Dispatcher } from 'undici';
 import dns from 'node:dns';
 import net from 'node:net';
 import { SocksClient } from 'socks';
@@ -55,6 +55,52 @@ export function resolveSafeProxyHost(host: string): Promise<string> {
   });
 }
 
+// Validate the request destination through the SAME SSRF gate before the proxy
+// is asked to connect to it. A proxy resolves the destination itself, so the
+// connect-time DNS pin `ssrfSafeDispatcher` gives direct requests does not
+// apply here. Resolving + pinning the destination to a validated literal IP
+// means a hostname that resolves privately — locally or at the proxy — fails
+// closed without reaching the proxy's destination-connect step.
+export function resolveSafeVpnDestination(host: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    ssrfLookup(host, { all: true } as any, (err, address: any) => {
+      if (err) return reject(err);
+      const first = Array.isArray(address) ? address[0]?.address : address;
+      if (!first) {
+        return reject(new Error(`VPN destination did not resolve: ${host}`));
+      }
+      resolve(first);
+    });
+  });
+}
+
+// Wrap the ProxyAgent tunnel connector so the destination is resolved and
+// validated, then pinned to a literal IP. ProxyAgent resolves the destination
+// at the proxy, so without this hook the CONNECT leg bypasses the SSRF gate.
+function guardHttpConnectFactory(origin: string, options: any) {
+  const tunnelConnect = options?.connect;
+  if (typeof tunnelConnect !== 'function') {
+    return new Pool(origin, options);
+  }
+  return new Pool(origin, {
+    ...options,
+    connect(opts: any, callback: any) {
+      resolveSafeVpnDestination(opts.hostname)
+        .then((safeDestination) => {
+          const literal =
+            net.isIP(safeDestination) === 6
+              ? `[${safeDestination}]`
+              : safeDestination;
+          // ProxyAgent's tunnel connector appends the default port only when
+          // `opts.port` is falsy; preserve that convention when pinning.
+          const host = opts.port ? `${literal}:${Number(opts.port)}` : literal;
+          tunnelConnect({ ...opts, host }, callback);
+        })
+        .catch((err: Error) => callback(err, null));
+    },
+  });
+}
+
 // Build an undici Dispatcher that egresses through a VPN region's proxy.
 // SOCKS5 has no native undici support — we open the socket via the `socks`
 // package and hand the connected socket to undici's own connector so undici
@@ -65,8 +111,8 @@ export function buildVpnDispatcher(
 ): Dispatcher {
   // Reject a proxy pointed at a literal private/loopback IP up front. Hostnames
   // are additionally pinned at connect time — resolveSafeProxyHost (SOCKS path)
-  // and the ProxyAgent connect hook's ssrfLookup (HTTP path) re-validate the
-  // resolved address so neither leg can be redirected to a private IP.
+  // and ProxyAgent's proxyTls.lookup (HTTP path) re-validate the resolved
+  // address so neither leg can be redirected to a private IP.
   if (net.isIP(region.host) && isBlockedIp(region.host)) {
     throw new Error(`VPN proxy host is not a public endpoint: ${region.host}`);
   }
@@ -81,8 +127,13 @@ export function buildVpnDispatcher(
     return new ProxyAgent({
       uri: `http://${region.host}:${region.port}`,
       ...(token ? { token } : {}),
+      // Validate + pin the CONNECT destination (guarded tunnel factory) …
+      factory: guardHttpConnectFactory,
+      // … and pin the proxy leg itself. Without proxyTls.lookup ProxyAgent's
+      // internal client resolves the proxy host directly, bypassing the gate.
+      proxyTls: { lookup: ssrfLookup },
       connect: { lookup: ssrfLookup, timeout: CONNECT_TIMEOUT },
-    });
+    } as any);
   }
 
   const connector = buildConnector({ timeout: CONNECT_TIMEOUT });
@@ -91,8 +142,13 @@ export function buildVpnDispatcher(
       // DNS-pin the proxy host: resolve+validate to a public IP before SocksClient
       // connects, so the SOCKS proxy-connect leg can't be pointed at an internal
       // address via a hostname that resolves private (or DNS rebinding).
-      resolveSafeProxyHost(region.host)
-        .then((safeHost) =>
+      // Validate + pin the destination too: the proxy resolves it, so the
+      // SOCKS leg would otherwise bypass the SSRF gate entirely.
+      Promise.all([
+        resolveSafeProxyHost(region.host),
+        resolveSafeVpnDestination(opts.hostname),
+      ])
+        .then(([safeHost, safeDestination]) =>
           SocksClient.createConnection({
             proxy: {
               host: safeHost,
@@ -102,7 +158,7 @@ export function buildVpnDispatcher(
             },
             command: 'connect',
             destination: {
-              host: opts.hostname,
+              host: safeDestination,
               port: Number(opts.port) || 443,
             },
             timeout: CONNECT_TIMEOUT,

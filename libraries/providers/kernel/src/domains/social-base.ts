@@ -184,11 +184,22 @@ const CREDENTIAL_HEADER_NAMES = [
   'x-amz-security-token',
 ];
 
-// Return the caller's headers without the credential-class entries. Accepts the
-// same shapes as fetch: a `Headers` instance, an array of pairs, or a plain
-// object (case-insensitive match on the header name).
+// Request-body header names fetch drops when a redirect turns the request into
+// a body-less GET.
+const REQUEST_BODY_HEADER_NAMES = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+];
+
+// Return the caller's headers without the named entries. Accepts the same
+// shapes as fetch: a `Headers` instance, an array of pairs, or a plain object
+// (case-insensitive match on the header name).
 function stripCredentialHeaders(
-  headers: HeadersInit | undefined | null
+  headers: HeadersInit | undefined | null,
+  names: string[] = CREDENTIAL_HEADER_NAMES
 ): Record<string, string> | undefined {
   if (!headers) {
     return undefined;
@@ -201,7 +212,7 @@ function stripCredentialHeaders(
         ? (headers as [string, string][])
         : Object.entries(headers as Record<string, string>);
   for (const [key, value] of entries) {
-    if (!CREDENTIAL_HEADER_NAMES.includes(key.toLowerCase())) {
+    if (!names.includes(key.toLowerCase())) {
       out[key] = value as string;
     }
   }
@@ -368,12 +379,16 @@ export abstract class SocialAbstract {
     // When a per-channel VPN dispatcher is active (set by PostActivity for a
     // VPN-enabled channel), it replaces the SSRF Agent for this leg. Proxying
     // bypasses the connect-time DNS pin, so restore the guarantee the proxy
-    // stripped by pre-validating the destination is public HTTPS before dispatch.
-    const validateRedirects = (options as any).validateRedirects === true;
+    // stripped by pre-validating the destination AND every redirect hop as
+    // public HTTPS before dispatch.
     const vpnDispatcher = (options as any).dispatcher ? undefined : _ports!.getVpnDispatcher();
-    if (vpnDispatcher && !validateRedirects && !(await _ports!.isSafePublicHttpsUrl(url))) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', 'Blocked non-public destination over VPN');
-    }
+    // A VPN dispatcher skips the connect-time DNS pin (the proxy resolves the
+    // destination), so redirects MUST be followed manually and every hop
+    // re-validated even when the caller did not ask for `validateRedirects`.
+    // Otherwise undici auto-follows a 30x and the proxy connects to the new
+    // (possibly private) destination unchecked.
+    const validateRedirects =
+      (options as any).validateRedirects === true || !!vpnDispatcher;
     // D1: bound every outbound provider call by a timeout so one slow platform
     // can't hang the publish concurrency pool. Default OUTBOUND_HTTP_TIMEOUT_MS
     // (30s), merged with any caller-supplied signal. A per-call `timeoutMs`
@@ -416,17 +431,29 @@ export abstract class SocialAbstract {
           'content-type': multipart.contentType,
         } as any;
       }
+      let method = requestOptions.method;
       let currentUrl = url;
       for (let redirectCount = 0; ; redirectCount++) {
         if (
           validateRedirects &&
           !(await _ports!.isSafePublicHttpsUrl(currentUrl))
         ) {
+          // Preserve the established initial-URL error for VPN egress; a
+          // blocked redirect hop keeps the generic manual-redirect error.
+          if (vpnDispatcher && redirectCount === 0) {
+            throw new _ports!.BadBodyError(
+              identifier,
+              '{}',
+              options.body || '{}',
+              'Blocked non-public destination over VPN'
+            );
+          }
           throw new Error('Blocked URL');
         }
         request = (await _ports!.undiciFetch(currentUrl, {
           ...(requestOptions as any),
           ...(validateRedirects ? { redirect: 'manual' } : {}),
+          ...(method ? { method } : {}),
           body,
           headers,
           signal,
@@ -456,6 +483,18 @@ export abstract class SocialAbstract {
         // credential-class headers as soon as a hop leaves the original origin.
         if (new URL(currentUrl).origin !== new URL(url).origin) {
           headers = stripCredentialHeaders(headers);
+        }
+        // Keep fetch's method rules for a followed redirect (undici applies
+        // them when it follows redirects itself): a 303, or a 301/302 after a
+        // POST, continues as a GET without the request body.
+        const verb = (method ?? 'GET').toUpperCase();
+        if (
+          (request.status === 303 && verb !== 'GET' && verb !== 'HEAD') ||
+          ((request.status === 301 || request.status === 302) && verb === 'POST')
+        ) {
+          method = 'GET';
+          body = undefined;
+          headers = stripCredentialHeaders(headers, REQUEST_BODY_HEADER_NAMES);
         }
       }
     } catch (err: any) {
