@@ -11,8 +11,9 @@ export interface SubscriptionLivenessColumns {
  * A subscription row still entitles its org: it exists, is not soft-deleted, its
  * dunning grace window (if any) has not lapsed, and its scheduled end (if any) is
  * not more than a day in the past. A period-end-cancelled row is live until then.
- * Mirrors `PermissionsService.getPackageOptions` (grace) and
- * `PaymentsService.expireCanceledSubscriptions` (cancelAt); never asks the vendor.
+ * The single liveness rule for dashboard billing gates
+ * (`PermissionsService.getPackageOptions`), public API credential auth, and the
+ * channel-enable cap; never asks the vendor.
  */
 export function isSubscriptionLive(
   sub: SubscriptionLivenessColumns | null | undefined,

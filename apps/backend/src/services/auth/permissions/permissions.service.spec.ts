@@ -795,6 +795,36 @@ describe('PermissionsService — subscription matrix', () => {
       expect(options.team_members).toBe(pricing.TEAM.team_members);
       expect(options.byo_storage).toBe(pricing.TEAM.byo_storage);
     });
+
+    it('treats a period-end cancellation more than a day past cancelAt as lapsed', async () => {
+      const { service, subscriptionService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('TEAM', {
+          cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        })
+      );
+
+      const { subscription, options } = await service.getPackageOptions(orgId);
+
+      expect(subscription).toBeNull();
+      expect(options.channel).toBe(pricing.STARTER.channel);
+      expect(options.team_members).toBe(pricing.STARTER.team_members);
+    });
+
+    it('keeps the paid tier while a scheduled cancellation is still current', async () => {
+      const { service, subscriptionService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('TEAM', {
+          cancelAt: new Date(Date.now() + 60 * 60 * 1000),
+        })
+      );
+
+      const { subscription, options } = await service.getPackageOptions(orgId);
+
+      expect(subscription).not.toBeNull();
+      expect(options.channel).toBe(-10);
+      expect(options.team_members).toBe(pricing.TEAM.team_members);
+    });
   });
 });
 
