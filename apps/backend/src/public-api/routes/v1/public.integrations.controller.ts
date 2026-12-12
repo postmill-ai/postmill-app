@@ -26,6 +26,7 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { Organization } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -637,6 +638,7 @@ export class PublicIntegrationsController {
   }
 
   @Put('/posts/:id/status')
+  @RequirePermission('posts', 'update')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.API],
     [AuthorizationActions.Create, Sections.POSTS_PER_MONTH]
