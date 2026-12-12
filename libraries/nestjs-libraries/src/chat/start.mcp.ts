@@ -9,6 +9,7 @@ import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oaut
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -57,7 +58,9 @@ function noteRedisFallback(err: unknown) {
   );
 }
 
-async function checkMcpAccess(
+// Exported for the subscription-liveness unit tests (same precedent as
+// mcpRateLimitKey below); not part of the HTTP surface.
+export async function checkMcpAccess(
   subscriptionService: SubscriptionService,
   organizationId: string
 ): Promise<{ allowed: boolean; reason?: string }> {
@@ -66,11 +69,15 @@ async function checkMcpAccess(
   }
   const subscription =
     await subscriptionService.getSubscriptionByOrganizationId(organizationId);
+  // A soft-deleted, grace-lapsed or past-cancelAt row is no longer an
+  // entitlement (KAN-1353): downgrade it to STARTER exactly like the dashboard
+  // gates and PublicAuthMiddleware instead of reading its raw paid tier.
+  const effective = isSubscriptionLive(subscription) ? subscription : null;
   // Reached only when Stripe IS configured (self-host returned above), so a
   // subscription-less hosted org must fail closed to STARTER (mcp:false) — mirrors
   // permissions.service.ts and users.controller.ts. Do NOT fall back to SELF_HOST_PLAN
   // here or every subscription-less hosted org would get free AGENCY-tier MCP access.
-  const tier = subscription?.subscriptionTier || 'STARTER';
+  const tier = effective?.subscriptionTier || 'STARTER';
   const plan = pricing[tier];
   if (!plan) {
     return { allowed: false, reason: 'Unknown subscription tier' };
