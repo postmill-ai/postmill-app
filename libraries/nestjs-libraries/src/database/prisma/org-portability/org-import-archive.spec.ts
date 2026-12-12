@@ -17,6 +17,7 @@ import {
   type OrgPortabilityManifest,
 } from './org-portability.types';
 import { extractOrgArchive, readOrgArchiveManifest, readOrgDomainRows, validateOrgArchive } from './org-import-archive';
+import { orgPortabilityDomainNames, orgPortabilityImportOrder } from './org-portability.domains';
 
 const passphrase = 'import validation passphrase';
 const dirs: string[] = [];
@@ -34,6 +35,9 @@ const makeArchive = async (options: {
   missingAsset?: boolean;
   unexpectedAsset?: boolean;
   fontWithoutSource?: boolean;
+  /** Legacy pre-exclusion export still carries a `domains/TemplateStoreSubmission.ndjson` entry. */
+  legacySubmissions?: number;
+  tamperLegacyHash?: boolean;
 } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'org-import-validation-'));
   dirs.push(dir);
@@ -44,6 +48,13 @@ const makeArchive = async (options: {
   const sha256 = createHash('sha256').update(body).digest('hex');
   const domainBody = Buffer.from('{"id":"org-1"}\n');
   const domainHash = createHash('sha256').update(domainBody).digest('hex');
+  const legacyRows = options.legacySubmissions ?? 0;
+  const legacyDomain = options.legacySubmissions !== undefined;
+  const legacyBody = Buffer.from(
+    Array.from({ length: legacyRows }, (_, index) => JSON.stringify({ id: `submission-${index}` }) + '\n').join(''),
+  );
+  const legacyHash = createHash('sha256').update(legacyBody).digest('hex');
+  const manifestLegacyHash = options.tamperLegacyHash ? legacyHash.replace(/^./, '0') : legacyHash;
   const core: Omit<OrgPortabilityManifest, 'integrity'> = {
     schema: (options.schema || ORG_EXPORT_SCHEMA) as typeof ORG_EXPORT_SCHEMA,
     appVersion: 'v1.4.0',
@@ -53,8 +64,12 @@ const makeArchive = async (options: {
       organization: options.domainCount ?? 1,
       assets: options.missingAsset ? 0 : 1,
       ...(options.missingAsset ? { missingAssets: 1 } : {}),
+      ...(legacyDomain ? { TemplateStoreSubmission: legacyRows } : {}),
     },
-    domains: { organization: options.tamperDomainHash ? domainHash.replace(/^./, '0') : domainHash },
+    domains: {
+      organization: options.tamperDomainHash ? domainHash.replace(/^./, '0') : domainHash,
+      ...(legacyDomain ? { TemplateStoreSubmission: manifestLegacyHash } : {}),
+    },
     assets: {
       'file-1': options.missingAsset ? {
         fileId: 'file-1', sha256: '', size: String(body.length), mime: 'application/octet-stream', missing: true,
@@ -73,6 +88,11 @@ const makeArchive = async (options: {
   await writer.addNdjson('domains/organization.ndjson', (async function* () {
     yield { id: 'org-1' };
   })());
+  if (legacyDomain) {
+    await writer.addNdjson('domains/TemplateStoreSubmission.ndjson', (async function* () {
+      for (let index = 0; index < legacyRows; index++) yield { id: `submission-${index}` };
+    })());
+  }
   if (!options.missingAsset) {
     await writer.addAsset(`assets/${sha256}`, Readable.from([options.tamperAsset ? Buffer.from('xxxxxxxxxxx') : body]), () => undefined);
   }
@@ -105,6 +125,30 @@ describe('validateOrgArchive', () => {
     const file = await makeArchive({ schema: ORG_EXPORT_SCHEMA_V1 });
     const result = await validateOrgArchive(file, passphrase);
     expect(result.manifest.schema).toBe(ORG_EXPORT_SCHEMA_V1);
+  });
+
+  it('accepts pre-exclusion archives that still carry an empty Template Store submission domain', async () => {
+    expect(orgPortabilityDomainNames()).not.toContain('TemplateStoreSubmission');
+    expect(orgPortabilityImportOrder()).not.toContain('TemplateStoreSubmission');
+
+    const result = await validateOrgArchive(await makeArchive({ legacySubmissions: 0 }), passphrase);
+    expect(result.manifest.domains.TemplateStoreSubmission).toBeDefined();
+    expect(result.domainCounts.TemplateStoreSubmission).toBe(0);
+  });
+
+  it('accepts a legacy Template Store submission domain that still has rows', async () => {
+    const file = await makeArchive({ legacySubmissions: 1 });
+    const result = await validateOrgArchive(file, passphrase);
+    expect(result.domainCounts.TemplateStoreSubmission).toBe(1);
+
+    const extraction = await extractOrgArchive(file, path.dirname(file));
+    expect(extraction.domainPaths.TemplateStoreSubmission).toBeDefined();
+    expect(orgPortabilityImportOrder()).not.toContain('TemplateStoreSubmission');
+  });
+
+  it('still verifies the legacy Template Store submission domain against the manifest', async () => {
+    expect(await validateOrgArchive(await makeArchive({ legacySubmissions: 1, tamperLegacyHash: true }), passphrase)
+      .catch((error) => error.message)).toContain('domain TemplateStoreSubmission hash');
   });
 
   it('rejects a wrong passphrase, asset tampering and domain tampering', async () => {

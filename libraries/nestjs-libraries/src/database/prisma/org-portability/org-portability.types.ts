@@ -48,6 +48,13 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'Errors',
 ]);
 
+// Archives exported before a model was excluded still contain a `domains/<Model>.ndjson` entry,
+// written for every organization even when it has no rows. Validation must accept those legacy
+// entries (their hash and count are still verified against the MAC'd manifest), while import only
+// ever reads `orgPortabilityModelNames()` / `orgPortabilityImportOrder()`, so their rows are never
+// inserted. Keep this to runtime-state domains that are safe to ignore entirely.
+export const ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS = new Set(['TemplateStoreSubmission']);
+
 export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {
   Integration: ['token', 'refreshToken', 'customInstanceDetails'],
   OrgProviderConfiguration: ['clientId', 'clientSecret', 'additionalConfig'],
