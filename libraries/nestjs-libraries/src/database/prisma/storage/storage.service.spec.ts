@@ -4,6 +4,7 @@ import { StorageProviderType } from '@prisma/client';
 
 const adapterMock = {
   getUsageBytes: vi.fn(),
+  getFileUrl: vi.fn(),
   readFile: vi.fn(),
   writeBuffer: vi.fn(),
   removeFile: vi.fn(),
@@ -1032,6 +1033,42 @@ describe('StorageService — operator-selected S3 base', () => {
       'https://app.postmill.ai/uploads/',
       'https://postmill.fsn1.your-objectstorage.com/',
     ]);
+  });
+
+  it('accepts the endpoint-derived prefix persisted for a config without a Public URL', async () => {
+    const spacesConfig = {
+      ...localConfig,
+      id: 'spaces-1',
+      type: StorageProviderType.S3_COMPATIBLE,
+      bucket: 'my-bucket',
+      region: 'nyc3',
+      endpoint: 'https://nyc3.digitaloceanspaces.com',
+      publicUrl: null,
+    };
+    const adapter = {
+      ...adapterMock,
+      getFileUrl: vi.fn(() => 'https://nyc3.digitaloceanspaces.com/my-bucket/'),
+    };
+    const resolution = makeResolution({
+      resolveStorage: vi.fn(() => adapter),
+    });
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([spacesConfig]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).toContain('https://nyc3.digitaloceanspaces.com/my-bucket/');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3_compatible',
+      expect.objectContaining({
+        extras: expect.objectContaining({
+          bucket: 'my-bucket',
+          endpoint: 'https://nyc3.digitaloceanspaces.com',
+        }),
+      }),
+    );
   });
 
   it('continues accepting direct bucket URLs after rollback to local', async () => {

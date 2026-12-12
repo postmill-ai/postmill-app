@@ -45,6 +45,7 @@ const DEFAULT_CONFIG_SPECS: ProviderExtraFieldSpec[] = [
     key: 'publicUrl',
     label: 'Public URL (optional)',
     placeholder: 'https://cdn.example.com',
+    help: 'Leave blank to use the storage endpoint and bucket URL.',
   },
 ];
 

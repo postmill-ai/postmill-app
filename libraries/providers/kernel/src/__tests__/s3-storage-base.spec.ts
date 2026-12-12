@@ -137,6 +137,23 @@ describe('S3StorageBase', () => {
       expect(cmd.config.Key).toMatch(/\.txt$/);
       expect(url).toContain('https://cdn.example.com/');
     });
+
+    it('returns an endpoint-derived URL when publicUrl is blank', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+
+      const url = await adapter.writeBuffer(Buffer.from('hello world transcript'), 'text/plain');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(url).toBe(
+        `https://nyc3.digitaloceanspaces.com/my-bucket/${cmd.config.Key}`,
+      );
+      expect(url).not.toContain('amazonaws.com');
+    });
   });
 
   describe('writeFileStream', () => {
@@ -209,11 +226,36 @@ describe('S3StorageBase', () => {
       );
     });
 
-    it('constructs AWS S3 URL when publicUrl is not set', () => {
+    it('constructs AWS S3 URL for native AWS when publicUrl is not set', () => {
       const adapter = make('us-west-2', 'my-bucket');
       expect(adapter.getFileUrl('file.png')).toBe(
         'https://my-bucket.s3.us-west-2.amazonaws.com/file.png',
       );
+    });
+
+    it('uses the custom endpoint with path-style addressing when publicUrl is not set', () => {
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+      expect(adapter.getFileUrl('path/to/file.png')).toBe(
+        'https://nyc3.digitaloceanspaces.com/my-bucket/path/to/file.png',
+      );
+    });
+
+    it('does not fabricate an amazonaws.com URL for a non-AWS provider without a derivable base', () => {
+      expect(
+        () =>
+          new S3StorageBase(
+            logger,
+            fetchStub,
+            'WASABI',
+            'us-east-1',
+            creds,
+            'bucket',
+          ),
+      ).toThrow(/requires a Public URL or a custom Endpoint/);
     });
   });
 
@@ -325,6 +367,23 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('image/png');
       expect(cmd.config.Body).toBe(PNG);
       expect(result.path).toContain('.png');
+    });
+
+    it('returns an endpoint-derived path when publicUrl is blank', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+
+      const result = await adapter.uploadFile({ buffer: PNG, size: PNG.length });
+
+      expect(result.path).toBe(
+        `https://nyc3.digitaloceanspaces.com/my-bucket/${result.filename}`,
+      );
+      expect(result.destination).toBe(result.path);
+      expect(result.path).not.toContain('amazonaws.com');
     });
 
     it('uploads an application/pdf export', async () => {
@@ -445,6 +504,24 @@ describe('S3StorageBase', () => {
       );
       expect(url).toBe(
         `https://postmill.fsn1.your-objectstorage.com/${cmd.config.Key}`,
+      );
+    });
+
+    it('uses the custom endpoint when no platform public URL is configured', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      expect(adapter.getFileUrl('org-1/2026/11/07/image.png')).toBe(
+        'https://fsn1.your-objectstorage.com/postmill/org-1/2026/11/07/image.png',
       );
     });
 
