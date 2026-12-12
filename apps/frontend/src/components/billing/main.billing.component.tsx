@@ -317,7 +317,13 @@ export const MainBillingComponent: FC<{
     sub
   );
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
-  const canPurchase = configReady && !managedByStore && (!subscription || can('planChange'));
+  // A scheduled cancellation blocks plan changes here too: Stripe keeps the cancellation
+  // and charges a prorated amount, so the customer must resume first.
+  const canPurchase =
+    configReady &&
+    !managedByStore &&
+    !subscription?.cancelAt &&
+    (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
 
   const [period, setPeriod] = useState<'MONTHLY' | 'YEARLY'>(
@@ -632,6 +638,7 @@ export const MainBillingComponent: FC<{
                 </Button>
               )}
               {subscription &&
+                !subscription.cancelAt &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
                 can('proration') && (

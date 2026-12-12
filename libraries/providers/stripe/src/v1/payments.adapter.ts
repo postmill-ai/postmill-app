@@ -494,13 +494,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async changePlan(request: PaymentsPlanChangeRequest): Promise<PaymentsPlanChangeResult> {
     const customer = request.customerRef;
+    // A plan change must never resume a subscription the customer cancelled:
+    // omitting `cancel_at_period_end` leaves the scheduled cancellation intact.
+    // Resuming is the explicit `/billing/resume` action only.
 
     if (request.direction === 'upgrade') {
       const price = await this._getOrCreatePrice(request.plan, request.period);
       const current = await this._activeSubscriptions(customer);
       try {
         await this.stripe.subscriptions.update(current[0].id, {
-          cancel_at_period_end: false,
           metadata: {
             ...request.metadata,
             service: SERVICE_TAG,
@@ -532,7 +534,6 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const newPrice = await this._getOrCreatePrice(request.plan, period);
     const uniqueId = baseSub.metadata?.uniqueId || request.identifier;
     await this.stripe.subscriptions.update(baseSub.id, {
-      cancel_at_period_end: false,
       proration_behavior: 'none',
       items: [{ id: baseSub.items.data[0].id, price: newPrice.id, quantity: 1 }],
       metadata: {
