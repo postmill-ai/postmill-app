@@ -80,7 +80,8 @@ describe('OrgImportService user-keyed unique rows', () => {
     const { service, createManyModel } = makeService();
     const maps = makeMaps('CampaignNoteReaction', ['src-reaction-a', 'src-reaction-b', 'src-reaction-c']);
 
-    await (service as any)._importModel({} as any, 'CampaignNoteReaction', extraction, maps, new Map());
+    await expect((service as any)._importModel({} as any, 'CampaignNoteReaction', extraction, maps, new Map()))
+      .resolves.toEqual({ collapsed: 1, skipped: 0 });
 
     const reactions = importedRows(createManyModel, 'campaignNoteReaction');
     expect(reactions).toHaveLength(2);
@@ -103,7 +104,8 @@ describe('OrgImportService user-keyed unique rows', () => {
     const { service, createManyModel } = makeService();
     const maps = makeMaps('DesignerRecentOpen', ['src-open-a', 'src-open-b', 'src-open-c', 'src-open-d']);
 
-    await (service as any)._importModel({} as any, 'DesignerRecentOpen', extraction, maps, new Map());
+    await expect((service as any)._importModel({} as any, 'DesignerRecentOpen', extraction, maps, new Map()))
+      .resolves.toEqual({ collapsed: 1, skipped: 0 });
 
     const opens = importedRows(createManyModel, 'designerRecentOpen');
     expect(opens).toHaveLength(3);
@@ -137,7 +139,8 @@ describe('OrgImportService user-keyed unique rows', () => {
     const { service, createManyModel } = makeService();
     const maps = makeMaps('CommsUserLink', ['src-link-owner', 'src-link-member']);
 
-    await (service as any)._importModel({} as any, 'CommsUserLink', extraction, maps, new Map());
+    await expect((service as any)._importModel({} as any, 'CommsUserLink', extraction, maps, new Map()))
+      .resolves.toEqual({ collapsed: 0, skipped: 2 });
 
     expect(importedRows(createManyModel, 'commsUserLink')).toHaveLength(0);
   });
