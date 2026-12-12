@@ -2590,7 +2590,14 @@ export const createDesignerStore = (
           // Same-type only — canDropClipOnTrack lives in clip-geometry.ts and
           // is inlined here to keep the store free of a module cycle.
           if (from.type !== to.type) return false;
-          if (m.startMs < 0 || m.endMs <= m.startMs || m.endMs > vo.durationMs) return false;
+          const freezeAtMs = Math.max(0, clip.freezeAtMs ?? 0);
+          if (
+            m.startMs < 0 ||
+            m.endMs <= m.startMs ||
+            m.endMs + freezeAtMs > vo.durationMs
+          ) {
+            return false;
+          }
           pending.push({ clip, from, to, startMs: m.startMs, endMs: m.endMs });
         }
 
@@ -2732,8 +2739,27 @@ export const createDesignerStore = (
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
         if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
-          const nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          const freezeAtMs = Math.max(0, patched.freezeAtMs ?? clip.freezeAtMs ?? 0);
+          // The freeze tail is visible content: the BASE end must leave room
+          // for it inside the composition. A move that would overflow is
+          // shifted back as a whole (keeping its duration); an edge trim is
+          // clamped at the last base position the tail still fits.
+          const maxBaseEnd = vo.durationMs - freezeAtMs;
+          let nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
+          let nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          if (nextEnd > maxBaseEnd) {
+            const movesBaseInterval =
+              updates.startMs !== undefined &&
+              updates.endMs !== undefined &&
+              updates.endMs - updates.startMs === clip.endMs - clip.startMs;
+            if (movesBaseInterval) {
+              const baseDuration = clip.endMs - clip.startMs;
+              nextStart = Math.max(0, nextStart - (nextEnd - maxBaseEnd));
+              nextEnd = Math.min(nextStart + baseDuration, maxBaseEnd);
+            } else {
+              nextEnd = maxBaseEnd;
+            }
+          }
           // A zero/negative-length clip is the one timing state still rejected.
           if (nextEnd <= nextStart) return false;
           // Both ends are written back clamped: editing the timing of a clip
