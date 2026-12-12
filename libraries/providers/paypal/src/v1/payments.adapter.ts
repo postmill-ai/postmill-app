@@ -626,8 +626,16 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         if (!state) {
           return [];
         }
+        // A suspended subscription coming back is recovery, not a fresh
+        // activation. `subscription.updated` is the event the orchestrator
+        // treats as dunning recovery (it clears the bound subscription's
+        // grace marker); a re-activation resolves by ref alone, so a different
+        // subscription id can never clear this org's state.
+        const isRecovery =
+          type === 'BILLING.SUBSCRIPTION.UPDATED' ||
+          type === 'BILLING.SUBSCRIPTION.RE-ACTIVATED';
         return [
-          type === 'BILLING.SUBSCRIPTION.UPDATED'
+          isRecovery
             ? { type: 'subscription.updated', ...this._refs(sub), state }
             : { type: 'subscription.activated', ...this._activationRefs(sub), state },
         ];

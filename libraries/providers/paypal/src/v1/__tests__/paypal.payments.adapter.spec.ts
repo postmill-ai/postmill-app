@@ -265,6 +265,29 @@ describe('webhooks', () => {
     expect((await deliver({ id: 'E5', event_type: 'BILLING.SUBSCRIPTION.CREATED', resource: sub() })).events).toEqual([]);
   });
 
+  it('RE-ACTIVATED is a recovery update (not a fresh activation), resolved by ref alone', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    const reactivated = await deliver({ id: 'E1b', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub() });
+    expect(reactivated).toEqual({
+      eventId: 'E1b',
+      eventType: 'BILLING.SUBSCRIPTION.RE-ACTIVATED',
+      events: [
+        {
+          type: 'subscription.updated',
+          customerRef: 'I-ABC',
+          state: expect.objectContaining({
+            tier: 'PRO',
+            period: 'MONTHLY',
+            status: 'active',
+            identifier: 'uid-1',
+            providerSubscriptionRef: 'I-ABC',
+          }),
+        },
+      ],
+    });
+    expect(reactivated.events[0]).not.toHaveProperty('orgIdHint');
+  });
+
   it('CANCELLED reads the LIVE subscription (never the payload) for the paid-through date', async () => {
     f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
     // Payload omits billing_info entirely; the live GET says the user is paid through 2030.

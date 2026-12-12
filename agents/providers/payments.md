@@ -78,6 +78,12 @@ fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTi
 
 `NormalizedSubscriptionState` also carries optional `trialEndsAt`, `currentPeriodEnd`, `upcomingAmountCents`, and `upcomingCurrency`. Stripe maps `customer.subscription.trial_will_end` plus `invoice.upcoming` (with invoice preview for the trial amount); PayPal, Apple, and Google expose schedule/price state for the daily `payments-renewal-reminders` fallback. The fallback refreshes live state before sending and reconciles null or elapsed schedules on existing rows.
 
+PayPal's `BILLING.SUBSCRIPTION.RE-ACTIVATED` (a suspended subscription restored) normalizes to
+`subscription.updated`, **not** `subscription.activated`: it is dunning recovery for the org's
+already-bound subscription ref, so it clears that ref's grace marker. It carries no `orgIdHint`, so
+a re-activation for a different subscription id resolves to no org and leaves the original
+subscription's state untouched.
+
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
 verbatim to the vendor (Pub/Sub, challenge handshakes).
 
