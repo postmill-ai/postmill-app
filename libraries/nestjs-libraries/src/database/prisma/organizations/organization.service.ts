@@ -118,11 +118,15 @@ export class OrganizationService {
   }
 
   async createTeamUser(orgId: string, actor: User, email: string, password: string, userRole: string, roleId?: string) {
+    const roleKey = userRole === 'ADMIN' ? 'admin' : 'member';
     if (roleId) {
       // F1: the creator may only assign a role within their own permissions.
       await this._rolesService.assertCanAssignRole(orgId, actor, roleId);
+    } else {
+      // Legacy role-string path: resolve USER/ADMIN to the seeded system role
+      // and apply the same ceiling, otherwise ADMIN skips the check entirely.
+      await this._rolesService.assertCanAssignRoleKey(orgId, actor, roleKey);
     }
-    const roleKey = userRole === 'ADMIN' ? 'admin' : 'member';
     return this._organizationRepository.createTeamUser(orgId, email, password, roleKey, roleId);
   }
 
@@ -139,6 +143,11 @@ export class OrganizationService {
       // F1: the roleId rides the signed invite JWT unchanged into addUserToOrg,
       // so the inviter's ceiling is enforced here, at signing time.
       await this._rolesService.assertCanAssignRole(orgId, actor, body.roleId);
+    } else {
+      // The legacy role string rides the same JWT; resolve it to the system
+      // template and enforce the identical ceiling before signing.
+      const roleKey = body.role === 'ADMIN' ? 'admin' : 'member';
+      await this._rolesService.assertCanAssignRoleKey(orgId, actor, roleKey);
     }
     const timeLimit = dayjs().add(1, 'hour').format('YYYY-MM-DD HH:mm:ss');
     const id = makeId(5);

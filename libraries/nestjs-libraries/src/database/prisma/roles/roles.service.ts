@@ -184,6 +184,32 @@ export class RolesService {
       return;
     }
     const targetRole = await this._repository.getRole(orgId, roleId);
+    await this._assertActorCanAssignRole(orgId, actor, targetRole);
+  }
+
+  /**
+   * F1 — the legacy USER/ADMIN role-string paths (direct creation and invites)
+   * resolve to the seeded system template and go through the same ceiling as
+   * an explicit roleId. Without this an actor with only `members:manage` could
+   * mint a system Admin by omitting roleId.
+   */
+  async assertCanAssignRoleKey(
+    orgId: string,
+    actor: User,
+    roleKey: 'admin' | 'member'
+  ) {
+    if (actor.isSuperAdmin) {
+      return;
+    }
+    const targetRole = await this._repository.getSystemRoleByKey(roleKey);
+    await this._assertActorCanAssignRole(orgId, actor, targetRole);
+  }
+
+  private async _assertActorCanAssignRole(
+    orgId: string,
+    actor: User,
+    targetRole: AssignableRole | null
+  ) {
     if (!targetRole) {
       throw new BadRequestException('Role not found in organization');
     }
