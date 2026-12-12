@@ -17,7 +17,7 @@ export interface CommsInboundMessage {
    * 'ignore'    — bot echoes / unsupported event types; drop silently.
    */
   kind: 'message' | 'challenge' | 'ignore';
-  /** Sender identity: Slack user id, Telegram chat id, Discord user id, Matrix @user:hs, LINE user id. */
+  /** Sender identity: Slack user id, Telegram private-chat (user) id, Discord user id, Matrix @user:hs, LINE user id. */
   externalUserId?: string;
   /** DM channel/room the message arrived in (Slack DM channel, Matrix room id, Discord channel id). */
   externalChannelId?: string;
