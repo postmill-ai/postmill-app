@@ -4932,6 +4932,7 @@
   "designer_add_n_formats_other": "{{count}} Formate hinzufügen",
   "subscribers": "Abonnenten",
   "failed_to_load_settings": "Einstellungen konnten nicht geladen werden",
+  "failed_to_load_media_defaults": "Medien-Standards konnten nicht geladen werden",
   "failed_to_load_short_links": "Kurzlinks konnten nicht geladen werden",
   "failed_to_load_preferences": "Präferenzen konnten nicht geladen werden",
   "failed_to_copy_campaign": "Kampagne konnte nicht kopiert werden",

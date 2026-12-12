@@ -340,9 +340,11 @@ The **Content** page groups the content-authoring surfaces into one tabbed view:
 
 - **AI Media** — the AI media-generation providers (see [AI Media sub-tab](#ai-media-sub-tab) below).
 - **Media Defaults** — the default provider/model per media task (see below).
-- **Content Packs** — premium stock-media packs (shown to members who can manage media
-  configuration).
+- **Content Packs** — premium stock-media packs.
 - **Post Templates** (sets) and **Signatures** — reusable post templates and signatures.
+
+**Media Defaults** and **Content Packs** are shown only to members who can manage media
+configuration (`media-config:manage`).
 
 ### Content Packs sub-tab
 

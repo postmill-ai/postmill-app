@@ -4932,6 +4932,7 @@
   "designer_add_n_formats_other": "Tambahkan {{count}} format",
   "subscribers": "pelanggan",
   "failed_to_load_settings": "Gagal memuat pengaturan",
+  "failed_to_load_media_defaults": "Gagal memuat default media",
   "failed_to_load_short_links": "Gagal memuat tautan pendek",
   "failed_to_load_preferences": "Gagal memuat preferensi",
   "failed_to_copy_campaign": "Gagal menyalin kampanye",

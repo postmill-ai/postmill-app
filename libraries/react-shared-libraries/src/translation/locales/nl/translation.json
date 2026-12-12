@@ -4932,6 +4932,7 @@
   "designer_add_n_formats_other": "{{count}} formaten toevoegen",
   "subscribers": "abonnees",
   "failed_to_load_settings": "Instellingen laden mislukt",
+  "failed_to_load_media_defaults": "Mediastandaarden laden mislukt",
   "failed_to_load_short_links": "Shortlinks laden mislukt",
   "failed_to_load_preferences": "Voorkeuren laden mislukt",
   "failed_to_copy_campaign": "Campagne kopiëren mislukt",

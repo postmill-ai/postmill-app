@@ -4932,6 +4932,7 @@
   "designer_add_n_formats_other": "{{count}} 形式を追加",
   "subscribers": "登録者",
   "failed_to_load_settings": "設定の読み込みに失敗しました",
+  "failed_to_load_media_defaults": "メディアのデフォルトの読み込みに失敗しました",
   "failed_to_load_short_links": "短縮リンクの読み込みに失敗しました",
   "failed_to_load_preferences": "環境設定の読み込みに失敗しました",
   "failed_to_copy_campaign": "キャンペーンのコピーに失敗しました",

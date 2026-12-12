@@ -5020,6 +5020,7 @@
   "designer_add_n_formats_other": "إضافة {{count}} تنسيق",
   "subscribers": "مشترك",
   "failed_to_load_settings": "فشل تحميل الإعدادات",
+  "failed_to_load_media_defaults": "فشل تحميل الإعدادات الافتراضية للوسائط",
   "failed_to_load_short_links": "فشل تحميل الروابط المختصرة",
   "failed_to_load_preferences": "فشل تحميل التفضيلات",
   "failed_to_copy_campaign": "فشل نسخ الحملة",

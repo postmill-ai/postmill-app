@@ -4937,6 +4937,7 @@
   "designer_add_n_formats_other": "Añadir {{count}} formatos",
   "subscribers": "suscriptores",
   "failed_to_load_settings": "No se pudieron cargar los ajustes",
+  "failed_to_load_media_defaults": "No se pudieron cargar los valores predeterminados de medios",
   "failed_to_load_short_links": "No se pudieron cargar los enlaces cortos",
   "failed_to_load_preferences": "No se pudieron cargar las preferencias",
   "failed_to_copy_campaign": "No se pudo copiar la campaña",

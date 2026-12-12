@@ -4988,6 +4988,7 @@
   "designer_add_n_formats_many": "Dodaj {{count}} formatów",
   "subscribers": "subskrybentów",
   "failed_to_load_settings": "Nie udało się wczytać ustawień",
+  "failed_to_load_media_defaults": "Nie udało się wczytać domyślnych multimediów",
   "failed_to_load_short_links": "Nie udało się wczytać krótkich linków",
   "failed_to_load_preferences": "Nie udało się wczytać preferencji",
   "failed_to_copy_campaign": "Nie udało się skopiować kampanii",
