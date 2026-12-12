@@ -56,7 +56,9 @@ describe('RegisterAfter', () => {
 
   it('renders a native POST form before hydration', () => {
     const html = renderToString(<RegisterAfter token="" provider="LOCAL" />);
-    const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
+    const form = new DOMParser()
+      .parseFromString(html, 'text/html')
+      .querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
     expect(form?.getAttribute('action')).toBe('/auth/native/register');
@@ -64,17 +66,32 @@ describe('RegisterAfter', () => {
 
   it('renders the error relayed by the native form fallback', () => {
     const html = renderToString(
-      <RegisterAfter token="" provider="LOCAL" initialError="Email already exists" />
+      <RegisterAfter token="" provider="LOCAL" initialError="registration" />,
     );
     const document = new DOMParser().parseFromString(html, 'text/html');
     const alert = document.querySelector('[role="alert"]');
 
-    expect(alert?.textContent).toContain('Email already exists');
+    expect(alert?.textContent).toContain("We couldn't create your account.");
+  });
+
+  it('ignores an error value it does not know', () => {
+    const html = renderToString(
+      <RegisterAfter
+        token=""
+        provider="LOCAL"
+        initialError="Email already exists"
+      />,
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('uses a safe native POST fallback and submits registration through the API', async () => {
     const { container } = render(<RegisterAfter token="" provider="LOCAL" />);
-    expect(container.querySelector('form')?.getAttribute('method')).toBe('post');
+    expect(container.querySelector('form')?.getAttribute('method')).toBe(
+      'post',
+    );
 
     fireEvent.change(screen.getByPlaceholderText('Email Address'), {
       target: { value: 'person@example.test' },
@@ -90,10 +107,12 @@ describe('RegisterAfter', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
 
-    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(
-      '/auth/register',
-      expect.objectContaining({ method: 'POST' })
-    ));
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith(
+        '/auth/register',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body);
     expect(body).toMatchObject({
       email: 'person@example.test',
@@ -102,7 +121,9 @@ describe('RegisterAfter', () => {
       company: 'Local Org',
       provider: 'LOCAL',
     });
-    expect(container.querySelector('form')?.getAttribute('action') || '').not.toContain('password');
+    expect(
+      container.querySelector('form')?.getAttribute('action') || '',
+    ).not.toContain('password');
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/auth/login'));
   });
 });

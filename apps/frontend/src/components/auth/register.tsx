@@ -30,6 +30,7 @@ import {
   SsoStatus,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { nativeAuthErrorMessage } from '@postmill-ai/frontend/components/auth/native-auth-error';
 // Nest wraps thrown errors as {statusCode, message} (uncaught ones as
 // "Internal server error") — show the message, not the JSON, since it ends
 // up verbatim on the opener's status line.
@@ -174,6 +175,7 @@ export function RegisterAfter({
 }) {
   const t = useT();
   const { data: providersData, error: providersError } = useAuthProviders();
+  const nativeError = nativeAuthErrorMessage(initialError);
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
   // label and "OR" divider render only when at least one button will.
   const visibleProviders = (providersData?.providers ?? []).filter(
@@ -277,12 +279,12 @@ export function RegisterAfter({
               {t('sign_up', 'Sign Up')}
             </h1>
           </div>
-          {initialError && (
+          {nativeError && (
             <div
               role="alert"
               className="mt-[16px] rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-400"
             >
-              {initialError}
+              {t(nativeError.key, nativeError.fallback)}
             </div>
           )}
           {!isAfterProvider && visibleProviders.length > 0 && (

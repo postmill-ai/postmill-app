@@ -20,17 +20,28 @@ import { Login } from './login';
 describe('Login', () => {
   it('renders a native POST form before hydration', () => {
     const html = renderToString(<Login />);
-    const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
+    const form = new DOMParser()
+      .parseFromString(html, 'text/html')
+      .querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
     expect(form?.getAttribute('action')).toBe('/auth/native/login');
   });
 
   it('renders the error relayed by the native form fallback', () => {
-    const html = renderToString(<Login initialError="Invalid credentials" />);
+    const html = renderToString(<Login initialError="credentials" />);
     const document = new DOMParser().parseFromString(html, 'text/html');
     const alert = document.querySelector('[role="alert"]');
 
-    expect(alert?.textContent).toContain('Invalid credentials');
+    expect(alert?.textContent).toContain('Invalid email or password.');
+  });
+
+  it('ignores an error value it does not know', () => {
+    const html = renderToString(
+      <Login initialError="Your account has been suspended, call this number" />,
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 });

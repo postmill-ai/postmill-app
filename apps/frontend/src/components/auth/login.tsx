@@ -23,6 +23,7 @@ import dynamic from 'next/dynamic';
 import { WalletUiProvider } from '@postmill-ai/frontend/components/auth/providers/placeholder/wallet.ui.provider';
 import { SsoStatusContext, SsoStatus } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { nativeAuthErrorMessage } from '@postmill-ai/frontend/components/auth/native-auth-error';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -68,9 +69,8 @@ type Inputs = {
 export function Login({ initialError }: { initialError?: string } = {}) {
   const t = useT();
   const [loading, setLoading] = useState(false);
-  const [notActivated, setNotActivated] = useState(
-    initialError === 'User is not activated'
-  );
+  const [notActivated, setNotActivated] = useState(false);
+  const nativeError = nativeAuthErrorMessage(initialError);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -156,12 +156,12 @@ export function Login({ initialError }: { initialError?: string } = {}) {
               {t('sign_in', 'Sign In')}
             </h1>
           </div>
-          {initialError && initialError !== 'User is not activated' && (
+          {nativeError && (
             <div
               role="alert"
               className="mt-[16px] rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-400"
             >
-              {initialError}
+              {t(nativeError.key, nativeError.fallback)}
             </div>
           )}
           {visibleProviders.length > 0 && (

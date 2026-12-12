@@ -8,6 +8,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   process.env.BACKEND_INTERNAL_URL = 'http://127.0.0.1:4300/';
+  delete process.env.FRONTEND_URL;
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -16,7 +17,7 @@ afterEach(() => {
 
 const nativeRegisterPost = (
   values: Record<string, string>,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ) =>
   new Request('https://app.example.com/auth/native/register', {
     method: 'POST',
@@ -47,16 +48,16 @@ describe('native registration route handler', () => {
         status: 200,
         headers: withCookies(
           'auth=jwt; Path=/; HttpOnly',
-          'refresh_token=refresh; Path=/; HttpOnly'
+          'refresh_token=refresh; Path=/; HttpOnly',
         ),
-      })
+      }),
     );
 
     const res = await POST(
       nativeRegisterPost(registration, {
         cookie:
           'i18next=fr-CA; datafast_visitor_id=visitor-123; org=invite-token',
-      })
+      }),
     );
 
     expect(fetchMock).toHaveBeenCalledWith(
@@ -76,7 +77,7 @@ describe('native registration route handler', () => {
           cookie:
             'i18next=fr-CA; datafast_visitor_id=visitor-123; org=invite-token',
         }),
-      })
+      }),
     );
     expect(res.status).toBe(303);
     expect(new URL(res.headers.get('location')!).pathname).toBe('/');
@@ -84,7 +85,7 @@ describe('native registration route handler', () => {
       expect.arrayContaining([
         'auth=jwt; Path=/; HttpOnly',
         'refresh_token=refresh; Path=/; HttpOnly',
-      ])
+      ]),
     );
   });
 
@@ -93,20 +94,22 @@ describe('native registration route handler', () => {
       new Response(JSON.stringify({ activate: true }), {
         status: 200,
         headers: { activate: 'true' },
-      })
+      }),
     );
 
     const res = await POST(nativeRegisterPost(registration));
 
     expect(res.status).toBe(303);
-    expect(new URL(res.headers.get('location')!).pathname).toBe('/auth/activate');
+    expect(new URL(res.headers.get('location')!).pathname).toBe(
+      '/auth/activate',
+    );
   });
 
-  it('redirects a rejected registration back to the form with the API error', async () => {
+  it('redirects a rejected registration back to the form with a fixed error code', async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ message: 'Email already exists' }), {
         status: 400,
-      })
+      }),
     );
 
     const res = await POST(nativeRegisterPost(registration));
@@ -114,10 +117,21 @@ describe('native registration route handler', () => {
     expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
     expect(location.pathname).toBe('/auth');
-    expect(location.searchParams.get('error')).toBe('Email already exists');
+    expect(location.searchParams.get('error')).toBe('registration');
   });
 
-  it('redirects back with a usable error when the auth API is unreachable', async () => {
+  it('redirects a throttled registration with the throttled code', async () => {
+    fetchMock.mockResolvedValue(
+      new Response('ThrottlerException: Too Many Requests', { status: 429 }),
+    );
+
+    const res = await POST(nativeRegisterPost(registration));
+
+    const location = new URL(res.headers.get('location')!);
+    expect(location.searchParams.get('error')).toBe('throttled');
+  });
+
+  it('redirects back with the unavailable code when the auth API is unreachable', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
 
     const res = await POST(nativeRegisterPost(registration));
@@ -125,7 +139,17 @@ describe('native registration route handler', () => {
     expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
     expect(location.pathname).toBe('/auth');
-    expect(location.searchParams.get('error')).toContain('temporarily unavailable');
+    expect(location.searchParams.get('error')).toBe('unavailable');
+  });
+
+  it('refuses a cross-site submission without calling the API', async () => {
+    const res = await POST(
+      nativeRegisterPost(registration, { 'sec-fetch-site': 'cross-site' }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie()).toEqual([]);
   });
 
   it('GET is 405', async () => {
