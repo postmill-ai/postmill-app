@@ -694,9 +694,9 @@ describe('plan changes', () => {
 
   it('upgrade deletes a scheduled downgrade from the subscription metadata', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'AGENCY' }] });
-    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_a', unit_amount: 9900, recurring: { interval: 'month' } }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_a', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
-      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: { billing: 'TEAM', pendingTier: 'PRO' } }],
+      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: { service: 'postmill', billing: 'TEAM', pendingTier: 'PRO' } }],
     });
     await adapter.changePlan({ customerRef: 'cus_1', currentTier: 'TEAM', plan: { ...PLAN, tier: 'AGENCY' }, period: 'MONTHLY', direction: 'upgrade', identifier: 'id-1', userId: 'u', metadata: {} });
     // Stripe preserves unspecified metadata keys; '' is the documented delete.
@@ -704,7 +704,6 @@ describe('plan changes', () => {
       metadata: expect.objectContaining({ billing: 'AGENCY', pendingTier: '' }),
     }));
   });
-
 
   it('downgrade keeps billing at the current tier and tags pendingTier with no proration', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
