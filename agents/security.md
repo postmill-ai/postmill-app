@@ -426,6 +426,10 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `SuperAdminGuard` + an explicit `isSuperAdmin` handler check, so a tenant owner gets **403**.
   Apply the same gate to any new plan-granting or refund route; signed lifetime-code redemption
   (`POST /billing/lifetime`) is the exception — the operator-issued code is the authorization.
+- Owner-sensitive role changes are stricter than the RBAC gate: changing another Owner's
+  role through `PUT /settings/roles/team/:userId/role` or the legacy
+  `PUT /settings/team/:id/role` requires the actor's actual org role to be `owner`, even
+  for a platform super-admin. The last-enabled-owner guard still applies unconditionally.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
