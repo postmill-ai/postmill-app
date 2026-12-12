@@ -656,6 +656,24 @@ describe('StorageService — updateConfig credential merge + fingerprint (3.5, K
     });
   });
 
+  it('treats a whitespace-only submitted credential value as "keep stored" (KAN-1431)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { accessKeyId: '   ', secretAccessKey: 'new-secret' },
+    });
+
+    expect(savedCredentials(repo)).toEqual({
+      accessKeyId: 'AKIA-STORED',
+      secretAccessKey: 'new-secret',
+    });
+  });
+
   it('computes the fingerprint from the merged credential set (KAN-1432)', async () => {
     const repo = makeRepo({
       findById: vi.fn().mockResolvedValue(s3Row),
@@ -885,6 +903,197 @@ describe('StorageService — health tracking (#62)', () => {
 
     expect(result.ok).toBe(false);
     expect(repo.updateHealthCheck).toHaveBeenCalledWith('org-1', 'p1', false, 'Access Denied');
+  });
+});
+
+describe('StorageService — edit-mode connection test merges unsaved form values (KAN-1431)', () => {
+  const storedRow = {
+    id: 's3-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'My S3',
+    credentials: 'enc:{"accessKeyId":"stored-key","secretAccessKey":"stored-secret"}',
+    region: 'us-east-1',
+    bucket: 'stored-bucket',
+    endpoint: null,
+    publicUrl: 'https://cdn.example.com',
+    mounted: false,
+  };
+
+  function makeServiceForTest() {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(storedRow),
+      updateHealthCheck: vi.fn(),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+    adapterMock.testConnection.mockResolvedValue({ ok: true });
+    return { repo, resolution, service };
+  }
+
+  it('tests an edited secret merged over the stored credentials', async () => {
+    const { resolution, service } = makeServiceForTest();
+
+    const result = await service.testConnection('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'wrong-secret' },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        credentials: {
+          accessKeyId: 'stored-key',
+          secretAccessKey: 'wrong-secret',
+        },
+      }),
+    );
+  });
+
+  it('falls back to stored credentials for blank credential fields and tests cleared config values as empty', async () => {
+    const { resolution, service } = makeServiceForTest();
+
+    await service.testConnection('s3-1', 'org-1', {
+      credentials: { accessKeyId: '   ', secretAccessKey: '' },
+      region: '',
+      bucket: undefined,
+      endpoint: '',
+      publicUrl: '',
+    });
+
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        credentials: {
+          accessKeyId: 'stored-key',
+          secretAccessKey: 'stored-secret',
+        },
+        extras: {
+          bucket: 'stored-bucket',
+          region: '',
+          endpoint: '',
+          publicUrl: '',
+        },
+      }),
+    );
+  });
+
+  it('applies edited config values over the stored row', async () => {
+    const { resolution, service } = makeServiceForTest();
+
+    await service.testConnection('s3-1', 'org-1', {
+      credentials: { accessKeyId: 'new-key' },
+      region: 'eu-west-1',
+      bucket: 'new-bucket',
+      endpoint: 'https://s3.example.com',
+      publicUrl: 'https://new-cdn.example.com',
+    });
+
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        credentials: {
+          accessKeyId: 'new-key',
+          secretAccessKey: 'stored-secret',
+        },
+        extras: {
+          bucket: 'new-bucket',
+          region: 'eu-west-1',
+          endpoint: 'https://s3.example.com',
+          publicUrl: 'https://new-cdn.example.com',
+        },
+      }),
+    );
+  });
+
+  it('does not mark the saved config unhealthy when testing unsaved edits', async () => {
+    const { repo, service } = makeServiceForTest();
+    adapterMock.testConnection.mockResolvedValue({ ok: false, error: 'Access Denied' });
+
+    const result = await service.testConnection('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'wrong-secret' },
+    });
+
+    expect(result).toEqual({ ok: false, error: 'Access Denied' });
+    expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('refuses to send a stored secret to an edited destination', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'ml-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.MEDIALOCKER,
+        version: 'v1',
+        name: 'My MediaLocker',
+        credentials: 'enc:{"apiKey":"stored-api-key","bucketId":"b1","baseUrl":"https://api.medialocker.io"}',
+        region: null,
+        bucket: null,
+        endpoint: null,
+        publicUrl: null,
+        mounted: false,
+      }),
+      updateHealthCheck: vi.fn(),
+    });
+    const resolution = makeResolution({
+      listManifests: vi.fn(() => [medialockerManifest]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.testConnection('ml-1', 'org-1', {
+      credentials: { baseUrl: 'https://attacker.example' },
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'Re-enter the secret credentials when changing where they are sent.',
+    });
+    expect(resolution.resolveStorage).not.toHaveBeenCalled();
+    expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('allows an edited destination when the stored secret is resubmitted', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'ml-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.MEDIALOCKER,
+        version: 'v1',
+        name: 'My MediaLocker',
+        credentials: 'enc:{"apiKey":"stored-api-key","bucketId":"b1","baseUrl":"https://api.medialocker.io"}',
+        region: null,
+        bucket: null,
+        endpoint: null,
+        publicUrl: null,
+        mounted: false,
+      }),
+      updateHealthCheck: vi.fn(),
+    });
+    const resolution = makeResolution({
+      listManifests: vi.fn(() => [medialockerManifest]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+    adapterMock.testConnection.mockResolvedValue({ ok: true });
+
+    const result = await service.testConnection('ml-1', 'org-1', {
+      credentials: {
+        baseUrl: 'https://new.example',
+        apiKey: 'retyped-key',
+      },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'medialocker',
+      expect.objectContaining({
+        credentials: {
+          apiKey: 'retyped-key',
+          bucketId: 'b1',
+          baseUrl: 'https://new.example',
+        },
+      }),
+    );
   });
 });
 

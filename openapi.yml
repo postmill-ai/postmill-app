@@ -6115,6 +6115,12 @@ paths:
           in: path
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestStorageConnectionDto"
       responses:
         "201":
           description: ""
@@ -13755,6 +13761,26 @@ components:
     UpdateStorageConfigDto:
       type: object
       properties: {}
+    TestStorageConnectionDto:
+      type: object
+      properties:
+        credentials:
+          type: object
+          description: Values typed into the edit form. Blank/absent keys fall back to the stored credentials.
+          additionalProperties:
+            type: string
+        region:
+          type: string
+          description: Unsaved region override
+        bucket:
+          type: string
+          description: Unsaved bucket override
+        endpoint:
+          type: string
+          description: Unsaved endpoint override
+        publicUrl:
+          type: string
+          description: Unsaved public URL override
     MigrateStorageDto:
       type: object
       properties: {}

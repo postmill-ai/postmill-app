@@ -13,7 +13,7 @@ import {
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User, StorageProviderType } from '@prisma/client';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
@@ -30,6 +30,7 @@ import {
 import {
   CreateStorageConfigDto,
   UpdateStorageConfigDto,
+  TestStorageConnectionDto,
   MigrateStorageDto,
   SetOrgQuotaDto,
   SetDefaultFolderDto,
@@ -155,11 +156,19 @@ export class StorageController {
 
   @Post('/:id/test')
   @RequirePermission('storage-config', 'manage')
+  @ApiBody({ type: TestStorageConnectionDto, required: false })
   async testConnection(
     @GetOrgFromRequest() org: Organization,
-    @Param('id') id: string
+    @Param('id') id: string,
+    @Body() body: TestStorageConnectionDto = {}
   ) {
-    return this._storageService.testConnection(id, org.id);
+    return this._storageService.testConnection(id, org.id, {
+      credentials: body.credentials,
+      region: body.region,
+      bucket: body.bucket,
+      endpoint: body.endpoint,
+      publicUrl: body.publicUrl,
+    });
   }
 
   @Post('/:id/mount')
