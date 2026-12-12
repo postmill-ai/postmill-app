@@ -1609,7 +1609,7 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     expect(changeStatus).toHaveBeenCalledWith('org-1', 'eligible', 'schedule');
   });
 
-  it('re-reads duplicate promotion ids so only the first is promoted', async () => {
+  it('promotes a draft once when its id is repeated', async () => {
     const { service, postRepository, campaignsRepository } = makePostsService({
       subscriptionService: {
         getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
@@ -1635,11 +1635,27 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
 
     await expect(
       service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
-    ).resolves.toEqual([
-      { id: 'post-1', status: 'promoted' },
-      { id: 'post-1', status: 'not_found' },
-    ]);
+    ).resolves.toEqual([{ id: 'post-1', status: 'promoted' }]);
     expect(changeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a duplicate promotion id once against the monthly budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(
+      atOneRemainingPost(),
+    );
+    postRepository.getPostById.mockImplementation(async (id: string) => ({
+      id,
+      ...promotableDraft(),
+    }));
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
+    const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
+    ).resolves.toEqual([{ id: 'post-1', status: 'promoted' }]);
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+    expect(changeStatus).toHaveBeenCalledWith('org-1', 'post-1', 'schedule');
   });
 
   describe('billing window alignment', () => {
