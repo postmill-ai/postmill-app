@@ -1315,9 +1315,19 @@ export class AiMediaService {
     for (const candidate of candidates) {
       await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
 
+      // Provider-wide support is not enough: the selected model/operation may
+      // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
+      // Ask the adapter about this request so the response can report the
+      // truth instead of silently ignoring the orientation.
       const appliedForCandidate =
         options?.orientation && operation === 'video'
-          ? candidate.adapter.capabilities.videoOrientation !== false
+          ? candidate.adapter.capabilities.videoOrientation !== false &&
+            (candidate.adapter.videoOrientationApplies?.({
+              model: candidate.model,
+              input: candidate.settings as MediaGenerateOptions['input'],
+              sourceUrl: options?.sourceUrl,
+            }) ??
+              true)
           : null;
       if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
       // An adapter that cannot set the frame must receive exactly the same

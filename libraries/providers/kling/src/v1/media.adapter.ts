@@ -163,6 +163,13 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
     return settings;
   }
 
+  // Image-to-video has no aspect_ratio on the new API — the first frame fixes
+  // the output geometry. Only text-to-video can honour the requested orientation.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const input = options?.input || {};
+    return !(input.image || input.first_frame || options?.sourceUrl);
+  }
+
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = validateModelId(options?.model || DEFAULT_VIDEO_MODEL);
     const input = this._clean(options?.input);
@@ -178,12 +185,8 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
               { type: 'first_frame', url: image },
               ...(imageTail ? [{ type: 'last_frame', url: imageTail }] : []),
             ],
-            settings: this._videoSettings(
-              model,
-              input,
-              false,
-              options?.aspectRatio,
-            ),
+            // Release behaviour: i2v ignores stored and requested aspect_ratio.
+            settings: this._videoSettings(model, input, false),
           }
         : {
             prompt,

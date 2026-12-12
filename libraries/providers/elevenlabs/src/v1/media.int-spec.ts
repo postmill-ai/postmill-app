@@ -538,4 +538,13 @@ describe('elevenlabs video orientation', () => {
     expect(JSON.parse(recs[0].body).aspect_ratio).toBe('9:16');
     expect(JSON.parse(recs[1].body).aspect_ratio).toBe('16:9');
   });
+
+  it('reports orientation applicability only for models that declare aspect_ratio', () => {
+    const { ctx } = makeCtx(() => res({}));
+    const adapter: any = elevenlabsMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ model: 'veo-3.1-fast-generate-001' })).toBe(true);
+    expect(adapter.videoOrientationApplies({})).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'unlisted-video-model' })).toBe(false);
+  });
 });

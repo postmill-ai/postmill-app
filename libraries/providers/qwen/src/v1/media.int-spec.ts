@@ -105,4 +105,32 @@ describe('qwen video orientation', () => {
     expect(JSON.parse(recs[0].body).parameters.size).toBe('720*1280');
     expect(JSON.parse(recs[1].body).parameters.size).toBe('1280*720');
   });
+
+  it('does not send parameters.size for image-to-video models or when img_url is present', async () => {
+    const { recs, ctx } = makeCtx(() => res({ output: { task_id: 'task-1' } }));
+    const adapter: any = qwenMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ model: 'wan2.2-t2v-plus' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'wan2.2-i2v-plus' })).toBe(false);
+    expect(
+      adapter.videoOrientationApplies({
+        model: 'wan2.2-t2v-plus',
+        input: { img_url: 'https://cdn.qwen/source.png' },
+      }),
+    ).toBe(false);
+    expect(
+      adapter.videoOrientationApplies({
+        model: 'wan2.2-t2v-plus',
+        sourceUrl: 'https://cdn.qwen/source.png',
+      }),
+    ).toBe(false);
+
+    await adapter.generateVideo('she turns and waves', {
+      apiKey: 'qwen-key',
+      model: 'wan2.2-i2v-plus',
+      aspectRatio: '9:16',
+      input: { img_url: 'https://cdn.qwen/source.png' },
+    });
+    expect(JSON.parse(recs[0].body).parameters.size).toBeUndefined();
+  });
 });

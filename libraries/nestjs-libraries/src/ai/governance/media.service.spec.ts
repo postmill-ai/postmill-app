@@ -542,6 +542,38 @@ describe('AiMediaService', () => {
       expect(options).not.toHaveProperty('aspectRatio');
     });
 
+    it('flags and skips orientation options when the adapter rejects it for this model/operation', async () => {
+      const applies = vi.fn().mockReturnValue(false);
+      const adapter = makeAdapter('kling', { video: true }, {
+        videoOrientationApplies: applies,
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.generateVideoResult('a sunset', {
+        orgId: 'org-1',
+        orientation: 'vertical',
+        sourceUrl: 'https://cdn.example/first.png',
+      });
+
+      expect(result.orientationApplied).toBe(false);
+      expect(applies).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceUrl: 'https://cdn.example/first.png',
+        }),
+      );
+      const options = vi.mocked(adapter.generateVideo).mock.calls[0][1];
+      expect(options).not.toHaveProperty('aspect');
+      expect(options).not.toHaveProperty('aspectRatio');
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inputJson: JSON.stringify({
+            orientation: 'vertical',
+            orientationApplied: false,
+          }),
+        }),
+      );
+    });
+
     it('completes inline submissions immediately and returns the stored artifact URL', async () => {
       const adapter = makeAdapter('stability-ai', { video: true }, {
         generateVideo: vi.fn().mockResolvedValue({

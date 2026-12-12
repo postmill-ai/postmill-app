@@ -113,13 +113,9 @@ Base: `/public/v1`
 - If the artifact is returned synchronously, `id` is `null`, `status` is `completed`, and `artifactUrl` is the URL.
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
 - Terminal statuses are `completed` (with `artifactUrl`) and `failed` (with `error` set to the failure reason).
-- `outputOrientationApplied` reports whether the selected provider honoured `output`. It is `true` for providers with an aspect/size parameter, and `false` when the provider cannot change the frame:
-  - **D-ID** — the talking-avatar source image fixes the output geometry.
-  - **Tavus** — the replica/source frame fixes the output geometry.
-  - **Higgsfield** — DoP and Speak follow the source image.
-  - **Stability AI image-to-video** — the output follows the source frame.
-  - **Reel.Farm** — slideshow geometry is a local conversion setting, not a generation input.
-  - **MiniMax** — the video API exposes no aspect/size parameter.
+- `outputOrientationApplied` reports whether the selected provider and model honoured `output`. It is `true` only when the request was mapped to an aspect/size parameter, and `false` when the output frame cannot be changed:
+  - **Fixed-frame providers** — **D-ID** (the talking-avatar source image fixes the output geometry), **Tavus** (the replica/source frame), **Higgsfield** (DoP and Speak follow the source image), **Stability AI image-to-video** (the output follows the source frame), **Reel.Farm** (slideshow geometry is a local conversion setting, not a generation input), and **MiniMax** (the video API exposes no aspect/size parameter).
+  - **Models or operations without an aspect parameter** — image-to-video on Kling, fal, Wan and Qwen (the source frame fixes the output), and Replicate, ElevenLabs or fal models whose schema does not declare `aspect_ratio`.
 
 ## Integrations
 

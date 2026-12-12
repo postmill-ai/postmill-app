@@ -615,6 +615,15 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     return { jobId: data.id };
   }
 
+  // Only models whose declared input schema has aspect_ratio can honour the
+  // orientation; everything else would 422 or silently ignore it.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const modelId = options?.version || options?.model;
+    return modelId
+      ? ReplicateMediaAdapter._declaredInputFields(modelId)?.has('aspect_ratio') ?? false
+      : false;
+  }
+
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     return this.generateVideo(prompt, options);
   }

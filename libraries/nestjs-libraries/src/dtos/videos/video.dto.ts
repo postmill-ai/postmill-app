@@ -9,7 +9,7 @@ export class VideoDto {
   @ApiProperty({
     enum: ['vertical', 'horizontal'],
     description:
-      'Required output orientation. Honoured by providers with an aspect/size parameter. Source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) follow the source frame, and MiniMax has no aspect control; the job response then sets outputOrientationApplied=false.',
+      'Required output orientation. Honoured only when the selected provider/model has an aspect/size parameter. Source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) follow the source frame; MiniMax has no aspect control; image-to-video on Kling, fal, Wan and Qwen as well as Replicate/ElevenLabs/fal models without aspect_ratio cannot change the frame. In those cases the job response sets outputOrientationApplied=false.',
   })
   @IsIn(['vertical', 'horizontal'])
   output: 'vertical' | 'horizontal';
