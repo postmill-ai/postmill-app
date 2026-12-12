@@ -27,7 +27,7 @@ const extensionOf = (value: string | null | undefined) => {
   return dot > 0 ? name.slice(dot + 1) : '';
 };
 
-const hasAnyExtension = (file: FileItem, extensions: string[]) =>
+export const hasAnyExtension = (file: FileItem, extensions: readonly string[]) =>
   [file.path, file.name, file.originalName].some((value) => extensions.includes(extensionOf(value)));
 
 export const isDesignFile = (file: FileItem) =>

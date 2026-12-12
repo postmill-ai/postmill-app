@@ -26,7 +26,7 @@ import { RenameDialog } from '@postmill-ai/frontend/components/files/rename-dial
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { usePathname, useRouter } from 'next/navigation';
-import { getFilePresentation } from './file-presentation';
+import { getFilePresentation, hasAnyExtension } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
@@ -159,6 +159,13 @@ export const FileManager: FC<{
    */
   lockedType?: 'image' | 'video' | 'audio' | 'document';
   /**
+   * Hide files with these extensions from the grid. A picker host whose
+   * surface cannot draw a format (browsers other than Safari cannot decode
+   * TIFF in an <img>) passes it here rather than offering a file the caller
+   * has to reject. The library itself never sets this.
+   */
+  excludeFileExtensions?: readonly string[];
+  /**
    * Mirror the open folder into the address bar as `/files/<name>/<name>`, and
    * follow the URL back on deep links and browser Back. Opt-in: only the /files
    * page owns that route — a picker modal must never rewrite the location.
@@ -172,6 +179,7 @@ export const FileManager: FC<{
   refreshKey,
   sidebarMode,
   lockedType,
+  excludeFileExtensions,
   urlSync,
 }) => {
   const fetch = useFetch();
@@ -563,6 +571,11 @@ export const FileManager: FC<{
   );
 
   const pages = data?.pages || 0;
+  const visibleFiles = useMemo(() => {
+    const files: FileItem[] = data?.results || [];
+    if (!excludeFileExtensions?.length) return files;
+    return files.filter((file: FileItem) => !hasAnyExtension(file, excludeFileExtensions));
+  }, [data?.results, excludeFileExtensions]);
 
   return (
     <div className="flex flex-1 h-full gap-[15px]">
@@ -816,7 +829,7 @@ export const FileManager: FC<{
         <div className="flex-1 relative min-h-0">
           {isLoading && !data ? (
             <LoadingComponent />
-          ) : !data?.results?.length && !visibleFolders.length ? (
+          ) : !visibleFiles.length && !visibleFolders.length ? (
             <EmptyState
               icon={hasActiveFilters ? <FilterIcon /> : <MediaIcon />}
               title={hasActiveFilters
@@ -845,7 +858,7 @@ export const FileManager: FC<{
             // click can't land on a wrong-folder item. Folder tiles are not
             // covered: they already reflect the NEW folder.
             <FileGrid
-              files={data?.results || []}
+              files={visibleFiles}
               filesInert={isLoading}
               selectedFiles={selectedFiles}
               onToggleSelect={toggleFileSelection}
@@ -862,7 +875,7 @@ export const FileManager: FC<{
             />
           ) : (
             <FileList
-              files={data?.results || []}
+              files={visibleFiles}
               selectedFiles={selectedFiles}
               onToggleSelect={toggleFileSelection}
               onFileClick={handleFileClick}

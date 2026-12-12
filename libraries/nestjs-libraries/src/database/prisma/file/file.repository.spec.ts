@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import sharp from 'sharp';
 import { FileRepository } from './file.repository';
 
 function makeModel() {
@@ -99,6 +103,48 @@ describe('FileRepository — metadata storage', () => {
     expect(args.data.type).toBe('video');
     expect(args.select.type).toBe(true);
   });
+
+  it.each(['scan.tif', 'scan.tiff'])(
+    'stores %s as an image with its TIFF MIME and dimensions',
+    async (fileName) => {
+      const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-'));
+      const filePath = join(dir, fileName);
+      const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
+      try {
+        await sharp({
+          create: {
+            width: 37,
+            height: 21,
+            channels: 4,
+            background: { r: 10, g: 20, b: 30, alpha: 1 },
+          },
+        })
+          .tiff()
+          .toFile(filePath);
+        vi.stubEnv('UPLOAD_DIRECTORY', dir);
+
+        const { repo, model } = makeRepo();
+        model.file.create.mockResolvedValue({ id: 'file-tiff' });
+
+        await repo.saveFile('org-1', fileName, filePath, fileName);
+
+        const data = model.file.create.mock.calls[0][0].data;
+        expect(data.type).toBe('image');
+        expect(data.metadata).toEqual(expect.objectContaining({
+          mimeType: 'image/tiff',
+          dimensions: { width: 37, height: 21 },
+        }));
+      } finally {
+        vi.unstubAllEnvs();
+        if (previousUploadDirectory === undefined) {
+          delete process.env.UPLOAD_DIRECTORY;
+        } else {
+          process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('stamps referenced expansion compositions as internal design assets', async () => {
     const { repo, model } = makeRepo();

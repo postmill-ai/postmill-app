@@ -1,4 +1,8 @@
 import { inject } from 'vitest';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import sharp from 'sharp';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import {
   PrismaRepository,
@@ -205,6 +209,58 @@ describe('FileRepository source design provenance (integration)', () => {
       expect(await repository.getByIds(orgTwo, [saved.id])).toEqual([]);
     } finally {
       await prisma.organization.deleteMany({ where: { id: { in: [orgOne, orgTwo] } } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('FileRepository TIFF uploads (integration)', () => {
+  it('stores an uploaded .tif as image and lists it under type=image', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `file-tiff-org-${suffix}`;
+    const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-int-'));
+    const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'File TIFF org' } });
+      const filePath = join(dir, 'scan.tif');
+      await sharp({
+        create: {
+          width: 37,
+          height: 21,
+          channels: 4,
+          background: { r: 1, g: 2, b: 3, alpha: 1 },
+        },
+      })
+        .tiff()
+        .toFile(filePath);
+      process.env.UPLOAD_DIRECTORY = dir;
+
+      const saved = await repository.saveFile(org, 'scan.tif', filePath, 'scan.tif');
+      const listed = await repository.getFiles(org, 1, undefined, undefined, 'image');
+
+      expect(listed.results.map((file) => file.id)).toContain(saved.id);
+      const [row] = listed.results.filter((file) => file.id === saved.id);
+      expect(row).toMatchObject({
+        type: 'image',
+        metadata: {
+          mimeType: 'image/tiff',
+          dimensions: { width: 37, height: 21 },
+        },
+      });
+    } finally {
+      if (previousUploadDirectory === undefined) {
+        delete process.env.UPLOAD_DIRECTORY;
+      } else {
+        process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
+      }
+      await rm(dir, { recursive: true, force: true });
+      await prisma.organization.deleteMany({ where: { id: org } });
       await prisma.$disconnect();
     }
   });

@@ -5,6 +5,7 @@ import {
   getDesignLabel,
   getFileMediaKind,
   getFilePresentation,
+  hasAnyExtension,
   isDesignFile,
 } from './file-presentation';
 
@@ -83,6 +84,13 @@ describe('file presentation', () => {
     [{ path: '/legacy.mp3', name: 'legacy.mp3' }, 'audio'],
   ] as const)('keeps extension fallback for document and unknown rows', (input, expected) => {
     expect(getFileMediaKind(file(input))).toBe(expected);
+  });
+
+  it('matches extensions case-insensitively across path, name, and originalName', () => {
+    expect(hasAnyExtension(file({ path: '/SCAN.TIF' }), ['tif', 'tiff'])).toBe(true);
+    expect(hasAnyExtension(file({ name: 'scan.TIFF' }), ['tif', 'tiff'])).toBe(true);
+    expect(hasAnyExtension(file({ originalName: 'scan.tif' }), ['tif', 'tiff'])).toBe(true);
+    expect(hasAnyExtension(file({ path: '/scan.png' }), ['tif', 'tiff'])).toBe(false);
   });
 
   it('recognizes pdesign before its generic document category', () => {

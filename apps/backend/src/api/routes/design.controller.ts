@@ -29,6 +29,7 @@ import {
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/design-render.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
@@ -958,7 +959,8 @@ export class DesignerProxyController {
         return;
       }
 
-      const contentType = upstream.headers.get('content-type') || '';
+      const contentType =
+        (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       if (!contentType.startsWith('image/')) {
         if (!res) return;
         res.status(400).json({ error: 'Not an image' });
@@ -974,11 +976,36 @@ export class DesignerProxyController {
       }
 
       if (!res) return;
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+
+      // Chrome, Edge and Firefox cannot decode TIFF in an <img>, but sharp can.
+      // Convert through the proxy so a TIFF picked on the canvas (including the
+      // retry path in loadImage) renders everywhere; the stored bytes stay TIFF.
+      if (contentType === 'image/tiff') {
+        let source: Buffer;
+        try {
+          source = await readResponseCapped(upstream, maxSize, 'Image too large');
+        } catch (err) {
+          res.status((err as Error)?.message === 'Image too large' ? 413 : 502)
+            .json({ error: (err as Error)?.message || 'Proxy fetch failed' });
+          return;
+        }
+        try {
+          const sharp = (await import('sharp')).default;
+          const png = await sharp(source).png().toBuffer();
+          res.setHeader('Content-Type', 'image/png');
+          res.setHeader('Content-Length', png.length);
+          res.end(png);
+        } catch {
+          res.status(415).json({ error: 'Could not convert TIFF image' });
+        }
+        return;
+      }
+
       res.setHeader('Content-Type', contentType);
       if (contentLength) {
         res.setHeader('Content-Length', contentLength);
       }
-      res.setHeader('Cache-Control', 'public, max-age=86400');
       const reader = upstream.body?.getReader();
       if (reader) {
         const pump = async () => {

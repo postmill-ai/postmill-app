@@ -91,6 +91,14 @@ const TAB_LABELS: Record<MediaTab, string> = {
   'Stock Videos': 'Stock Videos',
 };
 
+/**
+ * Browsers other than Safari cannot draw TIFF in an <img>. Hide it from every
+ * picker by default so a choice is never accepted by a surface that cannot
+ * show it. The Designer opts back in because DesignerProxy converts TIFF to
+ * PNG before the canvas loads it.
+ */
+const DEFAULT_EXCLUDED_FILE_EXTENSIONS = ['tif', 'tiff'] as const;
+
 const useFocusTrap = (
   containerRef: React.RefObject<HTMLElement | null>,
   open: boolean,
@@ -186,6 +194,12 @@ export interface MediaSelectorModalProps {
   requireFile?: boolean;
   /** File name used when `requireFile` imports a stock pick. */
   importName?: string;
+  /**
+   * Extensions to hide from My Files because this host cannot render them.
+   * Defaults to TIFF; pass `[]` on a surface that can (the Designer converts
+   * TIFF through its proxy first).
+   */
+  excludeFileExtensions?: readonly string[];
 }
 
 export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
@@ -203,6 +217,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   excludeTabs,
   requireFile,
   importName,
+  excludeFileExtensions = DEFAULT_EXCLUDED_FILE_EXTENSIONS,
 }) => {
   const t = useT();
   const i18next = useTranslationSettings();
@@ -635,6 +650,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
                 refreshKey={myFilesRefreshKey}
                 sidebarMode="drawer"
                 lockedType={lockedKind}
+                excludeFileExtensions={excludeFileExtensions}
               />
             </div>
           )}

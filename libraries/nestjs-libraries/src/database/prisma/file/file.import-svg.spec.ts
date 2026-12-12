@@ -106,6 +106,9 @@ describe('FileService.importFromUrl — SVG licensed downloads', () => {
     expect(nameMatchingMime('a.svg', 'image/png')).toBe('a.png');
     expect(nameMatchingMime('a.jpeg', 'image/jpeg')).toBe('a.jpeg');
     expect(nameMatchingMime('a.png', 'image/png')).toBe('a.png');
+    expect(nameMatchingMime('scan.tiff', 'image/png')).toBe('scan.png');
+    expect(nameMatchingMime('scan.png', 'image/tiff')).toBe('scan.tif');
+    expect(nameMatchingMime('scan.png', 'image/bmp')).toBe('scan.bmp');
     expect(nameMatchingMime('Report v1.2', 'image/png')).toBe('Report v1.2');
     expect(nameMatchingMime('track', 'audio/mpeg')).toBe('track');
     expect(nameMatchingMime('clip.m4a', 'audio/mp4')).toBe('clip.m4a');
