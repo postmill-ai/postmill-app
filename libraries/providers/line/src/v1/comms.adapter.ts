@@ -87,6 +87,8 @@ export class LineCommsAdapter implements CommsCapability {
         externalChannelId: event.source.userId,
         text: event.message.text,
         messageId: event.message.id || event.webhookEventId,
+        // LINE comms only handles 1:1 messages; the user id is the DM id.
+        isDirectMessage: true,
       });
     }
     return messages.length ? messages : [{ kind: 'ignore' }];
