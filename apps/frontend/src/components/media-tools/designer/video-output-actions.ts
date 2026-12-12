@@ -68,6 +68,9 @@ export const freezeFrameAt = (
     motionPath: motionSplit.first,
     fadeOutMs: undefined,
     transitionOut: undefined,
+    // The original clip's freeze tail belongs to its end, which now lives on
+    // the resumed half. Keeping it here would duplicate the hold.
+    freezeAtMs: undefined,
     ...(curveSplit
       ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs }
       : original.reverse

@@ -519,6 +519,23 @@ describe('video output actions', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('keeps an existing freeze tail on the resumed half instead of duplicating it', () => {
+    const { store, trackId } = videoStore({ freezeAtMs: 1000 });
+    store.getState().setVideoDuration(0, 5000);
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const [first, hold, resumed] = output.tracks[0].clips;
+    expect(first.freezeAtMs).toBeUndefined();
+    expect(hold.freezeAtMs).toBeUndefined();
+    expect(resumed.freezeAtMs).toBe(1000);
+    expect(first.endMs + (first.freezeAtMs || 0)).toBeLessThanOrEqual(hold.startMs);
+    expect(hold.endMs).toBeLessThanOrEqual(resumed.startMs);
+    expect(output.durationMs).toBe(7000);
+  });
+
   it('rejects Freeze Frame on a frozen output without history changes', () => {
     const { store, trackId } = videoStore();
     store.getState().setPlayhead(1500);
