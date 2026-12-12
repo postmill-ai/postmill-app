@@ -282,6 +282,10 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
 const normalizePeriod = (p?: string): 'MONTHLY' | 'YEARLY' =>
   p === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
 
+const TIER_ORDER: TierKey[] = ['STARTER', 'PRO', 'TEAM', 'AGENCY'];
+const tierRank = (tier?: string) =>
+  Math.max(0, TIER_ORDER.indexOf((tier as TierKey) ?? 'STARTER'));
+
 export const MainBillingComponent: FC<{
   sub?: Subscription;
 }> = (props) => {
@@ -453,14 +457,12 @@ export const MainBillingComponent: FC<{
     (billing: TierKey) => async () => {
       const messages = [];
       const currentTier = subscription?.subscriptionTier as TierKey | undefined;
-      if (
-        currentTier &&
-        pricing[billing].team_members < pricing[currentTier].team_members
-      ) {
+      const isDowngrade = !!currentTier && tierRank(billing) < tierRank(currentTier);
+      if (isDowngrade) {
         messages.push(
           t(
-            'billing_team_members_may_be_removed',
-            'Your team members may be removed from your organization'
+            'billing_downgrade_at_renewal',
+            'Your current plan stays active until the end of the billing period. Channels, team members, and other items over the new limits are removed then.'
           )
         );
       }
@@ -493,7 +495,7 @@ export const MainBillingComponent: FC<{
         );
         return;
       }
-      const { url, portal } = body;
+      const { url, portal, pendingTier } = body;
       if (url) {
         await track(TrackEnum.InitiateCheckout, {
           value:
@@ -517,11 +519,27 @@ export const MainBillingComponent: FC<{
         ) {
           window.open(portal);
         }
+      } else if (pendingTier) {
+        // A lower-tier selection is deferred to renewal: entitlements stay on
+        // the current plan until then, so show the pending change instead of
+        // pretending it already applied.
+        setSubscription((subs) => ({
+          ...subs!,
+          pendingTier,
+        }));
+        await mutate('/user/subscription');
+        toast.show(
+          t(
+            'billing_downgrade_scheduled',
+            'Your plan will change at the end of the current billing period'
+          )
+        );
       } else {
         setPeriod(monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY');
         setSubscription((subs) => ({
           ...subs!,
           subscriptionTier: billing,
+          pendingTier: null,
           cancelAt: null,
         }));
         mutate(
@@ -578,6 +596,17 @@ export const MainBillingComponent: FC<{
             className="flex-1 bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[24px] gap-[16px] flex flex-col [@media(max-width:1024px)]:items-center"
           >
             <div className="text-[18px]">{name}</div>
+            {subscription?.pendingTier === name.toUpperCase() && (
+              <div className="text-[12px] font-[500] text-amber-500">
+                {subscription.cancelAt
+                  ? t('billing_downgrade_on', 'Downgrade on {{date}}', {
+                      date: newDayjs(subscription.cancelAt)
+                        .local()
+                        .format(t('billing_date_format', 'D MMM, YYYY')),
+                    })
+                  : t('billing_downgrade_at_renewal_short', 'Downgrade at renewal')}
+              </div>
+            )}
             <div className="text-[38px] flex gap-[2px] items-center">
               <div>
                 ${monthlyOrYearly === 'on' ? values.year_price : values.month_price}
@@ -634,7 +663,10 @@ export const MainBillingComponent: FC<{
               {subscription &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
-                can('proration') && (
+                can('proration') &&
+                // Downgrades have no charge today (they apply at renewal), so
+                // only quote a prorated charge for upgrades.
+                tierRank(name) >= tierRank(subscription.subscriptionTier) && (
                   <Prorate
                     period={monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY'}
                     pack={name.toUpperCase() as TierKey}

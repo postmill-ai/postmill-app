@@ -35,6 +35,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     ensureCustomer: vi.fn().mockResolvedValue('cus_new'),
     createCheckout: vi.fn(),
     changePlan: vi.fn(),
+    previewProration: vi.fn().mockResolvedValue({ amountCents: 0 }),
     commitPendingTier: vi.fn().mockResolvedValue(undefined),
     setCancelAtPeriodEnd: vi.fn(),
     cancelNow: vi.fn().mockResolvedValue(undefined),
@@ -812,6 +813,73 @@ describe('web checkout + plan changes', () => {
     expect(capability.changePlan).toHaveBeenCalledWith(expect.objectContaining({ direction: 'upgrade', currentTier: 'STARTER', customerRef: 'cus_1' }));
     capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ portal: 'https://portal' });
+  });
+
+  it('an existing subscriber selecting a lower tier gets a deferred downgrade, not an immediate upgrade', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'YEARLY', isLifetime: false });
+    capability.changePlan.mockResolvedValue({ kind: 'pending', tier: 'PRO' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false),
+    ).toEqual({ pendingTier: 'PRO' });
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'downgrade',
+        currentTier: 'TEAM',
+        // A downgrade keeps the current billing period, ignoring the selection.
+        period: 'YEARLY',
+        plan: expect.objectContaining({ tier: 'PRO' }),
+      }),
+    );
+    expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'PRO');
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('an upgrade from the legacy billing page clears a pending downgrade', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    capability.changePlan.mockResolvedValue({ kind: 'applied' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'TEAM', period: 'YEARLY' } as any, false),
+    ).toEqual({ id: expect.any(String) });
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'upgrade', period: 'YEARLY' }),
+    );
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('re-selecting the current tier from the legacy billing page is a no-op', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false),
+    ).toEqual({ id: expect.any(String) });
+    expect(capability.changePlan).not.toHaveBeenCalled();
+  });
+
+  it('a same-tier monthly ↔ yearly switch still re-prices immediately', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    capability.changePlan.mockResolvedValue({ kind: 'applied' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'YEARLY' } as any, false),
+    ).toEqual({ id: expect.any(String) });
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'upgrade', currentTier: 'PRO', period: 'YEARLY' }),
+    );
+  });
+
+  it('prorate charges an upgrade but quotes nothing for a deferred downgrade', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    capability.previewProration.mockResolvedValue({ amountCents: 1250 });
+    expect(await service.prorate('org-1', { billing: 'TEAM', period: 'MONTHLY' } as any)).toEqual({ price: 12.5 });
+    expect(capability.previewProration).toHaveBeenCalledTimes(1);
+
+    capability.previewProration.mockClear();
+    expect(await service.prorate('org-1', { billing: 'STARTER', period: 'MONTHLY' } as any)).toEqual({ price: 0 });
+    expect(capability.previewProration).not.toHaveBeenCalled();
   });
 
   it('a hosted provider asked for embedded checkout gets a redirect', async () => {

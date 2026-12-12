@@ -337,17 +337,39 @@ export class PaymentsService {
 
     const current = await this._subscriptionService.getSubscription(organizationId);
     if (current && !current.isLifetime) {
+      const currentPeriod = (current.period as PaymentsPeriod) || 'MONTHLY';
+      const sameTier = current.subscriptionTier === billing;
+      // Re-selecting the current plan and period is a no-op.
+      if (sameTier && currentPeriod === period) {
+        return { id: identifier };
+      }
       const customerRef = await this._ensureCustomer(org, binding);
+      // A same-tier period switch (monthly ↔ yearly) is an immediate re-price,
+      // like an upgrade; only a lower tier is deferred to renewal.
+      const isUpgrade =
+        sameTier ||
+        PaymentsService.TIER_RANK[billing] > PaymentsService.TIER_RANK[current.subscriptionTier];
+      if (isUpgrade) {
+        // An immediate upgrade supersedes any deferred downgrade.
+        await this._subscriptionService.clearPendingTier(organizationId);
+      }
       const result = await this._require(binding, 'changePlan')({
         customerRef: customerRef!,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
-        period,
-        direction: 'upgrade',
+        // A downgrade keeps the current billing period; only an upgrade may
+        // switch period on the spot.
+        period: isUpgrade ? period : currentPeriod,
+        direction: isUpgrade ? 'upgrade' : 'downgrade',
         identifier,
         userId,
         metadata: { ...metadata, returnUrl: (process.env.FRONTEND_URL || '') + '/billing' },
       });
+      if (result.kind === 'pending') {
+        // Lower-tier selections defer to renewal: persist the pending tier so
+        // entitlements stay on the current plan until `payment.succeeded`.
+        await this._subscriptionService.setPendingTier(organizationId, result.tier);
+      }
       return this._planChangeResponse(result, identifier);
     }
 
@@ -445,6 +467,15 @@ export class PaymentsService {
   }
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    // A downgrade has no charge today — it is deferred to renewal.
+    if (
+      current &&
+      !current.isLifetime &&
+      PaymentsService.TIER_RANK[body.billing] <= PaymentsService.TIER_RANK[current.subscriptionTier]
+    ) {
+      return { price: 0 };
+    }
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
     if (!binding.capability.previewProration) {
