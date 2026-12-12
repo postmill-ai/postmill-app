@@ -124,11 +124,54 @@ describe('parseSvgDocument', () => {
     expect(result.skipped).toContain('transform');
   });
 
+  it('parses compact numbers delimited by sign and a second decimal point', () => {
+    const result = parseSvgDocument(
+      '<svg viewBox="0 0 100 100"><g transform="translate(50-20)"><rect width="10" height="10" transform="matrix(.5 0 0 .5-10-20) translate(.5.5)"/></g></svg>'
+    );
+    expect(result.skipped).toEqual([]);
+    const first = result.shapes[0].nodes[0];
+    expect(first.x).toBeCloseTo(40.25, 6);
+    expect(first.y).toBeCloseTo(-39.75, 6);
+  });
+
+  it('rejects a malformed transform list instead of partially applying it', () => {
+    for (const transform of ['translate(1 2) bogus', 'translate(1-)']) {
+      const result = parseSvgDocument(
+        `<svg><rect width="9" height="9" transform="${transform}"/></svg>`
+      );
+      expect(result.skipped).toEqual(['transform']);
+    }
+  });
+
+  it('parses a long malformed transform without quadratic rescanning', () => {
+    for (const raw of ['a('.repeat(20_000), 'a'.repeat(40_000)]) {
+      const started = performance.now();
+      const result = parseSvgDocument(
+        `<svg><rect width="9" height="9" transform="${raw}"/></svg>`
+      );
+      expect(result.skipped).toEqual(['transform']);
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
   it('carries a transform scale into stroke width', () => {
     const [shape] = parseSvgDocument(
       '<svg><rect width="9" height="9" stroke-width="2" transform="scale(3)"/></svg>'
     ).shapes;
     expect(shape.strokeWidth).toBeCloseTo(6, 6);
+  });
+
+  it('discloses a stroke that a non-uniform transform would distort', () => {
+    const skippedFor = (transform: string): string[] =>
+      parseSvgDocument(
+        `<svg><rect width="9" height="9" stroke="#000" stroke-width="1" transform="${transform}"/></svg>`
+      ).skipped;
+    expect(skippedFor('scale(2 8)')).toEqual(['transform']);
+    expect(skippedFor('skewX(30)')).toEqual(['transform']);
+    expect(skippedFor('rotate(33) scale(3)')).toEqual([]);
+    expect(
+      parseSvgDocument('<svg><rect width="9" height="9" transform="scale(2 8)"/></svg>').skipped
+    ).toEqual([]);
   });
 });
 

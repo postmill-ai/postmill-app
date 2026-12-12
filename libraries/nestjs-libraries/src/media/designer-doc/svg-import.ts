@@ -80,13 +80,15 @@ const multiply = (m: SvgMatrix, n: SvgMatrix): SvgMatrix => ({
   f: m.b * n.e + m.d * n.f + m.f,
 });
 
+/** SVG's number grammar; sign and a second decimal point also delimit values. */
+const SVG_NUMBER = /[+-]?(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?/g;
+
 const numericArgs = (raw: string): number[] | null => {
-  const tokens = raw.trim();
-  if (!tokens) return [];
-  const parts = tokens.split(/[\s,]+/);
-  if (parts.some((part) => part === '')) return null;
-  const values = parts.map((part) => Number(part));
-  return values.every((value) => Number.isFinite(value)) ? values : null;
+  if (!raw.trim()) return [];
+  // Every character must belong to a number or the separators between numbers,
+  // so `50-20` and `.5.5` split while `1-` is rejected.
+  if (raw.replace(SVG_NUMBER, '').replace(/[\s,]/g, '')) return null;
+  return (raw.match(SVG_NUMBER) ?? []).map(Number);
 };
 
 /** One transform function → matrix, or null when its arguments are invalid. */
@@ -147,11 +149,14 @@ const parseTransform = (raw: string | undefined): SvgMatrix | null => {
     return IDENTITY;
   }
   let matrix = IDENTITY;
-  const fnRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+  // Sticky so a malformed list fails once instead of rescanning from each
+  // offset — an untrusted attribute can otherwise cost quadratic time.
+  const fnRe = /[\s,]*([a-zA-Z]+)\s*\(([^()]*)\)[\s,]*/y;
   let consumed = 0;
-  let match: RegExpExecArray | null;
-  while ((match = fnRe.exec(raw)) !== null) {
-    if (raw.slice(consumed, match.index).replace(/[\s,]/g, '')) return null;
+  while (consumed < raw.length) {
+    fnRe.lastIndex = consumed;
+    const match = fnRe.exec(raw);
+    if (!match) return null;
     const args = numericArgs(match[2]);
     if (!args) return null;
     const next = transformFunction(match[1], args);
@@ -159,7 +164,6 @@ const parseTransform = (raw: string | undefined): SvgMatrix | null => {
     matrix = multiply(matrix, next);
     consumed = fnRe.lastIndex;
   }
-  if (raw.slice(consumed).replace(/[\s,]/g, '')) return null;
   return matrix;
 };
 
@@ -191,6 +195,19 @@ const transformPathNodes = (
 
 /** Uniform scale factor of a matrix, used to carry stroke width through it. */
 const matrixScale = (m: SvgMatrix): number => Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+
+/**
+ * Whether both axes keep an equal scale and stay perpendicular.
+ *
+ * A single `stroke-width` cannot describe a stroke stretched by a non-uniform
+ * scale or a skew, so the caller discloses those instead of guessing.
+ */
+const isConformal = (m: SvgMatrix): boolean => {
+  const first = m.a * m.a + m.b * m.b;
+  const second = m.c * m.c + m.d * m.d;
+  const tolerance = 1e-9 * Math.max(1, first, second);
+  return Math.abs(first - second) <= tolerance && Math.abs(m.a * m.c + m.b * m.d) <= tolerance;
+};
 
 const numAttr = (tag: string, name: string, fallback = 0): number => {
   const raw = attr(tag, name);
@@ -336,6 +353,14 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     if (d) {
       const strokeWidthRaw = attr(tag, 'stroke-width');
       const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
+      if (
+        paint(tag, 'stroke') !== undefined &&
+        !isConformal(matrix) &&
+        !skipped.includes('transform')
+      ) {
+        // One stroke width cannot represent a non-uniform scale or a skew.
+        skipped.push('transform');
+      }
       for (const sub of parseSvgPathData(d)) {
         shapes.push({
           nodes: transformPathNodes(sub.nodes, matrix),
