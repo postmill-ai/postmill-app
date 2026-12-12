@@ -227,14 +227,55 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, dollarBodies = n
       }
     }
     if (char === "'" || char === '"') {
+      const escapes =
+        char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
+      // `U&'...'` is a Unicode escape string literal; account for its prefix so
+      // the literal can still be recognized as a code body after `DO`/`AS`.
+      const unicodeEscape =
+        char === "'" &&
+        sql[i - 1] === '&' &&
+        /[Uu]/.test(sql[i - 2] ?? '') &&
+        !/[A-Za-z0-9_$]/.test(sql[i - 3] ?? '');
+      const prefixStart = escapes ? i - 1 : unicodeEscape ? i - 2 : i;
+      if (char === "'" && opensCodeBody(chars, prefixStart)) {
+        // `DO '...'` or a function body `AS '...'`: the literal is code that runs
+        // at migration time. Skip it WITHOUT masking, like a dollar-quoted body.
+        let j = i + 1;
+        while (j < sql.length) {
+          if (escapes && sql[j] === '\\') j += 2;
+          else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+          else if (sql[j] === "'") break;
+          else j++;
+        }
+        i = j;
+        continue;
+      }
       chars[i] = ' ';
       quote = char;
-      backslashEscapes =
-        char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
+      backslashEscapes = escapes;
     }
   }
 
   return chars.join('');
+}
+
+// The word that ends just before `index` in the masked text, skipping whitespace
+// (masked comments and quoted identifiers are whitespace by then).
+function wordBefore(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  let start = end;
+  while (start > 0 && /[A-Za-z0-9_]/.test(chars[start - 1])) start--;
+  return { word: chars.slice(start, end).join('').toUpperCase(), start };
+}
+
+// True when a string literal starting at `index` is a code body:
+// `DO '...'`, `DO LANGUAGE plpgsql '...'`, or `CREATE FUNCTION ... AS '...'`.
+function opensCodeBody(chars, index) {
+  let { word, start } = wordBefore(chars, index);
+  if (word === 'DO' || word === 'AS') return true;
+  if (word !== 'LANGUAGE') ({ word, start } = wordBefore(chars, start));
+  return word === 'LANGUAGE' && wordBefore(chars, start).word === 'DO';
 }
 
 function findDestructive(sql) {
