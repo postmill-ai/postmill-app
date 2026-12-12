@@ -176,8 +176,10 @@ await this._notificationService.notify({
 });
 ```
 
-3. Escape any user-controlled string before embedding it in `html` (`_escapeHtml`
-   pattern, :577-584); never interpolate raw user content into email HTML.
+3. Escape any user-controlled string before embedding it in `html` (use the shared
+   `escapeHtml` helper in `libraries/nestjs-libraries/src/utils/escape.html.ts`;
+   `NotificationService._escapeHtml` delegates to it); never interpolate raw user
+   content into email HTML.
 
 ## Recipe — add a new category (3 lockstep edits, no migration)
 
