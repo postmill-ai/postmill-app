@@ -269,8 +269,8 @@ export const EditorWrapper: FC<{
 
   const setValue = useCallback(
     (value: string[]) => {
-      // Reuse the identity (id, media, Designer state, client key) of thread
-      // items the assistant kept instead of minting ids for every slot.
+      // Keep each surviving slot's identity (id, media, Designer state, client
+      // key) so scheduled rows and manual format choices are not pruned.
       const newValue = mergeThreadValues(items, value, (content) => ({
         id: makeId(10),
         delay: 0,

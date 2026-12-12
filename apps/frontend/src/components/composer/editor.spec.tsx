@@ -419,18 +419,18 @@ describe('mergeThreadValues', () => {
     ]);
   });
 
-  it('keeps surviving items when a post is inserted between them', () => {
+  it('keeps ids pinned to their slots when a post is inserted', () => {
     const previous = [
       { id: 'a', content: 'A', delay: 0, media: [], key: 'key-a' },
       { id: 'c', content: 'C', delay: 0, media: [], key: 'key-c' },
     ];
 
     expect(
-      mergeThreadValues(previous, ['A', 'B', 'C'], mint).map((value) => value.id),
-    ).toEqual(['a', 'new-B', 'c']);
+      mergeThreadValues(previous, ['X', 'A', 'C'], mint).map((value) => value.id),
+    ).toEqual(['a', 'c', 'new-C']);
   });
 
-  it('keeps surviving items when a post is deleted', () => {
+  it('keeps ids pinned to their slots when a post is deleted', () => {
     const previous = [
       { id: 'a', content: 'A', delay: 0, media: [], key: 'key-a' },
       { id: 'b', content: 'B', delay: 0, media: [], key: 'key-b' },
@@ -439,10 +439,10 @@ describe('mergeThreadValues', () => {
 
     expect(
       mergeThreadValues(previous, ['A', 'C'], mint).map((value) => value.id),
-    ).toEqual(['a', 'c']);
+    ).toEqual(['a', 'b']);
   });
 
-  it('follows content when the assistant reorders the thread', () => {
+  it('keeps the root id when the assistant reorders the thread', () => {
     const previous = [
       { id: 'a', content: 'A', delay: 0, media: [], key: 'key-a' },
       { id: 'b', content: 'B', delay: 0, media: [], key: 'key-b' },
@@ -450,7 +450,7 @@ describe('mergeThreadValues', () => {
 
     expect(
       mergeThreadValues(previous, ['B', 'A'], mint).map((value) => value.id),
-    ).toEqual(['b', 'a']);
+    ).toEqual(['a', 'b']);
   });
 
   it('mints ids for every item when there is no previous thread', () => {
