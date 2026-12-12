@@ -11,6 +11,7 @@ import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integration
 import {
   normalizeMetric,
   METRIC_REGISTRY,
+  type MetricFormat,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -22,7 +23,10 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
+import {
+  computePercentageChange,
+  getRetentionDays,
+} from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 
 dayjs.extend(isoWeek);
@@ -61,6 +65,9 @@ export interface WeeklyAnalyticsSummary {
   metrics: {
     metric: string;
     label: string;
+    // The metric's display format drives the change calculation: percentages
+    // compare as point differences, everything else as relative change.
+    format: MetricFormat;
     thisWeek: number;
     lastWeek: number;
     changePct: number | null;
@@ -452,35 +459,53 @@ export class AnalyticsActivity {
         ),
       ]);
 
-      // Sum FLOW metrics only — stock metrics (followers) aren't meaningfully
-      // summed across a window.
+      // Aggregate FLOW metrics only — stock metrics (followers) aren't
+      // meaningfully summed across a window. Counts sum; percentages average so
+      // the weekly digest stays on the metric's own scale.
       const isFlow = (metric: string) =>
         (METRIC_REGISTRY[metric]?.kind ?? 'flow') !== 'stock';
+      const isPercent = (metric: string) =>
+        METRIC_REGISTRY[metric]?.format === 'percent';
 
-      const sumByMetric = (
+      const aggregateByMetric = (
         rows: { metric: string; value: number }[]
       ): Map<string, number> => {
-        const m = new Map<string, number>();
+        const totals = new Map<string, { sum: number; count: number }>();
         for (const r of rows) {
           if (!isFlow(r.metric)) continue;
-          m.set(r.metric, (m.get(r.metric) || 0) + r.value);
+          const current = totals.get(r.metric) || { sum: 0, count: 0 };
+          current.sum += r.value;
+          current.count += 1;
+          totals.set(r.metric, current);
+        }
+        const m = new Map<string, number>();
+        for (const [metric, { sum, count }] of totals) {
+          m.set(
+            metric,
+            isPercent(metric) && count > 0 ? sum / count : sum
+          );
         }
         return m;
       };
 
-      const thisByMetric = sumByMetric(thisWeekRows);
-      const lastByMetric = sumByMetric(lastWeekRows);
+      const thisByMetric = aggregateByMetric(thisWeekRows);
+      const lastByMetric = aggregateByMetric(lastWeekRows);
 
       const metrics = Array.from(thisByMetric.entries())
         .map(([metric, thisWeek]) => {
           const lastWeek = lastByMetric.get(metric) || 0;
-          const changePct =
-            lastWeek > 0
-              ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100)
-              : null;
+          const format = METRIC_REGISTRY[metric]?.format ?? 'count';
+          // Share the KPI's classification: percent metrics compare as point
+          // differences (50% → 60% is +10), count metrics as relative change.
+          const changePct = computePercentageChange(
+            thisWeek,
+            lastWeek,
+            format
+          );
           return {
             metric,
             label: METRIC_REGISTRY[metric]?.label || metric,
+            format,
             thisWeek,
             lastWeek,
             changePct,
@@ -488,10 +513,11 @@ export class AnalyticsActivity {
         })
         .sort((a, b) => b.thisWeek - a.thisWeek);
 
-      // Best channel: largest summed flow value this week.
+      // Best channel: largest summed flow count this week. Percent metrics are
+      // levels, not additive events, so they must not inflate a channel's total.
       const byIntegration = new Map<string, number>();
       for (const r of thisWeekRows) {
-        if (!isFlow(r.metric)) continue;
+        if (!isFlow(r.metric) || isPercent(r.metric)) continue;
         byIntegration.set(
           r.integrationId,
           (byIntegration.get(r.integrationId) || 0) + r.value
@@ -569,6 +595,7 @@ export class AnalyticsActivity {
             orgId,
             metrics: metrics.slice(0, 3).map((m) => ({
               label: m.label,
+              format: m.format,
               thisWeek: m.thisWeek,
               changePct: m.changePct,
             })),

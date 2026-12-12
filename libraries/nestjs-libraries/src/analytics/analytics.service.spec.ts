@@ -1482,6 +1482,18 @@ describe('AnalyticsService', () => {
       expect(r.byChannel).toHaveLength(2);
     });
 
+    it('averages percent metrics across channels instead of summing them', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
+      (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue([
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+      ]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+      const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'avg_view_percentage', ['i1', 'i2']);
+      expect(r.value).toBe(60);
+      expect(r.byChannel.map((c: any) => c.value)).toEqual([50, 70]);
+    });
+
     it('includes integration info in posts', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue([]);
@@ -1670,6 +1682,19 @@ describe('AnalyticsService', () => {
       ]);
       const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1'], 'csv');
       expect(r.data).toContain(',,');
+    });
+
+    it('exports averaged percent totals and sparkline values', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+      ]);
+      const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1', 'i2'], 'json');
+      const parsed = JSON.parse(r.data);
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]).toMatchObject({ metric: 'avg_view_percentage', total: 60, value: 60 });
     });
   });
 
