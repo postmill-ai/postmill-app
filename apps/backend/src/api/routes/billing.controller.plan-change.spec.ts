@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BadRequestException } from '@nestjs/common';
 import { BillingController } from './billing.controller';
 
 describe('BillingController — plan changes and cancellations', () => {
@@ -9,6 +10,7 @@ describe('BillingController — plan changes and cancellations', () => {
   function buildController(overrides: Record<string, unknown> = {}) {
     const subscriptionService = {
       getSubscriptionByOrganizationId: vi.fn(),
+      addSubscription: vi.fn().mockResolvedValue(undefined),
       ...((overrides.subscriptionService as any) || {}),
     };
     const paymentsService = {
@@ -67,6 +69,27 @@ describe('BillingController — plan changes and cancellations', () => {
           tier
         );
       }
+    });
+  });
+
+  describe('POST /add-subscription', () => {
+    it('propagates the lifetime-org refusal as a 400', async () => {
+      const { controller, subscriptionService } = buildController();
+      subscriptionService.addSubscription.mockRejectedValue(
+        new BadRequestException(
+          'A lifetime organization cannot be granted another plan'
+        )
+      );
+
+      await expect(
+        controller.addSubscription({ subscription: 'TEAM' } as any, user, org)
+      ).rejects.toThrow(BadRequestException);
+
+      expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+        org.id,
+        user.id,
+        'TEAM'
+      );
     });
   });
 

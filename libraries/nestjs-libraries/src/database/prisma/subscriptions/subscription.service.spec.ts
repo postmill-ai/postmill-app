@@ -176,6 +176,47 @@ describe('SubscriptionService', () => {
         expect(call[3]).toBe(pricing[tier].channel);
       }
     );
+
+    it('refuses a grant to a lifetime organization before writing anything', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupAddSubscriptionMocks(subscriptionRepository);
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        id: 'sub-1',
+        organizationId: orgId,
+        isLifetime: true,
+        subscriptionTier: 'AGENCY',
+        provider: 'manual',
+      });
+
+      await expect(
+        service.addSubscription(orgId, userId, 'TEAM')
+      ).rejects.toThrow(BadRequestException);
+
+      // The payment binding must stay untouched and the plan must not be written.
+      expect(subscriptionRepository.setCustomerId).not.toHaveBeenCalled();
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('still grants when the org has a non-lifetime subscription row', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupAddSubscriptionMocks(subscriptionRepository);
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        id: 'sub-1',
+        organizationId: orgId,
+        isLifetime: false,
+        subscriptionTier: 'STARTER',
+        provider: 'manual',
+      });
+
+      await service.addSubscription(orgId, userId, 'TEAM');
+
+      expect(subscriptionRepository.setCustomerId).toHaveBeenCalledWith(
+        orgId,
+        userId,
+        'manual'
+      );
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalled();
+    });
   });
 
   describe('pending tier helpers', () => {

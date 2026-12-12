@@ -339,6 +339,10 @@ plan permanently (`isLifetime: true`). A code can only be used once; the plainte
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 
+A lifetime row is terminal: granting a plan to a lifetime organization through
+`POST /billing/add-subscription` answers 400 and leaves both the plan and
+`Organization.paymentId` unchanged.
+
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.

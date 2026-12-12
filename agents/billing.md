@@ -171,6 +171,9 @@ super-admin branch to the billing path.
   overrides, not to the bare plan: add-ons survive a downgrade.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
+- **Lifetime orgs cannot be granted another plan** — `POST /billing/add-subscription` answers
+  400 before it touches `Organization.paymentId` or any vendor. The lifetime row is terminal;
+  `SubscriptionService.addSubscription` rejects it up front.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

@@ -264,6 +264,16 @@ export class SubscriptionService {
   }
 
   async addSubscription(orgId: string, userId: string, subscription: BillingTier) {
+    // A lifetime row is terminal. Without this guard the grant would rebind the
+    // org's payment ref to `manual` first and then `createOrUpdateSubscription`
+    // would silently refuse the tier change (modifySubscription returns false
+    // for lifetime rows), leaving a 201 with only the binding overwritten.
+    const current = await this.getSubscription(orgId);
+    if (current?.isLifetime) {
+      throw new BadRequestException(
+        'A lifetime organization cannot be granted another plan'
+      );
+    }
     await this._subscriptionRepository.setCustomerId(orgId, userId, 'manual');
     return this.createOrUpdateSubscription(
       false,
