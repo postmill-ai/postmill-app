@@ -1,8 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ORG_EXPORT_SCHEMA } from './org-portability.types';
 import { OrgImportService } from './org-import.service';
 
@@ -105,6 +106,91 @@ describe('OrgImportService._initialMaps File inventory', () => {
 
       expect(maps.ids.File.get('trashed-file')).toBeNull();
       expect(maps.files.size).toBe(0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('OrgImportService._stageAssets File inventory', () => {
+  it('stages only file assets that have an archived File row', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'org-import-assets-'));
+    try {
+      const fileDomain = path.join(directory, 'File.ndjson');
+      writeFileSync(fileDomain, `${JSON.stringify({
+        id: 'file-valid',
+        organizationId: 'org-source',
+        path: '/source/valid.png',
+      })}\n`);
+      const validPath = path.join(directory, 'valid.bin');
+      const orphanPath = path.join(directory, 'orphan.bin');
+      const fontPath = path.join(directory, 'font.ttf');
+      const validBytes = 'valid file bytes';
+      const orphanBytes = 'asset bytes with no File row';
+      const fontBytes = 'font bytes';
+      writeFileSync(validPath, validBytes);
+      writeFileSync(orphanPath, orphanBytes);
+      writeFileSync(fontPath, fontBytes);
+      const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+      const asset = (fileId: string, sourcePath: string, extra: Record<string, unknown> = {}) => ({
+        fileId,
+        sha256: sha256(readFileSync(sourcePath)),
+        size: String(statSync(sourcePath).size),
+        mime: 'application/octet-stream',
+        ...extra,
+      });
+
+      const written: string[] = [];
+      const adapter = {
+        writeFileStream: async (sourcePath: string) => {
+          written.push(sourcePath);
+          return `${sourcePath}.staged`;
+        },
+      };
+      const repository = { updateProgress: vi.fn(async () => undefined) };
+      const service = new OrgImportService(
+        {} as any,
+        repository as any,
+        { getLocalAdapterForOrg: async () => adapter } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const stages = await (service as any)._stageAssets(
+        'job-1',
+        {
+          domainPaths: { File: fileDomain },
+          manifest: {
+            schema: ORG_EXPORT_SCHEMA,
+            assets: {
+              'file-valid': asset('file-valid', validPath, { kind: 'file' }),
+              'orphan-asset': asset('orphan-asset', orphanPath, { kind: 'file' }),
+              'font:brand-1:0': asset('font:brand-1:0', fontPath, {
+                kind: 'font',
+                sourcePath: 'https://cdn.example.test/brand.ttf',
+              }),
+            },
+          },
+          assetPaths: {
+            [sha256(Buffer.from(validBytes))]: validPath,
+            [sha256(Buffer.from(orphanBytes))]: orphanPath,
+            [sha256(Buffer.from(fontBytes))]: fontPath,
+          },
+        },
+        'org-destination',
+        [],
+        {},
+      );
+
+      expect(Object.keys(stages).sort()).toEqual(['file-valid', 'font:brand-1:0']);
+      expect(stages['orphan-asset']).toBeUndefined();
+      expect(written).toEqual([validPath, fontPath]);
+      expect(repository.updateProgress).toHaveBeenCalledTimes(2);
+      expect(repository.updateProgress).toHaveBeenLastCalledWith('job-1', {
+        stagedAssets: [`${validPath}.staged`, `${fontPath}.staged`],
+      });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
