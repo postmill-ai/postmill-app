@@ -191,6 +191,41 @@ describe('shared Sentry scrubber', () => {
     expect(event.request.data).not.toContain('reset-token');
   });
 
+  it('redacts the activation and reset tokens in link paths', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/auth/activate/activation-jwt',
+        headers: {
+          referer: 'https://app.example.test/auth/forgot/reset-token?x=1',
+        },
+      },
+    });
+    const breadcrumb = scrubBreadcrumb({
+      data: {
+        from: '/auth/forgot/reset-token',
+        to: '/auth/activate/activation-jwt',
+      },
+    });
+
+    expect(event.request.url).toBe(
+      'https://app.example.test/auth/activate/[REDACTED]'
+    );
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/auth/forgot/[REDACTED]?x=1'
+    );
+    expect(breadcrumb.data).toEqual({
+      from: '/auth/forgot/[REDACTED]',
+      to: '/auth/activate/[REDACTED]',
+    });
+    expect(scrubUrl('https://app.example.test/api/auth/forgot-return')).toBe(
+      'https://app.example.test/api/auth/forgot-return'
+    );
+    expect(JSON.stringify(event)).not.toContain('activation-jwt');
+    expect(JSON.stringify(event)).not.toContain('reset-token');
+    expect(JSON.stringify(breadcrumb)).not.toContain('activation-jwt');
+    expect(JSON.stringify(breadcrumb)).not.toContain('reset-token');
+  });
+
   it('keeps a body field named code on non-OAuth routes', () => {
     const event = scrubEvent({
       request: {

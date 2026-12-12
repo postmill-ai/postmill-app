@@ -119,6 +119,29 @@ describe('initializeSentry callbacks', () => {
     expect(JSON.stringify(scrubbed)).not.toContain('reset-token');
   });
 
+  it('redacts the activation token in the Referer of the /auth/activate request', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: '/auth/activate',
+          headers: {
+            referer: 'https://app.example.test/auth/activate/activation-jwt',
+          },
+          data: JSON.stringify({ code: 'activation-token' }),
+        },
+      },
+      {}
+    );
+
+    expect(scrubbed!.request!.headers!.referer).toBe(
+      'https://app.example.test/auth/activate/[REDACTED]'
+    );
+    expect(JSON.stringify(scrubbed)).not.toContain('activation-jwt');
+    expect(JSON.stringify(scrubbed)).not.toContain('activation-token');
+  });
+
   it('keeps a body field named code on non-OAuth routes', () => {
     const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
     const scrubbed = options.beforeSend!(

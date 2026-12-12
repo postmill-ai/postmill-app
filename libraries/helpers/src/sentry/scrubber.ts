@@ -21,10 +21,10 @@ const SENSITIVE_QUERY_PARAMS = new Set([
   'access_token', 'refresh_token', 'id_token', 'token',
 ]);
 
-// `code` and `state` are single-use secrets in OAuth handshakes and in the
-// account activation / password-reset flows, but also ordinary names (error
-// codes, state machines) in other request bodies. Scrub them in request bodies
-// only when the event belongs to one of those handshakes.
+// `code` and `state` are single-use secrets in OAuth handshakes and account
+// activation, but also ordinary names (error codes, state machines) in other
+// request bodies. Scrub them in request bodies only when the event belongs to
+// one of those handshakes.
 const HANDSHAKE_BODY_FIELDS = new Set(['code', 'state']);
 
 const HANDSHAKE_BODY_ROUTES = [
@@ -35,8 +35,13 @@ const HANDSHAKE_BODY_ROUTES = [
   /^\/settings\/comms\/oauth\/[^/]+\/callback\/?$/,
   /^\/settings\/shortlinks\/config\/[^/]+\/oauth\/callback\/?$/,
   /^\/auth\/activate\/?$/,
-  /^\/auth\/forgot-return\/?$/,
 ];
+
+// Activation emails link to `/auth/activate/<jwt>` and reset emails to
+// `/auth/forgot/<token>`; the pages POST to the body routes above. A same-origin
+// page sends its own URL as `Referer`, so the token can reach request URLs,
+// referers and navigation breadcrumbs even when the body field is redacted.
+const TOKEN_PATH = /(\/auth\/(?:activate|forgot)\/)[^/?#]+/g;
 
 const SENSITIVE_LOG_ATTRIBUTES = new Set([
   'user.email', 'user.name', 'user.username',
@@ -103,8 +108,9 @@ function scrubQueryParams(value: unknown): unknown {
   return value;
 }
 
-export function scrubUrl(url: string): string {
-  if (typeof url !== 'string') return url;
+export function scrubUrl(rawUrl: string): string {
+  if (typeof rawUrl !== 'string') return rawUrl;
+  const url = rawUrl.replace(TOKEN_PATH, `$1${REDACTED}`);
   const hashIndex = url.indexOf('#');
   const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
   const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
@@ -132,7 +138,8 @@ function scrubHeaders(headers?: Record<string, string>): Record<string, string> 
     if (isSensitiveField(key)) {
       scrubbed[key] = REDACTED;
     } else if (key.toLowerCase() === 'referer' && typeof val === 'string') {
-      // A callback page sends its own `?code=…&state=…` URL as the Referer.
+      // A callback or activation page sends its own URL as the Referer; scrubUrl
+      // redacts callback query secrets and activation/reset token paths.
       scrubbed[key] = scrubUrl(val);
     } else {
       scrubbed[key] = val;
