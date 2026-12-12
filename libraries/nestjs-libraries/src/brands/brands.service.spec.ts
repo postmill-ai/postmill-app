@@ -11,6 +11,7 @@ interface MockBrandsRepository {
   countBrands: ReturnType<typeof vi.fn>;
   createBrand: ReturnType<typeof vi.fn>;
   updateBrand: ReturnType<typeof vi.fn>;
+  upsertDefaultBrand: ReturnType<typeof vi.fn>;
   deleteBrand: ReturnType<typeof vi.fn>;
   setBrandAsDefault: ReturnType<typeof vi.fn>;
   listHashtagSets: ReturnType<typeof vi.fn>;
@@ -34,6 +35,7 @@ describe('BrandsService', () => {
       countBrands: vi.fn(),
       createBrand: vi.fn(),
       updateBrand: vi.fn(),
+      upsertDefaultBrand: vi.fn(),
       deleteBrand: vi.fn(),
       setBrandAsDefault: vi.fn(),
       listHashtagSets: vi.fn(),
@@ -97,34 +99,20 @@ describe('BrandsService', () => {
   });
 
   describe('createBrand', () => {
-    it('marks the first brand of an org as default', async () => {
-      repository.countBrands.mockResolvedValue(0);
-      repository.createBrand.mockResolvedValue({ id: 'b1' });
+    it('leaves the default decision to the repository (no stale count read)', async () => {
+      repository.createBrand.mockResolvedValue({ id: 'b1', isDefault: true });
 
-      await service.createBrand('org-1', { name: 'My Brand' });
+      const result = await service.createBrand('org-1', { name: 'My Brand' });
 
       expect(repository.createBrand).toHaveBeenCalledWith('org-1', {
         name: 'My Brand',
         slug: 'my-brand',
-        isDefault: true,
       });
-    });
-
-    it('does not mark subsequent brands as default', async () => {
-      repository.countBrands.mockResolvedValue(2);
-      repository.createBrand.mockResolvedValue({ id: 'b3' });
-
-      await service.createBrand('org-1', { name: 'Third' });
-
-      expect(repository.createBrand).toHaveBeenCalledWith('org-1', {
-        name: 'Third',
-        slug: 'third',
-        isDefault: false,
-      });
+      expect(repository.countBrands).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ id: 'b1', isDefault: true });
     });
 
     it('slugifies the name (lowercase, dashes, strips symbols and edge dashes)', async () => {
-      repository.countBrands.mockResolvedValue(1);
       repository.createBrand.mockResolvedValue({ id: 'b2' });
 
       await service.createBrand('org-1', { name: '  --My!! Cool   Brand 2.0--  ' });
@@ -134,7 +122,6 @@ describe('BrandsService', () => {
     });
 
     it('passes through optional fields', async () => {
-      repository.countBrands.mockResolvedValue(1);
       repository.createBrand.mockResolvedValue({ id: 'b2' });
 
       await service.createBrand('org-1', {
@@ -152,7 +139,6 @@ describe('BrandsService', () => {
         platformInstructions: { x: 'short' },
         enabled: false,
         slug: 'b',
-        isDefault: false,
       });
     });
 
@@ -228,66 +214,56 @@ describe('BrandsService', () => {
     });
   });
 
-  describe('deleteBrand', () => {
-    it('returns null when the brand does not exist in the org', async () => {
-      repository.getBrand.mockResolvedValue(null);
+  describe('upsertDefaultBrand', () => {
+    it('delegates the atomic upsert to the repository', async () => {
+      repository.upsertDefaultBrand.mockResolvedValue({ id: 'b1', isDefault: true });
 
-      expect(await service.deleteBrand('org-1', 'missing')).toBeNull();
-      expect(repository.deleteBrand).not.toHaveBeenCalled();
+      const result = await service.upsertDefaultBrand('org-1', {
+        instructions: 'Be concise',
+      });
+
+      expect(repository.upsertDefaultBrand).toHaveBeenCalledWith('org-1', {
+        instructions: 'Be concise',
+      });
+      expect(result).toMatchObject({ id: 'b1', isDefault: true });
     });
 
-    it('returns null when the repository delete misses (org-scoped)', async () => {
-      repository.getBrand.mockResolvedValue({ id: 'b1', isDefault: false });
+    it('keeps legacy preferred formats already saved on the default brand', async () => {
+      repository.getDefaultBrand.mockResolvedValue({
+        id: 'b1',
+        preferredFormats: ['legacy-format'],
+      });
+      repository.upsertDefaultBrand.mockResolvedValue({
+        id: 'b1',
+        preferredFormats: ['legacy-format', 'ig-post'],
+      });
+
+      await service.upsertDefaultBrand('org-1', {
+        preferredFormats: ['legacy-format', 'ig-post'],
+      });
+
+      expect(repository.getDefaultBrand).toHaveBeenCalledWith('org-1');
+      expect(repository.upsertDefaultBrand).toHaveBeenCalledWith('org-1', {
+        preferredFormats: ['legacy-format', 'ig-post'],
+      });
+    });
+  });
+
+  describe('deleteBrand', () => {
+    it('delegates delete + default promotion to the repository (single transaction)', async () => {
+      repository.deleteBrand.mockResolvedValue({ id: 'b1' });
+
+      const result = await service.deleteBrand('org-1', 'b1');
+
+      expect(repository.deleteBrand).toHaveBeenCalledWith('org-1', 'b1');
+      expect(repository.setBrandAsDefault).not.toHaveBeenCalled();
+      expect(result).toEqual({ id: 'b1' });
+    });
+
+    it('returns null when the brand does not exist in the org', async () => {
       repository.deleteBrand.mockResolvedValue(null);
 
-      expect(await service.deleteBrand('org-1', 'b1')).toBeNull();
-      expect(repository.setBrandAsDefault).not.toHaveBeenCalled();
-    });
-
-    it('deletes a non-default brand without touching the default', async () => {
-      repository.getBrand.mockResolvedValue({ id: 'b2', isDefault: false });
-      repository.deleteBrand.mockResolvedValue({ id: 'b2' });
-
-      const result = await service.deleteBrand('org-1', 'b2');
-
-      expect(result).toEqual({ id: 'b2' });
-      expect(repository.countBrands).not.toHaveBeenCalled();
-      expect(repository.setBrandAsDefault).not.toHaveBeenCalled();
-    });
-
-    it('reassigns default to the first remaining brand when the default is deleted', async () => {
-      repository.getBrand.mockResolvedValue({ id: 'b1', isDefault: true });
-      repository.deleteBrand.mockResolvedValue({ id: 'b1' });
-      repository.countBrands.mockResolvedValue(2);
-      repository.getFirstBrand.mockResolvedValue({ id: 'b2' });
-
-      const result = await service.deleteBrand('org-1', 'b1');
-
-      expect(result).toEqual({ id: 'b1' });
-      expect(repository.setBrandAsDefault).toHaveBeenCalledWith('org-1', 'b2');
-    });
-
-    it('does not reassign when the deleted default was the only brand', async () => {
-      repository.getBrand.mockResolvedValue({ id: 'b1', isDefault: true });
-      repository.deleteBrand.mockResolvedValue({ id: 'b1' });
-      repository.countBrands.mockResolvedValue(0);
-
-      const result = await service.deleteBrand('org-1', 'b1');
-
-      expect(result).toEqual({ id: 'b1' });
-      expect(repository.getFirstBrand).not.toHaveBeenCalled();
-      expect(repository.setBrandAsDefault).not.toHaveBeenCalled();
-    });
-
-    it('skips reassignment when no first brand can be resolved', async () => {
-      repository.getBrand.mockResolvedValue({ id: 'b1', isDefault: true });
-      repository.deleteBrand.mockResolvedValue({ id: 'b1' });
-      repository.countBrands.mockResolvedValue(1);
-      repository.getFirstBrand.mockResolvedValue(null);
-
-      await service.deleteBrand('org-1', 'b1');
-
-      expect(repository.setBrandAsDefault).not.toHaveBeenCalled();
+      expect(await service.deleteBrand('org-1', 'missing')).toBeNull();
     });
   });
 
@@ -366,21 +342,19 @@ describe('BrandsService', () => {
   });
 
   describe('setDefaultBrand', () => {
-    it('returns null when the brand is not in the org', async () => {
-      repository.getBrand.mockResolvedValue(null);
-
-      expect(await service.setDefaultBrand('org-1', 'foreign')).toBeNull();
-      expect(repository.setBrandAsDefault).not.toHaveBeenCalled();
-    });
-
     it('delegates to setBrandAsDefault (repository enforces exactly-one-default)', async () => {
-      repository.getBrand.mockResolvedValue({ id: 'b2', isDefault: false });
       repository.setBrandAsDefault.mockResolvedValue({ id: 'b2', isDefault: true });
 
       const result = await service.setDefaultBrand('org-1', 'b2');
 
       expect(repository.setBrandAsDefault).toHaveBeenCalledWith('org-1', 'b2');
       expect(result).toMatchObject({ id: 'b2', isDefault: true });
+    });
+
+    it('returns null when the brand is not in the org', async () => {
+      repository.setBrandAsDefault.mockResolvedValue(null);
+
+      expect(await service.setDefaultBrand('org-1', 'foreign')).toBeNull();
     });
   });
 });

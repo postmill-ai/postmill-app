@@ -210,7 +210,14 @@ Invariants:
   read/write is scoped by both organization and brand; deleting a brand cascades to its sets.
   `BrandsService` and `brands/brand-kit.ts`
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve
-  explicit ids strictly by organization. Palette and logo entries may carry optional semantic roles
+  explicit ids strictly by organization. **Exactly one brand per org is default whenever the org has
+  brands.** Writes that can move the default (create, delete, set-default, `PUT /ai/brand-profile`)
+  run in a `BrandsRepository` transaction that first takes `Organization` `FOR UPDATE`; the earlier
+  clear/set pair and the create-time `countBrands` were separate auto-committed statements and could
+  interleave. `getDefaultBrand` orders by `(createdAt, id)` so a stray duplicate is still
+  deterministic, and a one-time migration collapses pre-existing duplicates / missing defaults.
+  Do not set `isDefault` through a plain `updateBrand` or a raw model write — go through the
+  repository transition methods. Palette and logo entries may carry optional semantic roles
   (`primary`/`accent`/`background`/`text` and `main`/`icon`/`dark`) inside their existing JSON columns.
   `AIBrandProfile.timezone` is the nullable per-brand calendar zone: the calendar uses it before
   falling back to the user's zone, and updates require `brands:update`.

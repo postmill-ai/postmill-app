@@ -6,6 +6,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
 }));
 
 const model = {
+  $queryRaw: vi.fn(),
   aIBrandProfile: {
     findFirst: vi.fn(),
     findMany: vi.fn(),
@@ -13,7 +14,9 @@ const model = {
     update: vi.fn(),
   },
 };
-const tx = { ...model, $queryRaw: vi.fn() };
+// One shared client: the transaction mock resolves to the same object, so the
+// lock mock is visible on both `model` and `tx`.
+const tx = model;
 const transaction = { model: { $transaction: vi.fn((fn: any) => fn(tx)) } };
 const prisma = { model } as any;
 const repository = new BrandsRepository(prisma, prisma, transaction as any);
