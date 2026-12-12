@@ -23,5 +23,11 @@ export interface AuthCapability {
    * Adapters whose provider token is reusable (OAuth access tokens) omit it.
    */
   consumeToken?(providerToken: string): Promise<void>;
-  postRegistration?(providerToken: string, orgId: string): Promise<void>;
+  /**
+   * Optional post-registration hook. `loginTicket` is the Postmill-signed
+   * single-use login ticket, NOT a provider access token — the raw provider
+   * credential never leaves `AuthService.checkExists`. Put any provider data
+   * this hook needs on the ticket when it is minted.
+   */
+  postRegistration?(loginTicket: string, orgId: string): Promise<void>;
 }

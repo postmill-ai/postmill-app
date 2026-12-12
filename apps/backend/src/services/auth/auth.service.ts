@@ -13,6 +13,7 @@ import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import crypto from 'crypto';
 import {
   sign as signJwt,
@@ -29,12 +30,20 @@ const PROVIDER_LOGIN_TICKET_ISSUER = 'postmill';
 const PROVIDER_LOGIN_TICKET_AUDIENCE = 'postmill:provider-login';
 const PROVIDER_LOGIN_TICKET_PURPOSE = 'provider-login';
 const PROVIDER_LOGIN_TICKET_TTL_SECONDS = 10 * 60;
+// A ticket is single-use: its jti is stored in Redis until it is redeemed (or
+// the ticket expires, at which point the key's TTL removes it). Redemption is
+// GETDEL, so two concurrent register/login requests cannot both succeed.
+const PROVIDER_LOGIN_TICKET_KEY_PREFIX = 'provider-login-ticket:';
 
 export interface ProviderLoginIdentity {
   id: string;
   email?: string;
   name?: string | null;
   picture?: string | null;
+}
+
+export interface ProviderLoginTicket extends ProviderLoginIdentity {
+  jti: string;
 }
 
 interface ProviderLoginTicketPayload extends JwtPayload {
@@ -46,16 +55,18 @@ interface ProviderLoginTicketPayload extends JwtPayload {
   picture?: string | null;
 }
 
-export function signProviderLoginTicket(
+function createProviderLoginTicket(
   provider: string,
   user: ProviderLoginIdentity
-): string {
+): { ticket: string; jti: string } {
   const secret = process.env.JWT_SECRET;
   if (!secret) {
     throw new Error('JWT_SECRET is not configured');
   }
 
-  return signJwt(
+  const jti = crypto.randomUUID();
+
+  const ticket = signJwt(
     {
       purpose: PROVIDER_LOGIN_TICKET_PURPOSE,
       provider: provider.toUpperCase(),
@@ -70,14 +81,46 @@ export function signProviderLoginTicket(
       expiresIn: PROVIDER_LOGIN_TICKET_TTL_SECONDS,
       issuer: PROVIDER_LOGIN_TICKET_ISSUER,
       audience: PROVIDER_LOGIN_TICKET_AUDIENCE,
+      jwtid: jti,
     }
   );
+
+  return { ticket, jti };
+}
+
+export function signProviderLoginTicket(
+  provider: string,
+  user: ProviderLoginIdentity
+): string {
+  return createProviderLoginTicket(provider, user).ticket;
+}
+
+/**
+ * Mint a single-use login ticket and register its jti in Redis. The raw
+ * provider credential never leaves the server; the browser carries this ticket
+ * back to /auth/register or /auth/login, where `loginOrRegisterProvider`
+ * redeems it exactly once.
+ */
+export async function issueProviderLoginTicket(
+  provider: string,
+  user: ProviderLoginIdentity
+): Promise<string> {
+  const { ticket, jti } = createProviderLoginTicket(provider, user);
+
+  await ioRedis.set(
+    `${PROVIDER_LOGIN_TICKET_KEY_PREFIX}${jti}`,
+    '1',
+    'EX',
+    PROVIDER_LOGIN_TICKET_TTL_SECONDS
+  );
+
+  return ticket;
 }
 
 function readProviderLoginTicket(
   provider: Provider,
   token: string
-): ProviderLoginIdentity | null {
+): ProviderLoginTicket | null {
   if (!token || !process.env.JWT_SECRET) {
     return null;
   }
@@ -97,7 +140,9 @@ function readProviderLoginTicket(
     payload.purpose !== PROVIDER_LOGIN_TICKET_PURPOSE ||
     payload.provider !== provider.toUpperCase() ||
     typeof payload.providerId !== 'string' ||
-    !payload.providerId
+    !payload.providerId ||
+    typeof payload.jti !== 'string' ||
+    !payload.jti
   ) {
     return null;
   }
@@ -107,6 +152,7 @@ function readProviderLoginTicket(
     email: typeof payload.email === 'string' ? payload.email : undefined,
     name: typeof payload.name === 'string' ? payload.name : null,
     picture: typeof payload.picture === 'string' ? payload.picture : null,
+    jti: payload.jti,
   };
 }
 
@@ -393,10 +439,17 @@ export class AuthService {
       throw new Error('Invalid provider token');
     }
 
-    // The signed payload is the credential, so burn it before touching the
-    // account: a replay must fail even if the first exchange stopped at the
-    // register screen. (checkExists leaves the token intact for this hop.)
-    await this._consumeProviderToken(providerInstance, body.providerToken);
+    // Redeem the ticket exactly once, before touching the account: a replay
+    // must fail even if the first exchange stopped at the register screen.
+    // GETDEL is atomic, so concurrent redemptions cannot both win.
+    const redeemed = await ioRedis.getdel(
+      `${PROVIDER_LOGIN_TICKET_KEY_PREFIX}${providerUser.jti}`
+    );
+    if (redeemed !== '1') {
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
 
     const user = await this._userService.getUserByProvider(
       providerUser.id,
@@ -653,17 +706,20 @@ export class AuthService {
     if (checkExists) {
       // Single-use credentials are burned here — before the session JWT is
       // minted — so replaying the same callback payload cannot mint a second
-      // session while the provider-side TTL is still running. The no-account
-      // branch below returns the token for the /auth/register hop, which
-      // consumes it when it creates the account.
+      // session while the provider-side TTL is still running.
       await this._consumeProviderToken(providerInstance, token);
       const jwt = await this.jwt(checkExists);
       return { jwt, userId: checkExists.id };
     }
 
+    // No account yet: this exchange is the only chance to verify the provider
+    // credential, so burn it before minting the ticket. The ticket itself is
+    // then redeemed exactly once by /auth/register or /auth/login.
+    await this._consumeProviderToken(providerInstance, token);
+
     // The client must not receive the raw provider token — /auth/register and
     // /auth/login only accept this short-lived, provider-bound signed ticket.
-    const loginTicket = signProviderLoginTicket(provider, user);
+    const loginTicket = await issueProviderLoginTicket(provider, user);
 
     // Providers whose identity can lack an email (Apple with a hidden relay
     // address) signal the register form to re-prompt for one; the user-supplied

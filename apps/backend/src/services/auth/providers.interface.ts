@@ -18,8 +18,9 @@ export abstract class AuthProviderAbstract {
     picture?: string | null;
     name?: string | null;
   }> | false;
+  // Receives the Postmill-signed login ticket, not the provider access token.
   async postRegistration(
-    providerToken: string,
+    loginTicket: string,
     orgId: string
   ): Promise<void> {}
 
