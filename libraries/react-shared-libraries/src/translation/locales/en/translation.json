@@ -6982,6 +6982,8 @@
   "api_key_warning": "You will not be able to see this key again. Copy it now or you will have to create a new one.",
   "api_keys": "API Keys",
   "api_keys_description": "Manage API keys for programmatic access to Postmill.",
+  "failed_to_load_api_keys": "Failed to load API keys",
+  "failed_to_load_api_keys_description": "Check your connection and try again.",
   "app_icon": "App icon",
   "app_name": "App Name",
   "applies_all_channels": "Applies to all channels",

@@ -6982,6 +6982,8 @@
   "api_key_warning": "Du kannst diesen Schlüssel nicht erneut sehen. Kopiere ihn jetzt, sonst musst du einen neuen erstellen.",
   "api_keys": "API-Schlüssel",
   "api_keys_description": "Verwalte API-Schlüssel für den programmatischen Zugriff auf Postmill.",
+  "failed_to_load_api_keys": "API-Schlüssel konnten nicht geladen werden",
+  "failed_to_load_api_keys_description": "Prüfe deine Verbindung und versuche es erneut.",
   "app_icon": "App-Symbol",
   "app_name": "App-Name",
   "applies_all_channels": "Gilt für alle Kanäle",

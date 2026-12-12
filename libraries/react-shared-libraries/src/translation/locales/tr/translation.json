@@ -6982,6 +6982,8 @@
   "api_key_warning": "Bu anahtarı bir daha göremeyeceksiniz. Şimdi kopyalayın yoksa yeni bir tane oluşturmanız gerekecek.",
   "api_keys": "API Anahtarları",
   "api_keys_description": "Postmill'e programatik erişim için API anahtarlarını yönetin.",
+  "failed_to_load_api_keys": "API anahtarları yüklenemedi",
+  "failed_to_load_api_keys_description": "Bağlantınızı kontrol edip tekrar deneyin.",
   "app_icon": "Uygulama simgesi",
   "app_name": "Uygulama Adı",
   "applies_all_channels": "Tüm kanallar için geçerli",

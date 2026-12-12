@@ -6982,6 +6982,8 @@
   "api_key_warning": "Bạn sẽ không thể xem lại khóa này. Hãy sao chép ngay nếu không bạn sẽ phải tạo khóa mới.",
   "api_keys": "Khóa API",
   "api_keys_description": "Quản lý khóa API để truy cập Postmill bằng chương trình.",
+  "failed_to_load_api_keys": "Không thể tải khóa API",
+  "failed_to_load_api_keys_description": "Kiểm tra kết nối của bạn và thử lại.",
   "app_icon": "Biểu tượng ứng dụng",
   "app_name": "Tên ứng dụng",
   "applies_all_channels": "Áp dụng cho tất cả kênh",

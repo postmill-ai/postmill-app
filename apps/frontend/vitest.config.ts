@@ -35,6 +35,7 @@ export default defineConfig({
     },
     include: [
       'src/components/analytics/**/*.spec.{ts,tsx}',
+      'src/components/api-keys/**/*.spec.{ts,tsx}',
       'src/components/approved-apps/**/*.spec.{ts,tsx}',
       'src/components/files/**/*.spec.{ts,tsx}',
       'src/components/errors/**/*.spec.{ts,tsx}',

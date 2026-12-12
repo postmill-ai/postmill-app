@@ -6982,6 +6982,8 @@
   "api_key_warning": "Anda tidak akan dapat melihat kunci ini lagi. Salin sekarang atau Anda harus membuat kunci baru.",
   "api_keys": "Kunci API",
   "api_keys_description": "Kelola kunci API untuk akses programatik ke Postmill.",
+  "failed_to_load_api_keys": "Gagal memuat kunci API",
+  "failed_to_load_api_keys_description": "Periksa koneksi Anda dan coba lagi.",
   "app_icon": "Ikon aplikasi",
   "app_name": "Nama aplikasi",
   "applies_all_channels": "Berlaku untuk semua kanal",

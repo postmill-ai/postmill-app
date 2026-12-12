@@ -6982,6 +6982,8 @@
   "api_key_warning": "이 키는 다시 볼 수 없습니다. 지금 복사하지 않으면 새로 만들어야 합니다.",
   "api_keys": "API 키",
   "api_keys_description": "Postmill에 프로그래밍 방식으로 접근하기 위한 API 키를 관리하세요.",
+  "failed_to_load_api_keys": "API 키를 불러오지 못했습니다",
+  "failed_to_load_api_keys_description": "연결을 확인한 후 다시 시도하세요.",
   "app_icon": "앱 아이콘",
   "app_name": "앱 이름",
   "applies_all_channels": "모든 채널에 적용",
