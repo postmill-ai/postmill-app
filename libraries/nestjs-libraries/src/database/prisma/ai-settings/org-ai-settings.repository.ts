@@ -42,6 +42,16 @@ export class OrgAiSettingsRepository {
     });
   }
 
+  // Stored "Primary" row, whether or not it is currently enabled. Only
+  // `setActive` uses this: budget carry-over (D3) must read the previous primary
+  // even after the org switched it Off, otherwise making another provider
+  // Primary silently drops the org's provider spend cap.
+  getStoredPrimary(orgId: string) {
+    return this._aiOrgProviderConfig.model.aIOrgProviderConfig.findFirst({
+      where: { organizationId: orgId, isActive: true },
+    });
+  }
+
   upsert(
     orgId: string,
     identifier: string,

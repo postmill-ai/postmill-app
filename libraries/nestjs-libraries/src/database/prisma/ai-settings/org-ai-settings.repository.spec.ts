@@ -57,6 +57,13 @@ describe('OrgAiSettingsRepository', () => {
     });
   });
 
+  it('getStoredPrimary reads the stored primary regardless of enabled', () => {
+    repository.getStoredPrimary('org1');
+    expect(providerConfig.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org1', isActive: true },
+    });
+  });
+
   // 1.2: the version-agnostic read must NOT pin a version (getByIdentifier's
   // findUnique defaults to v1 and misses a v2-pinned row) — findFirst with no
   // version in the where, enabled rows first, then newest.

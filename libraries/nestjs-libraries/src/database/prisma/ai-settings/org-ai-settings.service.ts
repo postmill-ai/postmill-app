@@ -259,8 +259,10 @@ export class OrgAiSettingsService {
 
     // D3: provider-scoped budgets copy from the previously active row when the new
     // row's budget columns are null. This keeps a version activation from silently
-    // dropping an org's configured cap.
-    const previousActive = await this._repository.getActive(orgId);
+    // dropping an org's configured cap. Read the stored "Primary" flag, not the
+    // runtime-active row: switching the old primary Off retains `isActive` so its
+    // budget must still carry over when the org makes another provider Primary.
+    const previousActive = await this._repository.getStoredPrimary(orgId);
     const shouldCopyBudget =
       previousActive &&
       (previousActive.identifier !== identifier || previousActive.version !== resolvedVersion);
