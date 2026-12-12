@@ -13,6 +13,16 @@ import {
 
 type JsonInput = Prisma.InputJsonValue;
 
+const NOTIFICATION_PREFERENCE_LOCK_PREFIX = 'notification-preference:';
+
+/**
+ * Key for the per-user transaction advisory lock shared by preference saves and
+ * digest routing. Both paths must derive it here so a routing read+enqueue can
+ * never interleave with a frequency change.
+ */
+export const notificationPreferenceLockKey = (userId: string): string =>
+  `${NOTIFICATION_PREFERENCE_LOCK_PREFIX}${userId}`;
+
 export interface NotificationPreferenceData {
   masters: ChannelToggles;
   categories: Record<NotificationCategory, ChannelToggles>;
@@ -132,9 +142,37 @@ export class NotificationPreferenceService {
     return result;
   }
 
+  /**
+   * Run `fn` while holding the per-user advisory lock for every user in
+   * `userIds`. Locks are acquired in a stable sorted order so two concurrent
+   * fan-outs with overlapping recipients cannot deadlock. Digest routing uses
+   * this to read the frequency and enqueue under the same lock as a preference
+   * save, closing the window where a daily→instant switch could strand a row.
+   */
+  async withUserLocks(
+    userIds: string[],
+    fn: () => Promise<void>
+  ): Promise<void> {
+    const uniqueUserIds = Array.from(new Set(userIds)).sort();
+    if (uniqueUserIds.length === 0) {
+      await fn();
+      return;
+    }
+
+    await this._transaction.model.$transaction(async (tx) => {
+      for (const userId of uniqueUserIds) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${notificationPreferenceLockKey(
+          userId
+        )}, 0))`;
+      }
+      await fn();
+    });
+  }
+
   async updatePreferences(
     userId: string,
-    body: UpdateNotificationPreferenceDto
+    body: UpdateNotificationPreferenceDto,
+    beforePersist?: (current: NotificationPreferenceData) => Promise<void>
   ): Promise<NotificationPreferenceData> {
     return this._transaction.model.$transaction(async (tx) => {
       // Serialize the read-merge-write per user. A transaction alone is not
@@ -142,13 +180,22 @@ export class NotificationPreferenceService {
       // JSON and each write a snapshot built from it, so whichever commits last
       // restores fields the other request just changed. The transaction-scoped
       // advisory lock makes the second request observe the first request's
-      // committed row before it merges its patch.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`notification-preference:${userId}`}, 0))`;
+      // committed row before it merges its patch. Digest routing takes the same
+      // lock, so `beforePersist` must run here: reconciling outside it would
+      // leave a window where routing reads the old frequency and queues a row
+      // after the reconciliation already ran.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${notificationPreferenceLockKey(
+        userId
+      )}, 0))`;
 
       const row = await tx.notificationPreference.findUnique({
         where: { userId },
       });
       const current = row ? this.toData(row) : this._defaultData();
+
+      if (beforePersist) {
+        await beforePersist(current);
+      }
 
       const nextMasters: ChannelToggles = body.masters
         ? { ...current.masters, ...body.masters }

@@ -219,6 +219,55 @@ describe('NotificationPreferenceService', () => {
       expect(result.digestFrequency).toBe('weekly');
       expect(result.masters).toEqual({ email: true, push: true, inApp: true });
     });
+
+    it('runs the beforePersist callback after locking and before the upsert', async () => {
+      const { service, tx } = makeTransactionalService(row);
+      const beforePersist = vi.fn().mockResolvedValue(undefined);
+
+      await service.updatePreferences(
+        'user-1',
+        { digestFrequency: 'instant' },
+        beforePersist
+      );
+
+      expect(beforePersist).toHaveBeenCalledWith(
+        expect.objectContaining({ digestFrequency: 'daily' })
+      );
+      expect(
+        tx.$executeRaw.mock.invocationCallOrder[0]
+      ).toBeLessThan(beforePersist.mock.invocationCallOrder[0]);
+      expect(
+        beforePersist.mock.invocationCallOrder[0]
+      ).toBeLessThan(
+        tx.notificationPreference.upsert.mock.invocationCallOrder[0]
+      );
+    });
+  });
+
+  describe('withUserLocks', () => {
+    it('locks unique users in a stable order and runs the callback in the transaction', async () => {
+      const { service, tx, transaction } = makeTransactionalService(null);
+      const fn = vi.fn().mockResolvedValue(undefined);
+
+      await service.withUserLocks(['user-b', 'user-a', 'user-b'], fn);
+
+      expect(transaction.model.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(
+        tx.$executeRaw.mock.invocationCallOrder[1]
+      ).toBeLessThan(fn.mock.invocationCallOrder[0]);
+      expect(fn).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs the callback without opening a transaction when there are no users', async () => {
+      const { service, transaction } = makeTransactionalService(null);
+      const fn = vi.fn().mockResolvedValue(undefined);
+
+      await service.withUserLocks([], fn);
+
+      expect(transaction.model.$transaction).not.toHaveBeenCalled();
+      expect(fn).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('UpdateNotificationPreferenceDto', () => {

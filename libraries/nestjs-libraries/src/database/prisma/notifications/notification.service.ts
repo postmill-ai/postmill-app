@@ -130,15 +130,25 @@ export class NotificationService {
     userId: string,
     body: UpdateNotificationPreferenceDto
   ): Promise<NotificationPreferenceData> {
-    const before = await this._preferenceService.getPreferences(userId);
-
-    if (body.digestFrequency && body.digestFrequency !== before.digestFrequency) {
-      // Reconcile before persisting the new frequency: if delivery or cleanup
-      // fails, the old frequency remains and a retry can still reconcile.
-      await this._reconcileDigestQueue(userId, before, body.digestFrequency);
-    }
-
-    return this._preferenceService.updatePreferences(userId, body);
+    // The preference service runs this callback inside the same per-user
+    // advisory lock that digest routing takes, after reading the committed
+    // frequency and before persisting the new one. Reconciling outside the lock
+    // would let routing read the old frequency and queue a row after the
+    // reconciliation ran. Keeping it before the upsert preserves the retry
+    // story: if delivery or cleanup fails, the transaction rolls back and the
+    // old frequency can reconcile again.
+    return this._preferenceService.updatePreferences(
+      userId,
+      body,
+      async (before) => {
+        if (
+          body.digestFrequency &&
+          body.digestFrequency !== before.digestFrequency
+        ) {
+          await this._reconcileDigestQueue(userId, before, body.digestFrequency);
+        }
+      }
+    );
   }
 
   /**
@@ -421,34 +431,45 @@ export class NotificationService {
     recipients: { userId: string; email: string }[],
     html?: string
   ): Promise<void> {
-    const frequencies = await this._preferenceService.getDigestFrequencies(
-      recipients.map((r) => r.userId)
-    );
-
     const instantRecipients: string[] = [];
-    const queuedRecipients: string[] = [];
 
-    for (const recipient of recipients) {
-      const frequency = frequencies[recipient.userId] ?? 'instant';
-      if (frequency === 'never') continue;
-      if (frequency === 'instant') {
-        instantRecipients.push(recipient.email);
-      } else {
-        queuedRecipients.push(recipient.userId);
+    // Read the frequency and enqueue under the same per-user advisory lock as
+    // preference saves. A frequency change cannot commit between those two
+    // steps; if it lands first we see the new frequency, and if it lands after
+    // it reconciles the row we just queued (daily/weekly → instant flushes it,
+    // → never discards it). Instant sends happen after the lock so the
+    // transaction never wraps provider I/O.
+    await this._preferenceService.withUserLocks(
+      recipients.map((r) => r.userId),
+      async () => {
+        const frequencies = await this._preferenceService.getDigestFrequencies(
+          recipients.map((r) => r.userId)
+        );
+        const queuedRecipients: string[] = [];
+
+        for (const recipient of recipients) {
+          const frequency = frequencies[recipient.userId] ?? 'instant';
+          if (frequency === 'never') continue;
+          if (frequency === 'instant') {
+            instantRecipients.push(recipient.email);
+          } else {
+            queuedRecipients.push(recipient.userId);
+          }
+        }
+
+        if (queuedRecipients.length > 0) {
+          await this._digestService.enqueueMany(queuedRecipients, orgId, {
+            title,
+            message,
+            html,
+            category,
+          });
+        }
       }
-    }
+    );
 
     for (const to of instantRecipients) {
       await this.sendEmail(to, title, message);
-    }
-
-    if (queuedRecipients.length > 0) {
-      await this._digestService.enqueueMany(queuedRecipients, orgId, {
-        title,
-        message,
-        html,
-        category,
-      });
     }
   }
 

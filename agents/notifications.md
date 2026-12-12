@@ -110,18 +110,29 @@ write would restore fields the earlier one changed. Any new writer to
 `NotificationPreference` must take the same lock (and merge only its own patch) or it can
 reintroduce the lost-update race.
 
+Digest routing is the other side of that decision: `_routeDigestEmails` reads
+`digestFrequency` and inserts `NotificationDigestQueue` rows under the same per-user lock
+(`NotificationPreferenceService.withUserLocks`, locks acquired in sorted order). A frequency
+change therefore cannot commit between the read and the enqueue. The change handler's queue
+reconciliation runs as a `beforePersist` callback inside the locked preference transaction —
+after the committed frequency is read, before the upsert — so it observes rows queued by a
+routing pass that held the lock first, and a failed flush rolls back the whole write.
+Instant sends happen after routing releases the lock, so no provider I/O runs inside the
+transaction.
+
 ## Channel routing & digest
 
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
   3). There are **no quiet hours and no per-user timezone scheduling** — digest timing
   is a fixed server cron (below).
-- Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
+- Digest (`digest: true`, email channel only) — `_routeDigestEmails`:
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
-  `NotificationPreferenceService.getDigestFrequencies`):
-  - `never` → skipped; `instant` → sent immediately via `sendEmail`;
+  `NotificationPreferenceService.getDigestFrequencies`), read and applied under the same
+  per-user advisory lock as preference saves:
+  - `never` → skipped; `instant` → sent immediately via `sendEmail` after the lock releases;
   - `daily`/`weekly` → `NotificationDigestService.enqueueMany` writes
-    `notificationDigestQueue` rows
-    (`libraries/nestjs-libraries/src/database/prisma/notifications/notification-digest.service.ts:35-51`).
+    `notificationDigestQueue` rows while the lock is held
+    (`libraries/nestjs-libraries/src/database/prisma/notifications/notification-digest.service.ts`).
 - Queue drain (Inngest, see `agents/jobs.md`):
   `apps/backend/src/inngest/functions/digest-email-daily.ts` (cron
   `TZ=America/New_York 0 9 * * *`) and `digest-email-weekly.ts` fetch targets
@@ -154,8 +165,12 @@ reintroduce the lost-update race.
   a skipped send keeps the claimed batch and stops for that organization. Switching
   any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
   instant/never → daily/weekly deletes stale rows so old content cannot resurface.
-  Reconciliation runs before the new frequency is persisted, so a delivery failure
-  leaves the old frequency in place and is retryable. `NotificationDigestQueue`
+  Reconciliation runs inside the same locked transaction, after reading the committed
+  frequency and before the new frequency is persisted, so a delivery failure rolls the
+  write back and leaves the old frequency in place for a retry. Together with the routing
+  lock this means an item emitted during a batched→instant switch is either delivered
+  instantly (the change committed first) or flushed with the queue (routing committed
+  first); it cannot be stranded in a frequency no cron drains. `NotificationDigestQueue`
   deliberately stores no frequency: rows are always interpreted under the user's
   current cadence, and a batched→instant switch is the only transition that consumes
   them immediately.
