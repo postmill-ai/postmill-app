@@ -303,6 +303,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   query-scrubbed too; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
   credential names) redacts secrets in `request.url`, `query_string` (string, object and
   tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
+  `CREDENTIAL_PATH_PATTERNS` redacts credentials carried in the path itself (MCP
+  `/mcp/:id`, `/sse/:id`, `/message/:id`, media-job webhook, org-export download, comms
+  webhook, public share/report links and Meta data-deletion codes) from `request.url`,
+  `event.transaction`, breadcrumb URLs and messages, plus any Postmill token prefix in
+  a path;
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.

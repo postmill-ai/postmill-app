@@ -48,6 +48,33 @@ describe('initializeSentry callbacks', () => {
     expect(JSON.stringify(scrubbed)).not.toContain('pm_live_lowercase_secret');
   });
 
+  it.each(['beforeSend', 'beforeSendTransaction'] as const)(
+    'redacts MCP path API keys from %s events before delivery',
+    (hook) => {
+      const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+      const handler = options[hook] as unknown as (
+        event: any,
+        hint: any
+      ) => any;
+      const scrubbed = handler(
+        {
+          type: 'transaction',
+          transaction: 'GET /sse/SECRETKEY123',
+          request: {
+            url: 'https://app.example.test/message/SECRETKEY123?keep=visible',
+          },
+        },
+        {}
+      );
+
+      expect(scrubbed.transaction).toBe('GET /sse/[REDACTED]');
+      expect(scrubbed.request.url).toBe(
+        'https://app.example.test/message/[REDACTED]?keep=visible'
+      );
+      expect(JSON.stringify(scrubbed)).not.toContain('SECRETKEY123');
+    }
+  );
+
   it('redacts tokens in log messages and attributes before delivery', () => {
     const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
     const log = {

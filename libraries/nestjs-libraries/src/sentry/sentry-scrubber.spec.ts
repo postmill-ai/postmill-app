@@ -226,6 +226,79 @@ describe('request URL and query strings', () => {
   });
 });
 
+describe('credential path segments', () => {
+  it.each([
+    ['/mcp/SECRETKEY123', '/mcp/[REDACTED]'],
+    ['/sse/SECRETKEY123', '/sse/[REDACTED]'],
+    ['/message/SECRETKEY123', '/message/[REDACTED]'],
+  ])('redacts the MCP API key from request.url %s', (url, expected) => {
+    const event = scrubEvent({ request: { url } });
+
+    expect(event.request.url).toBe(expected);
+  });
+
+  it('redacts a key path but keeps the query and fragment in an absolute URL', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/mcp/SECRETKEY123?keep=visible#section',
+      },
+    });
+
+    expect(event.request.url).toBe(
+      'https://app.example.test/mcp/[REDACTED]?keep=visible#section'
+    );
+  });
+
+  it.each([
+    [
+      '/media-jobs/webhook/job-123/hmac-secret',
+      '/media-jobs/webhook/job-123/[REDACTED]',
+    ],
+    ['/org-portability/download/download-token', '/org-portability/download/[REDACTED]'],
+    ['/webhooks/comms/slack/webhook-token', '/webhooks/comms/slack/[REDACTED]'],
+    [
+      '/public/design-share/share-token/preview/1/2',
+      '/public/design-share/[REDACTED]/preview/1/2',
+    ],
+    ['/public/campaign-report/report-token', '/public/campaign-report/[REDACTED]'],
+    ['/public/analytics-report/report-token', '/public/analytics-report/[REDACTED]'],
+    [
+      '/integrations/meta/data-deletion/confirmation-code',
+      '/integrations/meta/data-deletion/[REDACTED]',
+    ],
+  ])('redacts other credential path segments in %s', (url, expected) => {
+    const event = scrubEvent({ request: { url } });
+
+    expect(event.request.url).toBe(expected);
+  });
+
+  it('redacts Postmill token prefixes in an unenumerated path', () => {
+    const event = scrubEvent({
+      request: { url: '/legacy/proxy/pm_live_unenumerated/keep' },
+    });
+
+    expect(event.request.url).toBe('/legacy/proxy/[REDACTED]/keep');
+  });
+
+  it('redacts the path credential from the transaction name', () => {
+    const event = scrubEvent({
+      transaction: 'GET /mcp/SECRETKEY123',
+      request: { url: '/mcp/SECRETKEY123' },
+    });
+
+    expect(event.transaction).toBe('GET /mcp/[REDACTED]');
+    expect(event.request.url).toBe('/mcp/[REDACTED]');
+  });
+
+  it('leaves ordinary resource paths untouched', () => {
+    const event = scrubEvent({
+      request: { url: '/api/v1/campaigns/12345?keep=visible' },
+    });
+
+    expect(event.request.url).toBe('/api/v1/campaigns/12345?keep=visible');
+  });
+});
+
 describe('scrubBreadcrumb', () => {
   it('redacts URL secrets from breadcrumb data and messages', () => {
     const breadcrumb = scrubBreadcrumb({
@@ -266,6 +339,23 @@ describe('scrubBreadcrumb', () => {
       );
     }
   );
+
+  it('redacts path credentials from breadcrumb URLs and messages', () => {
+    const breadcrumb = scrubBreadcrumb({
+      category: 'fetch',
+      data: {
+        url: '/mcp/SECRETKEY123',
+        from: '/sse/SECRETKEY123',
+        to: '/message/SECRETKEY123',
+      },
+      message: 'GET /mcp/SECRETKEY123',
+    });
+
+    expect(breadcrumb.data.url).toBe('/mcp/[REDACTED]');
+    expect(breadcrumb.data.from).toBe('/sse/[REDACTED]');
+    expect(breadcrumb.data.to).toBe('/message/[REDACTED]');
+    expect(breadcrumb.message).toBe('GET /mcp/[REDACTED]');
+  });
 
   it('redacts bare token prefixes and caps message length', () => {
     const breadcrumb = scrubBreadcrumb({

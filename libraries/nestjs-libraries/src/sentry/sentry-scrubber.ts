@@ -54,6 +54,37 @@ const SECRET_TOKEN = /\b(?:pm_|posf_|pos_|pca_|pcs_)[A-Za-z0-9._~+/=-]{8,}\b/g;
 
 const ABSOLUTE_URL = /\bhttps?:\/\/[^\s"'<>]+/gi;
 
+// Routes that accept a credential as a path segment. Sentry copies the raw
+// request path into `request.url`, transaction names and breadcrumb URLs, so a
+// query-only scrub leaves these bearer secrets in place.
+const CREDENTIAL_PATH_PATTERNS: ReadonlyArray<RegExp> = [
+  // MCP API key in the path: /mcp/<key>, /sse/<key>, /message/<key>.
+  /(\/(?:mcp|sse|message))\/[^/?#\s]+/gi,
+  // Per-job webhook HMAC: /media-jobs/webhook/<jobId>/<token>.
+  /(\/media-jobs\/webhook\/[^/?#\s]+)\/[^/?#\s]+/gi,
+  // One-shot org export download: /org-portability/download/<token>.
+  /(\/org-portability\/download)\/[^/?#\s]+/gi,
+  // Per-config comms webhook: /webhooks/comms/<identifier>/<token>.
+  /(\/webhooks\/comms\/[^/?#\s]+)\/[^/?#\s]+/gi,
+  // Public share/report links: /public/<kind>/<token>[/…].
+  /(\/public\/(?:campaign-report|analytics-report|design-share))\/[^/?#\s]+/gi,
+  // Meta data-deletion status code: /integrations/meta/data-deletion/<code>.
+  /(\/integrations\/meta\/data-deletion)\/[^/?#\s]+/gi,
+];
+
+// Postmill-issued credentials can also be the only thing identifying a
+// credential segment (e.g. `/mcp/pm_live_…` on a route we did not enumerate).
+const PATH_TOKEN = /\/(?:pm_|posf_|pos_|pca_|pcs_)[A-Za-z0-9._~+=-]+/g;
+
+function scrubPath(path: string): string {
+  if (typeof path !== 'string') return path;
+  let scrubbed = path;
+  for (const pattern of CREDENTIAL_PATH_PATTERNS) {
+    scrubbed = scrubbed.replace(pattern, `$1/${REDACTED}`);
+  }
+  return scrubbed.replace(PATH_TOKEN, `/${REDACTED}`);
+}
+
 function scrubQueryString(queryString: string): string {
   const prefix = queryString.startsWith('?') ? '?' : '';
   const query = prefix ? queryString.slice(1) : queryString;
@@ -92,13 +123,13 @@ function scrubUrl(url: string): string {
   const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
   const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
   const queryIndex = beforeHash.indexOf('?');
-  if (queryIndex === -1) return url;
+  const path = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const query =
+    queryIndex === -1
+      ? ''
+      : '?' + scrubQueryString(beforeHash.slice(queryIndex + 1));
 
-  return (
-    beforeHash.slice(0, queryIndex + 1) +
-    scrubQueryString(beforeHash.slice(queryIndex + 1)) +
-    hash
-  );
+  return scrubPath(path) + query + hash;
 }
 
 function scrubText(value: string): string {
@@ -128,6 +159,7 @@ function scrubRequestData(data: any): any {
   if (!data || typeof data !== 'object') return data;
   const scrubbed = { ...data };
   if (typeof scrubbed.url === 'string') scrubbed.url = scrubUrl(scrubbed.url);
+  if (typeof scrubbed.path === 'string') scrubbed.path = scrubPath(scrubbed.path);
   if (scrubbed.query_string !== undefined) {
     scrubbed.query_string = scrubQueryParams(scrubbed.query_string);
   }
@@ -241,6 +273,11 @@ function isInngestRequest(request?: Record<string, any>): boolean {
 }
 
 export function scrubEvent(event: any): any {
+  // Sentry derives transaction names from the raw request path, so an event
+  // from `/mcp/<key>` carries the API key in `event.transaction` too.
+  if (typeof event.transaction === 'string') {
+    event.transaction = scrubUrl(event.transaction);
+  }
   if (event.request) {
     // Inngest payloads are large (but not PII) — drop the body entirely.
     if (isInngestRequest(event.request)) {
@@ -287,7 +324,7 @@ export function scrubBreadcrumb(breadcrumb: any): any {
     }
   }
   if (typeof scrubbed.message === 'string') {
-    const message = scrubText(scrubbed.message);
+    const message = scrubPath(scrubText(scrubbed.message));
     scrubbed.message = message.length > 500 ? message.slice(0, 500) : message;
   }
   return scrubbed;
