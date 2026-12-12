@@ -155,6 +155,32 @@ export class OrgImportRepository {
     return this.destination(organizationId, tx);
   }
 
+  /**
+   * Recheck the importing user's owner/admin membership under a row lock. A
+   * concurrent demotion, disable or removal waits for the import commit; one
+   * that already committed is rejected by this query.
+   */
+  async lockImporterMembership(
+    tx: OrgImportTransaction,
+    organizationId: string,
+    userId: string,
+  ): Promise<boolean> {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>(
+      Prisma.sql`
+        SELECT uo."id"
+        FROM "UserOrganization" uo
+        JOIN "AppRole" r ON r."id" = uo."roleId"
+        WHERE uo."organizationId" = ${organizationId}
+          AND uo."userId" = ${userId}
+          AND uo."disabled" = false
+          AND r."isSystem" = true
+          AND r."key" IN ('owner', 'admin')
+        FOR SHARE OF uo
+      `,
+    );
+    return rows.length === 1;
+  }
+
   async destination(
     organizationId: string,
     client: PrismaService | OrgImportTransaction = this._prisma,
