@@ -145,6 +145,12 @@ super-admin branch to the billing path.
 
 ## Key rules
 
+- **The in-app UI uses the session-authenticated API, never `/public/v1` outside
+  `/public/v1/analytics/*`.** Public routes are gated on the API entitlement and exist for
+  API-key/OAuth integrations, so a Starter org would get 402 from its own UI. Post status
+  changes use `PUT /posts/:id/status` (`PostsController`), not `PUT /public/v1/posts/:id/status`.
+  The dashboard's analytics reads and writes (alert rules, share, anomaly dismiss, refresh)
+  stay on `/public/v1/analytics/*`, which carries no API policy.
 - **To gate a new route:** add `@CheckPolicies([AuthorizationActions.X, Sections.Y])`. If
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need

@@ -32,12 +32,18 @@ import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.gra
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
 import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
   let postsService: {
     changeGroupDate: ReturnType<typeof vi.fn>;
+    changePostStatus: ReturnType<typeof vi.fn>;
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
@@ -50,6 +56,7 @@ describe('PostsController', () => {
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
       changeGroupDate: vi.fn(),
+      changePostStatus: vi.fn(),
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
@@ -226,6 +233,43 @@ describe('PostsController', () => {
         '2030-01-01T10:00:00.000Z',
         'schedule'
       );
+    });
+  });
+
+  describe('changePostStatus', () => {
+    it('delegates status changes through the internal session route', async () => {
+      postsService.changePostStatus.mockResolvedValue({
+        id: 'post-1',
+        state: 'QUEUE',
+      });
+
+      const result = await controller.changePostStatus(
+        { id: 'org-1' } as any,
+        'post-1',
+        { status: 'schedule' }
+      );
+
+      expect(postsService.changePostStatus).toHaveBeenCalledWith(
+        'org-1',
+        'post-1',
+        'schedule'
+      );
+      expect(result).toEqual({ id: 'post-1', state: 'QUEUE' });
+    });
+
+    it('keeps the route on RBAC and the monthly post quota, not the API plan', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRE_PERMISSION_KEY,
+          PostsController.prototype.changePostStatus
+        )
+      ).toEqual({ resource: 'posts', action: 'update' });
+      expect(
+        Reflect.getMetadata(
+          CHECK_POLICIES_KEY,
+          PostsController.prototype.changePostStatus
+        )
+      ).toEqual([[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]);
     });
   });
 
