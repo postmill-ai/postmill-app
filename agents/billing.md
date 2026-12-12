@@ -72,8 +72,10 @@ immediate teardown; `getPackageOptions` treats a lapsed grace window as no subsc
 (downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`. A
 `subscription.past_due` that engages dunning also clears the org's separate trial marker
 (`Organization.isTrailing`): a trial whose first charge failed is over, so
-`GET /billing/is-trial-finished` reports finished for the whole grace window instead of leaving
-the finish-trial dialog polling.
+`GET /billing/is-trial-finished` reports `{ finished: true }` for the whole grace window instead
+of leaving the finish-trial dialog polling. While that grace window is still open the response
+also carries `paymentFailed: true`, so the dialog reports the failed charge instead of telling
+the customer they were charged.
 
 ## Super-admin scope
 

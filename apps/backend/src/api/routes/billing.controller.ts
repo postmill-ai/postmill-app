@@ -80,8 +80,17 @@ export class BillingController {
 
   @Get('/is-trial-finished')
   async isTrialFinished(@GetOrgFromRequest() org: Organization) {
+    if (org.isTrailing) {
+      return { finished: false };
+    }
+    const subscription = await this._subscriptionService.getSubscription(org.id);
+    const gracePeriodEnd = subscription?.gracePeriodEnd;
     return {
-      finished: !org.isTrailing,
+      finished: true,
+      // The trial is over, but its first charge may have failed and the
+      // subscription may still be dunning. The dialog must not tell the
+      // customer they were charged while the grace window runs.
+      paymentFailed: !!gracePeriodEnd && gracePeriodEnd.getTime() > Date.now(),
     };
   }
 
