@@ -26,6 +26,7 @@ import {
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
+import { campaignChannelFilter } from './analytics-scope';
 
 dayjs.extend(utc);
 
@@ -100,7 +101,9 @@ export class AnalyticsDetailService {
     // the campaign's derived channel set, so the previous window is filtered by
     // the same explicit filter (or none) the current window used — matching
     // computeCampaignOverview, which passes the original filterIds both windows.
-    const explicitFilter = ids.length ? [...ids] : undefined;
+    // KAN-1143: a supplied filter that resolves to no active org channel is []
+    // (match nothing), not undefined (match everything).
+    const explicitFilter = campaignChannelFilter(integrationIds, ids);
 
     // R1.5: per-post baselines (level just before each window) for level-
     // semantics differencing under campaign scope. Single metric here, so a
@@ -147,7 +150,10 @@ export class AnalyticsDetailService {
       baselines = await this.postBaselines(
         org.id, campaignIds, fromDate, explicitFilter, metric
       );
-      if (!ids.length) {
+      // Only an OMITTED filter derives channels from the rows. A supplied
+      // filter that resolved to [] must stay empty (KAN-1143) — deriving here
+      // would re-add every campaign channel.
+      if (explicitFilter === undefined) {
         const derived = [...new Set(snapshots.map((s) => s.integrationId))];
         dbIntegrations = derived.length ? await this.getIntegrations(org.id, derived) : [];
         ids = dbIntegrations.map((i) => i.id);
@@ -387,7 +393,7 @@ export class AnalyticsDetailService {
     let dbIntegrations = await this.getIntegrations(org.id, integrationIds);
     let ids = dbIntegrations.map((i) => i.id);
 
-    const explicitFilter = ids.length ? [...ids] : undefined;
+    const explicitFilter = campaignChannelFilter(integrationIds, ids);
     const def = getMetricDef(metric);
 
     // `valueRows` feeds day total + byChannel. Unscoped = channel
@@ -409,7 +415,9 @@ export class AnalyticsDetailService {
       dayBaselines = await this.postBaselines(
         org.id, campaignIds, dateStart, explicitFilter, metric
       );
-      if (!ids.length) {
+      // KAN-1143: derive channels only when the filter was omitted; a supplied
+      // filter with no resolved channels stays [] and reads nothing.
+      if (explicitFilter === undefined) {
         const derived = [...new Set(campaignRows.map((s) => s.integrationId))];
         dbIntegrations = derived.length ? await this.getIntegrations(org.id, derived) : [];
         ids = dbIntegrations.map((i) => i.id);

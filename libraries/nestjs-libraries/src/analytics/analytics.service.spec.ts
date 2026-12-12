@@ -794,6 +794,57 @@ describe('AnalyticsService', () => {
       expect(integrationService.checkAnalytics).not.toHaveBeenCalled();
     });
 
+    it('a filter naming only a disabled/deleted channel yields an empty overview (KAN-1409)', async () => {
+      // The caller supplied `?integrations=<disabled channel>`. getIntegrations
+      // drops disabled/deleted channels, so the filter resolves to nothing. The
+      // snapshot reads must not run with the raw id (they would still match the
+      // channel's campaign rows and return non-zero KPIs while byChannel and the
+      // platform breakdown — resolved through getIntegrations — stay empty).
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'disabled', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
+      ]);
+
+      const r = await service.getOverview(
+        mockOrg as any, from, to, ['disabled'], false, { campaignIds: ['A'] }
+      );
+
+      expect(r.kpis).toEqual([]);
+      expect(r.series).toEqual({});
+      expect(r.byChannel).toEqual([]);
+      expect(r.breakdown.byPlatform).toEqual([]);
+      expect(r.derived).toEqual({ engagementRate: null, reachPerFollower: null });
+      // Campaign scope is still advertised so clients render the campaign view.
+      expect(r.scope).toBe('campaign-posts');
+      // An unresolved filter must never widen to the whole campaign.
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).not.toHaveBeenCalled();
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns).not.toHaveBeenCalled();
+    });
+
+    it('passes only the resolved active channels to the campaign snapshot reads (KAN-1409)', async () => {
+      // A mixed filter: i1 is active, 'disabled' is not. The reads must see only
+      // the resolved id, so the disabled channel's rows can never reach the KPIs.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
+      ]);
+
+      const r = await service.getOverview(
+        mockOrg as any, from, to, ['i1', 'disabled'], false, { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).toHaveBeenCalledWith(
+        'org1', ['A'], expect.any(Date), expect.any(Date), ['i1'],
+      );
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns).toHaveBeenCalledWith(
+        'org1', ['A'], expect.any(Date), ['i1'],
+      );
+      expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 100 });
+      expect(r.byChannel.map((c) => c.integrationId)).toEqual(['i1']);
+      // The resolved channel list came from the filter lookup, not a second read.
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+    });
+
     it('differences cumulative post LEVELS against a prior baseline (R1.4)', async () => {
       // One post, cumulative lifetime levels 100→150→220 across the 3-day
       // window, with a prior level of 90 just before it. The KPI total must be
@@ -1051,6 +1102,28 @@ describe('AnalyticsService', () => {
       const r = await service.getPosts(mockOrg as any, from, to, ['i1']);
       expect(r.posts).toHaveLength(0);
       expect(r.total).toBe(0);
+    });
+
+    it('campaign scope: supplied ids that resolve to nothing return no posts (KAN-1143)', async () => {
+      // A stale link / mistyped id: the caller DID supply a channel filter, but
+      // none of the ids resolve to an active org channel. This must match
+      // nothing — never fall back to the whole campaign.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getPostsByCampaigns as any).mockResolvedValue([mkPost('p1')]);
+      (analyticsRepository.countPostsByCampaigns as any).mockResolvedValue(1);
+
+      const r = await service.getPosts(
+        mockOrg as any, from, to, ['deleted'], undefined, undefined, 1, 20,
+        { campaignIds: ['A'] }
+      );
+
+      expect(r).toEqual({ posts: [], total: 0 });
+      // No campaign-wide read happens at all: the empty resolved filter must
+      // short-circuit before the repository is consulted.
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).not.toHaveBeenCalled();
+      expect(analyticsRepository.getPostsByCampaigns).not.toHaveBeenCalled();
+      expect(analyticsRepository.countPostsByCampaigns).not.toHaveBeenCalled();
     });
 
     it('defaults dir to desc when not provided with valid sort', async () => {
@@ -1321,6 +1394,40 @@ describe('AnalyticsService', () => {
       expect(calls[1][4]).toBeUndefined();
     });
 
+    it('campaign scope: supplied ids that resolve to nothing match no rows (KAN-1143)', async () => {
+      // The explicit filter is supplied but every id is stale/foreign/disabled:
+      // the repo must receive [] (IN () ⇒ no rows), never undefined (no filter).
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([]);
+
+      const r = await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, ['deleted'], false, { campaignIds: ['A'] }
+      );
+
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toEqual([]);
+      expect(r.total).toBe(0);
+      expect(r.byChannel).toEqual([]);
+      expect(r.topPosts).toEqual([]);
+      // Must not derive the campaign's channels from unfiltered rows.
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+    });
+
+    it('campaign scope: a metric-group drill-down on an unresolved filter returns zeros, not 404 (KAN-1409)', async () => {
+      // The overview still publishes its (zeroed) groups for an empty filter so
+      // the group drill-down reads as empty rather than "Unknown metric group".
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+
+      const r = await service.getMetricDetail(
+        mockOrg as any, 'group:views', from, to, ['deleted'], false, { campaignIds: ['A'] }
+      );
+
+      expect(r.total).toBe(0);
+      expect(r.byChannel).toEqual([]);
+      expect(r.series.every((point: any) => point.value === 0)).toBe(true);
+    });
+
     it('returns with compare=true and movers (up)', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }, { date: d(2024, 1, 2) }, { date: d(2024, 1, 3) }]);
@@ -1499,6 +1606,41 @@ describe('AnalyticsService', () => {
         { postId: 'p1', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'Hello', publishDate: d(2024, 1, 2) } },
       ]);
       expect((await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1'])).posts[0].integration).toBeNull();
+    });
+
+    it('campaign scope: supplied ids that resolve to nothing return an empty day (KAN-1143)', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', ['deleted'], { campaignIds: ['A'] }
+      );
+
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toEqual([]);
+      expect(r.value).toBe(0);
+      expect(r.byChannel).toEqual([]);
+      expect(r.posts).toEqual([]);
+      // Must not derive the campaign's channels from unfiltered rows.
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+    });
+
+    it('campaign scope: an omitted filter still derives all campaign channels', async () => {
+      (analyticsRepository.getIntegrations as any)
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 2), createdAt: new Date() },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', [], { campaignIds: ['A'] }
+      );
+
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
+      expect(r.byChannel).toHaveLength(1);
+      expect(r.byChannel[0].integrationId).toBe('i1');
     });
   });
 
