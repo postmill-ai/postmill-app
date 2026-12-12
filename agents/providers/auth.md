@@ -36,6 +36,8 @@ export interface AuthCapability {
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
 
+**Token verification belongs to `getUser`.** The public `/auth/register` endpoint passes the browser-supplied `providerToken` straight into `getUser`, so an adapter that receives a signed token must validate it cryptographically before trusting any claim. Apple's `id_token` is verified against Apple's JWKS with the expected issuer, audience (`clientId`), RS256 algorithm, and expiry; forged/expired/wrong-audience/wrong-issuer tokens return `false` and never reach an identity lookup. Never use `jwt.decode` alone for a token that can originate from the client.
+
 ### Missing-email providers (`emailRequired`)
 
 Most adapters must return an email (X/Facebook mint a synthetic `*.login.postmill.local`

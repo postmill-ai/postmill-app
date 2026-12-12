@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { generateKeyPairSync } from 'crypto';
 import jwt from 'jsonwebtoken';
-import { appleAuthModule } from './auth.adapter';
+import { appleAuthModule, resetAppleJwksCache } from './auth.adapter';
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -18,8 +18,63 @@ const publicKeyPem = publicKey
   .toString();
 const privateKeyB64 = Buffer.from(privateKeyPem, 'utf8').toString('base64');
 
+// Apple signs id_tokens with RS256 keys published at its JWKS endpoint. These
+// are distinct from the EC key used for the client-secret JWT above.
+const { privateKey: idTokenPrivateKey, publicKey: idTokenPublicKey } =
+  generateKeyPairSync('rsa', { modulusLength: 2048 });
+const idTokenPrivateKeyPem = idTokenPrivateKey
+  .export({ type: 'pkcs8', format: 'pem' })
+  .toString();
+const ID_TOKEN_KID = 'apple-id-token-key-1';
+const idTokenJwk = {
+  ...(idTokenPublicKey.export({ format: 'jwk' }) as Record<string, unknown>),
+  kid: ID_TOKEN_KID,
+  alg: 'RS256',
+  use: 'sig',
+};
+
 function mockResponse(body: any) {
   return { json: async () => body } as any;
+}
+
+function jwksResponse(keys: Record<string, unknown>[] = [idTokenJwk]) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => 'public, max-age=3600' },
+    json: async () => ({ keys }),
+  } as any;
+}
+
+function jwksFetch(keys?: Record<string, unknown>[]) {
+  return vi.fn().mockResolvedValue(jwksResponse(keys));
+}
+
+function signIdToken(
+  payload: Record<string, unknown>,
+  options: {
+    key?: string;
+    algorithm?: jwt.Algorithm;
+    expiresIn?: jwt.SignOptions['expiresIn'];
+    issuer?: string;
+    audience?: string;
+    kid?: string;
+  } = {}
+): string {
+  return jwt.sign(
+    {
+      iss: options.issuer ?? 'https://appleid.apple.com',
+      aud: options.audience ?? 'ai.postmill.app.auth',
+      iat: Math.floor(Date.now() / 1000),
+      ...payload,
+    },
+    options.key ?? idTokenPrivateKeyPem,
+    {
+      algorithm: options.algorithm ?? 'RS256',
+      keyid: options.kid ?? ID_TOKEN_KID,
+      expiresIn: options.expiresIn ?? '1h',
+    }
+  );
 }
 
 function makeCtx(overrides?: { fetch?: any; extras?: any }) {
@@ -46,13 +101,10 @@ function setEnv() {
   process.env.APPLE_PRIVATE_KEY = privateKeyB64;
 }
 
-function signIdToken(payload: Record<string, unknown>): string {
-  return jwt.sign(payload, privateKeyPem, { algorithm: 'ES256' });
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
   setEnv();
+  resetAppleJwksCache();
 });
 
 afterEach(() => {
@@ -194,8 +246,9 @@ describe('appleAuthModule', () => {
   });
 
   describe('getUser', () => {
-    it('decodes the id_token payload with an email claim', async () => {
-      const { ctx } = makeCtx();
+    it('verifies a valid id_token against Apple JWKS and returns its claims', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
       const idToken = signIdToken({
         sub: '000123.abc',
         email: 'user@example.com',
@@ -208,10 +261,15 @@ describe('appleAuthModule', () => {
         email: 'user@example.com',
         name: '',
       });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://appleid.apple.com/auth/keys',
+        { headers: { Accept: 'application/json' } }
+      );
     });
 
     it('leaves email undefined when Apple withholds it (hidden relay address)', async () => {
-      const { ctx } = makeCtx();
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
       const idToken = signIdToken({ sub: '000123.abc' });
 
       const user = await appleAuthModule.create(ctx).getUser(idToken);
@@ -220,11 +278,155 @@ describe('appleAuthModule', () => {
     });
 
     it('returns false for a malformed id_token', async () => {
-      const { ctx } = makeCtx();
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
 
       expect(await appleAuthModule.create(ctx).getUser('not-a-jwt')).toBe(
         false
       );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects an id_token signed by an unrelated key even when the sub matches', async () => {
+      const { privateKey: forgedKey } = generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+      });
+      const forgedKeyPem = forgedKey
+        .export({ type: 'pkcs8', format: 'pem' })
+        .toString();
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const forged = signIdToken(
+        { sub: 'victim-apple-sub', email: 'victim@example.com' },
+        { key: forgedKeyPem }
+      );
+
+      expect(await appleAuthModule.create(ctx).getUser(forged)).toBe(false);
+    });
+
+    it('rejects an expired id_token', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const expired = signIdToken(
+        { sub: '000123.abc' },
+        { expiresIn: -60 }
+      );
+
+      expect(await appleAuthModule.create(ctx).getUser(expired)).toBe(false);
+    });
+
+    it('rejects a token issued for a different audience', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const wrongAudience = signIdToken(
+        { sub: '000123.abc' },
+        { audience: 'com.example.other-app' }
+      );
+
+      expect(
+        await appleAuthModule.create(ctx).getUser(wrongAudience)
+      ).toBe(false);
+    });
+
+    it('rejects a token issued by a different issuer', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const wrongIssuer = signIdToken(
+        { sub: '000123.abc' },
+        { issuer: 'https://accounts.example.com' }
+      );
+
+      expect(await appleAuthModule.create(ctx).getUser(wrongIssuer)).toBe(
+        false
+      );
+    });
+
+    it('rejects a token using an algorithm other than RS256', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const hmacToken = jwt.sign(
+        {
+          iss: 'https://appleid.apple.com',
+          aud: 'ai.postmill.app.auth',
+          sub: '000123.abc',
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        },
+        'not-an-apple-key',
+        { algorithm: 'HS256', keyid: ID_TOKEN_KID }
+      );
+
+      expect(await appleAuthModule.create(ctx).getUser(hmacToken)).toBe(false);
+    });
+
+    it('rejects a token without a key id', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const noKid = jwt.sign(
+        {
+          iss: 'https://appleid.apple.com',
+          aud: 'ai.postmill.app.auth',
+          sub: '000123.abc',
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        },
+        idTokenPrivateKeyPem,
+        { algorithm: 'RS256' }
+      );
+
+      expect(await appleAuthModule.create(ctx).getUser(noKid)).toBe(false);
+    });
+
+    it('fails closed and logs when Apple JWKS is unavailable', async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new Error('network down'));
+      const { ctx } = makeCtx({ fetch: fetchMock });
+
+      expect(
+        await appleAuthModule.create(ctx).getUser(
+          signIdToken({ sub: '000123.abc' })
+        )
+      ).toBe(false);
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        'Apple id_token verification failed',
+        expect.objectContaining({ reason: 'network down' })
+      );
+    });
+
+    it('caches the JWKS document across verifications', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const first = signIdToken({ sub: '000123.a' });
+      const second = signIdToken({ sub: '000123.b' });
+
+      await appleAuthModule.create(ctx).getUser(first);
+      await appleAuthModule.create(ctx).getUser(second);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates the audience against an enabled DB client id', async () => {
+      const fetchMock = jwksFetch();
+      const findByProvider = vi.fn().mockResolvedValue({
+        enabled: true,
+        clientId: 'enc:db.services.id',
+        clientSecret: `enc:${privateKeyB64}`,
+      });
+      const { ctx } = makeCtx({
+        fetch: fetchMock,
+        extras: { authProviderRepo: { findByProvider } },
+      });
+      const dbAudienceToken = signIdToken(
+        { sub: '000123.abc' },
+        { audience: 'db.services.id' }
+      );
+
+      expect(
+        await appleAuthModule.create(ctx).getUser(dbAudienceToken)
+      ).toEqual({
+        id: '000123.abc',
+        email: undefined,
+        name: '',
+      });
     });
   });
 });
