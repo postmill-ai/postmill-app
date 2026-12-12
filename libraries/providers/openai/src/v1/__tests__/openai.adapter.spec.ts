@@ -74,6 +74,15 @@ describe('OpenAIAdapter', () => {
       expect(image?.kind).toBe('image');
     });
 
+    it('advertises Whisper as speech-only, never as a text/chat model', async () => {
+      const models = await adapter.listModels({ apiKey: 'sk-test' });
+      const whisper = models.find(m => m.id === 'whisper-1');
+      expect(whisper).toBeDefined();
+      expect(whisper?.capabilities.speech).toBe(true);
+      expect(whisper?.capabilities.text).toBe(false);
+      expect(whisper?.capabilities.tools).toBe(false);
+    });
+
     it('does not throw on bad credentials (returns static catalog)', async () => {
       const models = await adapter.listModels({});
       expect(Array.isArray(models)).toBe(true);
@@ -129,6 +138,14 @@ describe('OpenAIAdapter', () => {
       expect((model as any).modelId).toBe('gpt-4.1');
     });
 
+    it('refuses to dispatch the transcription-only Whisper model to chat', () => {
+      expect(() => adapter.createLanguageModel({ apiKey: 'sk-test' }, 'whisper-1')).toThrow(
+        /not a text-generation model/,
+      );
+      // The provider (and therefore provider.chat) is never built for Whisper.
+      expect(createOpenAI).not.toHaveBeenCalled();
+    });
+
     it.each([undefined, 'https://api.openai.com/v1', 'https://api.openai.com/v1/'])(
       'keeps the SDK default fetch for the canonical endpoint: %s',
       (baseURL) => {
@@ -145,6 +162,12 @@ describe('OpenAIAdapter', () => {
     it('returns a langchain model', () => {
       const model = adapter.createLangchainModel({ apiKey: 'sk-test' }, 'gpt-4.1', { temperature: 0.7 });
       expect(model).toBeDefined();
+    });
+
+    it('refuses to dispatch Whisper through LangChain chat', () => {
+      expect(() => adapter.createLangchainModel({ apiKey: 'sk-test' }, 'whisper-1')).toThrow(
+        /not a text-generation model/,
+      );
     });
   });
 

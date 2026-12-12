@@ -11,6 +11,7 @@ import {
   AI_MEDIA_CATEGORIES,
   AiMediaCategory,
   AiModelCategory,
+  filterModelsByCategory,
 } from './default-categories';
 import { getOrCacheModelList } from './defaults-cache';
 
@@ -330,9 +331,18 @@ export class DefaultsResolutionService {
       if (!ai?.listModels) {
         return undefined;
       }
-      return getOrCacheModelList('ai', candidate.providerId, candidate.version, credentials, () =>
-        ai.listModels!(credentials),
+      const models = await getOrCacheModelList(
+        'ai',
+        candidate.providerId,
+        candidate.version,
+        credentials,
+        () => ai.listModels!(credentials),
       );
+      // Category membership is part of existence for AI defaults. Without this,
+      // a stored Whisper (speech-only, kind: 'text') row still "exists" in the
+      // provider catalog and is returned as a text/chat default, which then fails
+      // at the chat-completions endpoint.
+      return models ? filterModelsByCategory(models, category) : undefined;
     } catch (err) {
       this._logger.warn(
         `listModels failed for ${candidate.providerId}@${candidate.version} category ${category}: ${(err as Error).message}`,
