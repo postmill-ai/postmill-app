@@ -43,9 +43,9 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public mutations — `POST /public/v1/posts` requires the plan's API entitlement and remaining monthly post allowance — while the analytics read surface keeps its documented ungated header-credential parity. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement (the analytics surface carries no API policy and keeps its documented header-credential read parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation and rotation. Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*`; revoking and listing them remains available.
 
 ## Rate limiting
 
@@ -94,7 +94,7 @@ Base: `/public/v1`
 
 Creating or scheduling a post validates that every referenced channel is connected and does not need reauthentication. Drafts are allowed on disabled channels so they can be reconnected before promotion.
 
-`POST /public/v1/posts` and `PUT /public/v1/posts/:id/status` are gated on `api:create` and `posts_per_month:create` billing policies, and `GET /public/v1/social/:integration` on `api:create` and `channel:create` (a `?refresh=` of an existing channel is not counted), for every credential type, including API keys and OAuth tokens. A denied policy returns `402`.
+`POST /public/v1/posts` and `PUT /public/v1/posts/:id/status` are gated on `api:create` and `posts_per_month:create` billing policies, and `GET /public/v1/social/:integration` on `api:create` and `channel:create` (a `?refresh=` of an existing channel is not counted), for every credential type, including API keys and OAuth tokens. A denied policy returns `402`. Every other route on this controller (`GET /posts`, uploads, media generation, notifications, and integration reads/writes) is gated on `api:create`.
 
 ## Media
 
