@@ -734,20 +734,27 @@ export class IntegrationService {
         data.orgId
       );
 
-    // Warm the org credential cache before invoking the internal plug — see processPlugs.
-    // Internal plug methods (e.g. X repostPostUsers) sign with app credentials read via
-    // getOrgCredential, which is empty until the org's cache is populated (v3.7.1: no env fallback).
-    await this._integrationManager.getClientInformation(
-      getIntegration.providerIdentifier,
-      data.orgId
-    );
+    // Resolve the credentials bound to the channel running the plug (the same
+    // funnel posting uses). Internal plug methods such as X repostPostUsers sign
+    // with the app credentials, and an org can have several named X apps — the
+    // primary one is not necessarily the one this channel was connected with
+    // (KAN-1556). Resolution still warms the org credential cache for any plug
+    // that reads it via getOrgCredential.
+    const clientInformation = await this._integrationManager
+      .getClientInformation(
+        getIntegration.providerIdentifier,
+        data.orgId,
+        getIntegration.providerConfigId
+      )
+      .catch(() => undefined);
 
     // @ts-ignore
     await getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
       getIntegration,
       originalIntegration,
       data.post,
-      data.information
+      data.information,
+      clientInformation
     );
 
     return;
@@ -770,15 +777,19 @@ export class IntegrationService {
       getPlugById.integration.organizationId
     );
 
-    // Warm the org credential cache before invoking the plug. Plug methods that sign with the
-    // provider's app credentials (e.g. X OAuth1 auto-repost/auto-plug) read them via
-    // getOrgCredential, which resolves from the lazily-populated per-org cache. Plugs run in
-    // worker processes that may not have touched this org yet, and as of v3.7.1 there is no
-    // process.env fallback — without this warm the credentials resolve empty.
-    await this._integrationManager.getClientInformation(
-      getPlugById.integration.providerIdentifier,
-      getPlugById.integration.organizationId
-    );
+    // Resolve the credentials bound to the channel running the plug and hand
+    // them to the plug method. Plug methods that sign with the provider's app
+    // credentials (e.g. X OAuth1 auto-repost/auto-plug) must use the app this
+    // channel was connected with, not the org's primary app (KAN-1556). This
+    // also warms the per-org credential cache for plugs that still read it via
+    // getOrgCredential; a missing config must not abort the run.
+    const clientInformation = await this._integrationManager
+      .getClientInformation(
+        getPlugById.integration.providerIdentifier,
+        getPlugById.integration.organizationId,
+        getPlugById.integration.providerConfigId
+      )
+      .catch(() => undefined);
 
     // @ts-ignore
     const process = await integration[getPlugById.plugFunction](
@@ -787,7 +798,8 @@ export class IntegrationService {
       JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
         all[current.name] = current.value;
         return all;
-      }, {})
+      }, {}),
+      clientInformation
     );
 
     if (process) {

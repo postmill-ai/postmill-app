@@ -13,7 +13,6 @@ import { Integration } from '@prisma/client';
 import { MeweDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '@postmill-ai/provider-kernel';
 
@@ -243,14 +242,15 @@ export class MeweProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     params: any,
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     try {
-      const appId = getOrgCredential(integration.organizationId, 'mewe', 'clientId') || '';
-      const apiKey = getOrgCredential(integration.organizationId, 'mewe', 'clientSecret') || '';
-      const instanceUrl = this._resolveBaseUrl(
-        getOrgCredential(integration.organizationId, 'mewe', 'redirectUri')
-      );
+      // Group listing signs with the MeWe app bound to this channel, matching
+      // posting; the org's primary app may be a different app (KAN-1556).
+      const appId = clientInformation?.client_id || '';
+      const apiKey = clientInformation?.client_secret || '';
+      const instanceUrl = this._resolveBaseUrl(clientInformation?.instanceUrl);
       const instanceOrigin = new URL(instanceUrl).origin;
       const allGroups: any[] = [];
       let nextUrl: string | null = `${instanceUrl}/api/dev/groups`;
