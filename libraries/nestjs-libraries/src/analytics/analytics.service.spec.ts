@@ -1321,6 +1321,27 @@ describe('AnalyticsService', () => {
       expect(calls[1][4]).toBeUndefined();
     });
 
+    it('campaign scope: top posts are restricted to the selected campaigns', async () => {
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'pA', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 3), createdAt: new Date() },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([
+        { postId: 'pA', integrationId: 'i1', value: 100, post: { content: 'A', publishDate: d(2024, 1, 3) } },
+      ]);
+
+      await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, [], false, { campaignIds: ['A'] }
+      );
+
+      // The top-posts read must be campaign-scoped, not just channel-scoped —
+      // otherwise posts from sibling campaign B on the shared channel leak in.
+      expect(analyticsRepository.getMetricDetailTopPosts).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
+      );
+    });
+
     it('returns with compare=true and movers (up)', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }, { date: d(2024, 1, 2) }, { date: d(2024, 1, 3) }]);
