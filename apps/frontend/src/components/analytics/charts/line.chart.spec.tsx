@@ -2,6 +2,13 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
+
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
 const instances: { config: any }[] = [];
@@ -212,9 +219,9 @@ describe('LineChart', () => {
     expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
   });
 
-  it('drills into a point with the keyboard and announces the selection', () => {
+  it('opens the data table and drills into a point from its row action', () => {
     const onPointClick = vi.fn();
-    const { container } = render(
+    render(
       <LineChart
         series={[
           { date: '2026-06-01', value: 1 },
@@ -223,18 +230,21 @@ describe('LineChart', () => {
         onPointClick={onPointClick}
       />
     );
-    const canvas = container.querySelector('canvas') as HTMLCanvasElement;
-    expect(canvas.tabIndex).toBe(0);
 
-    fireEvent.focus(canvas);
-    expect(screen.getByRole('status').textContent).toContain(
-      'Jun 1, 2026: 1'
-    );
-    fireEvent.keyDown(canvas, { key: 'ArrowRight' });
-    expect(screen.getByRole('status').textContent).toContain(
-      'Jun 2, 2026: 2'
-    );
-    fireEvent.keyDown(canvas, { key: 'Enter' });
-    expect(onPointClick).toHaveBeenCalledWith('2026-06-02');
+    // The action is in the accessibility tree but is not an invisible tab stop
+    // while the table is visually hidden.
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(action.tabIndex).toBe(-1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View data table' }));
+    expect(action.tabIndex).toBe(0);
+
+    // Enter/Space on a native button dispatches a click; jsdom does not
+    // synthesise that default action, so dispatch the click it represents.
+    action.focus();
+    fireEvent.click(action);
+    expect(onPointClick).toHaveBeenCalledWith('2026-06-01');
   });
 });

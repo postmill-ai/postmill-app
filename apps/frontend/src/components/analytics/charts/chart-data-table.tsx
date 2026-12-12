@@ -1,6 +1,7 @@
 'use client';
 
 import { FC, useId, useState } from 'react';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export interface ChartTableAction {
   /** Accessible action name — say what the action opens, not just "Open". */
@@ -49,13 +50,20 @@ export const ChartDataTable: FC<ChartDataTableProps> = ({
   columns,
   rows,
   showToggle = true,
-  toggleLabels = { show: 'View data table', hide: 'Hide data table' },
-  actionsLabel = 'Actions',
+  toggleLabels,
+  actionsLabel,
   className,
 }) => {
+  const t = useT();
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const hasActions = rows.some((row) => row.action);
+  const showLabel = toggleLabels?.show ?? t('chart_data_table_show', 'View data table');
+  const hideLabel = toggleLabels?.hide ?? t('chart_data_table_hide', 'Hide data table');
+  const actionsHeader = actionsLabel ?? t('chart_actions_column', 'Actions');
+  // While the table is visually hidden it stays in the accessibility tree, but
+  // its action buttons must not become invisible tab stops for sighted users.
+  const actionsTabbable = open || !showToggle;
 
   return (
     <div className={className}>
@@ -67,7 +75,7 @@ export const ChartDataTable: FC<ChartDataTableProps> = ({
           onClick={() => setOpen((value) => !value)}
           className="mt-[8px] text-[12px] text-newTableText underline-offset-2 hover:text-textColor hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[2px]"
         >
-          {open ? toggleLabels.hide : toggleLabels.show}
+          {open ? hideLabel : showLabel}
         </button>
       )}
       <div
@@ -98,7 +106,7 @@ export const ChartDataTable: FC<ChartDataTableProps> = ({
                   scope="col"
                   className="border-b border-newTableBorder px-[8px] py-[6px] text-start font-medium text-newTableText"
                 >
-                  <span className="sr-only">{actionsLabel}</span>
+                  <span className="sr-only">{actionsHeader}</span>
                 </th>
               )}
             </tr>
@@ -125,6 +133,7 @@ export const ChartDataTable: FC<ChartDataTableProps> = ({
                     {row.action && (
                       <button
                         type="button"
+                        tabIndex={actionsTabbable ? 0 : -1}
                         onClick={row.action.onClick}
                         className="underline underline-offset-2 text-btnPrimaryAccent hover:text-textColor focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[2px]"
                       >

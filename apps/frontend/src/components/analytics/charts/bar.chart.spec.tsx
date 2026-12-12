@@ -2,6 +2,13 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
+
 const instances: { config: any }[] = [];
 vi.mock('chart.js/auto', () => ({
   default: class {
@@ -97,22 +104,26 @@ describe('BarChart', () => {
     expect(screen.getByRole('cell', { name: '1,200' })).toBeTruthy();
   });
 
-  it('drills into a bar with the keyboard', () => {
+  it('opens the data table and drills into a bar from its row action', () => {
     const onBarClick = vi.fn();
-    const { container } = render(
+    render(
       <BarChart
         labels={['Instagram', 'Facebook']}
         values={[10, 20]}
         onBarClick={onBarClick}
       />
     );
-    const canvas = container.querySelector('canvas') as HTMLCanvasElement;
-    expect(canvas.tabIndex).toBe(0);
 
-    fireEvent.focus(canvas);
-    fireEvent.keyDown(canvas, { key: 'End' });
-    expect(screen.getByRole('status').textContent).toContain('Facebook: 20');
-    fireEvent.keyDown(canvas, { key: ' ' });
+    const action = screen.getByRole('button', {
+      name: 'Open details for Facebook',
+    });
+    expect(action.tabIndex).toBe(-1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View data table' }));
+    expect(action.tabIndex).toBe(0);
+
+    action.focus();
+    fireEvent.click(action);
     expect(onBarClick).toHaveBeenCalledWith(1);
   });
 });

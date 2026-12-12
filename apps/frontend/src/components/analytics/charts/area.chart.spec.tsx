@@ -2,6 +2,13 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
+
 const instances: { config: any }[] = [];
 vi.mock('chart.js/auto', () => ({
   default: class {
@@ -39,6 +46,7 @@ describe('AreaChart', () => {
     const canvas = container.querySelector('canvas');
     expect(canvas?.getAttribute('role')).toBe('img');
     expect(canvas?.getAttribute('aria-label')).toBe('Area chart with 2 data points');
+    expect(screen.getByRole('button', { name: 'View data table' })).toBeTruthy();
     expect(screen.getByRole('table', { name: 'Area chart data by date' })).toBeTruthy();
     expect(screen.getByRole('rowheader', { name: '2026-06-01' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();

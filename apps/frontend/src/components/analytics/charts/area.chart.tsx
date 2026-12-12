@@ -2,6 +2,7 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
 import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
@@ -18,6 +19,7 @@ export const AreaChart: FC<AreaChartProps> = ({
   height = 200,
   format = 'number',
 }) => {
+  const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   const bgColor = useCSSToken('var(--new-bgColorInner)', '#1a1919');
@@ -116,15 +118,23 @@ export const AreaChart: FC<AreaChartProps> = ({
       <canvas
         ref={ref}
         role="img"
-        aria-label={`Area chart with ${data.length} data points`}
+        aria-label={t(
+          'chart_area_aria_label',
+          'Area chart with {{count}} data points',
+          { count: data.length }
+        )}
         style={{ width: '100%', height: '100%' }}
       />
       <ChartDataTable
-        caption="Area chart data by date"
-        labelHeader="Date"
-        columns={['Value']}
+        caption={t('chart_area_caption', 'Area chart data by date')}
+        labelHeader={t('chart_date_column', 'Date')}
+        columns={[t('chart_value_column', 'Value')]}
         rows={tableRows}
-        showToggle={false}
+        toggleLabels={{
+          show: t('chart_data_table_show', 'View data table'),
+          hide: t('chart_data_table_hide', 'Hide data table'),
+        }}
+        actionsLabel={t('chart_actions_column', 'Actions')}
       />
     </>
   );

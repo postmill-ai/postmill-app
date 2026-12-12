@@ -2,9 +2,9 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
 import { ChartDataTable, ChartTableRow } from './chart-data-table';
-import { useChartKeyboard } from './use-chart-keyboard';
 
 interface BarChartProps {
   labels: string[];
@@ -25,6 +25,7 @@ export const BarChart: FC<BarChartProps> = ({
   horizontal = false,
   onBarClick,
 }) => {
+  const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   const resolvedColor = useCSSToken(color, resolveCSSVar(color));
@@ -52,24 +53,21 @@ export const BarChart: FC<BarChartProps> = ({
     return new Intl.NumberFormat().format(Math.round(value));
   };
 
-  const tableRows: ChartTableRow[] = labels.map((label, index) => ({
-    label,
-    values: [formatValue(values[index])],
-  }));
-
-  const chartItems = labels.map((label, index) => ({
-    label,
-    value: values[index],
-    index,
-  }));
-
-  const keyboard = useChartKeyboard({
-    items: chartItems,
-    describe: (item) =>
-      `${item.label}: ${formatValue(item.value)}. Press Enter to open details.`,
-    onActivate: onBarClick
-      ? (item) => onBarClickRef.current?.(item.index)
-      : undefined,
+  const tableRows: ChartTableRow[] = labels.map((label, index) => {
+    const row: ChartTableRow = {
+      label,
+      values: [formatValue(values[index])],
+    };
+    if (onBarClick) {
+      row.action = {
+        label: t('chart_open_row_details', 'Open details for {{label}}', {
+          label,
+          interpolation: { escapeValue: false },
+        }),
+        onClick: () => onBarClickRef.current?.(index),
+      };
+    }
+    return row;
   });
 
   useEffect(() => {
@@ -178,28 +176,21 @@ export const BarChart: FC<BarChartProps> = ({
       <canvas
         ref={ref}
         role="img"
-        aria-label={
-          onBarClick
-            ? `Bar chart with ${labels.length} bars. Use arrow keys to move between bars and press Enter to open details.`
-            : `Bar chart with ${labels.length} bars`
-        }
-        tabIndex={onBarClick ? 0 : undefined}
-        onFocus={onBarClick ? keyboard.onFocus : undefined}
-        onKeyDown={onBarClick ? keyboard.onKeyDown : undefined}
-        className={
-          onBarClick
-            ? 'rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60'
-            : undefined
-        }
+        aria-label={t('chart_bar_aria_label', 'Bar chart with {{count}} bars', {
+          count: labels.length,
+        })}
         style={{ width: '100%', height: '100%' }}
       />
-      {onBarClick && keyboard.liveRegion}
       <ChartDataTable
-        caption="Bar chart data by category"
-        labelHeader="Category"
-        columns={['Value']}
+        caption={t('chart_bar_caption', 'Bar chart data by category')}
+        labelHeader={t('chart_category_column', 'Category')}
+        columns={[t('chart_value_column', 'Value')]}
         rows={tableRows}
-        showToggle={false}
+        toggleLabels={{
+          show: t('chart_data_table_show', 'View data table'),
+          hide: t('chart_data_table_hide', 'Hide data table'),
+        }}
+        actionsLabel={t('chart_actions_column', 'Actions')}
       />
     </>
   );

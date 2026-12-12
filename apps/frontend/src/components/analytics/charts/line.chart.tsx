@@ -2,11 +2,11 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SeriesPoint } from '../utils';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
 import { formatAnalyticsDate } from '../date-range';
 import { ChartDataTable, ChartTableRow } from './chart-data-table';
-import { useChartKeyboard } from './use-chart-keyboard';
 
 /** A campaign shaded band drawn over the overview chart (6.5). */
 export interface CampaignBand {
@@ -53,6 +53,7 @@ export const LineChart: FC<LineChartProps> = ({
   campaignBands,
   formatDate,
 }) => {
+  const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   const resolvedColor = useCSSToken(color, '#2b5cd3');
@@ -107,34 +108,22 @@ export const LineChart: FC<LineChartProps> = ({
   };
 
   const tableRows: ChartTableRow[] = tableDates.map((date) => {
+    const label = displayDate(date);
     const current = series.find((point) => point.date === date)?.value;
     const previous = comparisonSeries?.find((point) => point.date === date)?.value;
     const values = [formatValue(current)];
     if (comparisonSeries && comparisonSeries.length) values.push(formatValue(previous));
-    return { label: displayDate(date), values };
-  });
-
-  const chartItems = tableDates.map((date) => ({
-    date,
-    value: series.find((point) => point.date === date)?.value,
-    previous: comparisonSeries?.find((point) => point.date === date)?.value,
-  }));
-
-  const keyboard = useChartKeyboard({
-    items: chartItems,
-    describe: (item) => {
-      const current = `${displayDate(item.date)}: ${formatValue(item.value)}`;
-      const previous =
-        comparisonSeries && comparisonSeries.length
-          ? `. Previous period: ${formatValue(item.previous)}`
-          : '';
-      return onPointClick
-        ? `${current}${previous}. Press Enter to open details.`
-        : `${current}${previous}`;
-    },
-    onActivate: onPointClick
-      ? (item) => onPointClickRef.current?.(item.date)
-      : undefined,
+    const row: ChartTableRow = { label, values };
+    if (onPointClick) {
+      row.action = {
+        label: t('chart_open_row_details', 'Open details for {{label}}', {
+          label,
+          interpolation: { escapeValue: false },
+        }),
+        onClick: () => onPointClickRef.current?.(date),
+      };
+    }
+    return row;
   });
 
   useEffect(() => {
@@ -347,32 +336,30 @@ export const LineChart: FC<LineChartProps> = ({
       <canvas
         ref={ref}
         role="img"
-        aria-label={
-          onPointClick
-            ? `Line chart with ${tableDates.length} data points. Use arrow keys to move between points and press Enter to open details.`
-            : `Line chart with ${tableDates.length} data points`
-        }
-        tabIndex={onPointClick ? 0 : undefined}
-        onFocus={onPointClick ? keyboard.onFocus : undefined}
-        onKeyDown={onPointClick ? keyboard.onKeyDown : undefined}
-        className={
-          onPointClick
-            ? 'rounded-[4px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60'
-            : undefined
-        }
+        aria-label={t(
+          'chart_line_aria_label',
+          'Line chart with {{count}} data points',
+          { count: tableDates.length }
+        )}
         style={{ width: '100%', height: '100%' }}
       />
-      {onPointClick && keyboard.liveRegion}
       <ChartDataTable
-        caption="Line chart data by date"
-        labelHeader="Date"
+        caption={t('chart_line_caption', 'Line chart data by date')}
+        labelHeader={t('chart_date_column', 'Date')}
         columns={
           comparisonSeries && comparisonSeries.length
-            ? ['This period', 'Previous period']
-            : ['Value']
+            ? [
+                t('analytics_this_period', 'This period'),
+                t('analytics_previous_period', 'Previous period'),
+              ]
+            : [t('chart_value_column', 'Value')]
         }
         rows={tableRows}
-        showToggle={false}
+        toggleLabels={{
+          show: t('chart_data_table_show', 'View data table'),
+          hide: t('chart_data_table_hide', 'Hide data table'),
+        }}
+        actionsLabel={t('chart_actions_column', 'Actions')}
       />
     </>
   );
