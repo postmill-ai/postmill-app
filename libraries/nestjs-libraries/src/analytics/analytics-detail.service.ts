@@ -433,10 +433,11 @@ export class AnalyticsDetailService {
     let totalValue: number;
     const channelTotals: Record<string, number> = {};
     if (scoped && def.format !== 'percent') {
-      // Level differencing: this day's contribution = max(0, level − baseline).
+      // Level differencing: this day's contribution = level − baseline, signed,
+      // so a drilled day matches its point in buildPostSnapshotSeries.
       totalValue = 0;
       for (const row of valueRows) {
-        const c = Math.max(0, row.value - (dayBaselines.get(row.postId!) ?? 0));
+        const c = row.value - (dayBaselines.get(row.postId!) ?? 0);
         totalValue += c;
         channelTotals[row.integrationId] =
           (channelTotals[row.integrationId] || 0) + c;

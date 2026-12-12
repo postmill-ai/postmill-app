@@ -437,8 +437,12 @@ export interface PostSnapshotLike {
 }
 
 // Windowed total for one metric across a set of post snapshots. Per post the
-// contribution is `lastLevelInWindow − baseline(post)`, clamped ≥ 0 (a level can
-// dip on unlikes; a window total must not go negative). Percent-format metrics
+// contribution is the signed `lastLevelInWindow − baseline(post)` counter
+// change, floored at 0 before summing (a level can dip on unlikes; a window
+// total must not go negative, and flooring per post keeps channel totals
+// additive). The daily series below uses the same signed deltas WITHOUT that
+// floor, so a dip and recovery net against each other there; the two differ
+// only for a post whose window ends below its baseline. Percent-format metrics
 // (e.g. upvote_ratio) are the AVERAGE of each post's last level — never summed
 // or differenced.
 export function aggregatePostSnapshotTotal(
@@ -474,12 +478,15 @@ export function aggregatePostSnapshotTotal(
 }
 
 // Per-day series for one metric under level semantics. Count metrics: per-day
-// value = Σ over posts of clamped `(levelOnDay − previousKnownLevel)`, carrying
+// value = Σ over posts of SIGNED `(levelOnDay − previousKnownLevel)`, carrying
 // the previous known level forward across gap days (previous level seeds from
-// the post's baseline). Percent metrics: per-day AVERAGE of that day's carried
-// levels. Returns the same zero-filled YYYY-MM-DD → value day-map that
-// buildFilledDayMap emits (with the same `dateOffset` shifting for prev-window
-// alignment), so it drops into the sparkline/series/prev-map wiring unchanged.
+// the post's baseline). Signed deltas keep dips visible and make the series sum
+// to the same net window change as aggregatePostSnapshotTotal (before its
+// per-post zero floor) instead of discarding the negative days. Percent
+// metrics: per-day AVERAGE of that day's carried levels. Returns the same
+// zero-filled YYYY-MM-DD → value day-map that buildFilledDayMap emits (with the
+// same `dateOffset` shifting for prev-window alignment), so it drops into the
+// sparkline/series/prev-map wiring unchanged.
 export function buildPostSnapshotSeries(
   rows: PostSnapshotLike[],
   baselines: Map<string, number>,
@@ -541,7 +548,7 @@ export function buildPostSnapshotSeries(
       if (level === undefined) continue; // gap day: carry prev forward, Δ 0
       const delta = level - prevKnown[postId];
       prevKnown[postId] = level;
-      dayTotal += Math.max(0, delta);
+      dayTotal += delta;
     }
     result[outKey] = dayTotal;
     cursor = cursor.add(1, 'day');
