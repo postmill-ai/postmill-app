@@ -150,11 +150,22 @@ export class StorageCleanupService {
     const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
     const unreachable: string[] = [];
     const seen = new Set<string>();
+    // This loop runs inside the teardown transaction, so resolve each folder /
+    // provider / base adapter once instead of once per file. Otherwise a large
+    // media library repeats the same queries and can exceed the transaction
+    // timeout, making the organization undeletable.
+    const snapshots = new Map<string, Promise<StorageObjectSnapshot>>();
 
     for (const target of targets) {
       let snapshot: StorageObjectSnapshot;
       try {
-        snapshot = await this._snapshotForTarget(orgId, target);
+        const snapshotKey = this._snapshotCacheKey(target);
+        let pending = snapshots.get(snapshotKey);
+        if (!pending) {
+          pending = this._snapshotForTarget(orgId, target);
+          snapshots.set(snapshotKey, pending);
+        }
+        snapshot = await pending;
       } catch (error) {
         unreachable.push(target.path);
         this._logger.warn(
@@ -289,6 +300,12 @@ export class StorageCleanupService {
       return Promise.resolve(this._storage.snapshotForBase(orgId));
     }
     return this._storage.snapshotForFolder(target.folderId, orgId);
+  }
+
+  private _snapshotCacheKey(target: StorageCleanupTarget): string {
+    if (target.providerId) return `config:${target.providerId}`;
+    if (target.base) return 'base';
+    return `folder:${target.folderId ?? ''}`;
   }
 
   private _dedupeKey(snapshot: StorageObjectSnapshot, path: string): string {

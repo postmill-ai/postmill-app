@@ -172,6 +172,46 @@ describe('StorageCleanupService', () => {
     );
   });
 
+  it('resolves each folder adapter once, not once per file', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        { id: 'f1', path: 'a/1.png', folderId: 'folder-a' },
+        { id: 'f2', path: 'a/2.png', folderId: 'folder-a' },
+        { id: 'f3', path: 'root/3.png', folderId: null },
+        { id: 'f4', path: 'root/4.png', folderId: null },
+        { id: 'f5', path: 'b/5.png', folderId: 'folder-b' },
+        { id: 'f6', path: 'b/6.png', folderId: 'folder-b' },
+      ]),
+      createTasks: vi.fn().mockResolvedValue(4),
+    });
+    const storage = makeStorage({
+      snapshotForFolder: vi.fn(async (folderId: string | null) => {
+        if (folderId === 'folder-b') {
+          throw new Error('Storage config not found');
+        }
+        return baseSnapshot;
+      }),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(storage.snapshotForFolder).toHaveBeenCalledTimes(3);
+    expect(result).toEqual({
+      queued: 4,
+      unreachable: ['b/5.png', 'b/6.png'],
+    });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'a/1.png' }),
+        expect.objectContaining({ path: 'a/2.png' }),
+        expect.objectContaining({ path: 'root/3.png' }),
+        expect.objectContaining({ path: 'root/4.png' }),
+      ]),
+      expect.anything(),
+    );
+  });
+
   it('removes queued organization tasks after commit and deletes each task', async () => {
     const repository = makeRepository({
       findOrganizationTasks: vi
