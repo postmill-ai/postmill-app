@@ -650,7 +650,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `splitKeyframes` (`designer-doc/keyframes`). An entrance that straddles the cut continues on the
   resumed half, and a looping emphasis resumes at the phase the hold froze. Eased segments keep
   their authored shape — the boundary handles are derived from the original curve, including the
-  midpoint frame that `easeInOut` requires. The hold ripples later clips on that track by 2 s, so a flush
+  midpoint frame that `easeInOut` requires. An existing freeze tail moves with the resumed half
+  instead of being duplicated. The hold ripples later clips on that track by 2 s, so a flush
   successor stays flush, and grows the output duration only when the inserted hold pushes past the
   current end. It never creates a zero/negative interval, and a hold that would pass the 180 s cap
   is a no-op.
