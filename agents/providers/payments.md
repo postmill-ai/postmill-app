@@ -146,3 +146,6 @@ env table and `docs/operations-guide/subscriptions.md`.
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
   expiry cron acts on it, and only for providers that need it.
+- `changePlan` never changes a scheduled cancellation: the Stripe adapter omits
+  `cancel_at_period_end` on both the upgrade and downgrade branches, and the UI hides plan
+  selection while `cancelAt` is set. Only `setCancelAtPeriodEnd`/`resumeSubscription` may resume.

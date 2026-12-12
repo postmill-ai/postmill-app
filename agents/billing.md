@@ -171,6 +171,11 @@ super-admin branch to the billing path.
   overrides, not to the bare plan: add-ons survive a downgrade.
 - **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
   no base vendor subscription for add-on items to ride on.
+- **Plan changes never resume a cancelled subscription.** Both Stripe plan-change branches
+  (immediate upgrade and deferred downgrade) omit `cancel_at_period_end`, so a scheduled
+  cancellation survives the price/metadata update. Resuming is the explicit `/billing/resume`
+  action only; while `cancelAt` is set the subscription panel hides the plan selector and the
+  customer resumes first.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

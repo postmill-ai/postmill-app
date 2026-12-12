@@ -733,8 +733,8 @@ export const SubscriptionPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow) */}
-      {can('planChange') && !managedByStore && (
+      {/* Change plan (hidden while a cancellation is scheduled — plans change only after an explicit resume; the store owns plan changes for native providers and PayPal revises through its own approval flow) */}
+      {can('planChange') && !managedByStore && !subscription?.cancelAt && (
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <h3 className="text-[16px] font-semibold text-textColor">
           {t('change_plan', 'Change plan')}

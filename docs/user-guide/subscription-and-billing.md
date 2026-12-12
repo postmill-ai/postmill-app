@@ -80,7 +80,7 @@ When the operator sets `BILLING_CONTACT_EMAIL`, `/billing` and Settings → Subs
 
 - **Upgrade** — takes effect immediately. With Stripe you are charged the prorated difference for the remainder of the billing period (PayPal prorates plan revisions itself).
 - **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo.
-- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. No data is lost on cancellation — your posts, channels, and settings are preserved.
+- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. While a cancellation is scheduled, plan changes are unavailable: resume the subscription first. No data is lost on cancellation — your posts, channels, and settings are preserved.
 
 ### Billing emails
 

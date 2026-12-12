@@ -368,29 +368,29 @@ describe('catalog + checkout', () => {
 });
 
 describe('plan changes', () => {
-  it('upgrade swaps the price with always_invoice and falls back to the portal on failure', async () => {
+  it('upgrade swaps the price with always_invoice and preserves a scheduled cancellation', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: {} }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', cancel_at_period_end: true, items: { data: [{ id: 'si_1' }] }, metadata: {} }] });
 
     const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
     expect(await adapter.changePlan(req)).toEqual({ kind: 'applied' });
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ proration_behavior: 'always_invoice', items: [{ id: 'si_1', price: 'price_m', quantity: 1 }] }));
+    expect(mockStripe.subscriptions.update.mock.calls[0][1]).not.toHaveProperty('cancel_at_period_end');
 
     mockStripe.subscriptions.update.mockRejectedValueOnce(new Error('nope'));
     expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
   });
 
-  it('downgrade keeps billing at the current tier and tags pendingTier with no proration', async () => {
+  it('downgrade on a cancelled subscription keeps cancel_at_period_end and tags pendingTier with no proration', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
-      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig' } }],
+      data: [{ id: 'sub_1', status: 'active', cancel_at_period_end: true, items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig' } }],
     });
     const r = await adapter.changePlan({ customerRef: 'cus_1', currentTier: 'TEAM', plan: PLAN, period: 'MONTHLY', direction: 'downgrade', identifier: 'id-1', userId: 'u', metadata: {} });
     expect(r).toEqual({ kind: 'pending', tier: 'PRO' });
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', {
-      cancel_at_period_end: false,
       proration_behavior: 'none',
       items: [{ id: 'si_1', price: 'price_y', quantity: 1 }],
       metadata: { uniqueId: 'orig', service: 'postmill', billing: 'TEAM', period: 'YEARLY', pendingTier: 'PRO' },
