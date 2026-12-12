@@ -630,14 +630,114 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(storageAdapter.writeBuffer).toHaveBeenCalledWith(expect.any(Buffer), 'video/mp4');
     });
 
-    it('fails the job when the artifact download fails', async () => {
+    it('fails the job when the artifact is gone (terminal 404)', async () => {
       const { service, jobs, pollJob } = makeService();
       jobs.set('job-1', makeJob());
       pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/gone.mp4' });
       mockSafeFetch.mockResolvedValue({ ok: false, status: 404, headers: new Headers() });
 
       expect(await service.processJob('job-1')).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.artifactUrl).toBeNull();
       expect(jobs.get('job-1')!.error).toContain('Failed to store generated artifact');
+    });
+
+    it('keeps the provider reference when the artifact download is transiently unavailable', async () => {
+      const { service, jobs, pollJob, notificationService } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({ ok: false, status: 503, headers: new Headers() });
+
+      expect(await service.processJob('job-1')).toBe('pending');
+
+      const job = jobs.get('job-1')!;
+      expect(job.status).toBe('processing');
+      expect(job.artifactUrl).toBe('pending://luma-ext-1');
+      expect(job.error).toBeNull();
+      // The user is not told the generation failed while it is still recoverable.
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('keeps the job retryable when the artifact fetch throws (network interruption)', async () => {
+      const { service, jobs, pollJob } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockRejectedValue(new Error('ECONNRESET'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+    });
+
+    it('retries a deferred artifact download on the next sweep and completes it', async () => {
+      const { service, jobs, pollJob, storageAdapter, notificationService } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValueOnce({ ok: false, status: 503, headers: new Headers() });
+      expect(await service.processJob('job-1')).toBe('pending');
+
+      mockSafeFetch.mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      expect(await service.processJob('job-1')).toBe('completed');
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(storageAdapter.writeBuffer).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalled();
+    });
+
+    it('keeps the job retryable when persisting the artifact fails (storage outage)', async () => {
+      const { service, jobs, pollJob, storageAdapter } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      storageAdapter.writeBuffer.mockRejectedValueOnce(new Error('storage unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+    });
+
+    it('keeps the job retryable when the completion database write fails', async () => {
+      const { service, jobs, pollJob, aiSettings } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      // Fail the terminal `completed` write once; the deferral write must still land.
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+    });
+
+    it('fails the job when the artifact exceeds the size limit (terminal)', async () => {
+      const { service, jobs, pollJob } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/huge.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': String(600 * 1024 * 1024) }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      });
+
+      expect(await service.processJob('job-1')).toBe('failed');
+      expect(jobs.get('job-1')!.artifactUrl).toBeNull();
+      expect(jobs.get('job-1')!.error).toContain('Artifact exceeds the size limit');
     });
 
     it('fails jobs whose adapter cannot poll', async () => {

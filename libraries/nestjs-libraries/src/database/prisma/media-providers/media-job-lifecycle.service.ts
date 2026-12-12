@@ -47,6 +47,29 @@ const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 // unbounded set of sibling downloads + File rows.
 const MAX_EXTRA_ARTIFACTS = 8;
 
+// Artifact retrieval can fail for reasons that will not resolve by retrying
+// (the provider URL expired, points at nothing, or is too large). Everything
+// else — network errors, 5xx/408/429 responses, storage and database outages —
+// is transient: the paid render already succeeded upstream, so the job must
+// stay retryable with its provider reference intact rather than be failed.
+export class TerminalArtifactError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TerminalArtifactError';
+  }
+}
+
+export class TransientArtifactError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransientArtifactError';
+  }
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
 function canonicalTerminalMessage(error: string): string {
   return redactError(error, 900)
     .replace(/\{[\s\S]*\}/g, '[provider JSON omitted]')
@@ -328,7 +351,11 @@ export class MediaJobLifecycleService {
       // concurrent invocations both see `completed`; only the one that flips the row
       // out of pending/processing downloads/stores/notifies — the loser short-circuits.
       if (!(await this._claimForCompletion(job.id, job.organizationId))) return 'skipped';
-      const ok = await this.completeJob(job, poll.artifactUrl, poll.metadata, job.folderId);
+      const ok = await this.completeJob(job, poll.artifactUrl, poll.metadata, job.folderId, {
+        // A transient download/storage/database failure must leave the job (and its
+        // pending:// provider reference) retryable instead of terminally failing it.
+        retryable: true,
+      });
       // Land any additional artifacts from the SAME generation (e.g. Suno returns 2 clips) as
       // sibling completed jobs. Done after the primary completes: the atomic claim above already
       // guarantees a single winner, so siblings are created exactly once. (Primary-first ordering
@@ -336,7 +363,14 @@ export class MediaJobLifecycleService {
       if (ok && poll.extraArtifactUrls?.length) {
         await this.landExtraArtifacts(job, poll.extraArtifactUrls, poll.metadata);
       }
-      return ok ? 'completed' : 'failed';
+      if (ok) return 'completed';
+      // completeJob defers transient failures back to `processing` with the provider
+      // reference intact; only a terminal failure clears it and writes `failed`.
+      const latest = await this._latestJobOrNull(job);
+      if (!latest || (latest.status !== 'failed' && this.providerJobRef(latest))) {
+        return 'pending';
+      }
+      return latest.status === 'completed' ? 'completed' : 'failed';
     }
 
     // §3.1: guard the pending→processing write so a slow poller can't regress a job
@@ -525,7 +559,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string,
     metadata?: MediaArtifactMetadata,
     folderId?: string | null,
-    options?: { notify?: boolean },
+    options?: { notify?: boolean; retryable?: boolean },
   ): Promise<boolean> {
     try {
       const stored = await this.storeArtifact({
@@ -539,10 +573,59 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored, options);
     } catch (err) {
-      await this.failJob(job, `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`, {
-        notify: options?.notify,
-      });
+      return this._handleCompletionFailure(job, err, options);
+    }
+  }
+
+  // Terminal artifact failures (expired/gone URL, invalid payload, oversize) are
+  // written to `failed` as before. A transient failure on a caller that has a
+  // retry path (the async poll sweep) instead returns the job to a pollable state
+  // without touching its provider reference; the 24h timeout remains the bound.
+  private async _handleCompletionFailure(
+    job: AIMediaJob,
+    err: unknown,
+    options?: { notify?: boolean; retryable?: boolean },
+  ): Promise<boolean> {
+    const message = `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`;
+    if (options?.retryable && !(err instanceof TerminalArtifactError)) {
+      await this._deferJobForRetry(job, message);
       return false;
+    }
+    await this.failJob(job, message, { notify: options?.notify });
+    return false;
+  }
+
+  private async _deferJobForRetry(job: AIMediaJob, message: string): Promise<void> {
+    this._logger.warn(
+      `Media job completion deferred for retry provider=${job.provider} job=${job.id} operation=${job.operation} message=${message}`,
+    );
+    try {
+      // Async completions were claimed into the transient `landing` state; put
+      // them back in the pollable set. artifactUrl (the pending:// provider
+      // reference) is deliberately left untouched.
+      const moved = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['landing', 'pending', 'processing'],
+        'processing',
+      );
+      if (!moved) {
+        this._logger.warn(
+          `Media job ${job.id} could not be moved back to processing; stale-landing recovery will re-drive it.`,
+        );
+      }
+    } catch (err) {
+      // Database outage: leave the row in `landing`; reclaimStaleLandingJobs
+      // re-drives it once the database is reachable again.
+      this._logger.warn(`Failed to defer media job ${job.id} for retry: ${(err as Error).message}`);
+    }
+  }
+
+  private async _latestJobOrNull(job: AIMediaJob): Promise<AIMediaJob | null> {
+    try {
+      return await this.getJob(job.id, job.organizationId);
+    } catch {
+      return null;
     }
   }
 
@@ -824,7 +907,7 @@ export class MediaJobLifecycleService {
   ): Promise<{ buffer: Buffer; mime: string }> {
     if (artifactUrl.startsWith('data:')) {
       const commaIdx = artifactUrl.indexOf(',');
-      if (commaIdx === -1) throw new Error('Invalid data URI artifact');
+      if (commaIdx === -1) throw new TerminalArtifactError('Invalid data URI artifact');
       const header = artifactUrl.slice(5, commaIdx);
       const payload = artifactUrl.slice(commaIdx + 1);
       const isBase64 = header.endsWith(';base64');
@@ -832,21 +915,45 @@ export class MediaJobLifecycleService {
       const buffer = isBase64
         ? Buffer.from(payload, 'base64')
         : Buffer.from(decodeURIComponent(payload), 'utf-8');
-      if (buffer.length > MAX_ARTIFACT_BYTES) throw new Error('Artifact exceeds the size limit');
+      if (buffer.length > MAX_ARTIFACT_BYTES) {
+        throw new TerminalArtifactError('Artifact exceeds the size limit');
+      }
       return { buffer, mime };
     }
 
-    const res = await safeFetch(artifactUrl);
-    if (!res.ok) throw new Error(`Artifact download failed (${res.status})`);
+    let res: Response;
+    try {
+      res = await safeFetch(artifactUrl);
+    } catch (err) {
+      // Network/DNS/TLS/timeout: the artifact may still be retrievable.
+      throw new TransientArtifactError(`Artifact download failed: ${(err as Error).message}`);
+    }
+    if (!res.ok) {
+      const message = `Artifact download failed (${res.status})`;
+      throw isTransientHttpStatus(res.status)
+        ? new TransientArtifactError(message)
+        : new TerminalArtifactError(message);
+    }
     const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_ARTIFACT_BYTES) throw new Error('Artifact exceeds the size limit');
+    if (contentLength > MAX_ARTIFACT_BYTES) {
+      throw new TerminalArtifactError('Artifact exceeds the size limit');
+    }
     // 1.6: stream with a running byte cap — content-length is advisory, so we
     // abort mid-transfer instead of buffering a multi-GB body into heap.
-    const buffer = await readResponseCapped(
-      res,
-      MAX_ARTIFACT_BYTES,
-      'Artifact exceeds the size limit',
-    );
+    let buffer: Buffer;
+    try {
+      buffer = await readResponseCapped(
+        res,
+        MAX_ARTIFACT_BYTES,
+        'Artifact exceeds the size limit',
+      );
+    } catch (err) {
+      if ((err as Error).message === 'Artifact exceeds the size limit') {
+        throw new TerminalArtifactError('Artifact exceeds the size limit');
+      }
+      // The connection dropped mid-transfer; retry while the provider still serves it.
+      throw new TransientArtifactError(`Artifact download failed: ${(err as Error).message}`);
+    }
     const mime = res.headers.get('content-type')?.split(';')[0] || mimeHint || 'application/octet-stream';
     return { buffer, mime };
   }
