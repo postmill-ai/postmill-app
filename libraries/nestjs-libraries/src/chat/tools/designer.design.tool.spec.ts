@@ -73,8 +73,10 @@ describe('DesignerDesignTool', () => {
     renderPage: ReturnType<typeof vi.fn>;
   };
   let storageService: {
+    assertWithinQuota: ReturnType<typeof vi.fn>;
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
   };
+  let writeBuffer: ReturnType<typeof vi.fn>;
   let fileService: {
     saveFile: ReturnType<typeof vi.fn>;
   };
@@ -90,10 +92,10 @@ describe('DesignerDesignTool', () => {
     designRenderService = {
       renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
     };
+    writeBuffer = vi.fn().mockResolvedValue('http://localhost/uploads/preview.png');
     storageService = {
-      getLocalAdapterForOrg: vi.fn().mockResolvedValue({
-        writeBuffer: vi.fn().mockResolvedValue('http://localhost/uploads/preview.png'),
-      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
     };
     fileService = {
       saveFile: vi.fn().mockResolvedValue({
@@ -242,6 +244,20 @@ describe('DesignerDesignTool', () => {
     );
 
     expect(res.error).toMatch(/mcp:posts:write scope required/);
+    expect(designService.createDesign).not.toHaveBeenCalled();
+  });
+
+  it('returns a quota error without writing or saving when storage is over quota', async () => {
+    storageService.assertWithinQuota.mockRejectedValueOnce(
+      new HttpException('Hosted storage limit reached', 402)
+    );
+
+    const t = tool.run();
+    const res = await t.execute({ name: 'Too big', doc: makeImageDoc() } as any, makeContext() as any);
+
+    expect(res).toEqual({ error: 'Hosted storage limit reached', code: 402 });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
     expect(designService.createDesign).not.toHaveBeenCalled();
   });
 });

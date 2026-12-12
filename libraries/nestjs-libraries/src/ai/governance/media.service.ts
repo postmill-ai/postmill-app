@@ -748,18 +748,24 @@ export class AiMediaService {
     }
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const { bytes, ext, mime } = await readValidatedImageSource(url);
+    await this._storageService.assertWithinQuota(orgId, bytes.length);
     const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
-    const saved = await this._fileService.saveFile(
-      orgId,
-      fileName,
-      path,
-      fileName,
-      undefined,
-      undefined,
-      { internal: options.internal },
-    );
-    return { id: saved.id, path: saved.path, name: saved.name };
+    try {
+      const saved = await this._fileService.saveFile(
+        orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+        { internal: options.internal },
+      );
+      return { id: saved.id, path: saved.path, name: saved.name };
+    } catch (err) {
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
   }
 
   async listVoicesCached(
@@ -830,14 +836,25 @@ export class AiMediaService {
       throw new Error('Storage/file services are not available');
     }
     const buffer = await this.textToSpeech(text, options);
+    const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer, 'base64');
     const adapter = await this._storageService.getLocalAdapterForOrg(options.orgId, true);
+    await this._storageService.assertWithinQuota(options.orgId, bytes.length);
     const fileName = `voiceover-${Date.now()}.mp3`;
-    const path = await adapter.writeBuffer(
-      Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer, 'base64'),
-      'audio/mpeg',
-    );
-    const saved = await this._fileService.saveFile(options.orgId, fileName, path, fileName);
-    return { id: saved.id, path: saved.path, name: saved.name };
+    const path = await adapter.writeBuffer(bytes, 'audio/mpeg');
+    try {
+      const saved = await this._fileService.saveFile(
+        options.orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+      );
+      return { id: saved.id, path: saved.path, name: saved.name };
+    } catch (err) {
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
   }
 
   private async _safeGetEnabledProviders(orgId: string) {

@@ -62,10 +62,23 @@ export class GenerateImageTool implements AgentToolInterface {
         const ct = res.headers.get('content-type')?.split(';')[0] || 'image/png';
         const ext = ct === 'image/jpeg' ? 'jpg' : ct === 'image/webp' ? 'webp' : 'png';
 
+        await this._storageService.assertWithinQuota(org.id, buffer.length);
         const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
         const path = await adapter.writeBuffer(buffer, ct);
         const fileName = `generated-image-${Date.now()}.${ext}`;
-        return this._fileService.saveFile(org.id, fileName, path, fileName);
+        try {
+          return await this._fileService.saveFile(
+            org.id,
+            fileName,
+            path,
+            fileName,
+            undefined,
+            buffer.length,
+          );
+        } catch (err) {
+          await adapter.removeFile(path).catch(() => undefined);
+          throw err;
+        }
       },
     });
   }
