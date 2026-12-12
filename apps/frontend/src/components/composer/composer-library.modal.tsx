@@ -20,7 +20,7 @@ import dayjs from 'dayjs';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
-import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { applyTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -102,6 +102,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     setGlobalValueText,
     addGlobalValueMedia,
     addOrRemoveSelectedIntegration,
+    addRemoveInternal,
+    setInternalValue,
     setCurrent,
   } = useLaunchStore(
     useShallow((state) => ({
@@ -111,6 +113,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
+      addRemoveInternal: state.addRemoveInternal,
+      setInternalValue: state.setInternalValue,
       setCurrent: state.setCurrent,
     }))
   );
@@ -204,45 +208,23 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const applyTemplate = useCallback(
     (template: TemplateItem) => {
-      const parsed = JSON.parse(template.content || '{}');
-      const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
-
-      reset();
-      for (const post of posts) {
-        const integration = integrations.find(
-          (i) => i.id === post?.integration?.id
-        );
-        if (integration) {
-          addOrRemoveSelectedIntegration(integration, post.settings || {});
-        }
-      }
-
-      const values = (posts[0]?.value || []).map((v: any) => ({
-        id: makeId(10),
-        content:
-          (v.content || '').indexOf('<p>') > -1
-            ? v.content
-            : (v.content || '')
-                .split('\n')
-                .map((line: string) => `<p>${line}</p>`)
-                .join(''),
-        delay: v.delay || 0,
-        media: (v.image || v.media || []).map(serializeComposerMedia),
-      }));
-
-      setGlobalValue(
-        values.length
-          ? values
-          : [{ content: '', id: makeId(10), delay: 0, media: [] }]
-      );
-      setCurrent('global');
+      applyTemplateContent(template.content, integrations, {
+        reset,
+        addOrRemoveSelectedIntegration,
+        addRemoveInternal,
+        setGlobalValue,
+        setInternalValue,
+        setCurrent,
+      });
       onClose();
     },
     [
       integrations,
       reset,
       addOrRemoveSelectedIntegration,
+      addRemoveInternal,
       setGlobalValue,
+      setInternalValue,
       setCurrent,
       onClose,
     ]

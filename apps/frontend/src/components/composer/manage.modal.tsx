@@ -66,6 +66,7 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { buildTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -533,6 +534,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         image: (value?.media || []).map(serializeComposerMedia),
       })),
     }));
+    // `getAllValues` returns each channel's effective content, so it cannot tell
+    // a customized channel from one using the shared draft. Persist the store's
+    // global/internal split alongside it; apply restores both layers.
+    const content = buildTemplateContent({ posts, global, internal });
 
     modal.openModal({
       title: t('save_as_template', 'Save as Template'),
@@ -549,10 +554,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               try {
                 const res = await fetch('/sets', {
                   method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    content: JSON.stringify({ posts }),
-                  }),
+                  body: JSON.stringify({ name, content }),
                 });
                 if (!res.ok) throw new Error('template_save_failed');
                 modal.closeAll();
@@ -595,7 +597,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         </div>
       ),
     });
-  }, [fetch, modal, toaster, t, colorize]);
+  }, [fetch, modal, toaster, t, colorize, global, internal]);
 
   const fixPreflightFinding = useCallback(
     (finding: PreflightFinding) => {
