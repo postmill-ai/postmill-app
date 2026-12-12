@@ -694,9 +694,8 @@ export const SubscriptionPanel: React.FC = () => {
             <UsageBar
               label={t('storage_gb_label', 'Storage')}
               used={bytesToGb(usageData.storageBytes)}
-              limit={usage?.byoStorageActive ? 0 : limits.storageGb}
+              limit={limits.storageGb}
               unit="GB"
-              unlimited={usage?.byoStorageActive}
             />
             <UsageBar
               label={t('channels', 'Channels')}

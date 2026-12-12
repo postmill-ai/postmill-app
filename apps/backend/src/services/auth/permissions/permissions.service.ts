@@ -13,7 +13,6 @@ import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/w
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { BrandsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/brands/brands.repository';
 import { WatchlistRepository } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.repository';
-import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { StorageProviderType } from '@prisma/client';
 import { AiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.repository';
@@ -21,8 +20,6 @@ import { AuthorizationActions, Sections } from './permission.exception.class';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 export type AppAbility = Ability<[AuthorizationActions, Sections]>;
-
-const BYTES_PER_GB = 1024 * 1024 * 1024;
 
 function getBillingMonthStart(createdAt: Date): dayjs.Dayjs {
   const start = dayjs(createdAt);
@@ -48,7 +45,6 @@ export class PermissionsService {
     private _organizationService: OrganizationService,
     private _brandsRepository: BrandsRepository,
     private _watchlistRepository: WatchlistRepository,
-    private _fileRepository: FileRepository,
     private _storageService: StorageService,
     // layering: sanctioned leaf-read — the F4 video-export gate counts in-flight
     // AIMediaJob rows. AiSettingsRepository takes only PrismaRepository delegates
@@ -163,8 +159,7 @@ export class PermissionsService {
       });
     }
 
-    const { subscription, options, byoStorageActive } =
-      await this.getEffectiveLimits(orgId);
+    const { subscription, options } = await this.getEffectiveLimits(orgId);
 
     const teamPromise = this._organizationService.getTeam(orgId);
 
@@ -299,15 +294,14 @@ export class PermissionsService {
       }
 
       if (section === Sections.STORAGE) {
-        // F2: the BYO mount waives the hosted meter only when the plan entitles
-        // the org to bring its own storage — otherwise fall through to bytes.
-        if (byoStorageActive && options.byo_storage) {
-          can(action, section);
-          continue;
-        }
-        const usedBytes = await this._fileRepository.getStorageBytes(orgId);
-        const capBytes = (options.storage_gb as number) * BYTES_PER_GB;
-        if (usedBytes < capBytes) {
+        // Storage is a plan capability, not a per-request byte gate here: the
+        // guard runs before the folder/body is parsed (multipart uploads), so
+        // it cannot tell a BYO destination from a platform/root one. The
+        // destination-aware hosted cap is enforced where that resolution is
+        // available — StorageService.assertWithinQuota /
+        // assertWithinProviderQuota — so mounting a BYO bucket can never waive
+        // the cap for a platform write.
+        if (options.storage_gb > 0 || options.byo_storage) {
           can(action, section);
           continue;
         }

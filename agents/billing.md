@@ -63,6 +63,12 @@ Per-section enforcement inside `check()`:
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
 - `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.
 - `MEDIA` — never paywalled (always granted; guard still enforces auth/org).
+- `STORAGE` — plan capability only (`storage_gb > 0` or `byo_storage`). The hosted
+  **byte** cap is destination-aware and enforced at write time in
+  `StorageService.assertWithinQuota(org, bytes, configId)` / `assertWithinProviderQuota`:
+  a mounted BYO provider waives it only for writes resolved to that provider, never for
+  platform/root writes. The guard runs before multipart bodies are parsed, so it cannot
+  make this call itself.
 - `VIDEO_EXPORTS` — `Credits` rows of type `video_export` since billing-month start **plus
   in-flight `AIMediaJob` renders** (TOCTOU fix: the credit is recorded only after the
   async render completes, so in-flight jobs count toward the cap).
