@@ -5,11 +5,17 @@ const SENSITIVE_FIELDS = new Set([
   'Authorization', 'auth', 'cookie', 'showorg', 'impersonate',
   'apiKey', 'api_key', 'x-api-key', 'x-csrf-token',
   'proxy-authorization', 'set-cookie',
-  'password', 'secret', 'client_secret',
+  'password', 'secret', 'client_secret', 'secretSettings', 'credentials',
   'accessToken', 'access_token',
   'refreshToken', 'refresh_token',
   'token', 'id_token', 'code_verifier',
 ].map((field) => field.toLowerCase()));
+
+// Credential fields are often prefixed/suffixed (`repeatPassword`,
+// `currentPassword`, `providerToken`, `clientSecret`). Match those variants by
+// suffix so a new field name cannot bypass the exact-key set above; non-secret
+// names such as `tokenUrl` and `publicKey` do not end in a credential suffix.
+const SENSITIVE_FIELD_SUFFIXES = ['password', 'token', 'secret', 'apikey'];
 
 // OAuth callback parameters are single-use secrets, but their names (`code`,
 // `state`, `signature`) are too generic to redact in request bodies.
@@ -41,12 +47,17 @@ const SENSITIVE_LOG_ATTRIBUTES = new Set([
 
 const REDACTED = '[REDACTED]';
 
-const isSensitiveField = (field: string): boolean =>
-  SENSITIVE_FIELDS.has(field.toLowerCase());
+const isSensitiveField = (field: string): boolean => {
+  const normalized = field.toLowerCase();
+  return (
+    SENSITIVE_FIELDS.has(normalized) ||
+    SENSITIVE_FIELD_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
+  );
+};
 
 const isSensitiveQueryParam = (param: string): boolean => {
   const normalized = param.toLowerCase();
-  return SENSITIVE_QUERY_PARAMS.has(normalized) || SENSITIVE_FIELDS.has(normalized);
+  return SENSITIVE_QUERY_PARAMS.has(normalized) || isSensitiveField(normalized);
 };
 
 const safeDecode = (value: string): string => {

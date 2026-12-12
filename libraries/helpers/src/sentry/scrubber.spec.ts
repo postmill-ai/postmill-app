@@ -108,6 +108,20 @@ describe('shared Sentry scrubber', () => {
     });
   });
 
+  it('redacts credential field variants in query parameters', () => {
+    const url =
+      'https://app.example.test/callback?providerToken=provider-secret&clientSecret=client-secret&tokenUrl=https%3A%2F%2Fissuer.example.test&keep=1';
+
+    expect(scrubUrl(url)).toBe(
+      'https://app.example.test/callback?providerToken=[REDACTED]&clientSecret=[REDACTED]&tokenUrl=https%3A%2F%2Fissuer.example.test&keep=1'
+    );
+    expect(
+      scrubEvent({
+        request: { query_string: { repeatPassword: 'repeat-secret', keep: '1' } },
+      }).request.query_string
+    ).toEqual({ repeatPassword: '[REDACTED]', keep: '1' });
+  });
+
   it('scrubs nested request bodies and extras', () => {
     expect(
       scrubRequestBody({
@@ -118,6 +132,53 @@ describe('shared Sentry scrubber', () => {
       user: { password: '[REDACTED]', profile: { email: 'e@example.test' } },
       list: [{ accessToken: '[REDACTED]' }, { keep: 'visible' }],
     });
+  });
+
+  it('redacts credential field variants in request bodies', () => {
+    const event = scrubEvent({
+      request: {
+        url: '/auth/forgot-return',
+        data: JSON.stringify({
+          password: 'password-value',
+          repeatPassword: 'repeat-password-value',
+          currentPassword: 'current-password-value',
+          newPassword: 'new-password-value',
+          providerToken: 'provider-token-value',
+          clientSecret: 'client-secret-value',
+          secretSettings: { openai: 'sk-secret-value' },
+          credentials: {
+            accessKeyId: 'AKIAEXAMPLE',
+            secretAccessKey: 's3-secret-value',
+          },
+          tokenUrl: 'https://issuer.example.test/token',
+          publicKey: 'public-key-value',
+          tokenCount: 12,
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      password: '[REDACTED]',
+      repeatPassword: '[REDACTED]',
+      currentPassword: '[REDACTED]',
+      newPassword: '[REDACTED]',
+      providerToken: '[REDACTED]',
+      clientSecret: '[REDACTED]',
+      secretSettings: '[REDACTED]',
+      credentials: '[REDACTED]',
+      tokenUrl: 'https://issuer.example.test/token',
+      publicKey: 'public-key-value',
+      tokenCount: 12,
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('repeat-password-value');
+    expect(event.request.data).not.toContain('current-password-value');
+    expect(event.request.data).not.toContain('new-password-value');
+    expect(event.request.data).not.toContain('provider-token-value');
+    expect(event.request.data).not.toContain('client-secret-value');
+    expect(event.request.data).not.toContain('sk-secret-value');
+    expect(event.request.data).not.toContain('s3-secret-value');
   });
 
   it.each([

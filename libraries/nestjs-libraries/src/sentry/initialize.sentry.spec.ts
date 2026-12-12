@@ -93,6 +93,57 @@ describe('initializeSentry callbacks', () => {
     });
   });
 
+  it('redacts prefixed password fields in the reset-confirm request body', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: '/auth/forgot-return',
+          data: JSON.stringify({
+            password: 'password-value',
+            repeatPassword: 'repeat-password-value',
+            keep: 'visible',
+          }),
+        },
+      },
+      {}
+    );
+
+    expect(JSON.parse(scrubbed!.request!.data!)).toEqual({
+      password: '[REDACTED]',
+      repeatPassword: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(JSON.stringify(scrubbed)).not.toContain('repeat-password-value');
+  });
+
+  it('redacts prefixed password fields on the change-password route', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSend!(
+      {
+        type: 'event',
+        request: {
+          url: '/users/change-password',
+          data: JSON.stringify({
+            currentPassword: 'current-password-value',
+            newPassword: 'new-password-value',
+            keep: 'visible',
+          }),
+        },
+      },
+      {}
+    );
+
+    expect(JSON.parse(scrubbed!.request!.data!)).toEqual({
+      currentPassword: '[REDACTED]',
+      newPassword: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(JSON.stringify(scrubbed)).not.toContain('current-password-value');
+    expect(JSON.stringify(scrubbed)).not.toContain('new-password-value');
+  });
+
   it('redacts tokens in log messages and attributes before delivery', () => {
     const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
     const log = {
