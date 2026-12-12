@@ -126,7 +126,7 @@ export class OrgPortabilityRepository {
         archiveKeyCiphertext: { not: null },
         updatedAt: { lt: staleBefore },
       },
-      select: { id: true, updatedAt: true },
+      select: { id: true, updatedAt: true, expiresAt: true },
       orderBy: { id: 'asc' },
     });
   }
