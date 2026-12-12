@@ -68,13 +68,39 @@ class FarcasterAuthCapability implements AuthCapability {
   }
 
   async getToken(code: string): Promise<string> {
-    const client = await this.getClient();
-    const data = JSON.parse(Buffer.from(code, 'base64').toString());
-    const status = await client.lookupSigner({ signerUuid: data.signer_uuid });
-    if (status.status === 'approved') {
-      return data.signer_uuid;
+    // A callback payload is attacker-controlled: non-base64/non-JSON input,
+    // JSON null/primitives and objects missing the callback identity fields
+    // must fail closed as '' (a recoverable 400 in checkExists), never escape
+    // as a SyntaxError/TypeError/500 to Sentry (KAN-1522).
+    let payload: unknown;
+    try {
+      payload = JSON.parse(Buffer.from(code, 'base64').toString());
+    } catch {
+      return '';
     }
-    return '';
+
+    // JSON.parse accepts `null` and primitives; reading fields off those would
+    // throw a TypeError (another 500). Only an object can carry the fields.
+    if (!payload || typeof payload !== 'object') {
+      return '';
+    }
+
+    const { fid, signer_uuid } = payload as {
+      fid?: unknown;
+      signer_uuid?: unknown;
+    };
+    if (
+      fid === undefined ||
+      fid === null ||
+      typeof signer_uuid !== 'string' ||
+      !signer_uuid.trim()
+    ) {
+      return '';
+    }
+
+    const client = await this.getClient();
+    const status = await client.lookupSigner({ signerUuid: signer_uuid });
+    return status.status === 'approved' ? signer_uuid : '';
   }
 
   async getUser(providerToken: string): Promise<AuthUserInfo | false> {
