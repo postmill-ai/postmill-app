@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SubscriptionPanel } from './subscription.panel';
 
 const {
@@ -12,7 +12,7 @@ const {
   mockSearchGet: vi.fn(),
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
-  mockState: { cancelAt: null as Date | null },
+  mockState: { cancelAt: null as Date | null, usage: null as any },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -39,7 +39,7 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
     },
     isLoading: false,
   }),
-  useSubscriptionUsage: () => ({ data: { billingEnabled: true }, isLoading: false }),
+  useSubscriptionUsage: () => ({ data: mockState.usage ?? { billingEnabled: true }, isLoading: false }),
   refreshSubscriptionData: mockRefresh,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
@@ -61,6 +61,7 @@ const response = (cancelAt?: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mockState.cancelAt = null;
+  mockState.usage = null;
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
@@ -117,5 +118,40 @@ describe('SubscriptionPanel cancellation actions', () => {
     expect(mockOpenFeedback).toHaveBeenCalledWith('feedback');
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/cancel', expect.anything());
     expect(mockReplace).toHaveBeenCalledWith('/settings/subscription');
+  });
+});
+
+describe('SubscriptionPanel storage usage', () => {
+  it('shows hosted storage against the plan cap while a BYO bucket is mounted', () => {
+    mockState.usage = {
+      billingEnabled: true,
+      byoStorageActive: true,
+      limits: {
+        postsPerMonth: 100,
+        channels: 10,
+        teamMembers: 5,
+        storageGb: 20,
+        videoExports: 100,
+        competitors: 5,
+        webhooks: 5,
+        brandKits: 5,
+      },
+      usage: {
+        postsThisCycle: 0,
+        channels: 1,
+        teamMembers: 1,
+        storageBytes: 5 * 1024 ** 3,
+        videoExports: 0,
+        competitors: 0,
+        webhooks: 0,
+        brandKits: 0,
+      },
+    };
+
+    render(<SubscriptionPanel />);
+
+    const storageRow = screen.getByText('Storage').parentElement as HTMLElement;
+    expect(within(storageRow).getByText('5GB / 20GB')).toBeTruthy();
+    expect(within(storageRow).queryByText('Unlimited')).toBeNull();
   });
 });

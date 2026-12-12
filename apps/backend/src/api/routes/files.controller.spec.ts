@@ -272,7 +272,7 @@ describe('FilesController', () => {
         'paint-image-1:outpaint.png',
         undefined,
         100,
-        { internal: 'design-asset' },
+        { internal: 'design-asset', storageConfigId: null },
       );
     });
 
@@ -305,6 +305,7 @@ describe('FilesController', () => {
         internal: undefined,
         source: 'designer',
         sourceDesignName: 'Summer Launch',
+        storageConfigId: null,
       };
       expect(mockSaveFile).toHaveBeenNthCalledWith(
         1, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
@@ -337,7 +338,7 @@ describe('FilesController', () => {
   describe('POST /save-media', () => {
     it('uses FileService.importFromPath and saves the file', async () => {
       const controller = makeController();
-      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4, configId: 's3-1' });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
       const result = await controller.saveMedia(org, {
@@ -358,6 +359,7 @@ describe('FilesController', () => {
         undefined,
         'folder-1',
         4,
+        { storageConfigId: 's3-1' },
       );
       expect(result).toEqual({ id: 'file-1' });
     });
