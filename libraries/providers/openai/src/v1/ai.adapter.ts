@@ -6,7 +6,9 @@ import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2, SpeechModelV2 } f
 import { metadata as providerMetadata } from './metadata';
 import {
   fetchOpenAIStyleModels,
+  isBlockedUrlError,
   mergeLiveModels,
+  transportErrorMessage,
   type AiCapability as AIProviderAdapter,
   type AiCredentialField as CredentialField,
   type AiModelInfo as ModelInfo,
@@ -148,10 +150,20 @@ export class OpenAIAdapter implements AIProviderAdapter {
     if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
     const baseURL = (creds.baseURL || OPENAI_BASE_URL).replace(/\/+$/, '');
     // 5.15: cheap authenticated GET /models — no paid-generation fallback.
-    // safeFetch throws on an SSRF/private URL; let it propagate.
-    const response = await this._safeFetch(`${baseURL}/models`, {
-      headers: { Authorization: `Bearer ${creds.apiKey}` },
-    });
+    // 0.4: safeFetch throws on an SSRF/private URL; let that propagate so the
+    // caller keeps its deliberate client-error handling. Every other failure
+    // (DNS, connection reset, TLS, timeout) is an ordinary transport problem:
+    // return a failed-connection result instead of letting the plain Error
+    // escape as an unhandled HTTP 500.
+    let response: Response;
+    try {
+      response = await this._safeFetch(`${baseURL}/models`, {
+        headers: { Authorization: `Bearer ${creds.apiKey}` },
+      });
+    } catch (err) {
+      if (isBlockedUrlError(err)) throw err;
+      return { ok: false, error: transportErrorMessage(err) };
+    }
     if (response.ok) return { ok: true };
     if (response.status === 401 || response.status === 403) {
       return { ok: false, error: 'Invalid API key' };
