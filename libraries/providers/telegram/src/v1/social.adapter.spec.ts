@@ -238,6 +238,32 @@ describe('TelegramProvider.post media groups', () => {
     expect(result[0].releaseURL).toBe('https://t.me/chan/101');
   });
 
+  it('replies to the first message of a compound parent id and records every reply message', async () => {
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValue([{ message_id: 201 }, { message_id: 202 }]);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const result = await provider.comment(
+      'chan',
+      '101,102',
+      undefined,
+      '-1001',
+      [{ id: 'c1', message: 'reply', media: media(2) } as any],
+      {} as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMediaGroup).toHaveBeenCalledWith(
+      '-1001',
+      expect.any(Array),
+      { reply_to_message_id: 101 }
+    );
+    expect(result[0].postId).toBe('201,202');
+    expect(result[0].releaseURL).toBe('https://t.me/chan/201');
+  });
+
   it('deletes every message in a compound release id', async () => {
     const deleteMessage = vi.fn().mockResolvedValue(true);
     const provider = new TelegramProvider();
