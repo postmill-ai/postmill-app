@@ -284,6 +284,7 @@ const AddOrEditSignature: FC<{
           type="button"
           role="switch"
           aria-checked={autoAdd}
+          aria-label={t('auto_add_signature', 'Auto-add to new posts')}
           onClick={() => setAutoAdd((v) => !v)}
           className={clsx(
             'relative w-[40px] h-[22px] rounded-full transition-colors shrink-0',

@@ -102,7 +102,7 @@ describe('BrandPanel visual role persistence', () => {
   it('keeps every color and logo role when saving Brand Enforcement', async () => {
     render(<BrandPanel store={createDesignerStore()} />);
 
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Brand Enforcement' }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);

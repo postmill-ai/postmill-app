@@ -725,6 +725,7 @@ export const ChannelConfigForm: FC<ChannelConfigFormProps> = ({
         type="button"
         role="switch"
         aria-checked={enabled}
+        aria-label={t('enabled', 'Enabled')}
         onClick={() => {
           if (!enabled && !isDirect && !clientId.trim() && !isConfigured && !platformConfigured) {
             toaster.show(

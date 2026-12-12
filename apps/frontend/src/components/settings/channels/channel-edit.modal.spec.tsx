@@ -158,7 +158,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('allows enabling without a Client ID when a platform app is configured', () => {
     renderForm(true, { edit: true });
-    const toggle = screen.getByRole('switch');
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(mockToast).not.toHaveBeenCalledWith(CREDENTIALS_WARNING, 'warning');
@@ -166,7 +166,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('blocks enabling without a Client ID when no platform app is configured', () => {
     renderForm(false, { edit: true });
-    const toggle = screen.getByRole('switch');
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
     fireEvent.click(toggle);
     expect(mockToast).toHaveBeenCalledWith(CREDENTIALS_WARNING, 'warning');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -174,7 +174,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('saves an enabled credential set without clientId when a platform app is configured', async () => {
     renderForm(true, { edit: true });
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() =>
       expect(

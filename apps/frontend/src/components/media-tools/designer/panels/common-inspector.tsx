@@ -289,6 +289,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           type="button"
           role="switch"
           aria-checked={!!primary.locked}
+          aria-label={t('designer_label_lock', 'Lock')}
           onClick={() => set({ locked: !primary.locked })}
           className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
             primary.locked ? 'bg-designerAccent' : 'bg-studioBorder'
