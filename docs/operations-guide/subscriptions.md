@@ -330,6 +330,21 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
   uses the lower amount, and apply the new limits at the next billing period (triggered by
   `invoice.payment_succeeded`).
 
+## Operator plan grants
+
+`POST /billing/add-subscription` is a super-admin/operator action that applies a plan without a
+vendor purchase. If the organization is still bound to a payment provider, the backend first
+cancels that live vendor subscription immediately, with no proration and no refund, then rebinds the
+organization to the manual plan. Any refund the customer is owed has to go through
+`POST /billing/refund-charges` **before** the grant: afterwards the org is bound to `manual`, so
+there is no customer ref and refunds answer `400 No payment customer found for this organization`.
+
+If the vendor cannot cancel — a provider that is no longer configured, or a failed vendor call —
+the grant is refused with an error asking the operator to cancel first. An App Store or Google Play
+subscription is billed by the store, so only the customer can cancel it in their store settings;
+the grant succeeds once it has expired. Auto-renew off still counts as live until then. Organizations
+with no vendor binding are granted without any vendor call.
+
 ## Lifetime codes
 
 Operators can mint signed lifetime codes. `POST /billing/lifetime` accepts a JWT-signed code

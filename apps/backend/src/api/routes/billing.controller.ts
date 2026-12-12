@@ -206,7 +206,7 @@ export class BillingController {
     @GetUserFromRequest() user: User,
     @GetOrgFromRequest() org: Organization
   ) {
-    await this._subscriptionService.addSubscription(
+    await this._payments.grantSubscription(
       org.id,
       user.id,
       body.subscription

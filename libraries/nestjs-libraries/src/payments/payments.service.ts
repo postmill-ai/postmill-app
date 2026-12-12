@@ -506,6 +506,128 @@ export class PaymentsService {
     return { cancelled: true };
   }
 
+  /**
+   * Operator plan grant (`POST /billing/add-subscription`). A manual plan must
+   * not leave a live vendor subscription behind: the vendor would keep charging
+   * the card while Postmill has rebound the org to a fake `manual` customer ref,
+   * so later vendor events resolve to nothing. Cancel the vendor subscription
+   * first (immediately, not at period end) and refuse the grant with an operator
+   * error when the provider cannot cancel it. An unbound org makes no vendor
+   * call.
+   */
+  async grantSubscription(organizationId: string, userId: string, tier: BillingTier) {
+    const org = await this._org(organizationId);
+    await this._cancelVendorSubscriptionForGrant(org);
+    return this._subscriptionService.addSubscription(organizationId, userId, tier);
+  }
+
+  private async _cancelVendorSubscriptionForGrant(org: Organization) {
+    const providerId = org.paymentProvider;
+    const customerRef = org.paymentId;
+    if (!providerId || providerId === MANUAL_PROVIDER || !customerRef) {
+      return;
+    }
+
+    const capability = this._config.tryResolve(providerId);
+    if (!capability) {
+      // The binding outlived its provider configuration. If a row still points
+      // at that vendor we cannot prove it is dead, so make the operator cancel
+      // it rather than risk an untracked charge.
+      const subscription = await this._subscriptionService.getSubscription(org.id);
+      if (subscription && subscription.provider === providerId && !subscription.deletedAt) {
+        throw new BadRequestException(
+          `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before granting a plan.`
+        );
+      }
+      return;
+    }
+
+    if (!(await this._hasLiveVendorSubscription(org, providerId, customerRef, capability))) {
+      return;
+    }
+
+    const cancelNow = capability.cancelNow;
+    if (!cancelNow) {
+      // Store subscriptions are billed by the store; only the customer can turn
+      // them off, and auto-renew off still reads as live until expiry.
+      throw new BadRequestException(
+        `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings; grant the plan after it has expired.`
+      );
+    }
+    try {
+      await cancelNow.call(capability, customerRef);
+    } catch (err) {
+      throw new BadRequestException(
+        `Failed to cancel the organization's ${providerId} subscription: ${
+          (err as Error)?.message ?? String(err)
+        }. Cancel it at ${providerId} before granting a plan.`
+      );
+    }
+    this._logger.log(
+      `Cancelled live ${providerId} subscription ${customerRef} before granting a manual plan to org ${org.id}`
+    );
+  }
+
+  private async _hasLiveVendorSubscription(
+    org: Organization,
+    providerId: string,
+    customerRef: string,
+    capability: PaymentsCapability
+  ): Promise<boolean> {
+    if (capability.fetchSubscriptionState) {
+      try {
+        const state = await capability.fetchSubscriptionState({ customerRef });
+        if (state) {
+          // A state that is not canceled (active, trialing, past_due, incomplete)
+          // can still bill.
+          return state.status !== 'canceled';
+        }
+        // `null` means the adapter found no active/trialing base subscription.
+        // That is not enough: Stripe's live read deliberately excludes past_due,
+        // whose dunning retries can still charge. Fall back to our own row.
+        const subscription = await this._subscriptionService.getSubscription(org.id);
+        return this._rowCanStillBeBilled(subscription, providerId);
+      } catch (err) {
+        this._logger.warn(
+          `Could not read ${providerId} subscription state for org ${org.id} before a plan grant: ${
+            (err as Error)?.message ?? String(err)
+          }`
+        );
+        // The read failed, not the subscription. Treat any surviving row as
+        // potentially billable; cancelNow below either cancels it or refuses.
+        const subscription = await this._subscriptionService.getSubscription(org.id);
+        return (
+          !!subscription &&
+          subscription.provider === providerId &&
+          !subscription.deletedAt
+        );
+      }
+    }
+    // Provider without a live-state read: fall back to the row.
+    const subscription = await this._subscriptionService.getSubscription(org.id);
+    return this._rowCanStillBeBilled(subscription, providerId);
+  }
+
+  private _rowCanStillBeBilled(
+    subscription:
+      | {
+          provider?: string | null;
+          deletedAt?: Date | null;
+          gracePeriodEnd?: Date | null;
+          cancelAt?: Date | null;
+        }
+      | null
+      | undefined,
+    providerId: string
+  ): boolean {
+    if (!subscription || subscription.provider !== providerId || subscription.deletedAt) {
+      return false;
+    }
+    // Live access, or a dunning marker (including one whose grace already
+    // lapsed) — the vendor may still recover or retry the open invoice.
+    return isSubscriptionLive(subscription) || !!subscription.gracePeriodEnd;
+  }
+
   async finishTrial(org: Organization) {
     const binding = await this._bind(org);
     await this._require(binding, 'finishTrial')(this._requireCustomer(binding));
