@@ -9,6 +9,24 @@ vi.mock('../hooks/useChannelDetail', () => ({
   useChannelDetail: () => ({ data: undefined as any }),
 }));
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([name]) => name !== 'interpolation')
+      .reduce(
+        (text, [name, value]) =>
+          text.replaceAll(
+            `{{${name}}}`,
+            escapeValue
+              ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(value)
+          ),
+        fallback
+      );
+  },
+}));
+
 const mockUseHealth = vi.hoisted(() => vi.fn());
 vi.mock('../hooks/useHealth', () => ({
   useHealth: () => mockUseHealth(),
