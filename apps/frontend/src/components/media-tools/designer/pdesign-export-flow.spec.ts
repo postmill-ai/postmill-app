@@ -73,6 +73,54 @@ describe('runPdesignExport', () => {
     expect(recallPdesignExportJob('d1', 2000, storage)).toBeNull();
   });
 
+  it('keeps a resumed completed job remembered when the artifact download fails', async () => {
+    const fetchImpl = vi.fn(async () => response(500, {}));
+    const { storage, download } = setup(fetchImpl);
+    rememberPdesignExportJob('d1', 'job-old', 1000, storage);
+    const poll = vi.fn(async () => '/uploads/old.pdesign');
+    download.mockRejectedValueOnce(new Error('Download failed'));
+
+    await expect(
+      runPdesignExport({ designId: 'd1', fetchImpl, download, poll, storage, now: () => 2000 })
+    ).rejects.toThrow('Download failed');
+
+    // The completed artifact must stay resumable, not be abandoned for a
+    // second export that would write another Files copy.
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledWith('/uploads/old.pdesign');
+    expect(recallPdesignExportJob('d1', 2000, storage)?.jobId).toBe('job-old');
+  });
+
+  it('keeps a fresh completed job remembered when the artifact download fails', async () => {
+    const fetchImpl = vi.fn(async () => response(200, { id: 'job-1' }));
+    const { storage, download } = setup(fetchImpl);
+    const poll = vi.fn(async () => '/uploads/hero.pdesign');
+    download.mockRejectedValueOnce(new Error('Download failed'));
+
+    await expect(
+      runPdesignExport({ designId: 'd1', fetchImpl, download, poll, storage, now: () => 1000 })
+    ).rejects.toThrow('Download failed');
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(recallPdesignExportJob('d1', 1000, storage)?.jobId).toBe('job-1');
+  });
+
+  it('keeps a remembered job on an unexpected poll error', async () => {
+    const fetchImpl = vi.fn(async () => response(500, {}));
+    const { storage, download } = setup(fetchImpl);
+    rememberPdesignExportJob('d1', 'job-old', 1000, storage);
+    const poll = vi.fn(async () => {
+      throw new Error('unexpected');
+    });
+
+    await expect(
+      runPdesignExport({ designId: 'd1', fetchImpl, download, poll, storage, now: () => 2000 })
+    ).rejects.toThrow('unexpected');
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(recallPdesignExportJob('d1', 2000, storage)?.jobId).toBe('job-old');
+  });
+
   it('replaces a remembered job that already failed', async () => {
     const fetchImpl = vi.fn(async () => response(200, { id: 'job-new' }));
     const { storage, download } = setup(fetchImpl);

@@ -31,6 +31,10 @@ const isBackgroundPollError = (err: unknown): boolean =>
   err instanceof DesignExportPollError &&
   (err.code === 'unavailable' || err.code === 'timeout');
 
+/** Only an explicit job verdict may retire a remembered job. */
+const isTerminalPollVerdict = (err: unknown): err is DesignExportPollError =>
+  err instanceof DesignExportPollError && (err.code === 'failed' || err.code === 'request');
+
 export const runPdesignExport = async ({
   designId,
   fetchImpl,
@@ -43,46 +47,59 @@ export const runPdesignExport = async ({
   const remember = (jobId: string) => rememberPdesignExportJob(designId, jobId, now?.(), storage);
   const forget = () => forgetPdesignExportJob(designId, storage);
 
+  const startNewExport = async (): Promise<PdesignExportOutcome> => {
+    const startRes = await fetchImpl(`/media/designs/${encodeURIComponent(designId)}/export`, {
+      method: 'POST',
+    });
+    const startData = await startRes.json().catch(() => null);
+    if (!startRes.ok) {
+      throw new Error(startData?.message || '');
+    }
+    const jobId = startData?.id;
+    if (typeof jobId !== 'string' || !jobId) {
+      throw new Error('');
+    }
+    remember(jobId);
+
+    let artifactUrl: string;
+    try {
+      artifactUrl = await poll({ jobId, fetchImpl });
+    } catch (err) {
+      if (isBackgroundPollError(err)) {
+        return 'background';
+      }
+      if (isTerminalPollVerdict(err)) forget();
+      throw err;
+    }
+
+    await download(artifactUrl);
+    forget();
+    return 'downloaded';
+  };
+
   const pending = recall();
   if (pending) {
+    // Only the poll can decide the remembered job is unusable. A download
+    // failure must leave the completed job in place, otherwise the next click
+    // enqueues a second export and writes another Files copy.
+    let artifactUrl: string;
     try {
-      const artifactUrl = await poll({ jobId: pending.jobId, fetchImpl });
-      forget();
-      await download(artifactUrl);
-      return 'downloaded';
+      artifactUrl = await poll({ jobId: pending.jobId, fetchImpl });
     } catch (err) {
       if (isBackgroundPollError(err)) {
         // Keep the job remembered: the server still owns it and will notify.
         return 'background';
       }
+      if (!isTerminalPollVerdict(err)) throw err;
       // A failed/expired job is safe to replace — this click wants a file.
       forget();
+      return startNewExport();
     }
-  }
 
-  const startRes = await fetchImpl(`/media/designs/${encodeURIComponent(designId)}/export`, {
-    method: 'POST',
-  });
-  const startData = await startRes.json().catch(() => null);
-  if (!startRes.ok) {
-    throw new Error(startData?.message || '');
-  }
-  const jobId = startData?.id;
-  if (typeof jobId !== 'string' || !jobId) {
-    throw new Error('');
-  }
-  remember(jobId);
-
-  try {
-    const artifactUrl = await poll({ jobId, fetchImpl });
-    forget();
     await download(artifactUrl);
-    return 'downloaded';
-  } catch (err) {
-    if (isBackgroundPollError(err)) {
-      return 'background';
-    }
     forget();
-    throw err;
+    return 'downloaded';
   }
+
+  return startNewExport();
 };
