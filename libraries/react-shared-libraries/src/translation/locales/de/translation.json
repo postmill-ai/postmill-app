@@ -4437,6 +4437,8 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Die maximal zulässige Größe beträgt {{size}} MB.",
+  "upload_save_failed": "Die hochgeladenen Medien \"{{file}}\" konnten nicht gespeichert werden.",
+  "upload_save_partial": "{{saved}} von {{total}} Dateien gespeichert. Nicht gespeichert: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "KI-Bild",
   "ai_video": "KI-Video",

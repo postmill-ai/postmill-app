@@ -460,35 +460,90 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
+        // Each result is saved on its own. A handled refusal (a 402 whose
+        // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
+        // NO_WORKSPACE redirect) settles with the server's JSON error
+        // envelope. Parsing that envelope and forwarding it would append a
+        // media row without `id`/`path` to the composer — previews read
+        // `path` and the post payload requires both, so the post is rejected
+        // until the user removes it. Keep only rows that actually persisted
+        // and name the refused files in a warning.
+        const saveResults = await Promise.all(
+          toSave.map(async ({ name, path, originalName, order }) => {
+            const response = await fetchRef.current('/files/save-media', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                originalName,
+                path,
+              }),
+            });
+
+            if (!response.ok) {
+              return { name, order, file: null };
+            }
+
+            const file = await response.json();
+            // A saved row always carries an id and a path. Anything else is
+            // not safe for the composer to render or post.
+            if (!file?.id || !file?.path) {
+              return { name, order, file: null };
+            }
+
+            return { name, order, file };
           })
-          .map((p) => p.file);
+        );
+
+        const savedRows = saveResults
+          .flatMap((result) =>
+            result.file ? [{ file: result.file, order: result.order }] : []
+          )
+          .sort((a, b) => a.order - b.order)
+          .map((row) => row.file);
+
+        const refusedNames = saveResults
+          .flatMap((result) => (result.file ? [] : [result.name]));
 
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
-        for (const savedFile of loadAllMedia) {
-          callbacksRef.current.onFileUploadSuccess?.(savedFile);
+
+        // Warn before invoking host callbacks so a throwing callback cannot
+        // suppress the only signal that part of the batch was not saved.
+        if (refusedNames.length > 0) {
+          const refused = refusedNames.join(', ');
+          toastRef.current.show(
+            toSave.length > 1
+              ? tRef.current(
+                  'upload_save_partial',
+                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                  {
+                    saved: savedRows.length,
+                    total: toSave.length,
+                    files: refused,
+                    interpolation: { escapeValue: false },
+                  }
+                )
+              : tRef.current(
+                  'upload_save_failed',
+                  'Could not save the uploaded media "{{file}}".',
+                  {
+                    file: refused,
+                    interpolation: { escapeValue: false },
+                  }
+                ),
+            'warning'
+          );
         }
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+        // Never confirm an empty batch: the host treats the callbacks as proof
+        // that at least one result reached Files.
+        if (savedRows.length > 0) {
+          for (const savedFile of savedRows) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+          callbacksRef.current.onUploadSuccess(savedRows);
+        }
         return;
       }
 
