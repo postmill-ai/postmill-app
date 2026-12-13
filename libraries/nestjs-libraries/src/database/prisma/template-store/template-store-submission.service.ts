@@ -32,7 +32,8 @@ export const TEMPLATE_STORE_SUBMIT_EVENT = 'template-store/submit';
 export const TEMPLATE_STORE_MAX_PART_BYTES = 200 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_SUBMISSION_BYTES = 600 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS = 8;
-// A queued submission whose handler never claims it stays at the indeterminate
+// A queued submission whose handler never claims it — or a video submission whose
+// renders finished before any handler consumed the result — stays at the indeterminate
 // progress bar forever. Bounding the wait turns that into an actionable failure
 // instead of an endless redispatch loop. Override with the env var if needed.
 export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
@@ -530,29 +531,60 @@ export class TemplateStoreSubmissionService {
     return configured > 0 ? configured : TEMPLATE_STORE_QUEUED_TIMEOUT_MS;
   }
 
-  private async failStalledQueued() {
-    const stalled = await this._repository.stalledQueuedSubmissions(
+  private async failStalledSubmissions() {
+    const stalled = await this._repository.stalledSubmissions(
       new Date(Date.now() - this.queuedTimeoutMs())
     );
     for (const submission of stalled) {
+      if (submission.status === 'rendering' && submission.mode === 'video') {
+        const progress = await this.stalledRenderProgress(submission);
+        if (progress === 'pending' || progress === 'failed') continue;
+      }
       const failed = await this._repository.transitionSubmission(
         submission.organizationId,
         submission.id,
-        ['queued'],
+        ['queued', 'rendering'],
         {
           status: 'failed',
           errorCode: 'handler_unavailable',
-          errorMessage: 'The submission did not start processing in time. The connected Inngest app may be missing the template-store handler, or its queue may be busy; re-sync Inngest if needed, then resume this submission.',
+          errorMessage: submission.status === 'rendering'
+            ? 'The video renders finished, but the submission was not processed in time. The connected Inngest app may be missing the template-store handler, or its queue may be busy; re-sync Inngest if needed, then resume this submission.'
+            : 'The submission did not start processing in time. The connected Inngest app may be missing the template-store handler, or its queue may be busy; re-sync Inngest if needed, then resume this submission.',
           nextAttemptAt: null,
         }
       );
       if (!failed.count) continue;
       this._logger.warn(
-        `Submission ${submission.id} was not consumed after ${this.queuedTimeoutMs()}ms; marked handler_unavailable`
+        `Submission ${submission.id} made no progress after ${this.queuedTimeoutMs()}ms; marked handler_unavailable`
       );
       await this.notifyFailed(submission, 'handler_unavailable');
       await this.cleanup(submission.organizationId, submission.id, 'failed');
     }
+  }
+
+  /**
+   * A video submission moves to `rendering` as soon as its renders are reserved, so it can
+   * time out before the Inngest handler ever consumes it. Only fail it once no render is still
+   * in flight; a running render is real progress, and cleanup would otherwise leave the row
+   * marked `cleanup_pending` instead of actionable.
+   */
+  private async stalledRenderProgress(submission: any): Promise<'pending' | 'complete' | 'failed'> {
+    const renders = submission.renders as RenderArtifact[];
+    for (const render of renders) {
+      if (render.status === 'completed' || render.status === 'deleted') continue;
+      if (!render.jobId) return 'complete';
+      const job = await this._video.getJob(submission.organizationId, render.jobId);
+      if (!job) {
+        await this.fail(submission, 'render_missing', 'A video render job is missing');
+        return 'failed';
+      }
+      if (job.status === 'failed') {
+        await this.fail(submission, 'render_failed', job.error || 'A video render failed');
+        return 'failed';
+      }
+      if (job.status !== 'completed') return 'pending';
+    }
+    return 'complete';
   }
 
   async processPending() {
@@ -571,7 +603,7 @@ export class TemplateStoreSubmissionService {
         await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
       }
     }
-    await this.failStalledQueued();
+    await this.failStalledSubmissions();
     const pending = await this._repository.pendingSubmissions();
     for (const submission of pending) await this.dispatch(submission.id);
     return { dispatched: pending.length };

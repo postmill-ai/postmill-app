@@ -60,7 +60,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const repository = {
     findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', scopes: 'profile:read templates:publish' })),
     pendingSubmissions: vi.fn(async () => [submission]),
-    stalledQueuedSubmissions: vi.fn(async () => []),
+    stalledSubmissions: vi.fn(async () => []),
     expiredSubmissions: vi.fn(async () => []),
     cleanupPendingSubmissions: vi.fn(async () => []),
     findSubmission: vi.fn(async () => submission),
@@ -463,7 +463,7 @@ describe('TemplateStoreSubmissionService organization artifact reservations', ()
       reservedBytes: 600,
       updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
     });
-    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
 
     await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
@@ -980,7 +980,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       archivePath: null,
       updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
     });
-    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
 
     await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
@@ -1003,6 +1003,72 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
     expect(f.submission.status).toBe('queued');
     expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('fails an unconsumed video intent once its renders finish and stops redispatching it', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'rendering',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'completed' });
+    f.files.getSubmissionFileByJob.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'render.mp4',
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.submission.errorMessage).toMatch(/renders finished/);
+    expect(f.submission.errorMessage).toMatch(/re-sync/);
+    expect(f.submission.nextAttemptAt).toBeNull();
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('keeps a stalled video intent active while a render is still running', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'rendering',
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'processing' });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.errorCode).toBeUndefined();
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('fails a stalled video intent promptly when its render already failed', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'rendering',
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'failed', error: 'renderer failed' });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('render_failed');
+    expect(inngestState.sent).toEqual([]);
   });
 
   it('resumes a failed unconsumed intent so an operator can recover it after re-syncing Inngest', async () => {
@@ -1255,7 +1321,7 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
       archivePath: null,
       updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
     });
-    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
 
     await f.service.processPending();

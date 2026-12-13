@@ -272,7 +272,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
   - `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default `1800000`, 30 minutes) fails a Sell Design submission
-    that no Inngest handler has claimed, with `handler_unavailable`.
+    that no Inngest handler has made progress on, with `handler_unavailable`. This covers an unconsumed
+    `queued` intent and a video intent still `rendering` after all its renders finished.
   - `FILE_USAGE_EVENT_RETENTION_DAYS` (default `30`) sets how long `retention-purge` keeps
     `FileUsageEvent` rows.
   - Template store (Sell Design): `TEMPLATE_STORE_URL` (default `https://templates.postmill.ai`),

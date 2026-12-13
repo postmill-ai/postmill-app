@@ -189,10 +189,10 @@ export class TemplateStoreRepository {
     });
   }
 
-  stalledQueuedSubmissions(olderThan: Date, limit = 50) {
+  stalledSubmissions(olderThan: Date, limit = 50) {
     return this._submission.model.templateStoreSubmission.findMany({
       where: {
-        status: 'queued',
+        status: { in: ['queued', 'rendering'] },
         updatedAt: { lte: olderThan },
       },
       orderBy: { updatedAt: 'asc' },
