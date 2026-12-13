@@ -133,6 +133,20 @@ describe('Editor media uploads', () => {
     );
   });
 
+  it('warns instead of uploading when a file is dropped without an append handler', () => {
+    // No explicit disableMedia: a missing appendImages must be treated as
+    // disabled on its own, so a future caller cannot repeat the original throw.
+    renderEditor({});
+
+    act(() => mocks.dropzoneOptions.current.onDrop([file]));
+
+    expect(mocks.addFile).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(
+      "Media can't be added to this field. Add it to your post instead.",
+      'warning'
+    );
+  });
+
   it('never throws when an upload completes without an append handler', () => {
     // No explicit disableMedia: a missing appendImages must be treated as
     // disabled on its own, so a future caller cannot repeat the original throw.
@@ -146,6 +160,19 @@ describe('Editor media uploads', () => {
       "Media can't be added to this field. Add it to your post instead.",
       'warning'
     );
+  });
+
+  it('always clears the uploader even if the append handler throws', () => {
+    renderEditor({
+      appendImages: () => {
+        throw new Error('append failed');
+      },
+    });
+
+    expect(() =>
+      mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }])
+    ).toThrow('append failed');
+    expect(mocks.clear).toHaveBeenCalled();
   });
 
   it('uploads and appends media when the field supports it', () => {

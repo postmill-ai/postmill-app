@@ -767,18 +767,25 @@ export const Editor: FC<{
         uppy.clear();
         return;
       }
-      // Resolve by the thread item's client key, never by the slot index: a
-      // reorder or delete can put a different item in the original slot before
-      // a slow upload finishes.
-      const attached = appendImages?.(result) !== false;
-      if (!attached) {
-        toaster.show(
-          t(
-            'upload_target_removed',
-            'The post this upload belonged to was removed, so the attachment was not added to another post.'
-          ),
-          'warning'
-        );
+      try {
+        // Resolve by the thread item's client key, never by the slot index: a
+        // reorder or delete can put a different item in the original slot before
+        // a slow upload finishes.
+        const attached = appendImages?.(result) !== false;
+        if (!attached) {
+          toaster.show(
+            t(
+              'upload_target_removed',
+              'The post this upload belonged to was removed, so the attachment was not added to another post.'
+            ),
+            'warning'
+          );
+        }
+      } catch (error) {
+        // Release the uploader if the host's append handler throws, so the
+        // composer cannot get stuck in an uploading state.
+        uppy.clear();
+        throw error;
       }
       // The uploader removes only the completed batch's successful files.
       // Clearing the whole queue here would delete a second batch that is
@@ -965,7 +972,12 @@ export const Editor: FC<{
                 !isDragActive ? 'pointer-events-none opacity-0' : 'opacity-100'
               )}
             >
-              {t('drop_files_here_to_upload', 'Drop your files here to upload')}
+              {mediaDisabled
+                ? t(
+                    'media_upload_not_available',
+                    "Media can't be added to this field. Add it to your post instead."
+                  )
+                : t('drop_files_here_to_upload', 'Drop your files here to upload')}
             </div>
             <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
