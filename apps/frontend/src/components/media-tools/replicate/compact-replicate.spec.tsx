@@ -218,6 +218,54 @@ describe('CompactReplicate', () => {
     expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
   });
 
+  it('drops a transcript that resolves after the selection changed', async () => {
+    // KAN-1716 review: the clearing effect nulls the transcript when the
+    // category/model changes, but the awaited STT response used to call
+    // setTranscript unconditionally — painting the previous model's
+    // transcript under the new selection (and hiding a billed result).
+    let resolveRun!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveRun = resolve;
+    });
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/run/sync')) return pending;
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(modelDetail));
+      return Promise.resolve(ok({}));
+    });
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(callsTo('/media/replicate/run/sync')).toHaveLength(1));
+
+    // Both pickers are locked while the run is in flight…
+    expect((screen.getByLabelText('Category') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Model') as HTMLSelectElement).disabled).toBe(true);
+
+    // …and a selection change that escapes the UI (the store is shared) must
+    // not let the old run's transcript land under the new selection.
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        ...MODEL_DETAIL,
+        id: 'other/transcriber',
+        name: 'Other transcriber',
+      });
+    });
+    await waitFor(() =>
+      expect(useReplicateStore.getState().selectedModel?.id).toBe('other/transcriber')
+    );
+
+    await act(async () => {
+      resolveRun(ok({ status: 'succeeded', kind: 'text', text: 'stale transcript' }));
+      await pending;
+    });
+
+    await waitFor(() => expect(screen.queryByText('stale transcript')).toBeNull());
+    expect(screen.queryByText('Transcript')).toBeNull();
+  });
+
   it('polls async jobs and hands back file type and media metadata', async () => {
     jobPayload = {
       status: 'completed',
