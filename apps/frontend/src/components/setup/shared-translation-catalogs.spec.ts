@@ -17,6 +17,8 @@ const expectedEnglish = {
   content_packs_permission_body: 'You do not have permission to manage content packs. Ask an organization admin to configure this, or skip this step.',
   add_color: 'Add color',
   no_colors_yet: 'No colors yet',
+  brand_color_roles_hint: 'Optionally tell AI Designer how to use each color. Colors can share a role as ordered choices; unassigned colors stay in the palette.',
+  brand_color_role_for: 'Color role for {{color}}',
   replace: 'Replace',
   saving: 'Saving...',
   brand_create_failed: 'Failed to create brand',
