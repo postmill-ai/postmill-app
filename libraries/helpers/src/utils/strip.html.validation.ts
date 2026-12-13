@@ -39,6 +39,14 @@ const normalizeHtml = (html: string): string => {
   return sanitizeTextStyleAttributes(String(DOMPurify.sanitize(html, config)));
 };
 
+/**
+ * Turn hard breaks into newlines. Applied after block/list newline
+ * normalization, so the structural newlines introduced by `<p>`/`<li>` are
+ * still collapsed while Shift+Enter breaks are preserved.
+ */
+const convertHardBreaks = (html: string): string =>
+  html.replace(/<br\s*\/?>/gi, '\n');
+
 const bold = {
   a: '𝗮',
   b: '𝗯',
@@ -357,30 +365,33 @@ export const stripHtmlValidation = (
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/&amp;/gi, '&')
-    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/^<p[^>]*>/i, '')
     .replace(/<p[^>]*>/gi, '\n')
     .replace(/<\/p>/gi, '');
 
   if (none) {
-    return striptags(html).replace(/&gt;/gi, '>').replace(/&lt;/gi, '<');
+    return striptags(convertHardBreaks(html))
+      .replace(/&gt;/gi, '>')
+      .replace(/&lt;/gi, '<');
   }
 
   if (replaceBold) {
     const processedHtml = convertMention(
       convertToAscii(
-        html
-          .replace(
-            /<a.*?href="([.\s\S]*?)".*?>([.\s\S]*?)<\/a>/g,
-            (match, p1, p2) => {
-              return `<a href="${p1}">${p1}</a>`;
-            }
-          )
-          .replace(/<ul>/, '\n<ul>')
-          .replace(/<\/ul>\n/, '</ul>')
-          .replace(/<li.*?>([.\s\S]*?)<\/li.*?>/gm, (match, p1) => {
-            return `<li><p>- ${p1.replace(/\n/gm, '')}\n</p></li>`;
-          })
+        convertHardBreaks(
+          html
+            .replace(
+              /<a.*?href="([.\s\S]*?)".*?>([.\s\S]*?)<\/a>/g,
+              (match, p1, p2) => {
+                return `<a href="${p1}">${p1}</a>`;
+              }
+            )
+            .replace(/<ul>/, '\n<ul>')
+            .replace(/<\/ul>\n/, '</ul>')
+            .replace(/<li.*?>([.\s\S]*?)<\/li.*?>/gm, (match, p1) => {
+              return `<li><p>- ${p1.replace(/\n/gm, '')}\n</p></li>`;
+            })
+        )
       ),
       convertMentionFunction
     );
@@ -395,7 +406,7 @@ export const stripHtmlValidation = (
   }
 
   // Strip all other tags
-  return striptags(html, ['ul', 'li', 'h1', 'h2', 'h3'])
+  return striptags(convertHardBreaks(html), ['ul', 'li', 'h1', 'h2', 'h3'])
     .replace(/&gt;/gi, '>')
     .replace(/&lt;/gi, '<');
 };
