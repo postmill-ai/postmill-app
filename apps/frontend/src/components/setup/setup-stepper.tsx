@@ -35,7 +35,7 @@ export function SetupStepper({
   };
 
   return (
-    <div className="w-full border-b border-newBorder bg-primary shrink-0">
+    <div className="w-full border-b border-newBorder bg-newBgColor shrink-0">
       {/* Mobile compact view */}
       <div className="mobile:flex hidden items-center justify-between px-[16px] py-[12px]">
         <div className="text-[14px] font-[500] text-textColor">
@@ -43,19 +43,30 @@ export function SetupStepper({
             current: currentStep + 1,
             total: steps.length,
           })}
-          <span className="ml-[8px] text-newTableText font-normal">
+          <span className="ms-[8px] text-newTableText font-normal">
             {steps[currentStep].label}
           </span>
+          {steps[currentStep].required && (
+            <span className="ms-[8px] rounded-[4px] bg-btnPrimary/15 px-[6px] py-[2px] text-[10px] font-[600] text-btnPrimaryAccent">
+              {t('required', 'Required')}
+            </span>
+          )}
         </div>
         <div className="w-[80px] h-[4px] bg-newBorder rounded-full overflow-hidden">
           <div
-            className="h-full bg-[#2B5CD3] rounded-full transition-all"
+            className="h-full bg-btnPrimary rounded-full transition-all"
             style={{ width: `${((currentStep + 1) / steps.length) * 100}%` }}
           />
         </div>
       </div>
 
-      {/* Desktop / horizontal scroll view */}
+      {/* Desktop progress and steps */}
+      <div className="mobile:hidden px-[24px] pt-[12px] text-[12px] text-newTableText">
+        {t('step_of', 'Step {{current}} of {{total}}', {
+          current: currentStep + 1,
+          total: steps.length,
+        })}
+      </div>
       <div className="mobile:hidden flex items-center px-[24px] py-[16px] gap-[8px] overflow-x-auto">
         {steps.map((step, index) => {
           const state = stateFor(index);
@@ -64,11 +75,12 @@ export function SetupStepper({
             <React.Fragment key={step.id}>
               <button
                 type="button"
+                data-setup-step={step.id}
                 onClick={() => clickable && onStepClick(index)}
                 disabled={!clickable}
                 className={clsx(
                   'flex items-center gap-[10px] px-[14px] py-[8px] rounded-[8px] transition-colors shrink-0',
-                  state === 'active' && 'bg-[#2B5CD3]/15 text-textColor',
+                  state === 'active' && 'bg-btnPrimary/15 text-textColor',
                   state === 'complete' && 'text-textColor hover:bg-boxHover',
                   state === 'skipped' && 'text-newTableText hover:bg-boxHover',
                   state === 'upcoming' && 'text-newTableText opacity-60 cursor-not-allowed'
@@ -77,8 +89,8 @@ export function SetupStepper({
                 <span
                   className={clsx(
                     'w-[26px] h-[26px] rounded-full flex items-center justify-center text-[12px] font-[600] border',
-                    state === 'active' && 'bg-[#2B5CD3] border-[#2B5CD3] text-white',
-                    state === 'complete' && 'bg-transparent border-[#2B5CD3] text-btnPrimaryAccent',
+                    state === 'active' && 'bg-btnPrimary border-btnPrimary text-white',
+                    state === 'complete' && 'bg-transparent border-btnPrimary text-btnPrimaryAccent',
                     state === 'skipped' && 'bg-transparent border-newTableBorder text-newTableText',
                     state === 'upcoming' && 'bg-transparent border-newTableBorder text-newTableText'
                   )}
@@ -95,8 +107,8 @@ export function SetupStepper({
                   {step.label}
                 </span>
                 {step.required && (
-                  <span className="text-[10px] text-amber-600" aria-label={t('required', 'Required')}>
-                    ●
+                  <span className="rounded-[4px] bg-btnPrimary/15 px-[6px] py-[2px] text-[10px] font-[600] text-btnPrimaryAccent">
+                    {t('required', 'Required')}
                   </span>
                 )}
               </button>
@@ -104,7 +116,7 @@ export function SetupStepper({
                 <div
                   className={clsx(
                     'w-[24px] h-px shrink-0',
-                    state === 'complete' ? 'bg-[#2B5CD3]' : 'bg-newBorder'
+                    state === 'complete' ? 'bg-btnPrimary' : 'bg-newBorder'
                   )}
                 />
               )}

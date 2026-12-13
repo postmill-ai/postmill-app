@@ -193,6 +193,7 @@ export const CampaignFilesSection: FC<{
         ),
         approveLabel: t('remove', 'Remove'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!ok) return;
       modal.closeAll(); // close the preview
@@ -296,6 +297,7 @@ export const CampaignFilesSection: FC<{
         );
       }
       refresh();
+      return ids.filter((_, index) => results[index]);
     },
   });
 

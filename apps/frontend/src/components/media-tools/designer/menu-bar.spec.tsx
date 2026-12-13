@@ -82,7 +82,7 @@ describe('MenuBar', () => {
     expect(item.getAttribute('aria-checked')).toBe('true');
   });
 
-  it('keeps mobile overflow open while crossing a top-level menu', () => {
+  it('keeps the mobile overflow open when the pointer crosses a top-level menu', () => {
     const layersRun = vi.fn();
     const actions: DesignerAction[] = [
       ...Array.from({ length: 4 }, (_, index) => ({
@@ -91,13 +91,18 @@ describe('MenuBar', () => {
         menu: 'insert' as const,
         run: vi.fn(),
       })),
-      { id: 'layers', label: 'Layers', menu: 'tools', run: layersRun },
+      { id: 'layers', label: 'Layers', menu: 'tools' as const, run: layersRun },
     ];
     render(<MenuBar actions={actions} visibleOnMobile={0} />);
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'More menus' }));
+    // The overflow sits over the inline menus, so moving the pointer to one of
+    // its items passes over a top-level trigger — the exact path that used to
+    // close the sheet before the click landed.
     fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Insert' }));
-    expect(screen.getByRole('menuitem', { name: 'More menus' }).getAttribute('aria-expanded')).toBe('true');
+    expect(
+      screen.getByRole('menuitem', { name: 'More menus' }).getAttribute('aria-expanded')
+    ).toBe('true');
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Layers', exact: true }));
     expect(layersRun).toHaveBeenCalledTimes(1);
@@ -155,6 +160,34 @@ describe('MenuBar', () => {
       expect(Number.parseFloat(flyout.style.top) + Number.parseFloat(flyout.style.maxHeight))
         .toBeLessThanOrEqual(720);
       expect(flyout.style.visibility).toBe('visible');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+
+describe('MenuBar shortcut platform labels', () => {
+  it('renders Ctrl instead of Command on Windows/Linux', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+    const { actions } = build();
+    render(<MenuBar actions={actions} />);
+    fireEvent.click(screen.getByText('File'));
+
+    expect(screen.getByText('Ctrl + S')).toBeDefined();
+    expect(screen.queryByText('⌘S')).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('retains the Command symbol on macOS', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const { actions } = build();
+    try {
+      render(<MenuBar actions={actions} />);
+      fireEvent.click(screen.getByText('File'));
+
+      expect(await screen.findByText('⌘S')).toBeDefined();
+      expect(screen.queryByText('Ctrl + S')).toBeNull();
     } finally {
       vi.restoreAllMocks();
     }

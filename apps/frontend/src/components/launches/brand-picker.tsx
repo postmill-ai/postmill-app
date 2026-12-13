@@ -1,50 +1,13 @@
 'use client';
 
-import React, { useCallback, useMemo, useState } from 'react';
-import useSWR from 'swr';
+import React, { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useClickOutside } from '@mantine/hooks';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
-import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
-
-interface Brand {
-  id: string;
-  name: string;
-  isDefault: boolean;
-  enabled: boolean;
-}
-
-// Fetches the same GET /brands resource as the Brand Studio hook
-// (settings/brand/use-brands.ts) but stays local to the composer bundle. Keep in
-// sync with it: the cache key is org-scoped and non-OK responses throw a Pattern C
-// fetch error instead of resolving to an empty list.
-const useBrands = () => {
-  const fetch = useFetch();
-  const user = useUser();
-  const load = useCallback(async () => {
-    const res = await fetch('/brands');
-    if (!res.ok) {
-      // Keep the status so the render site can tell "no access" (403) apart
-      // from a genuine load failure.
-      throw createFetchError(
-        'failed_to_load_brands',
-        'Failed to load brands',
-        res.status
-      );
-    }
-    return res.json();
-  }, [fetch]);
-  return useSWR<Brand[]>(user?.orgId ? `brands-list-${user.orgId}` : null, load, {
-    revalidateOnFocus: false,
-    revalidateOnReconnect: false,
-    revalidateIfStale: false,
-  });
-};
 
 // Matches the composer's other selectors (RepeatComponent / TagsComponent): a
 // bordered pill with an icon + label + dropdown arrow, and a menu-shadow popover.
