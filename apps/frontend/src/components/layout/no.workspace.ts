@@ -24,9 +24,10 @@
  * keeps making progress can extend the deadline as it goes.
  *
  * A batch that outlives its bound can still have written files. It registers a
- * notice flusher, which the layout runs just before a cap-triggered redirect
- * (`flushExpiredNoWorkspaceBatchNotices`), so those files are reported even
- * though the batch never settled and therefore never stashed its own count.
+ * notice flusher, which every redirect path runs just before navigating
+ * (`navigateToNoWorkspace` flushes them; the layout also does so for its
+ * cap-triggered redirect), so those files are reported even though the batch
+ * never settled and therefore never stashed its own count.
  *
  * Every batch owns its own deadline and its own registration. Overlapping
  * batches commonly have different bounds (a save's 60s, an export's 5min), so
@@ -97,7 +98,7 @@ const batchNoticeFlushers = new Map<
 
 /**
  * Flushers of batches that outlived their deadline while still in flight. They
- * run only when the layout actually redirects: a slow batch that recovers and
+ * run only when the tab actually redirects: a slow batch that recovers and
  * settles normally must not leave a stale saved-files notice behind.
  */
 const expiredBatchNoticeFlushers = new Set<NoWorkspaceBatchNoticeFlusher>();
@@ -158,9 +159,10 @@ function releaseExpiredBatches(): void {
 
 /**
  * Report the files persisted by every batch that overran its deferral, just
- * before the layout redirects to /no-workspace. A cap-triggered redirect means
+ * before the tab redirects to /no-workspace. A cap-triggered redirect means
  * the batch never settled, so this is its only chance to record what already
- * reached the Files library. Safe to call when nothing expired.
+ * reached the Files library. Safe to call when nothing expired; repeated calls
+ * are no-ops because the parked flushers are cleared once run.
  */
 export function flushExpiredNoWorkspaceBatchNotices(): void {
   if (expiredBatchNoticeFlushers.size === 0) {
@@ -333,6 +335,12 @@ export function navigateToNoWorkspace(): void {
   if (window.location.pathname === '/no-workspace') {
     return;
   }
+  // Every path out of the app runs through here, including a batch that
+  // settles last and consumes the deferred redirect. Report the files of any
+  // batch that overran its own deferral first: that batch is still in flight
+  // and will never settle before the tab unloads, so this is its only chance
+  // to record what already reached the Files library.
+  flushExpiredNoWorkspaceBatchNotices();
   window.location.href = '/no-workspace';
 }
 

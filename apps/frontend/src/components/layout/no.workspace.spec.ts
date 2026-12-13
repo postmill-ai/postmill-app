@@ -12,6 +12,7 @@ import {
   isNoWorkspaceBatchActive,
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
+  navigateToNoWorkspace,
   readNoWorkspaceSavedMedia,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
@@ -302,6 +303,74 @@ describe('NO_WORKSPACE batch deferral deadline', () => {
 
     flushExpiredNoWorkspaceBatchNotices();
     expect(flushNotice).not.toHaveBeenCalled();
+  });
+
+  it('reports an expired batch when a settling batch performs the redirect', () => {
+    vi.useFakeTimers();
+    window.sessionStorage.clear();
+
+    // The export registers a notice flusher and outlives its own five-minute
+    // bound while the save batch is still live.
+    const exportFlushNotice = vi.fn(() => stashNoWorkspaceSavedMedia(2));
+    beginNoWorkspaceBatch(
+      NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+      exportFlushNotice,
+    );
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS - 50_000);
+    const saveBatch = beginNoWorkspaceBatch(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS);
+    vi.advanceTimersByTime(50_001);
+
+    // A status read retires the export and parks its flusher; the save batch
+    // still has its own bound left.
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    expect(exportFlushNotice).not.toHaveBeenCalled();
+
+    // The save batch loses the workspace, records its own row, and settles
+    // last, so it owns the redirect.
+    markNoWorkspaceRedirectPending();
+    stashNoWorkspaceSavedMedia(1);
+    endNoWorkspaceBatch(undefined, saveBatch);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+
+    // The tab is about to unload. The parked export notice must run before the
+    // redirect, otherwise its already-uploaded outputs stay passive Files rows.
+    const location = { pathname: '/files', href: '' };
+    vi.stubGlobal('window', {
+      location,
+      sessionStorage: window.sessionStorage,
+    });
+    try {
+      navigateToNoWorkspace();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(location.href).toBe('/no-workspace');
+    expect(exportFlushNotice).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(3);
+
+    window.sessionStorage.clear();
+  });
+
+  it('does not report an expired batch when the tab is already on /no-workspace', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/no-workspace');
+    const flushNotice = vi.fn();
+    const batch = beginNoWorkspaceBatch(
+      NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+      flushNotice,
+    );
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+
+    try {
+      // The page has already read the notice; stashing after that would only
+      // leave a stale count behind.
+      navigateToNoWorkspace();
+      expect(flushNotice).not.toHaveBeenCalled();
+    } finally {
+      window.history.pushState({}, '', '/');
+      endNoWorkspaceBatch(flushNotice, batch);
+    }
   });
 
 });

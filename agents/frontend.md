@@ -90,11 +90,14 @@ What the fetch wrapper does automatically:
   progress hits the cap. Without this, an unmarked poll could unload the tab before the saved files
   were reported, or a hung save could leave the composer locked on a workspace the user no longer
   belongs to. A batch that can still hold persisted files when its bound lapses (the export, which
-  uploads outputs one at a time) passes a notice flusher to `beginNoWorkspaceBatch()`; the layout
-  calls `flushExpiredNoWorkspaceBatchNotices()` before a cap-triggered redirect so those files are
-  reported even though the batch never settled. Track that count as each output lands, not only when
-  the batch returns, and pass the same flusher to `endNoWorkspaceBatch()` so a batch that recovers
-  after the cap cannot leave a stale notice.
+  uploads outputs one at a time) passes a notice flusher to `beginNoWorkspaceBatch()`; every redirect
+  path runs `flushExpiredNoWorkspaceBatchNotices()` before the tab unloads (`navigateToNoWorkspace()`
+  does so itself, and the layout also calls it for a cap-triggered redirect), so those files are
+  reported even though the batch never settled. A batch that settles last and consumes the deferred
+  redirect therefore reports an expired batch's files too, instead of leaving them as passive Files
+  rows. Track that count as each output lands, not only when the batch returns, and pass the same
+  flusher to `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale
+  notice.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
