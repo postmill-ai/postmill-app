@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { Button } from '@postmill-ai/react/form/button';
@@ -34,21 +35,35 @@ import {
   MenuItem,
   SparkleIcon,
 } from '@postmill-ai/frontend/components/composer/toolbar-dropdown';
-import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import {
+  useDecisionModal,
+  useModals,
+} from '@postmill-ai/frontend/components/layout/new-modal';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
-  CloseCircleIcon,
   DragHandleIcon,
-  MediaSettingsIcon,
   InsertMediaIcon,
   VerticalDividerIcon,
 } from '@postmill-ai/frontend/components/ui/icons';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { useShallow } from 'zustand/react/shallow';
+import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { useComposerImportFolder } from '@postmill-ai/frontend/components/composer/use-composer-import-folder';
+import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
+import { ComposerMediaViewer } from './composer-media-viewer';
+import { useOpenFileInDesigner } from './use-open-file-in-designer';
+import {
+  composerMediaDropIndex,
+  composerMediaFile,
+  composerMediaType,
+  moveComposerMedia,
+  normalizeComposerMedia,
+} from './composer-media';
+import {
+  ComposerMedia,
+  getValidMediaDimensions,
+} from '@postmill-ai/frontend/components/composer/media';
 const Designer = dynamic(
   () => import('@postmill-ai/frontend/components/media-tools/designer/designer').then(
     (m) => m.Designer
@@ -174,27 +189,26 @@ export const Pagination: FC<{
   );
 };
 type MediaSlot =
-  | { kind: 'media'; data: { id: string; path: string; thumbnail?: string } }
+  | { kind: 'media'; data: ComposerMedia }
   | { kind: 'pending'; key: string; url: string; thumbnail?: string };
 
 export const MultiFileComponent: FC<{
   label: string;
   description: string;
   mediaNotAvailable?: boolean;
+  carousel?: boolean;
   dummy: boolean;
   allData: {
     content: string;
     id?: string;
-    image?: Array<{
-      id: string;
-      path: string;
-    }>;
+    image?: ComposerMedia[];
   }[];
-  value?: Array<{
-    path: string;
-    id: string;
-  }>;
+  value?: ComposerMedia[];
   text: string;
+  onContentToolsInsert?: (
+    content: string,
+    mode: 'append' | 'replace'
+  ) => boolean;
   name: string;
   error?: any;
   onOpen?: () => void;
@@ -204,13 +218,7 @@ export const MultiFileComponent: FC<{
   onChange: (event: {
     target: {
       name: string;
-      value?: Array<{
-        id: string;
-        path: string;
-        alt?: string;
-        thumbnail?: string;
-        thumbnailTimestamp?: number;
-      }>;
+      value?: ComposerMedia[];
     };
   }) => void;
 }> = (props) => {
@@ -218,16 +226,19 @@ export const MultiFileComponent: FC<{
     name,
     error,
     text,
+    onContentToolsInsert,
     onChange,
     value,
     dummy,
     toolBar,
     information,
     mediaNotAvailable,
+    carousel = false,
   } = props;
   const user = useUser();
-  const permissions = usePermissions();
   const modals = useModals();
+  const decision = useDecisionModal();
+  const { openFile: openFileInDesigner } = useOpenFileInDesigner();
   const t = useT();
   const toaster = useToaster();
   const fetch = useFetch();
@@ -241,20 +252,11 @@ export const MultiFileComponent: FC<{
   >([]);
 
   const mediaDirectory = useMediaDirectory();
+  const photoOnly =
+    !!value?.length &&
+    value.every((media) => composerMediaType(media.path) === 'image');
   const changeMedia = useCallback(
-    (
-      m:
-        | {
-            path: string;
-            id: string;
-            thumbnail?: string;
-          }
-        | {
-            path: string;
-            id: string;
-            thumbnail?: string;
-          }[]
-    ) => {
+    (m: ComposerMedia | ComposerMedia[]) => {
       const mediaArray = Array.isArray(m) ? m : [m];
       onChange({
         target: {
@@ -300,6 +302,7 @@ export const MultiFileComponent: FC<{
 
       const fileItems = items.filter((i) => i.source === 'file');
       const stockItems = items.filter((i) => i.source === 'stock');
+      const usedFileIds = fileItems.map((item) => item.fileId).filter((id): id is string => !!id);
 
       // Add file picks immediately.
       if (fileItems.length > 0) {
@@ -308,11 +311,12 @@ export const MultiFileComponent: FC<{
             id: i.fileId!,
             path: i.url,
             thumbnail: i.thumbnail,
+            ...getValidMediaDimensions(i),
           }))
         );
       }
 
-      if (stockItems.length === 0) return;
+      if (stockItems.length === 0) return usedFileIds;
 
       // Resolve the dated folder once for the batch.
       let folderId: string;
@@ -323,7 +327,7 @@ export const MultiFileComponent: FC<{
           (err as Error).message || t('import_folder_failed', 'Failed to prepare import folder'),
           'warning'
         );
-        return;
+        return usedFileIds;
       }
 
       // Add pending placeholders.
@@ -340,13 +344,21 @@ export const MultiFileComponent: FC<{
       ]);
 
       // Import in parallel; per-item failure is isolated.
-      await Promise.all(
+      const importedIds = await Promise.all(
         stockItems.map(async (item, idx) => {
           const key = pendingKeys[idx];
           try {
             const imported = await importStock(item, folderId);
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
-            changeMedia([{ id: imported.id, path: imported.path, thumbnail: item.thumbnail }]);
+            changeMedia([
+              {
+                id: imported.id,
+                path: imported.path,
+                thumbnail: item.thumbnail,
+                ...getValidMediaDimensions(item),
+              },
+            ]);
+            return imported.id;
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
             toaster.show(
@@ -363,6 +375,7 @@ export const MultiFileComponent: FC<{
           }
         })
       );
+      return [...usedFileIds, ...importedIds.filter((id): id is string => !!id)];
     },
     [changeMedia, findOrCreateImportFolder, importStock, t, toaster]
   );
@@ -376,19 +389,181 @@ export const MultiFileComponent: FC<{
     excludeTabs: ['Stock Stickers', 'Stock Icons'],
     // Deliberately no `requireFile`: this flow imports stock into a dated
     // "Composer imports" folder itself, with placeholder tiles while it runs.
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_post', 'Add to post')
+      : t('add_to_post_count', 'Add {{count}} to post', { count }),
     onConfirm: handleConfirm,
   });
 
-  const clearMedia = useCallback(
-    (topIndex: number) => () => {
+  const currentValue = useRef(value);
+  useEffect(() => {
+    currentValue.current = value;
+  }, [value]);
+  const viewerOpener = useRef<{ element: HTMLElement; index: number } | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null);
+  const [removedMedia, setRemovedMedia] = useState<{
+    item: ComposerMedia;
+    index: number;
+    photoOnly: boolean;
+  } | null>(null);
+
+  const updateMedia = useCallback(
+    (next: ComposerMedia[]) => {
       onChange({
-        target: {
-          name,
-          value: (value || []).filter((_, index) => index !== topIndex),
-        },
+        target: { name, value: next.map(normalizeComposerMedia) },
       });
     },
-    [name, onChange, value]
+    [name, onChange]
+  );
+
+  useEffect(
+    () => () => {
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+    },
+    []
+  );
+
+  const updateViewerMedia = useCallback(
+    (update: (items: ComposerMedia[]) => ComposerMedia[]) => {
+      updateMedia(update(currentValue.current || []));
+    },
+    [updateMedia]
+  );
+
+  const moveMedia = useCallback(
+    (from: number, to: number) => {
+      updateMedia(moveComposerMedia(currentValue.current || [], from, to));
+    },
+    [updateMedia]
+  );
+
+  const removeMedia = useCallback(
+    (index: number) => {
+      const media = currentValue.current || [];
+      const item = media[index];
+      if (!item) return;
+      if (undoTimer.current) clearTimeout(undoTimer.current);
+      setRemovedMedia({
+        item,
+        index,
+        photoOnly: media.every(
+          (mediaItem) => composerMediaType(mediaItem.path) === 'image'
+        ),
+      });
+      updateMedia(media.filter((_, mediaIndex) => mediaIndex !== index));
+      undoTimer.current = setTimeout(() => setRemovedMedia(null), 6000);
+    },
+    [updateMedia]
+  );
+
+  const undoRemove = useCallback(() => {
+    if (!removedMedia) return;
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    const next = [...(currentValue.current || [])];
+    next.splice(Math.min(removedMedia.index, next.length), 0, removedMedia.item);
+    updateMedia(next);
+    setRemovedMedia(null);
+  }, [removedMedia, updateMedia]);
+
+  const openDesigner = useCallback(
+    async (media: ComposerMedia, initialTool?: 'crop') => {
+      const confirmed = await decision.open({
+        title: initialTool
+          ? t('crop_in_designer', 'Crop in Designer')
+          : t('edit_in_designer', 'Edit in Designer'),
+        description: t(
+          'designer_leaves_composer_warning',
+          'Opening the Designer leaves this composer. Continue only if you have saved your post or are comfortable losing unsaved changes.'
+        ),
+        approveLabel: t('open_designer', 'Open Designer'),
+        cancelLabel: t('cancel', 'Cancel'),
+      });
+      if (!confirmed) return;
+      await openFileInDesigner(
+        composerMediaFile(media),
+        modals.closeAll,
+        { source: 'composer', initialTool }
+      );
+    },
+    [decision, modals, openFileInDesigner, t]
+  );
+
+  const openMediaSettings = useCallback(
+    (index: number, focusAlt = false) => {
+      const media = (currentValue.current || [])[index];
+      if (!media) return;
+      modals.openModal({
+        title: t('media_settings', 'Media Settings'),
+        children: (close) => (
+          <MediaComponentInner
+            media={media as any}
+            onClose={close}
+            onSelect={(selectedValue: any) => {
+              updateMedia(
+                (currentValue.current || []).map((item, mediaIndex) =>
+                  mediaIndex === index
+                    ? normalizeComposerMedia({
+                        ...item,
+                        ...selectedValue,
+                        id: item.id,
+                        path: selectedValue.path || item.path,
+                      })
+                    : item
+                )
+              );
+            }}
+          />
+        ),
+      });
+      if (focusAlt) {
+        window.setTimeout(() => {
+          document.querySelector<HTMLInputElement>('#media-alt-text')?.focus();
+        }, 0);
+      }
+    },
+    [modals, t, updateMedia]
+  );
+
+  const openViewer = useCallback(
+    (index: number, opener: HTMLElement) => {
+      const items = currentValue.current || [];
+      if (!items[index]) return;
+      viewerOpener.current = { element: opener, index };
+      modals.openModal({
+        ariaLabel: t('media_viewer', 'Media viewer'),
+        removeLayout: true,
+        fullScreen: true,
+        closeOnEscape: true,
+        onClose: () => {
+          window.setTimeout(() => {
+            const openerState = viewerOpener.current;
+            if (openerState?.element.isConnected) {
+              openerState.element.focus();
+              return;
+            }
+            document
+              .querySelectorAll<HTMLElement>('[data-composer-media-view]')
+              [Math.min(openerState?.index || 0, Math.max(0, (currentValue.current?.length || 1) - 1))]
+              ?.focus();
+          }, 0);
+        },
+        children: (close) => (
+          <ComposerMediaViewer
+            items={items}
+            initialIndex={index}
+            onChange={updateViewerMedia}
+            onRemove={(mediaIndex) => {
+              close();
+              removeMedia(mediaIndex);
+            }}
+            onOpenDesigner={openDesigner}
+            close={close}
+          />
+        ),
+      });
+    },
+    [modals, openDesigner, removeMedia, t, updateViewerMedia]
   );
 
   const clearPending = useCallback(
@@ -401,99 +576,204 @@ export const MultiFileComponent: FC<{
   return (
     <>
       <div className="b1 flex flex-col gap-[8px] rounded-bl-[8px] select-none w-full">
-        <div className="flex gap-[10px] px-[12px]">
+        {carousel && (value?.length || 0) > 1 && (
+          <div className="flex flex-wrap items-center gap-[8px] px-[12px] pt-[10px] text-[12px] text-newTableText">
+            <span>
+              {t(
+                photoOnly ? 'carousel_photo_count' : 'carousel_media_count',
+                photoOnly
+                  ? '{{count}} photos · Carousel'
+                  : '{{count}} media items · Carousel',
+                { count: value!.length }
+              )}
+              {' · '}
+              {t(
+                'carousel_reorder_cover_hint',
+                'Drag to change the order. The first one is the cover'
+              )}
+            </span>
+            <Button secondary onClick={mediaPicker.open} className="ms-auto">
+              {t('add_more', '+ Add more')}
+            </Button>
+          </div>
+        )}
+        <div
+          className="flex flex-wrap gap-[12px] px-[12px] py-[10px] rounded-[5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
+          role="group"
+          aria-label={t('media', 'Media')}
+          tabIndex={-1}
+          data-composer-media-list
+        >
           {!!value && (
             <ReactSortable
               list={value}
-              setList={(newList) =>
-                onChange({ target: { name, value: newList } })
-              }
-              className="flex gap-[10px] sortable-container"
+              setList={updateMedia}
+              className="flex flex-wrap gap-[12px] sortable-container"
               animation={200}
-              swap={true}
+              swap={false}
               handle=".dragging"
+              ghostClass="sortable-ghost"
+              onStart={(event) => {
+                const from = event.oldIndex || 0;
+                setDragging({ from, to: from });
+              }}
+              onMove={(event) => {
+                const from = Number(event.dragged.getAttribute('data-media-index'));
+                const to = composerMediaDropIndex(
+                  event.to,
+                  event.dragged,
+                  event.related,
+                  event.willInsertAfter
+                );
+                if (Number.isFinite(from) && to !== null) {
+                  setDragging({ from, to });
+                }
+                return true;
+              }}
+              onEnd={() => setDragging(null)}
             >
               {value.map((media, index) => (
-                  <div key={media.id} className="cursor-pointer rounded-[5px] w-[40px] h-[40px] border-2 border-newTableBorder relative flex transition-all">
-                    <DragHandleIcon className="z-20 dragging absolute pe-px pb-[3px] inset-s-[-4px] top-[-4px] cursor-move" />
-
-                    <div className="w-full h-full relative group">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          modals.openModal({
-                            title: t('media_settings', 'Media Settings'),
-                            children: (close) => (
-                              <MediaComponentInner
-                                media={media as any}
-                                onClose={close}
-                                onSelect={(selectedValue: any) => {
-                                  onChange({
-                                    target: {
-                                      name,
-                                      value: (value || []).map((p) => {
-                                        if (p.id === media.id) {
-                                          return {
-                                            ...p,
-                                            ...selectedValue,
-                                          };
-                                        }
-                                        return p;
-                                      }),
-                                    },
-                                  });
-                                }}
-                              />
-                            ),
-                          });
-                        }}
-                        className="absolute top-[50%] left-[50%] translate-x-[-50%] translate-y-[-50%] bg-black/80 rounded-[10px] opacity-0 group-hover:opacity-100 transition-opacity z-9 p-0 border-0"
-                        aria-label={t('media_settings', 'Media Settings')}
-                      >
-                        <MediaSettingsIcon className="cursor-pointer relative z-200" />
-                      </button>
-                      {hasExtension(media?.path, 'mp4') ? (
+                <div
+                  key={`${media.id}-${index}`}
+                  data-media-index={index}
+                  className="group/media relative h-[72px] w-[72px] lg:custom:h-[48px] lg:custom:w-[48px] rounded-[7px] border-2 border-newTableBorder transition-all [&.sortable-ghost]:border-dashed [&.sortable-ghost]:bg-newSettings"
+                >
+                  <div className="media-content group relative h-full w-full overflow-hidden rounded-[5px] group-[.sortable-ghost]/media:hidden">
+                    <button
+                      type="button"
+                      data-composer-media-view
+                      onClick={(event) => openViewer(index, event.currentTarget)}
+                      className="h-full w-full cursor-pointer"
+                      aria-label={t(
+                        photoOnly ? 'view_photo_number' : 'view_media_number',
+                        photoOnly
+                          ? 'View photo {{number}}'
+                          : 'View media {{number}}',
+                        { number: index + 1 }
+                      )}
+                    >
+                      {composerMediaType(media.path) === 'video' ? (
                         <VideoFrame url={mediaDirectory.set(media?.path)} />
-                      ) : hasExtension(media?.path, 'mp3', 'wav', 'ogg', 'm4a') ? (
-                        <div className="flex items-center justify-center w-full h-full">
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" className="text-textColor/60">
+                      ) : composerMediaType(media.path) === 'audio' ? (
+                        <span className="flex h-full w-full items-center justify-center">
+                          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" className="text-textColor/60" aria-hidden="true">
                             <path d="M2 10V14C2 15.1046 2.89543 16 4 16H6L11.2929 20.2929C11.7458 20.7458 12.5 20.4243 12.5 19.8047V4.19534C12.5 3.57571 11.7458 3.25419 11.2929 3.70711L6 8H4C2.89543 8 2 8.89543 2 10Z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                             <path d="M15.5355 8.46448C16.4684 9.39734 16.9948 10.6611 17 11.9927C17.0052 13.3243 16.4888 14.5921 15.564 15.5355" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                            <path d="M19.6569 5.17157C21.1494 6.66412 21.9952 8.69168 22 10.8487C22.0048 13.0058 21.1692 15.0372 19.6845 16.5372" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                           </svg>
-                        </div>
+                        </span>
                       ) : (
                         // eslint-disable-next-line @next/next/no-img-element -- Media URLs may point to arbitrary external storage endpoints configured per org; next/image remotePatterns would need dynamic per-org configuration.
                         <img
-                          alt={t('media', 'Media')}
-                          className="w-full h-full object-cover rounded-[4px]"
+                          alt={media.alt || t('media', 'Media')}
+                          className="h-full w-full object-cover"
                           src={mediaDirectory.set(media?.path)}
                         />
                       )}
-                    </div>
-
-                    <CloseCircleIcon
-                      onClick={clearMedia(index)}
-                      className="absolute inset-e-[-4px] top-[-4px] z-20 rounded-full bg-white"
-                    />
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[11px] font-[600] text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                        {t('view', 'View')}
+                      </span>
+                    </button>
+                    <span className="absolute top-[3px] start-[3px] rounded-[4px] bg-black/75 px-[5px] py-[1px] text-[11px] font-[600] text-white">
+                      {index + 1}
+                    </span>
+                    {carousel && value.length > 1 && index === 0 && (
+                      <span className="absolute inset-x-0 bottom-0 bg-btnPrimary px-[4px] py-[2px] text-center text-[10px] font-[600] text-white">
+                        {t('cover', 'Cover')}
+                      </span>
+                    )}
                   </div>
-              ))}
-              {pendingMedia.map((pending) => (
-                <div
-                  key={pending.key}
-                  className="rounded-[5px] w-[40px] h-[40px] border-2 border-dashed border-newTableBorder relative flex items-center justify-center"
-                  title={t('importing', 'Importing…')}
-                >
-                  <div className="w-4 h-4 border-2 border-textColor border-t-transparent rounded-full animate-spin" />
-                  <CloseCircleIcon
-                    onClick={clearPending(pending.key)}
-                    className="absolute inset-e-[-4px] top-[-4px] z-20 rounded-full bg-white cursor-pointer"
+                  <div className="drop-here absolute inset-0 hidden items-center justify-center text-center text-[10px] font-[600] text-newTableText group-[.sortable-ghost]/media:flex">
+                    {t('drop_here', 'Drop here')}
+                  </div>
+                  <DragHandleIcon className="dragging absolute inset-s-[-9px] top-[-9px] z-20 cursor-move rounded-full bg-newBgColorInner p-[2px] opacity-0 shadow-menu transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100" />
+                  <RemoveBadge
+                    label={t(
+                      photoOnly ? 'remove_photo_number' : 'remove_media_number',
+                      photoOnly
+                        ? 'Remove photo {{number}}'
+                        : 'Remove media {{number}}',
+                      { number: index + 1 }
+                    )}
+                    data-composer-media-remove
+                    onClick={() => removeMedia(index)}
+                    className="absolute inset-e-[-9px] top-[-9px] z-20 opacity-0 group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
+                  />
+                  <KebabMenu
+                    insideLink
+                    ariaLabel={t(
+                      photoOnly ? 'photo_actions_number' : 'media_actions_number',
+                      photoOnly
+                        ? 'Photo {{number}} actions'
+                        : 'Media {{number}} actions',
+                      { number: index + 1 }
+                    )}
+                    className="absolute bottom-[-5px] end-[-5px] z-30 opacity-0 transition-opacity group-hover/media:opacity-100 group-focus-within/media:opacity-100 [@media(hover:none)]:opacity-100"
+                    triggerClassName="bg-newBgColorInner text-textColor shadow-menu"
+                    triggerDataAttributes={{ 'data-composer-media-settings': '' }}
+                    items={[
+                      ...(index > 0
+                        ? [{ label: t('move_left', 'Move left'), onClick: () => moveMedia(index, index - 1) }]
+                        : []),
+                      ...(index < value.length - 1
+                        ? [{ label: t('move_right', 'Move right'), onClick: () => moveMedia(index, index + 1) }]
+                        : []),
+                      ...(index > 0
+                        ? [{ label: t('make_it_the_cover', 'Make it the cover'), onClick: () => moveMedia(index, 0) }]
+                        : []),
+                      { label: t('edit_in_designer', 'Edit in Designer'), onClick: () => openDesigner(media) },
+                      { label: t('media_settings', 'Media Settings'), onClick: () => openMediaSettings(index) },
+                      { label: t('remove', 'Remove'), onClick: () => removeMedia(index), danger: true },
+                    ]}
                   />
                 </div>
               ))}
             </ReactSortable>
           )}
+          {pendingMedia.map((pending) => (
+            <div
+              key={pending.key}
+              className="relative flex h-[72px] w-[72px] items-center justify-center rounded-[7px] border-2 border-dashed border-newTableBorder"
+              title={t('importing', 'Importing…')}
+              data-composer-pending-media
+            >
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-textColor border-t-transparent" />
+              <RemoveBadge
+                label={t('cancel_import', 'Cancel import')}
+                onClick={clearPending(pending.key)}
+                className="absolute inset-e-[-7px] top-[-7px] z-20"
+              />
+            </div>
+          ))}
         </div>
+        {dragging && (
+          <div className="px-[12px] text-[12px] text-newTableText" aria-live="polite">
+            {t(
+              photoOnly
+                ? 'moving_photo_to_position'
+                : 'moving_media_to_position',
+              photoOnly
+                ? 'Moving photo {{from}} to position {{to}}'
+                : 'Moving media {{from}} to position {{to}}',
+              {
+                from: dragging.from + 1,
+                to: dragging.to + 1,
+              }
+            )}
+          </div>
+        )}
+        {removedMedia && (
+          <div className="mx-[12px] mb-[8px] flex items-center justify-between rounded-[6px] bg-newSettings px-[10px] py-[7px] text-[12px] text-textColor" role="status">
+            <span>
+              {t(
+                removedMedia.photoOnly ? 'photo_removed' : 'media_removed',
+                removedMedia.photoOnly ? 'Photo removed' : 'Media removed'
+              )}
+            </span>
+            <Button secondary onClick={undoRemove}>
+              {t('undo', 'Undo')}
+            </Button>
+          </div>
+        )}
         <div className="flex flex-nowrap items-center gap-[8px] px-[12px] border-t border-newColColor w-full b1 text-textColor overflow-x-auto scrollbar-none">
           {!mediaNotAvailable && (
             <div className="flex flex-nowrap shrink-0 py-[10px] b2 items-center gap-[4px]">
@@ -501,6 +781,7 @@ export const MultiFileComponent: FC<{
                 type="button"
                 onClick={mediaPicker.open}
                 aria-label={t('insert_media', 'Insert Media')}
+                data-composer-media-picker
                 className="cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]"
               >
                 <div className="flex gap-[8px] items-center">
@@ -532,7 +813,10 @@ export const MultiFileComponent: FC<{
                     />
                   </MenuItem>
                   <MenuItem nested label={t('content_tools', 'Content Tools')}>
-                    <AiContentTools />
+                    <AiContentTools
+                      value={text}
+                      onInsert={onContentToolsInsert}
+                    />
                   </MenuItem>
                   <MenuItem nested label={t('best_time', 'Best Time to Post')}>
                     <AiBestTime />

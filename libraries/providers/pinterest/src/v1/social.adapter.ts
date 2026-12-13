@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -20,6 +21,7 @@ import dayjs from 'dayjs';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -50,6 +52,10 @@ export class PinterestProvider
   // production so connect keeps working either way.
   private get apiBase() {
     return process.env.PINTEREST_API_BASE || 'https://api.pinterest.com';
+  }
+
+  private accountName(businessName: string | undefined, username: string) {
+    return businessName?.trim() || username;
   }
 
   override setupDescriptor: ChannelSetupDescriptor = {
@@ -187,7 +193,7 @@ export class PinterestProvider
       })
     ).json();
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity lookups always stay on production: OAuth issues production
       // tokens, and the sandbox rejects them. PINTEREST_API_BASE moves only
       // the data plane (boards/media/pins/analytics).
@@ -201,7 +207,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refreshToken,
       expiresIn: expires_in,
@@ -252,7 +258,7 @@ export class PinterestProvider
 
     this.checkScopes(this.scopes, scope);
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity on production — see refreshToken above.
       await this.fetch('https://api.pinterest.com/v5/user_account', {
         method: 'GET',
@@ -264,7 +270,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refresh_token,
       expiresIn: expires_in,
@@ -341,6 +347,23 @@ export class PinterestProvider
     }
     const type = response.headers.get('content-type') || 'application/octet-stream';
     return new Blob(chunks as BlobPart[], { type });
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `${this.apiBase}/v5/pins/${encodeURIComponent(postDetails.releaseId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+        this.identifier
+      )
+    );
   }
 
   async post(

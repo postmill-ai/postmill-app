@@ -26,6 +26,7 @@ export interface AnomalyRow {
     id: string;
     name: string;
     providerIdentifier: string;
+    providerName?: string;
     picture: string | null;
   };
 }
