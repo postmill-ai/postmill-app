@@ -1294,6 +1294,33 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('reports artifacts skipped by the 8-sibling cap as dropped in one notice', async () => {
+      const { ctx, primary } = imagePrimary();
+      await ctx.service.landExtraArtifacts(
+        primary,
+        Array.from({ length: 10 }, (_, i) => `https://cdn.test/extra-${i}.png`),
+      );
+
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      const dropCall = ctx.notificationService.notify.mock.calls.find(([payload]) =>
+        payload.title === '2 generated images were not saved',
+      );
+      expect(dropCall).toBeTruthy();
+      expect(dropCall![0]).toMatchObject({
+        orgId: 'org-1',
+        category: 'media',
+        link: '/media/queue?job=job-1',
+        channels: { email: false, push: false, inApp: true },
+        metadata: {
+          attemptedArtifacts: 11,
+          savedArtifacts: 9,
+          droppedArtifacts: 2,
+        },
+      });
+      expect(dropCall![0].message).toContain('9 of 11 images from ideogram');
+      expect(dropCall![0].message).toContain('8 extra artifacts');
+    });
+
     it('is a no-op for an empty url list', async () => {
       const { ctx, primary } = imagePrimary();
       await expect(ctx.service.landExtraArtifacts(primary, [])).resolves.toBe(0);

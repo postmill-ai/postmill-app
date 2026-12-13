@@ -459,7 +459,9 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata,
   ): Promise<number> {
     if (!urls.length) return 0;
-    return this._landExtraArtifacts(primary, urls.slice(0, MAX_EXTRA_ARTIFACTS), metadata);
+    const accepted = urls.slice(0, MAX_EXTRA_ARTIFACTS);
+    const overflow = urls.length - accepted.length;
+    return this._landExtraArtifacts(primary, accepted, metadata, overflow);
   }
 
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
@@ -472,6 +474,7 @@ export class MediaJobLifecycleService {
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
+    overflow = 0,
   ): Promise<number> {
     // Every sibling counts as saved only when its completion returned true. Never derive
     // saved from `attempted - dropped`: a sibling that failed completion but could not be
@@ -544,10 +547,18 @@ export class MediaJobLifecycleService {
       );
     }
 
-    if (dropped.length > 0) {
+    if (dropped.length > 0 || overflow > 0) {
+      // The §6.2 cap bounds storage work, not billing: the provider still charged for the whole
+      // batch, so the over-cap extras are counted as dropped in the same aggregate notice.
       // Attempted covers the primary plus every extra the provider returned, so the notice
       // reads as a batch outcome ("2 of 3 images …") rather than an opaque extras fraction.
-      await this._notifyDroppedArtifacts(primary, urls.length + 1, saved + 1, dropped);
+      await this._notifyDroppedArtifacts(
+        primary,
+        urls.length + overflow + 1,
+        saved + 1,
+        dropped,
+        overflow,
+      );
     }
     return saved;
   }
@@ -560,9 +571,12 @@ export class MediaJobLifecycleService {
     attempted: number,
     saved: number,
     dropped: string[],
+    overflow = 0,
   ): Promise<void> {
-    const lost = dropped.length;
-    const reason = dropped[0];
+    const lost = dropped.length + overflow;
+    const reason =
+      dropped[0] ??
+      `only ${MAX_EXTRA_ARTIFACTS} extra artifacts are stored per generation`;
     const title = lost === 1
       ? `1 generated ${artifactsNoun(primary.operation, 1)} was not saved`
       : `${lost} generated ${artifactsNoun(primary.operation, lost)} were not saved`;

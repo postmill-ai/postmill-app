@@ -110,7 +110,8 @@ aggregates every terminally failed sibling into one in-app-only `media` notifica
 first failure reason, `/media/queue?job=<primary>` link, `attemptedArtifacts`/`savedArtifacts`/
 `droppedArtifacts` metadata) so a paid batch never silently loses images. `savedArtifacts` counts
 only completions that returned true; a failed completion whose row cannot be re-read is reported as
-dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
+dropped with a generic reason rather than counted as saved. Artifacts skipped by the 8-sibling cap
+are counted as dropped with the cap as their reason. Successful siblings are covered by the
 aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
 notify.
 
