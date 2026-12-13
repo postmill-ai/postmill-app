@@ -469,6 +469,50 @@ describe('RagService', () => {
       expect(ioRedis.lpush).not.toHaveBeenCalled();
     });
 
+    it('skips an unchanged text-only source while embedding is still unavailable', async () => {
+      enableRag();
+      const service = createService();
+      const content = 'Stable content here.';
+      const chunks = (service as any)._chunkText(content);
+      const contentHash = (service as any)._simpleHash(chunks.join('\n---CHUNK---\n'));
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+      mockRepo.findContentHash.mockResolvedValue({
+        contentHash: `${contentHash}:text-only:none@3`,
+      });
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content,
+      });
+
+      expect(ioRedis.lpush).not.toHaveBeenCalled();
+    });
+
+    it('re-indexes an unchanged text-only source once embedding is available', async () => {
+      enableRag();
+      const service = createService();
+      const content = 'Stable content here.';
+      const chunks = (service as any)._chunkText(content);
+      const contentHash = (service as any)._simpleHash(chunks.join('\n---CHUNK---\n'));
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      mockRepo.findContentHash.mockResolvedValue({
+        contentHash: `${contentHash}:text-only:none@3`,
+      });
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content,
+      });
+
+      expect(ioRedis.lpush).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(redisList[0]).contentHash).toBe(contentHash);
+    });
+
     it('returns immediately when content has no chunks', async () => {
       enableRag();
       const service = createService();
@@ -743,6 +787,7 @@ describe('RagService', () => {
       mockAiModelProvider.embeddingModel.mockRejectedValue(
         new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding'),
       );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
       const service = createService();
       const chunks = ['chunk one.'];
 
@@ -752,9 +797,10 @@ describe('RagService', () => {
         expect.objectContaining({
           chunks,
           embeddings: [],
-          // A hash no later run can reproduce, so a backfill after adding an
-          // embedding model re-indexes instead of skipping the source.
-          contentHash: 'hash-123:text-only',
+          // The suffix records the embedding configuration, so a repeated
+          // backfill skips this source while that configuration cannot embed,
+          // and a later one re-indexes it once a model is available.
+          contentHash: 'hash-123:text-only:none@3',
         }),
       );
     });
@@ -765,12 +811,13 @@ describe('RagService', () => {
       mockAiModelProvider.embeddingModel.mockRejectedValue(
         new Error('AI is not configured for this organization. Go to Settings → AI to configure a provider.'),
       );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
       const service = createService();
 
       await (service as any)._doIndex('org-1', 'post', 'post-1', ['chunk one.'], 'hash-123', 1n);
 
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
-        expect.objectContaining({ embeddings: [], contentHash: 'hash-123:text-only' }),
+        expect.objectContaining({ embeddings: [], contentHash: 'hash-123:text-only:none@3' }),
       );
     });
 
@@ -945,7 +992,10 @@ describe('RagService', () => {
       ).resolves.toBeUndefined();
 
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
-        expect.objectContaining({ embeddings: [], contentHash: 'h1:text-only' }),
+        expect.objectContaining({
+          embeddings: [],
+          contentHash: 'h1:text-only:openai/text-embedding-3-small@3',
+        }),
       );
     });
 
@@ -1092,6 +1142,100 @@ describe('RagService', () => {
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
     });
 
+    it('does not rewrite an unchanged text-only source while the org still cannot embed', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content: 'Text-only content.', title: '', description: '' },
+      ]);
+      let storedHash: string | null = null;
+      mockRepo.findContentHash.mockImplementation(async () =>
+        storedHash ? { contentHash: storedHash } : null,
+      );
+      const replace = mockRepo.replaceSourceChunks.getMockImplementation()!;
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        const result = await replace(params);
+        storedHash = params.contentHash;
+        return result;
+      });
+      mockAiModelProvider.embeddingModel.mockRejectedValue(
+        new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding'),
+      );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      // The same content, the same still-embedding-incapable configuration: a
+      // repeated backfill must be a no-op, not delete and recreate the chunks.
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+      expect(mockRepo.allocateSourceVersion).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not re-pay the provider when an unchanged text-only source still does not fit the store', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content: 'Wide embedding content.', title: '', description: '' },
+      ]);
+      let storedHash: string | null = null;
+      mockRepo.findContentHash.mockImplementation(async () =>
+        storedHash ? { contentHash: storedHash } : null,
+      );
+      const replace = mockRepo.replaceSourceChunks.getMockImplementation()!;
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        const result = await replace(params);
+        storedHash = params.contentHash;
+        return result;
+      });
+      // The provider resolves, but returns 2-wide vectors for a 3-dim store.
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(storedHash).toMatch(/:text-only:openai\/text-embedding-3-small@3$/);
+      expect(mockEmbeddingModel.doEmbed).toHaveBeenCalledTimes(1);
+
+      // Same model and store dimension: the outcome cannot change, so the run
+      // must skip without calling (and paying) the embedding provider.
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockEmbeddingModel.doEmbed).toHaveBeenCalledTimes(1);
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-indexes a legacy bare text-only hash once and then skips it', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
+      const content = 'Legacy text-only content.';
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content, title: '', description: '' },
+      ]);
+      const service = createService();
+      const chunks = (service as any)._chunkText(content);
+      const contentHash = (service as any)._simpleHash(chunks.join('\n---CHUNK---\n'));
+      let storedHash: string | null = `${contentHash}:text-only`;
+      mockRepo.findContentHash.mockImplementation(async () =>
+        storedHash ? { contentHash: storedHash } : null,
+      );
+      const replace = mockRepo.replaceSourceChunks.getMockImplementation()!;
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        const result = await replace(params);
+        storedHash = params.contentHash;
+        return result;
+      });
+      mockAiModelProvider.embeddingModel.mockRejectedValue(
+        new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding'),
+      );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+
+      // Upgrade the legacy suffix once...
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(storedHash).toMatch(/:text-only:none@3$/);
+      // ...then the source is unchanged for this configuration.
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+    });
+
     it('re-indexes a text-only source with vectors after an embedding model is added', async () => {
       enableRag();
       mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
@@ -1112,15 +1256,17 @@ describe('RagService', () => {
       mockAiModelProvider.embeddingModel.mockRejectedValueOnce(
         new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding'),
       );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValueOnce(null);
       const service = createService();
 
       await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
-      expect(storedHash).toMatch(/:text-only$/);
+      expect(storedHash).toMatch(/:text-only:none@3$/);
       expect(mockRepo.replaceSourceChunks).toHaveBeenLastCalledWith(
         expect.objectContaining({ embeddings: [] }),
       );
 
-      // Model added: the non-reproducible hash means the backfill re-indexes it.
+      // Model added: the recorded configuration changed, so the backfill
+      // re-indexes it with vectors.
       await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(2);
       expect(mockRepo.replaceSourceChunks).toHaveBeenLastCalledWith(
