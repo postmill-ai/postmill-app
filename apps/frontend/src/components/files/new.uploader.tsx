@@ -320,7 +320,10 @@ export function useUppyUploader(props: {
               name: item.url.split('/').pop(),
               originalName: item.name || '',
               path: item.url,
-              order: +item.user_meta.addedOrder,
+              // `user_meta` is optional on assembly results, so a result that
+              // omits it (or its addedOrder) still enters the save batch and
+              // sorts first, the same unordered fallback used above.
+              order: +(item.user_meta?.addedOrder ?? 0),
               // The folder that was open when the file was added — not the one
               // open now, which may have changed while the batch uploaded.
               // Uppy carries it as file metadata; fall back to the hook's

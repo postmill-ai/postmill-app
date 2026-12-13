@@ -100,7 +100,15 @@ const renderUploader = (folderId: string | null = null) => {
   return { ...hook, onUploadSuccess, onStart, onEnd };
 };
 
-const transloaditComplete = (items: Array<{ name: string; userMeta?: Record<string, unknown> }>) => ({
+const transloaditComplete = (
+  items: Array<{
+    name: string;
+    order?: number;
+    // `null` omits the object entirely — Transloadit documents `user_meta` as
+    // optional on assembly results.
+    userMeta?: Record<string, unknown> | null;
+  }>
+) => ({
   successful: [],
   transloadit: [
     {
@@ -108,7 +116,9 @@ const transloaditComplete = (items: Array<{ name: string; userMeta?: Record<stri
         ':original': items.map((item) => ({
           url: `https://cdn.example.com/uploads/${item.name}`,
           name: item.name,
-          user_meta: { addedOrder: 0, ...item.userMeta },
+          ...(item.userMeta === null
+            ? {}
+            : { user_meta: { addedOrder: item.order ?? 0, ...item.userMeta } }),
         })),
       },
     },
@@ -172,6 +182,75 @@ describe('useUppyUploader — Transloadit saves', () => {
       originalName: 'asset.jpg',
       path: 'https://cdn.example.com/uploads/asset.jpg',
     });
+  });
+
+  it('saves a result that omits user_meta in the open folder as order 0', async () => {
+    const { onUploadSuccess } = renderUploader('folder-7');
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    await hoisted.FakeUppy.instance.emit(
+      'complete',
+      transloaditComplete([{ name: 'asset.jpg', userMeta: null }])
+    );
+
+    // The result still reaches save-media, filed in the open folder, instead
+    // of rejecting the completion handler before any save request is sent.
+    expect(saveBodies()).toEqual([
+      {
+        name: 'asset.jpg',
+        originalName: 'asset.jpg',
+        path: 'https://cdn.example.com/uploads/asset.jpg',
+        folderId: 'folder-7',
+      },
+    ]);
+    expect(onUploadSuccess).toHaveBeenCalledWith([{ id: 'file-1' }]);
+    expect(toastShow).not.toHaveBeenCalled();
+  });
+
+  it('keeps annotated and unannotated results together in add order', async () => {
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => hoisted.limits });
+      }
+      const body = JSON.parse(String(init?.body));
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: `id-${body.name}`, name: body.name }),
+      });
+    });
+
+    const { onUploadSuccess } = renderUploader('folder-7');
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    await hoisted.FakeUppy.instance.emit(
+      'complete',
+      transloaditComplete([
+        { name: 'ordered.png', order: 1, userMeta: { folderId: 'folder-42' } },
+        { name: 'unannotated.png', userMeta: null },
+      ])
+    );
+
+    expect(saveBodies()).toEqual([
+      {
+        name: 'ordered.png',
+        originalName: 'ordered.png',
+        path: 'https://cdn.example.com/uploads/ordered.png',
+        folderId: 'folder-42',
+      },
+      {
+        name: 'unannotated.png',
+        originalName: 'unannotated.png',
+        path: 'https://cdn.example.com/uploads/unannotated.png',
+        folderId: 'folder-7',
+      },
+    ]);
+    // The unannotated result sorts as order 0, ahead of the annotated one.
+    expect(onUploadSuccess.mock.calls[0][0]).toEqual([
+      { id: 'id-unannotated.png', name: 'unannotated.png' },
+      { id: 'id-ordered.png', name: 'ordered.png' },
+    ]);
+    expect(toastShow).not.toHaveBeenCalled();
   });
 
   it('never reports a refused save as a completed upload', async () => {
