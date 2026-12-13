@@ -1102,6 +1102,13 @@ export class SocialCommentsService {
 
     // Reconcile on-platform deletions only when we have the authoritative full
     // set; otherwise we'd soft-delete comments we simply didn't page to.
+    //
+    // Only top-level comments are reconciled. Most platform comment listings
+    // (Hashnode's `post.comments` included) enumerate top-level comments and not
+    // their replies, so a stored reply missing from `syncedIds` is not evidence
+    // that it was deleted on the platform. Soft-deleting it would hide a reply
+    // we just posted (a reply row is written locally with its parent id and is
+    // never returned by a top-level-only sweep).
     if (fullySynced) {
       const existing = await this._socialCommentsRepository.getActiveCommentIds(
         post.id,
@@ -1109,7 +1116,7 @@ export class SocialCommentsService {
         snapshotAt,
       );
       const toDelete = existing
-        .filter((c) => !syncedIds.has(c.platformCommentId))
+        .filter((c) => !c.parentPlatformCommentId && !syncedIds.has(c.platformCommentId))
         .map((c) => c.id);
       await this._socialCommentsRepository.softDeleteCommentsByIds(
         toDelete,

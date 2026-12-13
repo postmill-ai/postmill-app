@@ -222,6 +222,8 @@ Every `SocialCommentDTO.author.id` must be the platform's stable author identity
 
 Pagination follows `nextCursor`: sync keeps fetching while a cursor is returned, so an empty page is authoritative only when it returns no cursor. An empty page with a cursor continues the listing rather than reconciling deletions.
 
+Reconciliation soft-deletes only **top-level** comments whose ids are absent from a successful sweep. Stored replies (rows with a `parentPlatformCommentId`) are never reconciled away, because most comment listings — Hashnode's `post.comments` included — return top-level comments only, so an absent reply is not evidence of an on-platform deletion.
+
 Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, or `''` when the platform returned none. Comment sync writes a non-empty value over the stored `platformCreatedAt` on every run, so never fall back to the current time: it would re-date the comment and move it to the top of the inbox on each sync.
 
 `postId` is the stored `releaseId` and may be comma-joined when one Postmill post maps to several platform posts (multi-subreddit, multi-community). Split it, read each post, and paginate each independently — never treat the joined string as one platform id.

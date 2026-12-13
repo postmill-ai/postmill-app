@@ -332,6 +332,9 @@ export class SocialCommentsRepository {
    * insert as well as update, so this protects both concurrent replies and
    * concurrent sync writes.
    */
+  // Returns `parentPlatformCommentId` so the reconciler can tell a top-level
+  // comment (reconcilable) from a reply (not reconcilable from a top-level-only
+  // sweep).
   getActiveCommentIds(postId: string, orgId: string, snapshotAt?: Date) {
     return this._socialComment.model.socialComment.findMany({
       where: {
@@ -340,7 +343,7 @@ export class SocialCommentsRepository {
         post: { organizationId: orgId, deletedAt: null },
         ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
       },
-      select: { id: true, platformCommentId: true },
+      select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
     });
   }
 

@@ -865,18 +865,20 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getActiveCommentIds', () => {
-    it('returns id + platformCommentId for active comments of a post scoped to org', async () => {
+    it('returns id + platformCommentId + parent id for active comments of a post scoped to org', async () => {
       mockSocialComment.findMany.mockResolvedValue([
-        { id: 'db-1', platformCommentId: 'c1' },
+        { id: 'db-1', platformCommentId: 'c1', parentPlatformCommentId: null },
       ]);
 
       const result = await repository.getActiveCommentIds('p1', 'org1');
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
         where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1', deletedAt: null } },
-        select: { id: true, platformCommentId: true },
+        select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
       });
-      expect(result).toEqual([{ id: 'db-1', platformCommentId: 'c1' }]);
+      expect(result).toEqual([
+        { id: 'db-1', platformCommentId: 'c1', parentPlatformCommentId: null },
+      ]);
     });
 
     it('only returns comments written before the sync snapshot', async () => {
@@ -892,7 +894,7 @@ describe('SocialCommentsRepository', () => {
           post: { organizationId: 'org1', deletedAt: null },
           updatedAt: { lte: snapshotAt },
         },
-        select: { id: true, platformCommentId: true },
+        select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
       });
     });
   });
