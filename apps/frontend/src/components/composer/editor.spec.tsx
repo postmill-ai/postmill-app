@@ -11,9 +11,29 @@ import { EditorWrapper, replacePostContents } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
-const { deleteDialogMock } = vi.hoisted(() => ({
-  deleteDialogMock: vi.fn(),
-}));
+const { deleteDialogMock, uploaderMock } = vi.hoisted(() => {
+  const state = { uploading: false, queue: new Set<string>() };
+  return {
+    deleteDialogMock: vi.fn(),
+    uploaderMock: {
+      options: null as null | {
+        onUploadSuccess: (result: any[]) => void;
+      },
+      state,
+      clear: vi.fn(() => {
+        // Mirrors @uppy/core with Transloadit installed: individual
+        // cancellation is disabled, so clearing during an upload throws.
+        if (state.uploading) {
+          throw new Error(
+            'The installed uploader plugin does not allow removing files during an upload.'
+          );
+        }
+        state.queue.clear();
+      }),
+      addFile: vi.fn(),
+    },
+  };
+});
 
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: deleteDialogMock,
@@ -64,7 +84,10 @@ vi.mock(
   () => ({ useExistingData: () => ({}) })
 );
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
-  useUppyUploader: () => ({ clear: vi.fn(), addFile: vi.fn() }),
+  useUppyUploader: (options: any) => {
+    uploaderMock.options = options;
+    return uploaderMock;
+  },
 }));
 vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
 vi.mock('react-dropzone', () => ({
@@ -168,6 +191,55 @@ describe('EditorWrapper inherited channel content', () => {
     expect(
       screen.queryByRole('button', { name: 'Customize for Dribbble' })
     ).toBeNull();
+  });
+});
+
+describe('EditorWrapper upload completion', () => {
+  beforeEach(() => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([dribbble]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(dribbble, {});
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'post-1', content: '<p>Shared text</p>', delay: 0, media: [] },
+    ]);
+    useLaunchStore.getState().setCurrent(dribbble.id);
+    useLaunchStore.getState().setEditor('normal');
+    uploaderMock.options = null;
+    uploaderMock.state.uploading = false;
+    uploaderMock.state.queue = new Set(['batch-a', 'batch-b']);
+    uploaderMock.clear.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('keeps a queued batch when the completed batch is appended', () => {
+    render(<EditorWrapper totalPosts={1} value="" />);
+    expect(uploaderMock.options).not.toBeNull();
+
+    const uploaded = [{ id: 'media-a', name: 'a.png', path: '/a.png' }];
+    uploaderMock.options!.onUploadSuccess(uploaded);
+
+    // Appending the completed batch must not touch the rest of the queue.
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(uploaderMock.clear).not.toHaveBeenCalled();
+    expect([...uploaderMock.state.queue]).toEqual(['batch-a', 'batch-b']);
+  });
+
+  it('does not throw while another batch is still uploading', () => {
+    render(<EditorWrapper totalPosts={1} value="" />);
+    expect(uploaderMock.options).not.toBeNull();
+    uploaderMock.state.uploading = true;
+
+    const uploaded = [{ id: 'media-a', name: 'a.png', path: '/a.png' }];
+    expect(() =>
+      uploaderMock.options!.onUploadSuccess(uploaded)
+    ).not.toThrow();
+
+    expect(uploaderMock.clear).not.toHaveBeenCalled();
+    expect([...uploaderMock.state.queue]).toEqual(['batch-a', 'batch-b']);
   });
 });
 

@@ -742,7 +742,10 @@ export const Editor: FC<{
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
       const attached = appendImages?.(result) !== false;
-      uppy.clear();
+      // The uploader removes the completed batch's own files. Clearing the
+      // whole instance here would drop a second batch that is still queued or
+      // uploading; with Transloadit installed, clearing during an upload also
+      // throws (`individualCancellation: false`).
       if (!attached) {
         toaster.show(
           t(
