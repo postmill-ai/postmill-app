@@ -166,6 +166,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     settingsRevision,
     activateExitButton,
     setHide,
+    setSubmissionPending,
     brandId,
     campaignId,
     global,
@@ -189,6 +190,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
+      setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
@@ -823,6 +825,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // Pull the local values to build the payload, but rely on the server
       // (`/posts/valid`) for the actual validation — checkValidity now lives
       // server-side so it can't be bypassed.
+      //
+      // From here on the payload is being frozen. An upload that completes
+      // after this snapshot cannot be attached to the post, so the editor
+      // turns it into a persistent saved-to-Files notice instead.
+      setSubmissionPending(true);
       const posts = await buildPosts(type);
       if (type === 'schedule' || type === 'now') {
         const preflightResult = await runPreflight({
@@ -833,6 +840,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         if (preflightResult?.blocking.length) {
           setPreflightExpanded(true);
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
       }
@@ -856,6 +864,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
         const checkAllValid = await validRes.json();
@@ -877,6 +886,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           focus(item.id, 'preview');
           return;
         }
@@ -893,6 +903,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'fix');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -905,6 +916,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -922,6 +934,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
           }
@@ -964,11 +977,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         });
 
         setLoading(false);
+        setSubmissionPending(false);
       }
 
       if (!dummy) {
         if (addEditSets) {
           addEditSets(data);
+          setSubmissionPending(false);
         } else {
           const url =
             campaignId && type === 'draft'
@@ -988,6 +1003,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               'warning'
             );
             setLoading(false);
+            setSubmissionPending(false);
             return;
           }
         }
@@ -1035,6 +1051,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       selectedIntegrations,
       global,
       props.dateExplicit,
+      setSubmissionPending,
       t,
       toaster,
     ]

@@ -53,7 +53,9 @@ interface StoreState {
   comments: boolean | 'no-media';
   locked: boolean;
   hide: boolean;
+  submissionPending: boolean;
   setLocked: (locked: boolean) => void;
+  setSubmissionPending: (pending: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
@@ -181,6 +183,7 @@ const initialState = {
   current: 'global',
   locked: false,
   hide: false,
+  submissionPending: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
@@ -669,6 +672,13 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setLocked: (locked: boolean) =>
     set((state) => ({
       locked: locked,
+    })),
+  // Set while the composer is assembling/submitting its payload. A media
+  // upload that finishes after that point can no longer be attached, so the
+  // editor surfaces it as a saved-to-Files notice instead of appending it.
+  setSubmissionPending: (pending: boolean) =>
+    set((state) => ({
+      submissionPending: pending,
     })),
   setHide: (hide: boolean) =>
     set((state) => ({

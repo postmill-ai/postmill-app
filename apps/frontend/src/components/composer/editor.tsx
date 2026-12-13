@@ -446,7 +446,7 @@ export const EditorWrapper: FC<{
   }
 
   return (
-    <Fragment key={mountKey}>
+    <Fragment>
       <div
         className={clsx(
           // min-w-0 all the way down this chain: flex items default to
@@ -505,6 +505,7 @@ export const EditorWrapper: FC<{
                 editorType={editor}
                 allValues={items}
                 onChange={changeValue(index)}
+                refreshKey={mountKey}
                 key={g.id}
                 num={index}
                 totalPosts={global.length}
@@ -663,6 +664,13 @@ export const Editor: FC<{
   moveDisabledReason?: string;
   childButton?: React.ReactNode;
   ariaLabel?: string;
+  /**
+   * Bumped by the composer when a thread edit (reorder/delete/global switch)
+   * must refresh the rich-text document. Only the TipTap surface remounts:
+   * this component (and its in-flight uploader) stays alive so a completion
+   * can still attach to the slot instead of being reported as a late submit.
+   */
+  refreshKey?: number;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -676,6 +684,7 @@ export const Editor: FC<{
     chars,
     childButton,
     comments,
+    refreshKey,
   } = props;
   const [id] = useState(makeId(10));
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -727,9 +736,49 @@ export const Editor: FC<{
   );
   const [loading, setLoading] = useState(false);
 
+  // The uppy instance outlives this editor: a completion can arrive after the
+  // composer was submitted or closed, when its media can no longer be attached.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  /**
+   * A late save is already durable in Files, but the composer it belonged to is
+   * gone (or its payload is already frozen). Keep a notice on screen until the
+   * user dismisses it instead of dropping the rows into a passive Files list.
+   */
+  const notifyLateUpload = useCallback(
+    (saved: any[]) => {
+      if (!saved.length) return;
+      toaster.showPersistent(
+        t(
+          'media_saved_to_files_not_attached',
+          '{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.',
+          { count: saved.length }
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+    },
+    [t, toaster]
+  );
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
-      appendImages(result);
+      const files = Array.isArray(result) ? result : [];
+      const saved = files.filter((file: any) => file?.id);
+      // The payload snapshot has already been taken (submit) or the editor is
+      // unmounted (closed): appending now would silently lose the media.
+      if (!mountedRef.current || useLaunchStore.getState().submissionPending) {
+        notifyLateUpload(saved);
+        return;
+      }
+      appendImages?.(files);
       uppy.clear();
     },
     allowedFileTypes: 'image/*,video/mp4',
@@ -907,6 +956,7 @@ export const Editor: FC<{
             </div>
             <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
+                key={refreshKey}
                 value={props.value}
                 editorType={editorType}
                 editable={props.editable ?? true}
