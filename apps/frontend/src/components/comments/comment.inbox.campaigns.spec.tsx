@@ -77,6 +77,14 @@ vi.mock(
   () => ({ useTeamMembers: () => ({ data: [] }) })
 );
 
+// release/v1.7.0's inbox also renders a brands filter from a second SWR
+// resource; keep it empty explicitly so this spec does not depend on that
+// hook resolving a user/org key under the mocked SWR module.
+vi.mock(
+  '@postmill-ai/frontend/components/settings/brand/use-brands',
+  () => ({ useBrands: () => ({ data: [], isLoading: false, error: undefined }) })
+);
+
 import { CommentInbox } from './comment.inbox';
 
 describe('CommentInbox campaign list 402 (KAN-1708)', () => {
