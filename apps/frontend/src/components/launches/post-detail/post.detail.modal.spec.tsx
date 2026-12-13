@@ -1087,6 +1087,27 @@ describe('PostDetailModal', () => {
       expect(mockCloseCurrentFn).not.toHaveBeenCalled();
     });
 
+    it('treats a campaign draft without an approval status as pending', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              campaignId: 'camp-1',
+              approvalStatus: null,
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Pending approval')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+
     it('requires campaign approval before scheduling', () => {
       stubData({
         postData: draftPostData({
