@@ -439,34 +439,80 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
+        // Every save-media call persists its file independently, so settle them
+        // all before handing anything back to the host: one refusal must not
+        // hide the rows that did save, and a non-2xx JSON envelope must never
+        // reach the host as if it were a saved media row.
+        const settled = await Promise.all(
+          toSave.map(async ({ name, path, originalName, order }) => {
+            const response = await fetchRef.current('/files/save-media', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                originalName,
+                path,
+              }),
+            });
+
+            if (!response.ok) {
+              return { saved: false as const, name };
+            }
+
+            return { saved: true as const, order, file: await response.json() };
+          })
+        );
+
+        const loadAllMedia = settled
+          .flatMap((result) => (result.saved ? [result] : []))
           .sort((a, b) => {
             return a.order - b.order;
           })
           .map((p) => p.file);
 
+        const failedNames = settled.flatMap((result) =>
+          result.saved ? [] : [result.name]
+        );
+
         setLockedRef.current(false);
         fileOrderIndex = 0;
-        for (const savedFile of loadAllMedia) {
-          callbacksRef.current.onFileUploadSuccess?.(savedFile);
+        try {
+          // Never confirm an empty batch: the host treats a success callback
+          // as proof that the batch was delivered. The rows that did save are
+          // still delivered, and the warning below stays the last toast so a
+          // host's per-file success notice cannot replace it.
+          for (const savedFile of loadAllMedia) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+          if (loadAllMedia.length > 0) {
+            callbacksRef.current.onUploadSuccess(loadAllMedia);
+          }
+        } finally {
+          if (failedNames.length > 0) {
+            const failedFiles = failedNames.join(', ');
+            toastRef.current.show(
+              failedNames.length === toSave.length
+                ? tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media: {{files}}',
+                    {
+                      files: failedFiles,
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : tRef.current(
+                    'upload_save_partial',
+                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                    {
+                      saved: loadAllMedia.length,
+                      total: toSave.length,
+                      files: failedFiles,
+                      interpolation: { escapeValue: false },
+                    }
+                  ),
+              'warning'
+            );
+          }
         }
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
         return;
       }
 

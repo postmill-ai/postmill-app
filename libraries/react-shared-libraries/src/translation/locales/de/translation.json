@@ -8457,5 +8457,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Erfolgreiche Löschungen auf Plattformen können nicht rückgängig gemacht werden. Der Beitrag bleibt in Postmill, damit du die fehlgeschlagenen Kanäle erneut versuchen kannst.",
   "remote_delete_confirmation_one": "{{count}} veröffentlichte Veröffentlichung endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
-  "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden."
+  "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
+  "upload_save_partial": "{{saved}} von {{total}} Dateien gespeichert. Konnten nicht gespeichert werden: {{files}}",
+  "upload_save_failed": "Das hochgeladene Medium konnte nicht gespeichert werden: {{files}}"
 }
