@@ -316,3 +316,58 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
     raw.mockRestore();
   });
 });
+
+
+describe('YoutubeProvider.deletePost', () => {
+  const deleteVideo = vi.fn();
+  const deleteComment = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (google.youtube as any).mockReturnValue({
+      videos: { delete: deleteVideo },
+      comments: { delete: deleteComment },
+    });
+  });
+
+  it('deletes a video by its stored id', async () => {
+    deleteVideo.mockResolvedValue({ status: 204 });
+    const provider = new YoutubeProvider();
+
+    const result = await provider.deletePost('channel', 'token', {
+      id: 'post-1',
+      releaseId: 'video-1',
+    });
+
+    expect(deleteVideo).toHaveBeenCalledWith({ id: 'video-1' });
+    expect(deleteComment).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('deletes a reply through comments.delete', async () => {
+    deleteComment.mockResolvedValue({ status: 204 });
+    const provider = new YoutubeProvider();
+
+    const result = await provider.deletePost('channel', 'token', {
+      id: 'post-2',
+      releaseId: 'comment-1',
+      parentReleaseId: 'video-1',
+    });
+
+    expect(deleteComment).toHaveBeenCalledWith({ id: 'comment-1' });
+    expect(deleteVideo).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps a missing video to already_deleted', async () => {
+    deleteVideo.mockRejectedValue(Object.assign(new Error('missing'), { status: 404 }));
+    const provider = new YoutubeProvider();
+
+    const result = await provider.deletePost('channel', 'token', {
+      id: 'post-1',
+      releaseId: 'video-1',
+    });
+
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});

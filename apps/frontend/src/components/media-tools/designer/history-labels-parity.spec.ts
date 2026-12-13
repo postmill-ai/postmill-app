@@ -98,11 +98,16 @@ function pushedLabels(): { file: string; labels: string[] }[] {
   for (const file of walk(srcRoot)) {
     const src = fs.readFileSync(file, 'utf8');
     const labels: string[] = [];
-    for (const name of ['pushHistory', 'commitActivePage', 'commitVideoOutput'] as const) {
+    for (const name of ['pushHistory', 'replaceElements', 'commitActivePage', 'commitVideoOutput'] as const) {
       for (const [cs, ce] of callSpans(src, name)) {
         const args = argRanges(src, cs + name.length, ce - 1);
         if (!args.length) continue;
-        const [as, ae] = name === 'pushHistory' ? args[0] : args[args.length - 1];
+        const [as, ae] = name === 'pushHistory'
+          ? args[0]
+          : name === 'replaceElements'
+            ? args[2]
+            : args[args.length - 1];
+        if (as === undefined || ae === undefined) continue;
         let argText = src.slice(as, ae);
         // history-labels.ts provides the defaults map itself; its literals
         // are declarations, not pushes.

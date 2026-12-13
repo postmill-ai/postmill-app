@@ -198,9 +198,11 @@ export const getTimezone = () => {
   return storageGet('timezone') || dayjs.tz.guess();
 };
 
-export const newDayjs = (config?: ConfigType) => {
+export const newDayjs = (
+  config?: ConfigType,
+  timezoneName: string = getTimezone()
+) => {
   patchZonedAdd();
-  const timezoneName = getTimezone();
 
   // Zone-less ISO strings (a date, or a date and time with "T" or a space) are
   // wall times in the user's timezone, so parse them there; reading them in the
@@ -211,7 +213,9 @@ export const newDayjs = (config?: ConfigType) => {
     /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.test(config);
 
   if (isWallTime) {
-    const d = markZoned(dayjs.tz(config, timezoneName), timezoneName);
+    // Parse the wall time in the calendar zone, then rebuild it from that
+    // zone's parts so formatting never falls back to the runtime zone.
+    const d = zonedFromInstant(dayjs.tz(config, timezoneName), timezoneName);
     (d as any).local = () => d;
     return d;
   }
@@ -235,20 +239,36 @@ export const newDayjs = (config?: ConfigType) => {
 // Short, common timezone abbreviation (PST/PDT/EST/…) for the active timezone.
 // Uses native Intl so it stays DST-aware without the dayjs advancedFormat plugin;
 // non-US zones fall back to a short GMT±N form.
-export const getTimezoneAbbr = (d?: dayjs.Dayjs) => {
-  const tz = getTimezone();
+export const getTimezoneAbbr = (
+  d?: dayjs.Dayjs,
+  timezoneName: string = getTimezone()
+) => {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
+    timeZone: timezoneName,
     timeZoneName: 'short',
-  }).formatToParts((d ?? newDayjs()).toDate());
-  return parts.find((p) => p.type === 'timeZoneName')?.value || tz;
+  }).formatToParts((d ?? newDayjs(undefined, timezoneName)).toDate());
+  return parts.find((p) => p.type === 'timeZoneName')?.value || timezoneName;
 };
 
-export const getTimezoneLabel = (d?: dayjs.Dayjs) => {
-  const timezoneName = getTimezone();
-  const place = timezoneName.split('/').pop()?.replaceAll('_', ' ') || timezoneName;
-  const abbreviation = getTimezoneAbbr(d);
+export const getTimezonePlace = (timezoneName: string) =>
+  timezoneName.split('/').pop()?.replaceAll('_', ' ') || timezoneName;
+
+export const getTimezoneLabel = (
+  d?: dayjs.Dayjs,
+  timezoneName: string = getTimezone()
+) => {
+  const place = getTimezonePlace(timezoneName);
+  const abbreviation = getTimezoneAbbr(d, timezoneName);
   return abbreviation === place ? abbreviation : `${abbreviation} ${place}`;
+};
+
+export const isValidTimezone = (timezoneName: string) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezoneName }).format();
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 const SetTimezone: FC = () => {

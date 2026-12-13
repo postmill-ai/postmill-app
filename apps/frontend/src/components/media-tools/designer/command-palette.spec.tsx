@@ -54,4 +54,21 @@ describe('CommandPalette', () => {
     expect(await screen.findByText('⌘S')).toBeDefined();
     expect(screen.queryByText('Ctrl + S')).toBeNull();
   });
+
+  it('renders all selected-row text white on the accent and leaves other rows muted', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    render(<CommandPalette actions={actions()} />);
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+
+    const [selected, other] = screen.getAllByRole('button', { name: /Select All Layers|Save/ });
+    expect(selected.className).toContain('bg-designerAccent');
+    expect(selected.className).toContain('text-white');
+    for (const span of Array.from(selected.querySelectorAll('span'))) {
+      expect(span.className).not.toMatch(/text-newTableText|text-textColor\//);
+    }
+    expect(screen.getAllByText('Alt + Ctrl + A')[0].className).toContain('text-white');
+
+    expect(other.className).not.toContain('bg-designerAccent');
+    expect(other.querySelector('span.text-xs')?.className).toContain('text-newTableText');
+  });
 });

@@ -48,6 +48,7 @@ describe('SocialCommentsController', () => {
   describe('read permission gates', () => {
     const routes = [
       'getInbox',
+      'getSavedReplies',
       'getInboxUnreadCount',
       'getComments',
       'getUnreadCount',

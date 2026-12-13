@@ -26,6 +26,7 @@ export interface Brand {
   name: string;
   instructions?: string;
   language?: string;
+  timezone?: string | null;
   platformInstructions?: Record<string, string>;
   languageProfiles?: Record<string, any>;
   enabled: boolean;
@@ -50,7 +51,13 @@ export const useBrands = (enabled = true) => {
   const user = useUser();
   const load = useCallback(async () => {
     const res = await fetch('/brands');
-    if (!res.ok) throw createFetchError('failed_to_load_brands', 'Failed to load brands');
+    if (!res.ok) {
+      throw createFetchError(
+        'failed_to_load_brands',
+        'Failed to load brands',
+        res.status
+      );
+    }
     return res.json();
   }, [fetch]);
   return useSWR<Brand[]>(

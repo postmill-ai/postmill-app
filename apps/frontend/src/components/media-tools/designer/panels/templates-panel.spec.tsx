@@ -174,7 +174,12 @@ describe('TemplatesPanel', () => {
     mockFetch.mockImplementation(async (url: string, options?: RequestInit) => {
       if (url === '/media/design-templates/folders') return response([]);
       if (url === '/media/design-templates/t1') return response(full);
-      if (url === '/media/designs' && options?.method === 'POST') return response({ id: 'new-design' });
+      if (url === '/media/designs' && options?.method === 'POST') return response({
+        id: 'new-design',
+        folder: { id: 'folder-1', name: 'Campaigns' },
+        updatedAt: '2026-02-03T04:05:06.000Z',
+        isUserNamed: true,
+      });
       return response({ templates: [full], total: 1, page: 1, limit: 24, categories: [], unfiledCount: 0 });
     });
     const { store, onClose, guard } = renderPanel();
@@ -192,6 +197,18 @@ describe('TemplatesPanel', () => {
     await waitFor(() => expect(store.getState().loadDesign).toHaveBeenCalled());
     const post = mockFetch.mock.calls.find(([url, options]) => url === '/media/designs' && (options as RequestInit)?.method === 'POST');
     expect(JSON.parse(String(post![1].body))).toMatchObject({ name: 'Q&A 1/2', sourceTemplateId: 't1' });
+    expect(store.getState().loadDesign).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'image' }),
+      'new-design',
+      'Q&A 1/2',
+      't1',
+      null,
+      {
+        folder: { id: 'folder-1', name: 'Campaigns' },
+        updatedAt: '2026-02-03T04:05:06.000Z',
+        isUserNamed: true,
+      },
+    );
     expect(guard).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
   });

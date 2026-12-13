@@ -1,6 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
-import { openSaveAsMenu, selectFirstChannel } from './lib/composer';
+import { openSaveOptionsMenu, selectFirstChannel } from './lib/composer';
 
 // Full functional walkthrough of the composer (/posts/post) exercising every surface
 // touched by the composer upgrade: controlled channel picker, Start-from Library (drafts/
@@ -156,10 +156,10 @@ test.describe('composer — full UI walkthrough', () => {
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(500);
 
-    // ---- Save as dropup reveals Draft + Template ----
-    await openSaveAsMenu(page);
+    // ---- More save options reveals Save as Template ----
+    await openSaveOptionsMenu(page);
     await shot(page, 'full-08-save-as');
-    await expect(page.getByRole('button', { name: /save as template/i }).first()).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /save as template/i }).first()).toBeVisible();
 
     // ---- Error budget ----
     console.log('--- JS/page errors ---');
@@ -273,7 +273,9 @@ test.describe('composer — full UI walkthrough', () => {
     }
     await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    const moreChannels = page.getByRole('button', { name: 'More channels', exact: true });
+    const moreChannels = page
+      .getByRole('button', { name: 'More channels', exact: true })
+      .first();
     await expect(moreChannels).toBeVisible();
     await moreChannels.click();
     await expect(page.getByRole('menu')).toBeVisible();
@@ -294,12 +296,14 @@ test.describe('composer — full UI walkthrough', () => {
       const integrations = [
         {
           ...tiktok,
+          disabled: false,
           id: 'browser-tiktok',
           internalId: 'browser-tiktok',
           name: 'Video account',
         },
         {
           ...tiktok,
+          disabled: false,
           id: 'browser-dribbble',
           internalId: 'browser-dribbble',
           identifier: 'dribbble',
@@ -427,8 +431,11 @@ test.describe('composer — full UI walkthrough', () => {
     await mediaDialog.locator('input[type="file"]').first().setInputFiles(
       'fixtures/transparent-2x2.png',
     );
-    await mediaDialog.getByText('transparent-2x2.png', { exact: true }).first().click();
-    await mediaDialog.getByRole('button', { name: 'Confirm (1)', exact: true }).click();
+    await mediaDialog
+      .getByRole('button', { name: /transparent-2x2\.png/ })
+      .first()
+      .click();
+    await mediaDialog.getByRole('button', { name: 'Add 1 to post', exact: true }).click();
     const mediaList = page.locator('[data-composer-media-list]').first();
     await expect(mediaList.locator('[data-composer-media-remove]')).toBeVisible();
 
@@ -446,7 +453,7 @@ test.describe('composer — full UI walkthrough', () => {
     );
     expect(mediaBottom).toBeLessThanOrEqual(Math.round(dimensions.bottom));
 
-    const schedule = page.getByRole('button', { name: 'Add to Calendar', exact: true });
+    const schedule = page.getByRole('button', { name: 'Schedule post', exact: true });
     await expect(schedule).toBeVisible();
     expect((await schedule.boundingBox())!.y).toBeLessThan(768);
     const footer = page.locator('[data-composer-footer]');
@@ -471,7 +478,15 @@ test.describe('composer — full UI walkthrough', () => {
       element.scrollTop = 0;
     });
 
-    await page.getByRole('button', { name: 'More channels', exact: true }).click();
+    // The overflow kebab is a sibling of the tablist track, not a child, so
+    // scope to the parent; this keeps the character-counter "More channels"
+    // control out of the match.
+    const moreChannels = page
+      .getByRole('tablist', { name: 'Post channels' })
+      .locator('..')
+      .getByRole('button', { name: 'More channels', exact: true });
+    await expect(moreChannels).toHaveCount(1);
+    await moreChannels.click();
     const channelMenu = page.getByRole('menu');
     await expect(channelMenu.getByRole('menuitem')).toHaveCount(6);
     await channelMenu.getByRole('menuitem', { name: 'X · Channel 11', exact: true }).click();
@@ -498,7 +513,7 @@ test.describe('composer — full UI walkthrough', () => {
     await page.waitForLoadState('networkidle');
     await page.locator('a[href^="/campaigns/"]').first().click();
     await page.waitForLoadState('networkidle');
-    await page.getByRole('button', { name: /new draft/i }).click();
+    await page.getByRole('button', { name: /new post/i }).click();
 
     for (const viewport of [{ width: 1366, height: 768 }, { width: 1280, height: 720 }]) {
       await page.setViewportSize(viewport);

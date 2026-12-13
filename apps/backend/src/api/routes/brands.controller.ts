@@ -28,6 +28,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsTimeZone,
   MaxLength,
 } from 'class-validator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
@@ -47,6 +48,10 @@ export class CreateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;
@@ -102,6 +107,10 @@ export class UpdateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;

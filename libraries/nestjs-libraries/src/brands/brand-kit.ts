@@ -64,6 +64,7 @@ export interface BrandKit {
   isDefault: boolean;
   instructions: string | null;
   language: string | null;
+  timezone: string | null;
   palette: string[];
   colorRoles?: BrandColorRoleAssignment[];
   fontFamilies: string[];
@@ -82,6 +83,7 @@ export interface BrandProfileWrite {
   name?: string;
   instructions?: string | null;
   language?: string | null;
+  timezone?: string | null;
   platformInstructions?: Record<string, any>;
   languageProfiles?: Record<string, any>;
   enabled?: boolean;
@@ -104,7 +106,7 @@ export type BrandProfileInput = Omit<BrandProfileWrite, 'fontFamilies' | 'prefer
 };
 
 const WRITE_FIELDS = [
-  'name', 'instructions', 'language', 'platformInstructions', 'languageProfiles',
+  'name', 'instructions', 'language', 'timezone', 'platformInstructions', 'languageProfiles',
   'enabled', 'isDefault', 'slug', 'logoFileIds', 'palette', 'fontFamilies',
   'preferredFormats', 'customFonts', 'introFileId', 'outroFileId', 'assets', 'enforcement',
 ] as const;

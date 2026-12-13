@@ -280,7 +280,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
         }),
         'success'
       );
-      if (savedFile.type === 'video' || savedFile.type.startsWith('video/')) {
+      if (savedFile.type === 'video' || savedFile.type?.startsWith('video/')) {
         setProcessingVideos((current) => ({ ...current, [savedFile.id]: savedFile }));
       }
       setMyFilesRefreshKey((key) => key + 1);
