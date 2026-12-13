@@ -193,7 +193,7 @@ export const TextEffectPresets: FC<{
     const current = currentTextElements();
     if (!current.length) return;
     for (const element of current) state.updateElement(element.id, patchFor(element));
-    if (commit) state.pushHistory();
+    if (commit) state.pushHistory('edit_text_effects');
   };
 
   const previewEffect = (kind: TextEffectKind, reset: boolean) => {
@@ -293,7 +293,7 @@ export const TextEffectPresets: FC<{
           max={90}
           value={primary.curve ?? 0}
           onChange={(curve) => updateCurrent(() => ({ curve }), false)}
-          onCommit={() => store.getState().pushHistory()}
+          onCommit={() => store.getState().pushHistory('edit_text_effects')}
         />
       )}
 
@@ -321,7 +321,7 @@ export const TextEffectPresets: FC<{
             onChange={(blur) => updateCurrent((element) => ({
               textShadow: { ...(element.textShadow ?? shadow), blur },
             }), false)}
-            onCommit={() => store.getState().pushHistory()}
+            onCommit={() => store.getState().pushHistory('edit_text_effects')}
           />
           <Slider
             label={t('designer_label_offset_x', 'Offset X')}
@@ -331,7 +331,7 @@ export const TextEffectPresets: FC<{
             onChange={(offsetX) => updateCurrent((element) => ({
               textShadow: { ...(element.textShadow ?? shadow), offsetX },
             }), false)}
-            onCommit={() => store.getState().pushHistory()}
+            onCommit={() => store.getState().pushHistory('edit_text_effects')}
           />
           <Slider
             label={t('designer_label_offset_y', 'Offset Y')}
@@ -341,7 +341,7 @@ export const TextEffectPresets: FC<{
             onChange={(offsetY) => updateCurrent((element) => ({
               textShadow: { ...(element.textShadow ?? shadow), offsetY },
             }), false)}
-            onCommit={() => store.getState().pushHistory()}
+            onCommit={() => store.getState().pushHistory('edit_text_effects')}
           />
         </div>
       )}

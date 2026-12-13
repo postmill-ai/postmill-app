@@ -5,7 +5,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { getTimezone, isValidTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
@@ -39,10 +39,16 @@ export default function CreatePostPage() {
   });
 
   const dateParam = searchParams.get('date');
+  const timezoneParam = searchParams.get('timezone');
+  const timezone =
+    timezoneParam && isValidTimezone(timezoneParam)
+      ? timezoneParam
+      : getTimezone();
+  const brandId = searchParams.get('brandId');
   const channelParam = searchParams.get('channel');
   const contentParam = searchParams.get('content');
 
-  const date = dateParam ? newDayjs(dateParam) : undefined;
+  const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
   const onlyValues = contentParam
     ? [{ content: decodeURIComponent(contentParam), id: 'new' }]
@@ -66,6 +72,8 @@ export default function CreatePostPage() {
         integrations={integrations}
         allIntegrations={integrations}
         date={date}
+        timezone={timezone}
+        brandId={brandId}
         selectedChannels={selectedChannels}
         onlyValues={onlyValues}
         onLoadDraft={handleLoadDraft}

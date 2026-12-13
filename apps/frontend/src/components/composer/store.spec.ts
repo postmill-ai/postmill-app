@@ -91,6 +91,46 @@ describe('useLaunchStore', () => {
     });
   });
 
+  describe('provider validation', () => {
+    it('publishes errors, skips identical writes, and clears them on deselection', () => {
+      const store = useLaunchStore;
+      const int = integration('dribbble-1');
+      store.getState().addOrRemoveSelectedIntegration(int, {});
+      store.getState().setProviderValidation(int.id, {
+        valid: false,
+        errors: ['Title is required'],
+      });
+      const first = store.getState().providerValidation;
+
+      store.getState().setProviderValidation(int.id, {
+        valid: false,
+        errors: ['Title is required'],
+      });
+      expect(store.getState().providerValidation).toBe(first);
+
+      store.getState().setProviderValidation(int.id, {
+        valid: true,
+        errors: [],
+      });
+      expect(store.getState().providerValidation[int.id]).toEqual({
+        valid: true,
+        errors: [],
+      });
+
+      store.getState().addOrRemoveSelectedIntegration(int, {});
+      expect(store.getState().providerValidation[int.id]).toBeUndefined();
+    });
+
+    it('resets validation with the rest of the composer', () => {
+      useLaunchStore.getState().setProviderValidation('channel-1', {
+        valid: false,
+        errors: ['Title is required'],
+      });
+      useLaunchStore.getState().reset();
+      expect(useLaunchStore.getState().providerValidation).toEqual({});
+    });
+  });
+
   describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
     it('keeps ids pinned to slot position while content shifts up', () => {
       const store = useLaunchStore;

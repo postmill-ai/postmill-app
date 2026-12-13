@@ -2,7 +2,7 @@
 
 import { FC, useState } from 'react';
 import { clsx } from 'clsx';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   getValidMediaDimensions,
@@ -69,40 +69,34 @@ export const FeedMediaPreview: FC<{
         )}
       >
         {items.map(({ image, src, dimensions, isDesignFormat }, index) => (
-          <a
+          <ComposerMediaPreview
             key={`${image.id}:${image.path}:${index}`}
+            media={image}
+            href={src}
             className="block w-full min-w-0 overflow-hidden self-start"
             style={{
               aspectRatio: isDesignFormat
                 ? `${dimensions.width}/${dimensions.height}`
                 : getFeedMediaRatio(dimensions),
             }}
-            href={src}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <VideoOrImage
-              autoplay={true}
-              isContain={isDesignFormat}
-              src={src}
-              imageClassName="object-center"
-              videoClassName="object-cover object-center"
-              onLoad={(event) =>
-                updateDimensions(
-                  src,
-                  event.currentTarget.naturalWidth,
-                  event.currentTarget.naturalHeight
-                )
-              }
-              onLoadedMetadata={(event) =>
-                updateDimensions(
-                  src,
-                  event.currentTarget.videoWidth,
-                  event.currentTarget.videoHeight
-                )
-              }
-            />
-          </a>
+            isContain={isDesignFormat}
+            imageClassName="object-center"
+            videoClassName="object-cover object-center"
+            onLoad={(event) =>
+              updateDimensions(
+                src,
+                event.currentTarget.naturalWidth,
+                event.currentTarget.naturalHeight
+              )
+            }
+            onLoadedMetadata={(event) =>
+              updateDimensions(
+                src,
+                event.currentTarget.videoWidth,
+                event.currentTarget.videoHeight
+              )
+            }
+          />
         ))}
       </div>
       {hasPortraitCrop && (

@@ -13,9 +13,10 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 const DribbbleSettings: FC = () => {
   const { register, control } = useSettings();
   const t = useT();
+  const title = t('title', 'Title');
   return (
     <div className="flex flex-col">
-      <Input label={t('title', 'Title')} {...register('title')} />
+      <Input label={title} aria-label={title} {...register('title')} />
       <DribbbleTeams {...register('team')} />
     </div>
   );

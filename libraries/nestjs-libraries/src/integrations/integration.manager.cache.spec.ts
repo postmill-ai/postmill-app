@@ -26,7 +26,7 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
 
   const makeProvider = (identifier: string, overrides: Record<string, any> = {}) => ({
     identifier,
-    name: identifier,
+    name: 'X',
     editor: 'normal',
     stripLinks: undefined,
     customFields: undefined,
@@ -93,6 +93,60 @@ describe('IntegrationManager — getIntegrationListResponse cache', () => {
       'EX',
       60
     );
+  });
+
+  it('uses one providerName for Instagram Business and Standalone without replacing account names', async () => {
+    const rows = await (manager as any)._integrationRepository.getIntegrationsList(
+      'org-1'
+    );
+    (manager as any)._integrationRepository.getIntegrationsList.mockResolvedValue([
+      {
+        ...rows[0],
+        id: 'business-1',
+        name: 'Business account',
+        providerIdentifier: 'instagram',
+      },
+      {
+        ...rows[0],
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerIdentifier: 'instagram-standalone',
+      },
+    ]);
+    (manager as any)._providerResolutionService.resolveProvider.mockImplementation(
+      (_domain: string, identifier: string) => ({
+        capability: {
+          rawProvider: makeProvider(identifier, {
+            name:
+              identifier === 'instagram'
+                ? 'Instagram\n(Facebook Business)'
+                : 'Instagram\n(Standalone)',
+          }),
+        },
+        module: { manifest: { status: 'active' } },
+      })
+    );
+
+    const res = await manager.getIntegrationListResponse('org-1');
+
+    expect(
+      res.integrations.map(({ id, name, providerName }) => ({
+        id,
+        name,
+        providerName,
+      }))
+    ).toEqual([
+      {
+        id: 'business-1',
+        name: 'Business account',
+        providerName: 'Instagram',
+      },
+      {
+        id: 'standalone-1',
+        name: 'Standalone account',
+        providerName: 'Instagram',
+      },
+    ]);
   });
 
   it('sorts reversed repository rows by id before caching the payload', async () => {

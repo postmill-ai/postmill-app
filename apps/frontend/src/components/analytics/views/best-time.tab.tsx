@@ -11,8 +11,15 @@ import {
   formatBestTimeZone,
   hasEnoughBestTimeSample,
 } from '../utils';
+import {
+  formatBestTimeCompactHour,
+  hasEnoughBestTimeData,
+} from '../best-time.utils';
+import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
+import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { InsightsContentStatus } from './insights.types';
 
 interface BestTimeTabProps {
@@ -52,6 +59,10 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
     () => (data?.heatmap || []).reduce((sum, e) => sum + (e.postCount || 0), 0),
     [data]
   );
+  const supportedSlots = useMemo(
+    () => (data?.bestSlots || []).filter(hasEnoughBestTimeData),
+    [data?.bestSlots]
+  );
   const hasContent = !!data?.heatmap?.length;
 
   useEffect(() => {
@@ -87,13 +98,19 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
   }
 
   const maxAvg = Math.max(...data.heatmap.map((e) => e.avgEngagement), 1);
+  const usTime = isUSCitizen();
 
   return (
     <div className="p-[24px] mobile:p-[16px]">
       <div className="flex items-center justify-between gap-[12px] flex-wrap mb-[8px]">
-        <h2 className="text-[18px] font-semibold">
-          {t('best_time_to_post', 'Best Time to Post')}
-        </h2>
+        <div className="flex items-baseline gap-[8px] flex-wrap">
+          <h2 className="text-[18px] font-semibold">
+            {t('best_time_to_post', 'Best Time to Post')}
+          </h2>
+          <span className="text-[12px] text-newTableText">
+            {getTimezoneLabel()}
+          </span>
+        </div>
         {channelOptions.length > 1 && (
           <select
             value={channel}
@@ -104,7 +121,10 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
             <option value="">{t('best_time_all_channels', 'All channels')}</option>
             {channelOptions.map((i) => (
               <option key={i.id} value={i.id}>
-                {i.name}
+                {formatChannelCompactLabel({
+                  providerName: i.providerName,
+                  accountName: i.name,
+                })}
               </option>
             ))}
           </select>
@@ -118,12 +138,14 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
       <div className="overflow-x-auto">
         <div className="grid grid-cols-[40px_repeat(24,1fr)] md:grid-cols-[60px_repeat(24,1fr)] gap-[2px] min-w-[560px] md:min-w-[800px]">
           <div className="text-[11px] text-newTableText font-medium" />
-          {HOUR_LABELS.map((label) => (
+          {HOUR_LABELS.map((label, hour) => (
             <div
               key={label.key}
-              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium"
+              className="text-[9px] md:text-[10px] text-newTableText text-center font-medium whitespace-nowrap"
             >
-              {t(label.key, label.fallback)}
+              {usTime
+                ? t(label.key, label.fallback)
+                : formatBestTimeCompactHour(hour)}
             </div>
           ))}
 
@@ -169,13 +191,13 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
         </div>
       </div>
 
-      {data.bestSlots?.length > 0 && (
+      {supportedSlots.length > 0 && (
         <div className="mt-[24px]">
           <h3 className="text-[14px] font-medium mb-[8px]">
             {t('top_slots', 'Top Posting Slots')}
           </h3>
           <div className="flex flex-wrap gap-[8px]">
-            {data.bestSlots.map((slot) => {
+            {supportedSlots.map((slot) => {
               const sampleSize = slot.postCount ?? 0;
               const enoughData = hasEnoughBestTimeSample(sampleSize);
               const low = slot.confidence
@@ -220,6 +242,11 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
             })}
           </div>
         </div>
+      )}
+      {supportedSlots.length === 0 && (
+        <p className="mt-[16px] text-[13px] text-newTableText">
+          {t('best_time_not_enough_data', 'Not enough data yet')}
+        </p>
       )}
     </div>
   );
