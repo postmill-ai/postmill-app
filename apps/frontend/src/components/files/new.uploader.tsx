@@ -223,6 +223,10 @@ export function useUppyUploader(props: {
   const limitsRef = useRef<UploadLimits>(DEFAULT_LIMITS);
   const allowedFileTypesRef = useRef(allowedFileTypes);
   const folderIdRef = useRef(folderId);
+  // Folder each file was added from, keyed by its add order. Transloadit keeps
+  // the add order on every result but can drop the folder metadata from derived
+  // outputs, so this is the durable add-time source for those results.
+  const addOrderFolderRef = useRef(new Map<number, string | undefined>());
   const callbacksRef = useRef({
     onUploadSuccess,
     onFileUploadSuccess,
@@ -385,8 +389,11 @@ export function useUppyUploader(props: {
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
       setLockedRef.current(true);
+      const addedOrder = fileOrderIndex++; // Track original order for sorting after upload
+      const addedFolderId = folderIdRef.current || undefined;
+      addOrderFolderRef.current.set(addedOrder, addedFolderId);
       uppy.setFileMeta(file.id, {
-        addedOrder: fileOrderIndex++, // Track original order for sorting after upload
+        addedOrder,
         // Uppy appends allowed meta fields to the FormData verbatim, so
         // `undefined` would be sent as the literal string "undefined".
         folderId: folderIdRef.current ?? '',
@@ -398,6 +405,7 @@ export function useUppyUploader(props: {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
         fileOrderIndex = 0;
+        addOrderFolderRef.current.clear();
       }
       callbacksRef.current.onEnd();
     });
@@ -455,25 +463,55 @@ export function useUppyUploader(props: {
         if (!allRes) {
           setLockedRef.current(false);
           fileOrderIndex = 0;
+          addOrderFolderRef.current.clear();
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
             'warning'
           );
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        // The uploader stamps the selected folder on each file as it is added,
+        // and Transloadit echoes that metadata back as `user_meta`. Derived
+        // results can lose the folder metadata, so fall back to the folder
+        // recorded for that result's add order, then to the current folder for
+        // results that predate this uploader instance.
+        const fallbackFolderId = folderIdRef.current || undefined;
+        const addOrderFolders = addOrderFolderRef.current;
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId?: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
+            return p.flatMap((item) => {
+              const metaFolderId = item.user_meta?.folderId;
+              const metaOrder = item.user_meta?.addedOrder;
               // Transloadit documents `user_meta` as optional: a derived
               // result may omit it or send an empty object. Read it
               // defensively so one unannotated result cannot reject the whole
               // completion before the other rows are saved.
-              order: +(item.user_meta?.addedOrder ?? 0),
-            }));
+              const order = +(metaOrder ?? 0);
+              return {
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                order,
+                // An add-time empty string means the library root; keep it
+                // distinct from missing metadata, which falls back to the
+                // folder recorded when that file was added.
+                folderId:
+                  typeof metaFolderId === 'string'
+                    ? metaFolderId || undefined
+                    : metaOrder !== undefined &&
+                        metaOrder !== null &&
+                        addOrderFolders.has(order)
+                      ? addOrderFolders.get(order)
+                      : fallbackFolderId,
+              };
+            });
           }),
           (item) => item.name
         );
@@ -487,13 +525,17 @@ export function useUppyUploader(props: {
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
         const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
+          toSave.map(async ({ name, path, originalName, order, folderId }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
               body: JSON.stringify({
                 name,
                 originalName,
                 path,
+                // Without the folder the server files the row at the
+                // library root, so the open folder's refresh never shows
+                // the completed upload.
+                ...(folderId ? { folderId } : {}),
               }),
             });
 
@@ -525,6 +567,7 @@ export function useUppyUploader(props: {
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
+        addOrderFolders.clear();
 
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
@@ -568,6 +611,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
+      addOrderFolderRef.current.clear();
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
