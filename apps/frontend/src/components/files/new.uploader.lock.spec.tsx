@@ -568,6 +568,36 @@ describe('useUppyUploader queued batch locking', () => {
     expect(lastLock()).toBe(false);
   });
 
+  it('keeps the save-failure warning visible after per-file success toasts', async () => {
+    h.fetch = saveMediaWithFailures(['b.png']);
+    const { uppy } = renderUploader({
+      onFileUploadSuccess: (savedFile: any) => {
+        h.toast(`Uploaded ${savedFile.originalName}.`, 'success');
+      },
+    });
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    const secondId = addFile(uppy, 'b.png');
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([
+          { id: firstId, name: 'a.png' },
+          { id: secondId, name: 'b.png', order: 1 },
+        ])
+      );
+    });
+
+    expect(h.toast).toHaveBeenCalledWith('Uploaded a.png.', 'success');
+    // The toaster only paints the latest message, so the warning has to be
+    // the last toast: otherwise the per-file success text hides the failure.
+    expect(h.toast.mock.calls.at(-1)).toEqual([
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning',
+    ]);
+  });
+
   it('shows failed file names literally instead of HTML-escaped', async () => {
     h.fetch = saveMediaWithFailures(["John's & co.png"]);
     const { uppy } = renderUploader();

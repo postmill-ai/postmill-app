@@ -477,6 +477,7 @@ export function useUppyUploader(props: {
       // files, saving rows, and handing results to the host are all part of
       // this batch. A second completion raises the count again.
       pendingSettlements += 1;
+      let saveWarning: string | null = null;
 
       try {
         removeSuccessfulFiles([...result.successful].map((file) => file.id));
@@ -541,11 +542,12 @@ export function useUppyUploader(props: {
             result.status === 'rejected' ? [toSave[index].name] : []
           );
 
-          // Report failures before handing anything to the host: a host
-          // callback that throws must not suppress the notice. The file names
-          // are user text, so they are interpolated without HTML escaping.
+          // Build the notice now, but show it in the `finally` below so host
+          // success callbacks cannot replace it with their own toasts. The
+          // file names are user text, so they are interpolated without HTML
+          // escaping.
           if (failedNames.length > 0) {
-            toastRef.current.show(
+            saveWarning =
               toSave.length > 1
                 ? tRef.current(
                     'upload_save_partial',
@@ -560,9 +562,7 @@ export function useUppyUploader(props: {
                 : tRef.current(
                     'upload_save_failed',
                     'Could not save the uploaded media.'
-                  ),
-              'warning'
-            );
+                  );
           }
 
           // Never confirm an empty batch: the host treats a callback as proof
@@ -578,6 +578,11 @@ export function useUppyUploader(props: {
 
         callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
       } finally {
+        // Show the save failure last: the toaster keeps only its most recent
+        // message, and a host may emit per-file success toasts from the
+        // callbacks above. A throwing callback still reaches this `finally`,
+        // so the failure notice is never suppressed.
+        if (saveWarning) toastRef.current.show(saveWarning, 'warning');
         pendingSettlements -= 1;
         fileOrderIndex = 0;
         // Release only after this batch's rows are handed to the host and no
