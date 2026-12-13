@@ -4885,6 +4885,7 @@
   "remove_from_post": "Retirer de la publication",
   "failed_to_load_templates": "Échec du chargement des modèles",
   "upload_in_progress": "Téléchargement en cours, veuillez patienter puis réessayer.",
+  "media_upload_not_available": "Impossible d'ajouter des médias à ce champ. Ajoutez-les à votre publication à la place.",
   "invalid_value": "Valeur invalide",
   "failed_to_update_plug": "Échec de la mise à jour du plug",
   "plug_updated": "Plug mis à jour",

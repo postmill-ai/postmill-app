@@ -4880,6 +4880,7 @@
   "remove_from_post": "从帖子中移除",
   "failed_to_load_templates": "加载模板失败",
   "upload_in_progress": "当前上传中，请稍后再试。",
+  "media_upload_not_available": "无法向此字段添加媒体。请改为添加到帖子中。",
   "invalid_value": "无效值",
   "failed_to_update_plug": "更新插件失败",
   "plug_updated": "插件已更新",
