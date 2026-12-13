@@ -608,7 +608,7 @@ export class AnalyticsOverviewService {
   // Campaign-scoped overview (1.3): sources rows from PostAnalyticsSnapshot via
   // Post.campaignId (no channel AnalyticsSnapshot merge, no live fallback). The
   // channel set for byChannel/breakdown is derived from the campaign's own post
-  // snapshots when no explicit integration filter is passed.
+  // snapshots and published-post activity when no explicit integration filter is passed.
   private async computeCampaignOverview(
     org: Organization,
     from: string,
@@ -638,13 +638,6 @@ export class AnalyticsOverviewService {
       fromDate,
       filterIds
     );
-
-    const derivedIds = filterIds ?? [
-      ...new Set(snapshots.map((s) => s.integrationId)),
-    ];
-    const dbIntegrations = derivedIds.length
-      ? await this.getIntegrations(org.id, derivedIds)
-      : [];
 
     let previousSnapshots: SnapshotLike[] = [];
     let prevBaselines = new Map<string, Map<string, number>>();
@@ -690,6 +683,17 @@ export class AnalyticsOverviewService {
           )
         : Promise.resolve([]),
     ]);
+
+    const derivedIds = filterIds ?? [
+      ...new Set(
+        [...snapshots, ...publishedPosts, ...previousPublishedPosts].map(
+          (row) => row.integrationId
+        )
+      ),
+    ];
+    const dbIntegrations = derivedIds.length
+      ? await this.getIntegrations(org.id, derivedIds)
+      : [];
 
     return this.assembleOverview(
       from,
@@ -1049,13 +1053,12 @@ export class AnalyticsOverviewService {
   }
 
   // ── 6.6: data-health panel (trust surface) ──
-  // Per integration: does its provider implement analytics() (reuse the
-  // live-fallback capability check), its last snapshot date, and window coverage
-  // % (the 0.6 distinct-(integration,date) heuristic). Unsupported channels are
-  // labeled, not zeroed, so "why is my number wrong" becomes self-service.
+  // Per integration: analytics support, recent data coverage, collection lag,
+  // and connection state. Disabled rows are included only on this health surface.
   async getDataHealth(org: Organization): Promise<DataHealthItem[]> {
-    const integrations =
-      await this.analyticsRepository.getBestTimeIntegrations(org.id);
+    const integrations = await this.integrationService.getIntegrationsHealth(
+      org.id
+    );
     if (integrations.length === 0) return [];
 
     const supportingIds = new Set(
@@ -1069,9 +1072,10 @@ export class AnalyticsOverviewService {
     const to = dayjs().endOf('day').toDate();
     const ids = integrations.map((i) => i.id);
 
-    const [coveragePairs, lastDates] = await Promise.all([
+    const [coveragePairs, lastDates, lastSynced] = await Promise.all([
       this.analyticsRepository.checkCoverage(org.id, ids, from, to),
       this.analyticsRepository.getLastSnapshotDates(org.id, ids),
+      this.analyticsRepository.getLastSyncedDates(org.id, ids, from),
     ]);
 
     // distinct dates present per integration in the window.
@@ -1086,11 +1090,17 @@ export class AnalyticsOverviewService {
       if (row.date) lastByInt[row.integrationId] = row.date;
     }
 
+    const lastSyncedByInt: Record<string, Date> = {};
+    for (const row of lastSynced) {
+      if (row.createdAt) lastSyncedByInt[row.integrationId] = row.createdAt;
+    }
+
     const staleCutoff = dayjs().subtract(48, 'hour');
 
     return integrations.map((int) => {
       const supportsAnalytics = supportingIds.has(int.id);
       const last = lastByInt[int.id] || null;
+      const synced = lastSyncedByInt[int.id] || null;
       const coverage = supportsAnalytics
         ? (daysCovered[int.id] || 0) / HEALTH_WINDOW_DAYS
         : 0;
@@ -1107,8 +1117,11 @@ export class AnalyticsOverviewService {
         picture: int.picture,
         supportsAnalytics,
         lastSnapshotDate: last ? dayjs(last).format('YYYY-MM-DD') : null,
+        lastSyncedAt: synced ? dayjs(synced).toISOString() : null,
         coverage,
         stale,
+        refreshNeeded: int.refreshNeeded,
+        disabled: int.disabled,
       };
     });
   }

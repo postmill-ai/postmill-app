@@ -28,6 +28,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CalendarShareRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.repository';
 import { CalendarShareService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.service';
@@ -158,6 +159,8 @@ import { OrgPortabilityService } from '@postmill-ai/nestjs-libraries/database/pr
 import { OrgPortabilityRepository } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-portability.repository';
 import { OrgImportService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.service';
 import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.repository';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
 
 @Global()
 @Module({
@@ -188,7 +191,10 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     IntegrationService,
     IntegrationRepository,
     PostsService,
+    PostPauseService,
     PostsRepository,
+    PostDeletionService,
+    ChannelEgressService,
     CalendarShareRepository,
     CalendarShareService,
     SignatureRepository,

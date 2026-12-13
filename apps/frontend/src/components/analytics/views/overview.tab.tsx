@@ -1,6 +1,7 @@
 'use client';
 
 import { FC, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { Select } from '@postmill-ai/react/form/select';
@@ -20,6 +21,8 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { NarrateModal } from './narrate.modal';
 import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { AnalyticsFreshness } from '../kit/analytics-freshness';
+import { useHealth } from '../hooks/useHealth';
 import { formatPreviousAnalyticsRange } from '../date-range';
 
 interface OverviewTabProps {
@@ -92,6 +95,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   onSelectChannel,
 }) => {
   const t = useT();
+  const { data: health } = useHealth();
   const modal = useModals();
   const aiActive = useAiActive();
   const [showBands, setShowBands] = useState(true);
@@ -278,6 +282,25 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     campaigns,
   });
 
+  const oldestSync = useMemo(() => {
+    // Only active channels that collect analytics; a channel without analytics
+    // support (or a paused/disabled one) never gets a sync time and would blank
+    // the whole org-level "Updated ..." line.
+    const synced = (health || [])
+      .filter(
+        (item) =>
+          integrations.includes(item.integrationId) &&
+          item.supportsAnalytics &&
+          !item.disabled &&
+          item.lastSyncedAt,
+      )
+      .map((item) => item.lastSyncedAt as string);
+    if (!synced.length) return null;
+    return synced.reduce((oldest, at) =>
+      dayjs(at).isBefore(dayjs(oldest)) ? at : oldest,
+    );
+  }, [health, integrations]);
+
   if (loading) return <TabSkeleton variant="cards" />;
 
   if (error) {
@@ -335,6 +358,7 @@ export const OverviewTab: FC<OverviewTabProps> = ({
   return (
     <div className="space-y-[16px]">
       <AnomalyOverviewStrip />
+      <AnalyticsFreshness lastSyncedAt={oldestSync} showNote />
 
       {data.scope !== 'campaign-posts' && (
         <p className="text-[13px] text-newTableText">

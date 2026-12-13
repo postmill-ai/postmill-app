@@ -4,6 +4,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service', () 
   PostsService: class MockPostsService {},
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service', () => ({
+  PostPauseService: class MockPostPauseService {},
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/agent/agent.graph.service', () => ({
   AgentGraphService: class MockAgentGraphService {},
 }));
@@ -14,32 +18,54 @@ vi.mock('@postmill-ai/nestjs-libraries/short-linking/short.link.service', () => 
   },
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service', () => ({
+  PostDeletionService: class MockPostDeletionService {
+    getCapabilities = vi.fn();
+    deleteRemote = vi.fn();
+  },
+}));
+
 import { PostsController } from './posts.controller';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
+import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
   let postsService: {
+    changeGroupDate: ReturnType<typeof vi.fn>;
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
   };
+  let postDeletionService: PostDeletionService;
+  let postPauseService: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
+      changeGroupDate: vi.fn(),
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
     };
+    postDeletionService = new (PostDeletionService as any)();
+    postPauseService = {
+      getStatus: vi.fn().mockResolvedValue({ paused: false }),
+      pause: vi.fn().mockResolvedValue({ paused: true }),
+      resume: vi.fn().mockResolvedValue({ paused: false }),
+    };
     controller = new PostsController(
       postsService as unknown as PostsService,
+      postPauseService,
       {} as AgentGraphService,
       shortLinkService,
+      postDeletionService,
     );
   });
 
@@ -136,6 +162,85 @@ describe('PostsController', () => {
       const result = await controller.shouldShortlink(org, body);
 
       expect(result).toEqual({ ask: false });
+    });
+  });
+
+  describe('remote deletion', () => {
+    it('delegates the capability preview to PostDeletionService', async () => {
+      vi.mocked(postDeletionService.getCapabilities).mockResolvedValue({} as any);
+
+      await controller.getDeletionCapabilities({ id: 'org-1' } as any, 'group-1');
+
+      expect(postDeletionService.getCapabilities).toHaveBeenCalledWith('org-1', 'group-1');
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, PostsController.prototype.getDeletionCapabilities)).toEqual({
+        resource: 'posts',
+        action: 'delete',
+      });
+    });
+
+    it('delegates remote deletion with org and user ids', async () => {
+      vi.mocked(postDeletionService.deleteRemote).mockResolvedValue({} as any);
+
+      await controller.deletePostFromPlatforms(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        'group-1'
+      );
+
+      expect(postDeletionService.deleteRemote).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        'user-1'
+      );
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, PostsController.prototype.deletePostFromPlatforms)).toEqual({
+        resource: 'posts',
+        action: 'delete',
+      });
+    });
+  });
+
+  describe('changeGroupDate', () => {
+    it('delegates the org, group, date, and explicit action', async () => {
+      const org = { id: 'org-1' } as any;
+      await controller.changeGroupDate(org, 'group-1', {
+        date: '2030-01-01T10:00:00.000Z',
+        action: 'update',
+      });
+
+      expect(postsService.changeGroupDate).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        '2030-01-01T10:00:00.000Z',
+        'update'
+      );
+    });
+
+    it('defaults to the schedule action', async () => {
+      await controller.changeGroupDate({ id: 'org-1' } as any, 'group-1', {
+        date: '2030-01-01T10:00:00.000Z',
+      });
+
+      expect(postsService.changeGroupDate).toHaveBeenCalledWith(
+        'org-1',
+        'group-1',
+        '2030-01-01T10:00:00.000Z',
+        'schedule'
+      );
+    });
+  });
+
+  describe('pause routes', () => {
+    it('delegates status, pause, and resume with org and user scope', async () => {
+      const org = { id: 'org-1' } as any;
+      const user = { id: 'user-1' } as any;
+
+      await controller.getPauseStatus(org);
+      await controller.pausePosts(org, user);
+      await controller.resumePosts(org, user);
+
+      expect(postPauseService.getStatus).toHaveBeenCalledWith('org-1');
+      expect(postPauseService.pause).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(postPauseService.resume).toHaveBeenCalledWith('org-1', 'user-1');
     });
   });
 });

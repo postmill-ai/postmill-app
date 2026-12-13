@@ -19,6 +19,78 @@ const menuKey = actionLabelKey(action);
 const oldMenuKey = 'designer_action_convert_mode_convert_to_video_mode';
 const english = readCatalog('en');
 const dialogKeys = Object.keys(english).filter((key) => key.startsWith('edit_as_video_'));
+const locales = fs.readdirSync(localeRoot);
+
+// Tool-rail / tool-options labels only. Excluded:
+// - tool_crop (added by #619, covered by REVIEW_KEYS)
+// - tool_pending_hint (has its own suite below)
+// - tool_hint_* and tool_opt_*_hint (hint copy added by #645, covered elsewhere)
+const TOOL_LABEL_KEYS = Object.keys(english).filter(
+  (key) =>
+    key.startsWith('tool_') &&
+    key !== 'tool_crop' &&
+    key !== 'tool_pending_hint' &&
+    !key.startsWith('tool_hint_') &&
+    key !== 'tool_opt_gradient_hint' &&
+    key !== 'tool_opt_gradient_target_hint' &&
+    // Agent chat's tool-call label, not a Designer tool.
+    key !== 'tool_call',
+);
+const DESELECT_KEY = 'designer_action_select_deselect_deselect';
+// Locale/key pairs whose correct translation is spelled identically to English
+// (genuine cognates and established loanwords, e.g. German "Hand"/"Radius").
+const TRANSLATION_TWIN_EXCEPTIONS = new Set([
+  'de:tool_artboard', 'de:tool_hand', 'de:tool_lasso_free', 'de:tool_opt_radius',
+  'de:tool_shape_ellipse', 'de:tool_shape_polygon',
+  'fr:tool_lasso_free', 'fr:tool_opt_angle', 'fr:tool_opt_gradient_type', 'fr:tool_opt_mode',
+  'fr:tool_opt_points', 'fr:tool_shape_ellipse', 'fr:tool_shape_rect', 'fr:tool_shape_triangle',
+  'id:tool_lasso_free', 'id:tool_opt_mode', 'id:tool_opt_radius',
+  'nl:tool_artboard', 'nl:tool_hand', 'nl:tool_lasso_free', 'nl:tool_opt_gradient_type',
+  'nl:tool_opt_radius', 'nl:tool_pen',
+  'pl:tool_gradient', 'pl:tool_lasso_free',
+  'vi:tool_artboard', 'vi:tool_lasso_free',
+]);
+const REVIEW_KEYS = [
+  'designer_action_select_all_layers_select_all_layers',
+  'designer_action_select_deselect_layers_deselect_layers',
+  'designer_ai_detect_subject_desc',
+  'designer_deselect_layers',
+  'designer_deselect_pixels',
+  'designer_select_all_pixels',
+  'tool_crop',
+];
+const OBSOLETE_REVIEW_KEYS = ['designer_action_deselect_deselect', 'designer_select_all_lower'];
+
+const stickerKeys = [
+  'brand_kit_section_stickers',
+  'brand_sticker',
+  'brand_sticker_caption',
+  'brand_stickers',
+  'brand_stickers_empty',
+  'brand_stickers_hint',
+  'designer_add_sticker_to_canvas',
+  'designer_add_to_design',
+  'designer_couldnt_load_stickers',
+  'designer_preparing_preview',
+  'designer_save_as_sticker',
+  'designer_sticker',
+  'designer_sticker_choose_brand',
+  'designer_sticker_dimensions_failed',
+  'designer_sticker_follow_cutout',
+  'designer_sticker_outline_color',
+  'designer_sticker_preview_unavailable',
+  'designer_sticker_read_only_brand',
+  'designer_sticker_save_failed',
+  'designer_sticker_saved',
+  'designer_sticker_shadow',
+  'designer_sticker_shape',
+  'designer_sticker_thickness',
+  'designer_stickers',
+  'designer_stickers_choose_brand',
+  'designer_stickers_empty',
+  'designer_turn_into_sticker',
+];
+const updatedStickerKeys = ['designer_brand_empty_state'];
 
 describe('Designer title and status translation catalogs', () => {
   const keys = [
@@ -120,6 +192,50 @@ describe('Edit as Video translation catalogs', () => {
       }
       if (locale !== 'en') {
         expect(catalog[menuKey], `${locale} menu label is translated`).not.toBe(english[menuKey]);
+      }
+    }
+  });
+});
+
+describe('Designer tool label catalogs', () => {
+  it('carries every tool-rail / tool-options label, translated, in every locale', () => {
+    expect(TOOL_LABEL_KEYS.length).toBe(68);
+    expect(english[DESELECT_KEY]).toBe('Deselect');
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of TOOL_LABEL_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en' && !TRANSLATION_TWIN_EXCEPTIONS.has(`${locale}:${key}`)) {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      expect(catalog[DESELECT_KEY], `${locale} ${DESELECT_KEY}`).toBeTruthy();
+      if (locale !== 'en') {
+        expect(catalog[DESELECT_KEY], `${locale} ${DESELECT_KEY} is translated`).not.toBe(english[DESELECT_KEY]);
+      }
+    }
+  });
+});
+
+describe('Designer review label catalogs (KAN-21 follow-up)', () => {
+  it('carries the new shortcut/action/tool labels in every locale and drops the orphaned keys', () => {
+    expect(REVIEW_KEYS.length).toBe(7);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of REVIEW_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of OBSOLETE_REVIEW_KEYS) {
+        expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
       }
     }
   });
@@ -247,6 +363,34 @@ describe('Background removal translation catalogs', () => {
         .toEqual(placeholders(english[key]));
       if (locale !== 'en') {
         expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
+
+describe('Sticker translation catalogs', () => {
+  it('mentions stickers in the brand empty state', () => {
+    expect(english.designer_brand_empty_state).toMatch(/sticker/i);
+  });
+
+  it('has every new sticker key in every locale with matching placeholders and translations', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const key of stickerKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+      for (const key of updatedStickerKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
       }
     }
   });

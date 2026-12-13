@@ -23,16 +23,26 @@ import { DatePicker } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import i18next from 'i18next';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import {
+  getTimezone,
+  newDayjs,
+} from '@postmill-ai/frontend/components/layout/set.timezone';
+import { NO_CAMPAIGN_FILTER } from './calendar/model';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
+import { CalendarTimezoneSelect } from '@postmill-ai/frontend/components/launches/calendar/timezone-select';
+import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
 // Helper function to get start and end dates based on display type
 function getDateRange(
   display: 'day' | 'week' | 'month' | 'list',
-  referenceDate?: string
+  referenceDate?: string,
+  timezoneName: string = getTimezone()
 ) {
-  const date = referenceDate ? newDayjs(referenceDate) : newDayjs();
+  const date = referenceDate
+    ? newDayjs(referenceDate, timezoneName)
+    : newDayjs(undefined, timezoneName);
 
   switch (display) {
     case 'day':
@@ -101,18 +111,18 @@ export const Filters = () => {
 
   // Calculate display date range text (dates are shown in the user's timezone via newDayjs)
   const getDisplayText = () => {
-    const startDate = newDayjs(calendar.startDate);
-    const endDate = newDayjs(calendar.endDate);
+    const startDate = newDayjs(calendar.startDate, calendar.timezone);
+    const endDate = newDayjs(calendar.endDate, calendar.timezone);
 
     if (calendar.customRange) {
-      return `${startDate.format('L')} - ${endDate.format('L')}`;
+      return `${formatDisplayDate(startDate)} - ${formatDisplayDate(endDate)}`;
     }
 
     switch (rangeMode) {
       case 'day':
-        return startDate.format('dddd (L)');
+        return `${startDate.format('dddd')} (${formatDisplayDate(startDate)})`;
       case 'week':
-        return `${startDate.format('L')} - ${endDate.format('L')}`;
+        return `${formatDisplayDate(startDate)} - ${formatDisplayDate(endDate)}`;
       case 'month':
         return startDate.format('MMMM YYYY');
       default:
@@ -121,7 +131,7 @@ export const Filters = () => {
   };
 
   const setToday = useCallback(() => {
-    const currentRange = getDateRange(rangeMode);
+    const currentRange = getDateRange(rangeMode, undefined, calendar.timezone);
 
     // Check if we're already showing today's range
     if (
@@ -145,7 +155,7 @@ export const Filters = () => {
       if (isListView) {
         calendar.setListRangeMode(mode);
       }
-      const range = getDateRange(mode);
+      const range = getDateRange(mode, undefined, calendar.timezone);
       calendar.setFilters({
         startDate: range.startDate,
         endDate: range.endDate,
@@ -166,7 +176,7 @@ export const Filters = () => {
 
     // Keep the current window granularity when entering the list view.
     calendar.setListRangeMode(rangeMode);
-    const range = getDateRange(rangeMode);
+    const range = getDateRange(rangeMode, undefined, calendar.timezone);
     calendar.setFilters({
       startDate: range.startDate,
       endDate: range.endDate,
@@ -180,7 +190,7 @@ export const Filters = () => {
     }
 
     // Restore the calendar using the same window granularity the list was showing.
-    const range = getDateRange(rangeMode);
+    const range = getDateRange(rangeMode, undefined, calendar.timezone);
     calendar.setFilters({
       startDate: range.startDate,
       endDate: range.endDate,
@@ -189,11 +199,15 @@ export const Filters = () => {
   }, [calendar, rangeMode]);
 
   const next = useCallback(() => {
-    const currentStart = newDayjs(calendar.startDate);
+    const currentStart = newDayjs(calendar.startDate, calendar.timezone);
     const unit = rangeMode === 'day' ? 'day' : rangeMode === 'month' ? 'month' : 'week';
     const nextStart = currentStart.add(1, unit);
 
-    const range = getDateRange(rangeMode, nextStart.format('YYYY-MM-DD'));
+    const range = getDateRange(
+      rangeMode,
+      nextStart.format('YYYY-MM-DD'),
+      calendar.timezone
+    );
     calendar.setFilters({
       startDate: range.startDate,
       endDate: range.endDate,
@@ -202,11 +216,15 @@ export const Filters = () => {
   }, [calendar, rangeMode]);
 
   const previous = useCallback(() => {
-    const currentStart = newDayjs(calendar.startDate);
+    const currentStart = newDayjs(calendar.startDate, calendar.timezone);
     const unit = rangeMode === 'day' ? 'day' : rangeMode === 'month' ? 'month' : 'week';
     const prevStart = currentStart.subtract(1, unit);
 
-    const range = getDateRange(rangeMode, prevStart.format('YYYY-MM-DD'));
+    const range = getDateRange(
+      rangeMode,
+      prevStart.format('YYYY-MM-DD'),
+      calendar.timezone
+    );
     calendar.setFilters({
       startDate: range.startDate,
       endDate: range.endDate,
@@ -379,6 +397,7 @@ export const Filters = () => {
     { value: 'AUTOPOST', label: t('autopost', 'Autopost') },
     { value: 'MCP', label: t('mcp', 'MCP') },
     { value: 'CLI', label: t('cli', 'CLI') },
+    { value: 'IMPORT', label: t('imported', 'Imported') },
     { value: 'UNKNOWN', label: t('unknown', 'Unknown') },
   ];
 
@@ -474,7 +493,10 @@ export const Filters = () => {
       label: multiLabel(
         t('campaigns', 'Campaigns'),
         calendar.campaignFilter,
-        (id) => calendar.campaigns.find((c) => c.id === id)?.name
+        (id) =>
+          id === NO_CAMPAIGN_FILTER
+            ? t('no_campaign', 'No campaign')
+            : calendar.campaigns.find((c) => c.id === id)?.name
       ),
       onClear: () => calendar.setCampaignFilter([]),
     });
@@ -566,7 +588,7 @@ export const Filters = () => {
     });
   }
 
-  const clearAll = () => appliedChips.forEach((chip) => chip.onClear());
+  const clearAll = calendar.clearAllFilters;
 
   // Collapsible groups — Timeframe open by default (it holds the date nav), the
   // rest collapsed to keep the drawer short.
@@ -803,6 +825,8 @@ export const Filters = () => {
             </button>
           )}
         </div>
+        <CalendarTimezoneSelect />
+        <PauseHeaderAction />
         <CalendarShareButton />
         {viewToggle}
         <button
@@ -1072,8 +1096,8 @@ export const Filters = () => {
                       )}
                       onClick={() => {
                         setRangeDraft([
-                          newDayjs(calendar.startDate).format('YYYY-MM-DD'),
-                          newDayjs(calendar.endDate).format('YYYY-MM-DD'),
+                          newDayjs(calendar.startDate, calendar.timezone).format('YYYY-MM-DD'),
+                          newDayjs(calendar.endDate, calendar.timezone).format('YYYY-MM-DD'),
                         ]);
                         setCustomOpen(true);
                       }}

@@ -36,6 +36,7 @@ vi.mock('./grid', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
+  getTimezone: () => 'UTC',
 }));
 
 vi.mock(

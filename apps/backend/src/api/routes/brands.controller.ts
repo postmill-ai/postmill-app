@@ -28,6 +28,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsTimeZone,
   MaxLength,
 } from 'class-validator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
@@ -47,6 +48,10 @@ export class CreateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;
@@ -80,10 +85,10 @@ export class CreateBrandDto {
   @IsString({ each: true })
   preferredFormats?: string[];
 
-  // Attached brand assets — [{ fileId?, url, caption? }].
+  // Attached brand assets — [{ fileId?, url, caption?, kind?: 'sticker' }].
   @IsOptional()
   @IsArray()
-  assets?: { fileId?: string; url: string; caption?: string }[];
+  assets?: { fileId?: string; url: string; caption?: string; kind?: 'sticker' }[];
 
   @IsOptional()
   @IsObject()
@@ -102,6 +107,10 @@ export class UpdateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;
@@ -143,10 +152,10 @@ export class UpdateBrandDto {
   @IsString()
   outroFileId?: string;
 
-  // Attached brand assets — [{ fileId?, url, caption? }].
+  // Attached brand assets — [{ fileId?, url, caption?, kind?: 'sticker' }].
   @IsOptional()
   @IsArray()
-  assets?: { fileId?: string; url: string; caption?: string }[];
+  assets?: { fileId?: string; url: string; caption?: string; kind?: 'sticker' }[];
 
   @IsOptional()
   @IsObject()

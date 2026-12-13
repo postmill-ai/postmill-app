@@ -32,15 +32,19 @@ export const storageGet = (kind: StorageKind, key: string): string | null => {
   }
 };
 
+/** Write and verify a value without throwing; `false` when it was not persisted. */
 export const storageSet = (
   kind: StorageKind,
   key: string,
   value: string,
-): void => {
+): boolean => {
   try {
-    resolveStorage(kind)?.setItem(key, value);
+    const storage = resolveStorage(kind);
+    if (!storage) return false;
+    storage.setItem(key, value);
+    return storage.getItem(key) === value;
   } catch {
-    // Storage unavailable: preferences/handoffs that rely on it degrade gracefully.
+    return false;
   }
 };
 

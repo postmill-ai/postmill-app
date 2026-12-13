@@ -142,7 +142,7 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
   (e.g. `apps/frontend/src/components/composer/editor.tsx:18`).
 - Backend re-export shim: `libraries/nestjs-libraries/src/integrations/social/provider-capabilities.ts`.
 - Fields: `analytics`, `comments`, `firstComment`, `poll`, `video`, `carousel`, `altText`, `maxMedia`,
-  `linkPreview`, `refreshToken`, `watchlist`, `richText?` (absent ⇒ supported).
+  `linkPreview`, `refreshToken`, `watchlist`, `deletePost?` (absent ⇒ unavailable), `richText?` (absent ⇒ supported).
 - Scheduled thread comments are separate from the comments inbox: use `SCHEDULED_COMMENT_PROVIDERS`
   from the same module, which contains only adapters implementing `SocialMediaIntegration.comment`.
 - See `agents/providers/social.md` for adding a provider.
@@ -216,6 +216,12 @@ facets, and totals are server-driven across the full result set; never sort or f
 `useSWRInfinite` pages reconcile by id. `DesignerRecentOpen` tracks design opens and successful template
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
+
+## Designer command primary homes
+
+`designer/actions.ts` is the single menu/command-palette registry. Tools owns generation, Convert Text to Outlines, and Workspace; selected-image operations belong to Inspector AI Tools, focal-point editing, or image replacement rather than duplicate Tools entries. Edit owns layer-wide Select All/Deselect, while Select remains pixel-mask-only. Layer ▸ Arrange owns alignment, distribution, and layer order. File groups document operations separately from its contiguous import/export group; Snap to Guides and Snap to Grid live under View. Layers, Inspector, context menus, and the selection toolbar may provide contextual shortcuts to the same store/provider actions without registering a second menu command. The selection toolbar and image/clip Inspectors activate Crop through `setActiveTool('crop')`.
+
+`designer/tools.ts` separates the eight visual `RAIL_GROUPS` from the 16 legacy shortcut `TOOL_GROUPS`; every tool has one translated action hint and keeps its own legacy letter. `setActiveTool` records both visual and legacy last-used groups for rail/mobile/Inspector/shortcut parity, and pending or AI-unavailable tools cannot be activated accidentally. Crop has contextual Inspector/selection homes instead of a top-level slot and stays in the Select member chooser so mobile keeps parity (the pending Perspective Crop row stays visible but disabled); Gradient lives in its contextual selection/tool-options home. Gradient setup lives in editor-only tool options; canvas dragging captures one supported static target, projects through `previewElements`, and waits for Apply/Cancel. Only a validated accepted Apply pushes one `Apply gradient` history entry; Cancel, tool/page/output changes, target loss, frozen writes, and no-ops do not change document/history.
 
 ## Designer identity, folders, and save status
 
@@ -389,6 +395,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Brand Studio, Add Formats, and Start a design share `designer/format-presets.ts` for media classification,
+  provider groups, stable ID deduplication, and preferred-format priority. `category === 'video'` selects the
+  Video tab; Start a design hides story-category `ig-reel`/`tiktok` from the photo list because their video twins
+  `reel`/`tiktok-video` are the intended outputs. Saved unknown IDs stay ordered and editable in Brand Studio but
+  are not converted into Designer outputs without known geometry.
   Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
   same-column text packs as whole units with their explicit/implicit backdrops, which share the text
   stack frame during initial reflow as well as later repair. Overcrowded stacks shrink within auto-fit
@@ -967,7 +978,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   the loaded page. Brand Studio fetches only referenced file IDs and loads org-scoped template pages
   on demand (`scope=org`), never the whole library on open. Template name/category search uses the
   same bounded server-side pages; loaded pages are reconciled by template id before assignment
-  sections are derived.
+  sections are derived. Brand `assets` with `kind: 'sticker'` are reusable cutouts saved after
+  background removal: the review dialog applies editable styles/masks as one Undo, Save as sticker
+  renders a new transparent File without modifying the original, and the Designer Brand panel loads
+  sticker Files by ID for one-click reuse. Brand Studio edits captions/removals in a separate Stickers
+  section; unkind assets remain reference images.
 - **Custom font batches are sequential and brand-scoped.** Both the Brand panel and shared family picker accept
   multiple TTF/OTF/WOFF2 files through `useUploadCustomFont(brandId).uploadMany`: validate and post each
   file through the existing single-file endpoint, continue after individual failures, expose

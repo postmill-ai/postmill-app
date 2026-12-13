@@ -13,6 +13,8 @@ import { pageChildren, pageCount } from '@postmill-ai/nestjs-libraries/media/des
 import { MAX_OUTPUTS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { outputsLinkedForInsertion } from '@postmill-ai/nestjs-libraries/media/designer-doc/apply-linked';
 import { FormatThumbnail } from './format-thumbnail';
+import { groupFormatPresets } from './format-presets';
+import { FormatPresetIcon } from './format-preset-icon';
 import { analyzeDesignerPreflight } from './design-preflight';
 
 interface OutputTabsProps {
@@ -20,38 +22,7 @@ interface OutputTabsProps {
   onPagesContentAdded?: () => void;
 }
 
-const CHANNEL_GROUPS: Record<
-  string,
-  { label: string; presets: ChannelPreset[]; mode: 'image' | 'video' }
-> = {
-  instagram: { label: 'Instagram', presets: [], mode: 'image' },
-  facebook: { label: 'Facebook', presets: [], mode: 'image' },
-  x: { label: 'X', presets: [], mode: 'image' },
-  linkedin: { label: 'LinkedIn', presets: [], mode: 'image' },
-  threads: { label: 'Threads', presets: [], mode: 'image' },
-  tiktok: { label: 'TikTok', presets: [], mode: 'image' },
-  youtube: { label: 'YouTube', presets: [], mode: 'image' },
-  pinterest: { label: 'Pinterest', presets: [], mode: 'image' },
-  custom: { label: 'Custom', presets: [], mode: 'image' },
-  video: { label: 'Video', presets: [], mode: 'video' },
-};
-
-for (const p of CHANNEL_PRESETS) {
-  if (p.id.startsWith('ig-')) CHANNEL_GROUPS.instagram.presets.push(p);
-  else if (p.id.startsWith('fb-')) CHANNEL_GROUPS.facebook.presets.push(p);
-  else if (p.id === 'x-post') CHANNEL_GROUPS.x.presets.push(p);
-  else if (p.id.startsWith('linkedin-'))
-    CHANNEL_GROUPS.linkedin.presets.push(p);
-  else if (p.id.startsWith('threads-'))
-    CHANNEL_GROUPS.threads.presets.push(p);
-  else if (p.id === 'tiktok') CHANNEL_GROUPS.tiktok.presets.push(p);
-  else if (p.id.startsWith('yt-'))
-    CHANNEL_GROUPS.youtube.presets.push(p);
-  else if (p.id === 'pinterest-pin')
-    CHANNEL_GROUPS.pinterest.presets.push(p);
-  else if (p.id === 'custom') CHANNEL_GROUPS.custom.presets.push(p);
-  else if (p.category === 'video') CHANNEL_GROUPS.video.presets.push(p);
-}
+const FORMAT_GROUPS = groupFormatPresets();
 
 const RECOMMENDED_IDS = ['ig-post', 'ig-story', 'linkedin-post', 'x-post'];
 
@@ -290,9 +261,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
   const [cH, setCH] = useState('1080');
   const [linkContent, setLinkContent] = useState(true);
   const [removedFormat, setRemovedFormat] = useState<RemovedFormatState | null>(null);
-  const compatiblePresets = Object.values(CHANNEL_GROUPS).filter((group) =>
-    mode === 'video' ? group.mode === 'video' : group.mode !== 'video'
-  ).flatMap((group) => group.presets).filter((preset) =>
+  const compatiblePresets = FORMAT_GROUPS[mode].flatMap((group) => group.presets).filter((preset) =>
     preset.id !== 'custom' && preset.id !== 'custom-video' &&
     !outputs.some((output) => output.formatId === preset.id)
   );
@@ -649,6 +618,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           <div
             key={output.id}
             data-format-card={output.id}
+            data-format-id={output.formatId}
             data-output-index={i}
             onContextMenu={(event) => {
               event.preventDefault();
@@ -693,7 +663,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               {/* Frozen and page-count badges wrap beside the dimensions so neither
                   covers them, and Frozen stays neutral so it never reads as selected. */}
               <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none mobile:hidden">
-                <span className="text-[9px] text-textColor/50">
+                <span className="text-[9px] text-newTableText">
                   {output.width}×{output.height}
                 </span>
                 {output.frozen && (
@@ -828,7 +798,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                       }`}
                     >
                       <span>{output.name}</span>
-                      <span className="text-[10px] text-textColor/50 ml-1">
+                      <span className="text-[10px] text-newTableText ml-1">
                         {output.width}×{output.height}
                       </span>
                       {output.frozen && (
@@ -898,7 +868,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
             aria-pressed={editFormatOnly}
             onClick={() => store.getState().setEditFormatOnly(true)}
             className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
-              editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
+              editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-newTableText hover:text-textColor'
             }`}
           >
             {t('designer_this_format_only', 'This format only')}
@@ -913,7 +883,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
             data-tooltip-id="tooltip"
             data-tooltip-content={t('designer_all_formats_hint', 'Add or edit matching elements in every linked format. Delete affects this format only. Frozen formats stay unchanged.')}
             className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
-              !editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
+              !editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-newTableText hover:text-textColor'
             }`}
           >
             {t('designer_all_formats', 'All formats')}
@@ -937,7 +907,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           aria-label={t('designer_add_format_aria', 'Add format')}
           data-tooltip-id="tooltip"
           data-tooltip-content={t('designer_add_format_aria', 'Add format')}
-          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
+          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-newTableText hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
           style={{ minWidth: 96, height: THUMB_H }}
         >
           <span className="text-[22px] leading-none">+</span>
@@ -1026,16 +996,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           )}
 
           <div className="max-h-52 overflow-y-auto space-y-0.5">
-            {Object.entries(CHANNEL_GROUPS).map(
-              ([key, group]) => {
-                if (group.presets.length === 0) return null;
-                // Video docs clone timeline variants — only video-category
-                // presets fit; image docs keep the image preset groups.
-                if (mode === 'video' ? group.mode !== 'video' : group.mode === 'video') return null;
+            {FORMAT_GROUPS[mode].map((group) => {
+                const key = group.key;
                 return (
                   <div key={key}>
                     <div className="text-[10px] font-semibold text-textColor/30 uppercase tracking-wider px-1 py-1">
-                      {key === 'custom' ? t('designer_group_custom', 'Custom') : group.label}
+                      {key === 'custom' ? t('designer_group_custom', 'Custom') : t(`preferred_format_platform_${key}`, group.label)}
                     </div>
                     {group.presets.map((p) => {
                       return (
@@ -1049,10 +1015,12 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                         >
                           <input
                             type="checkbox"
+                            data-format-id={p.id}
                             checked={pendingFormats.has(p.id)}
                             onChange={() => toggleFormat(p.id)}
                             className="w-3.5 h-3.5 accent-designerAccent disabled:opacity-30 shrink-0"
                           />
+                          <FormatPresetIcon preset={p} size={28} />
                           <span className="flex-1 truncate">
                             {p.name}
                           </span>
@@ -1200,7 +1168,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                   ? t('designer_link_format_edits', 'Link edits across formats')
                   : t('designer_unlink_format_edits', 'Unlink edits between formats')}
               </span>
-              <span className="mt-0.5 block text-[10px] leading-snug text-textColor/50">
+              <span className="mt-0.5 block text-[10px] leading-snug text-newTableText">
                 {editFormatOnly
                   ? t('designer_link_format_edits_hint', 'Resume shared element edits; existing element links are preserved')
                   : t('designer_unlink_format_edits_hint', 'Edit whichever format is active without syncing linked elements; existing links are preserved')}
