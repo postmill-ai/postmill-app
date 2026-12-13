@@ -285,12 +285,22 @@ export function useUppyUploader(props: {
         folderId: folderIdRef.current ?? '',
       });
     });
-    uppy.on('error', (result) => {
-      uppy.clear();
+    uppy.on('error', (_error, file) => {
+      if (file?.id) {
+        // Uppy reports a per-file error with the failing file. Remove only that
+        // file so the rest of its batch and any later queued batch keep
+        // uploading; clearing the uploader here would drop their media.
+        uppy.removeFile(file.id);
+      } else {
+        // A failure with no file belongs to the whole upload run.
+        uppy.clear();
+      }
       callbacksRef.current.onEnd();
-      fileOrderIndex = 0;
-      // A save from an earlier batch may still be running; do not let this
-      // batch's failure release the other batch's lock.
+      if (uppy.getFiles().length === 0) {
+        fileOrderIndex = 0;
+      }
+      // A save from an earlier batch or a queued later batch may still be
+      // running; only unlock when neither is left.
       releaseLockIfIdle();
     });
     uppy.on('upload-start', () => {
