@@ -37,6 +37,17 @@ const DEFAULT_LIMITS: UploadLimits = {
   document: { maxBytes: 50 * MB },
 };
 
+type SaveMediaFailure = { name: string; status?: number };
+
+/**
+ * One finished save-media request. A persisted row carries `file`; a refusal
+ * (non-2xx, unreadable body, no row, or a dropped connection) carries
+ * `failure` instead — never both.
+ */
+type SaveMediaOutcome =
+  | { order: number; name: string; file: { id?: string } }
+  | { order: number; name: string; failure: SaveMediaFailure };
+
 export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   override async prepareUpload(fileIDs: string[]) {
     const { files } = this.uppy.getState();
@@ -296,7 +307,13 @@ export function useUppyUploader(props: {
       if (transloaditRef.current.length > 0) {
         // @ts-ignore
         const allRes = result.transloadit[0].results;
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
             return p.flatMap((item) => ({
@@ -304,36 +321,97 @@ export function useUppyUploader(props: {
               originalName: item.name || '',
               path: item.url,
               order: +item.user_meta.addedOrder,
+              // The folder that was open when the file was added — not the one
+              // open now, which may have changed while the batch uploaded.
+              // Uppy carries it as file metadata; fall back to the hook's
+              // current folder for results that omit user_meta.folderId.
+              folderId: item.user_meta?.folderId ?? folderIdRef.current ?? '',
             }));
           }),
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
+        // A save-media refusal resolves the fetch with a 4xx/5xx JSON envelope,
+        // and an unreadable body rejects. Neither is a saved File row, so each
+        // result is settled independently: successful rows are still delivered
+        // to the host, and every refusal is named to the user instead of being
+        // reported as a completed upload.
+        const settled: SaveMediaOutcome[] = await Promise.all(
+          toSave.map(async ({ name, path, originalName, order, folderId }) => {
+            try {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                  ...(folderId ? { folderId } : {}),
+                }),
+              });
+
+              if (!response.ok) {
+                return { order, name, failure: { name, status: response.status } };
+              }
+
+              let file: { id?: string } | undefined;
+              try {
+                file = await response.json();
+              } catch {
+                file = undefined;
+              }
+
+              // Only a persisted row has an id; an error envelope must never
+              // reach the composer or the Files refresh as saved media.
+              if (!file?.id) {
+                return { order, name, failure: { name, status: response.status } };
+              }
+
+              return { order, name, file };
+            } catch {
+              return { order, name, failure: { name } };
+            }
           })
-          .map((p) => p.file);
+        );
+
+        const saved = settled
+          .flatMap((entry) => ('file' in entry ? [{ order: entry.order, file: entry.file }] : []))
+          .sort((a, b) => a.order - b.order)
+          .map((entry) => entry.file);
+        const failed = settled.flatMap((entry) =>
+          'failure' in entry ? [entry.failure] : []
+        );
 
         setLockedRef.current(false);
         fileOrderIndex = 0;
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+        if (failed.length > 0) {
+          // Name the first few failures so the toast stays readable; the count
+          // keeps the rest accounted for. Sticky: the paid export is not in the
+          // library, and the user must still see that after the next page
+          // loads. The artifact remains in the owning storage provider, so it
+          // is not retried automatically.
+          const failedNames = failed.map((failure) => failure.name);
+          const visibleNames = failedNames.slice(0, 3).join(', ');
+          const files =
+            failedNames.length > 3
+              ? `${visibleNames} +${failedNames.length - 3}`
+              : visibleNames;
+          toastRef.current.show(
+            tRef.current(
+              'upload_save_failed',
+              'These files were uploaded but could not be added to your media library: {{files}}',
+              { files }
+            ),
+            'warning',
+            undefined,
+            undefined,
+            true
+          );
+        }
+
+        if (saved.length > 0 || failed.length === 0) {
+          callbacksRef.current.onUploadSuccess(saved);
+        }
         return;
       }
 

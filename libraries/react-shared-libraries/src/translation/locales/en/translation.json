@@ -2957,6 +2957,7 @@
   "studio_hit_a_snag": "This studio hit a snag",
   "try_different_keyword": "Try a different keyword or one of these popular searches.",
   "upload_failed": "Upload failed",
+  "upload_save_failed": "These files were uploaded but could not be added to your media library: {{files}}",
   "uploaded_n_files": "Uploaded {{count}} file",
   "uploading_ellipsis": "Uploading…",
   "uploading_to_all_files": "Uploading to All Files",

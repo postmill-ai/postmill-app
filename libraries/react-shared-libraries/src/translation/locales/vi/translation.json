@@ -2944,6 +2944,7 @@
   "studio_hit_a_snag": "Studio này gặp trục trặc",
   "try_different_keyword": "Hãy thử một từ khóa khác hoặc một trong các tìm kiếm phổ biến sau.",
   "upload_failed": "Tải lên thất bại",
+  "upload_save_failed": "Các tệp này đã được tải lên nhưng không thể thêm vào thư viện phương tiện của bạn: {{files}}",
   "uploaded_n_files": "Đã tải lên {{count}} tệp",
   "uploading_ellipsis": "Đang tải lên…",
   "uploading_to_all_files": "Đang tải lên vào Tất cả tệp",

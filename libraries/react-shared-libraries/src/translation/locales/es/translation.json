@@ -2944,6 +2944,7 @@
   "studio_hit_a_snag": "Este estudio encontró un problema",
   "try_different_keyword": "Prueba con otra palabra clave o con una de estas búsquedas populares.",
   "upload_failed": "Error al subir",
+  "upload_save_failed": "Estos archivos se subieron, pero no se pudieron añadir a tu biblioteca de medios: {{files}}",
   "uploaded_n_files": "Se subieron {{count}} archivo",
   "uploading_ellipsis": "Subiendo…",
   "uploading_to_all_files": "Subiendo a Todos los Archivos",

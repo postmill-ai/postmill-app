@@ -2944,6 +2944,7 @@
   "studio_hit_a_snag": "此工作室遇到了问题",
   "try_different_keyword": "请尝试其他关键词，或使用以下热门搜索。",
   "upload_failed": "上传失败",
+  "upload_save_failed": "这些文件已上传，但无法添加到你的媒体库：{{files}}",
   "uploaded_n_files": "已上传 {{count}} 个文件",
   "uploading_ellipsis": "上传中…",
   "uploading_to_all_files": "正在上传到所有文件",

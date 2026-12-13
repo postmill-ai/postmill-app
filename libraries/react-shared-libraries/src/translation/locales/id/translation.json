@@ -2957,6 +2957,7 @@
   "studio_hit_a_snag": "Studio ini mengalami kendala",
   "try_different_keyword": "Coba kata kunci lain atau salah satu pencarian populer ini.",
   "upload_failed": "Unggahan gagal",
+  "upload_save_failed": "File-file ini diunggah tetapi tidak dapat ditambahkan ke pustaka media Anda: {{files}}",
   "uploaded_n_files": "{{count}} file diunggah",
   "uploading_ellipsis": "Mengunggah…",
   "uploading_to_all_files": "Mengunggah ke Semua file",

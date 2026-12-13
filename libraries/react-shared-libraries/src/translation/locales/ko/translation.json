@@ -2944,6 +2944,7 @@
   "studio_hit_a_snag": "스튜디오에 문제가 발생했습니다",
   "try_different_keyword": "다른 키워드를 시도하거나 아래 인기 검색어 중 하나를 선택해 보세요.",
   "upload_failed": "업로드 실패",
+  "upload_save_failed": "이 파일은 업로드되었지만 미디어 라이브러리에 추가되지 못했습니다: {{files}}",
   "uploaded_n_files": "{{count}}개 파일 업로드됨",
   "uploading_ellipsis": "업로드 중…",
   "uploading_to_all_files": "모든 파일에 업로드 중",

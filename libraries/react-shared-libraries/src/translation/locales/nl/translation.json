@@ -2957,6 +2957,7 @@
   "studio_hit_a_snag": "Deze studio liep tegen een probleem aan",
   "try_different_keyword": "Probeer een ander trefwoord of een van deze populaire zoekopdrachten.",
   "upload_failed": "Uploaden mislukt",
+  "upload_save_failed": "Deze bestanden zijn geüpload, maar konden niet aan je mediabibliotheek worden toegevoegd: {{files}}",
   "uploaded_n_files": "{{count}} bestand geüpload",
   "uploading_ellipsis": "Uploaden…",
   "uploading_to_all_files": "Uploaden naar Alle bestanden",
