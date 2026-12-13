@@ -4,6 +4,7 @@ import React from 'react';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
+const mockNavigateToNoWorkspace = vi.hoisted(() => vi.fn());
 
 // afterRequest is handed to FetchWrapperComponent; capture it so the tests can drive it
 // with synthetic responses instead of standing up a real fetch.
@@ -31,6 +32,17 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
   useReturnUrl: () => ({ getAndClear: () => null }),
 }));
+
+vi.mock('@postmill-ai/frontend/components/layout/no.workspace', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@postmill-ai/frontend/components/layout/no.workspace')
+    >();
+  return {
+    ...actual,
+    navigateToNoWorkspace: mockNavigateToNoWorkspace,
+  };
+});
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
@@ -145,6 +157,7 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
 
 describe('LayoutContext afterRequest — no workspace', () => {
   beforeEach(() => {
+    mockNavigateToNoWorkspace.mockClear();
     render(
       <LayoutContext>
         <div>child</div>
@@ -167,6 +180,33 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
     expect(result).toBe(false);
     expect(window.location.pathname).toBe('/no-workspace');
+    expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('routes other pages to /no-workspace', async () => {
+    window.history.pushState({}, '', '/files');
+
+    const result = await capturedAfterRequest(
+      '/files',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    expect(result).toBe(false);
+    expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers the redirect when the request handles NO_WORKSPACE itself', async () => {
+    const result = await capturedAfterRequest(
+      '/files/save-media',
+      { method: 'POST', deferNoWorkspaceRedirect: true } as RequestInit,
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    // The uploader must finish the batch and confirm the rows that persisted
+    // before the tab leaves; it owns the redirect from here.
+    expect(result).toBe(true);
+    expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
   });
 });
 

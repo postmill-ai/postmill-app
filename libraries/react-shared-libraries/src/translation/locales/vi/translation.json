@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "Kiểm tra mức độ sẵn sàng của lượt gửi đã báo cáo một sự cố. Hãy thử lại, và nhờ quản trị viên kiểm tra hệ thống tác vụ nền nếu lỗi tiếp tục xảy ra.",
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
-  "sell_status_unknown": "Trạng thái không xác định"
+  "sell_status_unknown": "Trạng thái không xác định",
+  "no_workspace_saved_media_title": "Tệp tải lên của bạn đã được lưu vào thư viện tệp",
+  "no_workspace_saved_media_description_one": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy nó trong thư viện tệp.",
+  "no_workspace_saved_media_description_other": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện tệp."
 }

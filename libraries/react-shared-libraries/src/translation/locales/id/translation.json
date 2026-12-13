@@ -5434,5 +5434,8 @@
   "sell_job_error_unknown": "Pemeriksaan kesiapan pengajuan melaporkan masalah. Coba lagi, dan minta administrator untuk meninjau sistem tugas latar belakang jika masalah berulang.",
   "sell_mode_image": "Desain gambar",
   "sell_mode_video": "Desain video",
-  "sell_status_unknown": "Status tidak diketahui"
+  "sell_status_unknown": "Status tidak diketahui",
+  "no_workspace_saved_media_title": "Unggahan Anda tersimpan di pustaka file",
+  "no_workspace_saved_media_description_one": "{{count}} file selesai disimpan tepat sebelum akses ruang kerja Anda berubah. Jika akses Anda dipulihkan, file tersebut akan ada di pustaka file.",
+  "no_workspace_saved_media_description_other": "{{count}} file selesai disimpan tepat sebelum akses ruang kerja Anda berubah. Jika akses Anda dipulihkan, file tersebut akan ada di pustaka file."
 }

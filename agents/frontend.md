@@ -63,7 +63,13 @@ What the fetch wrapper does automatically:
   `csrf_token` cookie and sends `x-csrf-token`.
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. If it returns false the fetch never resolves — don't swallow that.
+  **406 → finish-trial dialog**; **403 `NO_WORKSPACE` → `/no-workspace`**. If it returns false the
+  fetch never resolves — don't swallow that.
+- A request may set `deferNoWorkspaceRedirect: true` on its `RequestInit` (helpers in
+  `components/layout/no.workspace.ts`) to handle a `NO_WORKSPACE` response itself. The uploader's
+  per-file `/files/save-media` calls use it because the batch must settle and report the rows that
+  already persisted; the caller then stashes the saved count, routes to `/no-workspace`, and the
+  page shows a persistent notice. Do not use it for ordinary reads.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

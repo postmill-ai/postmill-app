@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "A verificação de prontidão do envio relatou um problema. Tente novamente e peça a um administrador que revise o sistema de tarefas em segundo plano se isso se repetir.",
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
-  "sell_status_unknown": "Status desconhecido"
+  "sell_status_unknown": "Status desconhecido",
+  "no_workspace_saved_media_title": "O teu carregamento chegou à biblioteca de ficheiros",
+  "no_workspace_saved_media_description_one": "{{count}} ficheiro terminou de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-lo na biblioteca de ficheiros.",
+  "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros."
 }

@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "提交就绪检查报告了问题。请重试；如果问题反复出现，请联系管理员检查后台任务系统。",
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
-  "sell_status_unknown": "未知状态"
+  "sell_status_unknown": "未知状态",
+  "no_workspace_saved_media_title": "你的上传已保存到文件库",
+  "no_workspace_saved_media_description_one": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。",
+  "no_workspace_saved_media_description_other": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。"
 }

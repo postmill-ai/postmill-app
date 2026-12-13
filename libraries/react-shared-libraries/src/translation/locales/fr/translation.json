@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "La vérification de préparation de la soumission a signalé un problème. Réessayez, et demandez à un administrateur d’examiner le système de tâches en arrière-plan si le problème se répète.",
   "sell_mode_image": "Design d’image",
   "sell_mode_video": "Design vidéo",
-  "sell_status_unknown": "Statut inconnu"
+  "sell_status_unknown": "Statut inconnu",
+  "no_workspace_saved_media_title": "Votre import a atteint la bibliothèque de fichiers",
+  "no_workspace_saved_media_description_one": "{{count}} fichier a fini d’être enregistré juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous le retrouverez dans la bibliothèque de fichiers.",
+  "no_workspace_saved_media_description_other": "{{count}} fichiers ont fini d’être enregistrés juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous les retrouverez dans la bibliothèque de fichiers."
 }

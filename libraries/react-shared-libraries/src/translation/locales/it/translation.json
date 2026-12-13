@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "Il controllo di prontezza dell'invio ha segnalato un problema. Riprova e, se il problema si ripete, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
-  "sell_status_unknown": "Stato sconosciuto"
+  "sell_status_unknown": "Stato sconosciuto",
+  "no_workspace_saved_media_title": "Il tuo caricamento è arrivato nella libreria dei file",
+  "no_workspace_saved_media_description_one": "{{count}} file ha terminato il salvataggio poco prima che cambiasse il tuo accesso all’area di lavoro. Se il tuo accesso verrà ripristinato, lo troverai nella libreria dei file.",
+  "no_workspace_saved_media_description_other": "{{count}} file hanno terminato il salvataggio poco prima che cambiasse il tuo accesso all’area di lavoro. Se il tuo accesso verrà ripristinato, li troverai nella libreria dei file."
 }

@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "Gönderim hazırlık kontrolü bir sorun bildirdi. Tekrar deneyin; sorun tekrarlanırsa bir yöneticiden arka plan iş sistemini incelemesini isteyin.",
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
-  "sell_status_unknown": "Bilinmeyen durum"
+  "sell_status_unknown": "Bilinmeyen durum",
+  "no_workspace_saved_media_title": "Yüklemeniz dosya kitaplığına ulaştı",
+  "no_workspace_saved_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse onu dosya kitaplığında bulacaksınız.",
+  "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız."
 }

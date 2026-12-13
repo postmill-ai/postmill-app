@@ -17,6 +17,11 @@ import {
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  navigateToNoWorkspace,
+  stashNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
+import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -309,31 +314,70 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
+        // `/files/save-media` persists one row per call. A batch that loses
+        // workspace membership mid-flight can therefore have already written
+        // rows when a later call answers 403 NO_WORKSPACE. Settle every call
+        // independently, confirm the rows that did land, and keep the tab open
+        // long enough to report them: the layout defers the redirect for these
+        // requests, so the uploader owns the route out of the tab.
+        const settled = await Promise.allSettled(
+          toSave.map(async ({ name, path, originalName, order }) => {
+            const init: DeferredNoWorkspaceRedirectInit = {
+              method: 'POST',
+              deferNoWorkspaceRedirect: true,
+              body: JSON.stringify({
+                name,
+                originalName,
+                path,
+              }),
+            };
+            const response = await fetchRef.current(
+              '/files/save-media',
+              init
+            );
+            const body = await response.json().catch(() => null);
+            if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
+              return { noWorkspace: true as const, order };
+            }
+            if (body == null) {
+              throw new Error('save-media returned an unreadable response');
+            }
+            return { file: body, order };
           })
-          .map((p) => p.file);
+        );
+
+        const outcomes = settled.flatMap((result) =>
+          result.status === 'fulfilled' ? [result.value] : []
+        );
+        const savedFiles = outcomes
+          .flatMap((outcome) => ('file' in outcome ? [outcome] : []))
+          .sort((a, b) => a.order - b.order)
+          .map((outcome) => outcome.file);
+        const lostWorkspace = outcomes.some(
+          (outcome) => 'noWorkspace' in outcome
+        );
 
         setLockedRef.current(false);
         fileOrderIndex = 0;
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+        if (lostWorkspace && savedFiles.length > 0) {
+          // Record the notice before any callback runs, so a host that
+          // navigates in `onUploadSuccess` cannot lose it.
+          stashNoWorkspaceSavedMedia(savedFiles.length);
+        }
+
+        if (
+          savedFiles.length > 0 ||
+          (!lostWorkspace && settled.every((r) => r.status === 'fulfilled'))
+        ) {
+          callbacksRef.current.onUploadSuccess(savedFiles);
+        }
+
+        if (lostWorkspace) {
+          // The layout skipped its redirect for this batch; route now so the
+          // notice on /no-workspace reports how many rows were saved.
+          navigateToNoWorkspace();
+        }
         return;
       }
 

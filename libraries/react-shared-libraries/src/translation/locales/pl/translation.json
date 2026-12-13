@@ -5480,5 +5480,8 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "no_workspace_saved_media_title": "Twoje przesłane pliki trafiły do biblioteki plików",
+  "no_workspace_saved_media_description_one": "{{count}} plik zakończył zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz go w bibliotece plików.",
+  "no_workspace_saved_media_description_other": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików."
 }

@@ -5435,5 +5435,8 @@
   "sell_job_error_unknown": "提出準備状況のチェックで問題が報告されました。再試行し、繰り返し発生する場合は管理者にバックグラウンドジョブシステムの確認を依頼してください。",
   "sell_mode_image": "画像デザイン",
   "sell_mode_video": "動画デザイン",
-  "sell_status_unknown": "不明なステータス"
+  "sell_status_unknown": "不明なステータス",
+  "no_workspace_saved_media_title": "アップロードはファイルライブラリに保存されました",
+  "no_workspace_saved_media_description_one": "ワークスペースへのアクセスが変わる直前に、{{count}} 個のファイルの保存が完了しました。アクセスが復元された場合は、ファイルライブラリで確認できます。",
+  "no_workspace_saved_media_description_other": "ワークスペースへのアクセスが変わる直前に、{{count}} 個のファイルの保存が完了しました。アクセスが復元された場合は、ファイルライブラリで確認できます。"
 }
