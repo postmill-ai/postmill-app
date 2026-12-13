@@ -109,7 +109,7 @@ describe('calendar now line', () => {
     let line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('50%');
     expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-16T16:00:00.000Z').hour())
+      String(dayjs('2026-11-16T16:00:00.000Z').tz('America/New_York').hour())
     );
     expect(screen.getByTestId('calendar-cell').getAttribute('data-minute')).toBe('0');
 
@@ -118,7 +118,7 @@ describe('calendar now line', () => {
     line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('0%');
     expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-16T17:00:00.000Z').hour())
+      String(dayjs('2026-11-16T17:00:00.000Z').tz('America/New_York').hour())
     );
   });
 
@@ -133,7 +133,7 @@ describe('calendar now line', () => {
       '[data-testid="calendar-cell"]'
     );
     expect(cell?.getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-17T02:00:00.000Z').hour())
+      String(dayjs('2026-11-17T02:00:00.000Z').tz('America/New_York').hour())
     );
     expect(cell?.getAttribute('data-minute')).toBe('0');
     expect(line.style.top).toBe('50%');

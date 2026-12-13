@@ -103,10 +103,7 @@ export const DayView = () => {
                 <CalendarColumn
                   getDate={
                     option[0].date ??
-                    currentDay
-                      .startOf('day')
-                      .add(option[0].time, 'minute')
-                      .local()
+                    currentDay.startOf('day').add(option[0].time, 'minute')
                   }
                 />
               </CalendarContext.Provider>
