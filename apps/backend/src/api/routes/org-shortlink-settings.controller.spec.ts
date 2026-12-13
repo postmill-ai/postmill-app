@@ -8,6 +8,7 @@ import {
 import { OrgShortLinkSettingsController } from './org-shortlink-settings.controller';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
 import { ShortLinkOAuthService } from '@postmill-ai/nestjs-libraries/short-linking/short-link-oauth.service';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import type { ShortLinkAdapter } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
 
 const org = { id: 'org-1' } as any;
@@ -386,6 +387,32 @@ describe('OrgShortLinkSettingsController', () => {
           redirectUri: 'https://app.example.com/oauth/callback',
         } as any),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('RBAC gating', () => {
+    it.each(['listProviders', 'getConfig'] as const)('%s allows shortlink-config:read', (route) => {
+      const metadata = Reflect.getMetadata(
+        REQUIRE_PERMISSION_KEY,
+        OrgShortLinkSettingsController.prototype[route],
+      );
+      expect(metadata).toEqual({ resource: 'shortlink-config', action: 'read' });
+    });
+
+    it.each([
+      'upsertConfig',
+      'updateConfigById',
+      'setActive',
+      'testConnection',
+      'deleteConfig',
+      'getOAuthUrl',
+      'oauthCallback',
+    ] as const)('%s retains shortlink-config:manage', (route) => {
+      const metadata = Reflect.getMetadata(
+        REQUIRE_PERMISSION_KEY,
+        OrgShortLinkSettingsController.prototype[route],
+      );
+      expect(metadata).toEqual({ resource: 'shortlink-config', action: 'manage' });
     });
   });
 });

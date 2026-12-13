@@ -38,6 +38,18 @@ export class PaymentEventRepository {
     });
   }
 
+  async claim(id: string, type: string, provider: string): Promise<boolean> {
+    const claimed = await this._paymentEvent.model.paymentEvent.createMany({
+      data: [{ id, type, provider }],
+      skipDuplicates: true,
+    });
+    return claimed.count === 1;
+  }
+
+  async release(id: string): Promise<void> {
+    await this._paymentEvent.model.paymentEvent.deleteMany({ where: { id } });
+  }
+
   // `until: null` clears the marker (dunning recovery) — the column is nullable.
   async setGracePeriod(customerId: string, provider: string, until: Date | null): Promise<void> {
     await this._subscription.model.subscription.updateMany({
