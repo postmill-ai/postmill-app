@@ -7,8 +7,16 @@ import { ChannelDetailResponse, ChannelMetricResponse } from '../utils';
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
-    (_k: string, d: string, vars?: Record<string, unknown>) =>
-      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+    (_k: string, d: string, params?: Record<string, any>) => {
+      const escapeValue = params?.interpolation?.escapeValue !== false;
+      return d.replace(/\{\{(\w+)\}\}/g, (_m, k) =>
+        params && k in params
+          ? escapeValue
+            ? String(params[k]).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+            : String(params[k])
+          : `{{${k}}}`
+      );
+    },
 }));
 
 vi.mock('../charts/area.chart', () => ({
@@ -208,6 +216,19 @@ describe('ChannelDetailPanel', () => {
     fireEvent.click(screen.getByText('Back to Twitter'));
     expect(screen.queryByText('Back to Twitter')).toBeNull();
     expect(screen.getByText('12,345')).toBeTruthy();
+  });
+
+  it('does not HTML-escape the channel name in the drill back link', () => {
+    stubMetric({ data: metricData });
+    render(
+      <ChannelDetailPanel
+        {...baseProps}
+        channel={{ ...channel, name: "Rick's Café" }}
+        data={data}
+      />
+    );
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+    expect(screen.getByText("Back to Rick's Café")).toBeTruthy();
   });
 
   it('Escape closes the inner drill first, then the drawer', () => {

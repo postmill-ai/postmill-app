@@ -17,7 +17,7 @@ interface BrandProfile {
 }
 
 const PLATFORM_OPTIONS = [
-  { value: 'x', label: 'X/Twitter' },
+  { value: 'x', label: 'X' },
   { value: 'linkedin', label: 'LinkedIn' },
   { value: 'facebook', label: 'Facebook' },
   { value: 'instagram', label: 'Instagram' },
