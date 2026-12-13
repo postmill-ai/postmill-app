@@ -47,6 +47,24 @@ const clickDownloadAnchor = (href: string, filename: string) => {
   a.remove();
 };
 
+type TagChange =
+  | { kind: 'add'; tag: string }
+  | { kind: 'remove'; tag: string };
+
+/**
+ * Rebuild the visible tags from the last confirmed server state plus the
+ * changes that are still queued. Recomputing (instead of mutating the current
+ * list) keeps a refused change from lingering and restores a removed tag to its
+ * original position.
+ */
+const applyTagChanges = (base: string[], changes: TagChange[]): string[] =>
+  changes.reduce((list, change) => {
+    if (change.kind === 'add') {
+      return list.includes(change.tag) ? list : [...list, change.tag];
+    }
+    return list.filter((tag) => tag !== change.tag);
+  }, base);
+
 /**
  * Save a file to disk. The `download` attribute is ignored for cross-origin
  * URLs (uploads on S3/R2/CDN storage), so those are fetched into a blob and
@@ -99,7 +117,16 @@ export const FileDetailsPanel: FC<{
   const [name, setName] = useState(displayName);
   const [description, setDescription] = useState(file.description || '');
   const [tagsInput, setTagsInput] = useState('');
-  const [tags, setTags] = useState<string[]>(file.tags ? JSON.parse(file.tags) : []);
+  const [tags, setTags] = useState<string[]>(() => (file.tags ? JSON.parse(file.tags) : []));
+  // Tag saves are serialized against `confirmedTags` so two full-array PUTs are
+  // never in flight together: each request carries only the changes accepted so
+  // far plus its own, and a refusal drops just that change before the next
+  // request is built. Concurrent snapshots used to let a refused tag ride into a
+  // later accepted request (or a refused write roll back a tag another accepted
+  // write had persisted).
+  const confirmedTags = useRef<string[]>(tags);
+  const queuedTagChanges = useRef<TagChange[]>([]);
+  const tagWriteChain = useRef<Promise<void>>(Promise.resolve());
   const [copied, setCopied] = useState(false);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -157,52 +184,63 @@ export const FileDetailsPanel: FC<{
     toaster.show(t('description_saved', 'Description saved'), 'success');
   }, [description, file, fetch, onRefresh, reportMutationError, toaster, t]);
 
-  const handleAddTag = useCallback(async (tag: string) => {
+  const enqueueTagChange = useCallback(
+    (change: TagChange) => {
+      queuedTagChanges.current = [...queuedTagChanges.current, change];
+      setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
+      // Serialize the writes: the next request is built only after this one has
+      // settled, from `confirmedTags` plus the settled change. That makes the
+      // accepted request body authoritative and keeps failure rollbacks from
+      // clobbering a tag another request persisted (or from resurrecting one it
+      // rejected).
+      tagWriteChain.current = tagWriteChain.current.then(async () => {
+        const nextTags = applyTagChanges(confirmedTags.current, [change]);
+        const fallback =
+          change.kind === 'add'
+            ? t('failed_to_add_tag', 'Failed to add tag')
+            : t('failed_to_remove_tag', 'Failed to remove tag');
+        let accepted = false;
+        try {
+          const res = await fetch(`/files/${file.id}/tags`, {
+            method: 'PUT',
+            body: JSON.stringify({ tags: nextTags }),
+          });
+          if (res.ok) {
+            accepted = true;
+            confirmedTags.current = nextTags;
+            onRefresh();
+          } else if (res.status !== 429) {
+            // A 429 already gets the shared localized rate-limit notice.
+            toaster.show(await readErrorMessage(res, fallback), 'warning');
+          }
+        } catch {
+          toaster.show(fallback, 'warning');
+        } finally {
+          queuedTagChanges.current = queuedTagChanges.current.filter((queued) => queued !== change);
+          if (!accepted && change.kind === 'add') {
+            // Give the refused tag back to the user to retry without retyping.
+            setTagsInput((current) => current || change.tag);
+          }
+          setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
+        }
+      }).catch(() => {
+        // A failed task must not break the queue for later tag writes; the
+        // refusal has already been surfaced above.
+      });
+    },
+    [file, fetch, onRefresh, toaster, t]
+  );
+
+  const handleAddTag = useCallback((tag: string) => {
     const trimmed = tag.trim();
     if (!trimmed || tags.includes(trimmed)) return;
-    const newTags = [...tags, trimmed];
-    setTags(newTags);
     setTagsInput('');
-    const res = await fetch(`/files/${file.id}/tags`, {
-      method: 'PUT',
-      body: JSON.stringify({ tags: newTags }),
-    });
-    if (!res.ok) {
-      // Roll back only this tag (functional update) so concurrent refusals
-      // cannot resurrect a tag the server rejected, and restore the input so
-      // the user can retry without retyping.
-      setTags((current) => current.filter((t) => t !== trimmed));
-      setTagsInput((current) => current || trimmed);
-      if (res.status !== 429) {
-        toaster.show(
-          await readErrorMessage(res, t('failed_to_add_tag', 'Failed to add tag')),
-          'warning'
-        );
-      }
-      return;
-    }
-    onRefresh();
-  }, [tags, file, fetch, onRefresh, toaster, t]);
+    enqueueTagChange({ kind: 'add', tag: trimmed });
+  }, [tags, enqueueTagChange]);
 
-  const handleRemoveTag = useCallback(async (tag: string) => {
-    const newTags = tags.filter(t => t !== tag);
-    setTags(newTags);
-    const res = await fetch(`/files/${file.id}/tags`, {
-      method: 'PUT',
-      body: JSON.stringify({ tags: newTags }),
-    });
-    if (!res.ok) {
-      setTags((current) => (current.includes(tag) ? current : [...current, tag]));
-      if (res.status !== 429) {
-        toaster.show(
-          await readErrorMessage(res, t('failed_to_remove_tag', 'Failed to remove tag')),
-          'warning'
-        );
-      }
-      return;
-    }
-    onRefresh();
-  }, [tags, file, fetch, onRefresh, toaster, t]);
+  const handleRemoveTag = useCallback((tag: string) => {
+    enqueueTagChange({ kind: 'remove', tag });
+  }, [enqueueTagChange]);
 
   const handleCopyUrl = useCallback(() => {
     navigator.clipboard.writeText(mediaDirectory.set(file.path));

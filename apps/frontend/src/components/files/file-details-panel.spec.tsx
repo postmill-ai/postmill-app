@@ -291,6 +291,97 @@ describe('FileDetailsPanel — refused mutations', () => {
 
   afterEach(cleanup);
 
+  const deferredResponse = () => {
+    let resolve!: (value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void;
+    const promise = new Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>(
+      (r) => {
+        resolve = r;
+      }
+    );
+    return { promise, resolve };
+  };
+
+  const addTag = (value: string) => {
+    const input = screen.getByPlaceholderText('Add tag...');
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+  };
+
+  const tagOrder = () =>
+    screen.getAllByText(/^(keep|drop|first|second|new)$/).map((el) => el.textContent);
+
+  it('serializes tag writes so a refused tag cannot ride into the next request', async () => {
+    const first = deferredResponse();
+    const second = deferredResponse();
+    mockFetch
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { onRefresh } = renderWithSpies();
+
+    addTag('first');
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse((mockFetch.mock.calls[0][1] as RequestInit).body as string).tags).toEqual([
+      'keep',
+      'drop',
+      'first',
+    ]);
+
+    // A second tag can be entered while the first save is in flight, but its
+    // request waits for the first to settle instead of sending a stale snapshot.
+    addTag('second');
+    expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    first.resolve(refused(402, 'Upgrade required'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(JSON.parse((mockFetch.mock.calls[1][1] as RequestInit).body as string).tags).toEqual([
+      'keep',
+      'drop',
+      'second',
+    ]);
+    expect(mockToast).toHaveBeenCalledWith('Upgrade required', 'warning');
+
+    second.resolve({ ok: true, status: 200, json: async () => ({}) });
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    expect(tagOrder()).toEqual(['keep', 'drop', 'second']);
+    expect(screen.queryByText('first')).toBeNull();
+  });
+
+  it('restores a refused removal in place before the next queued save', async () => {
+    const first = deferredResponse();
+    const second = deferredResponse();
+    mockFetch
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { onRefresh } = renderWithSpies();
+
+    fireEvent.click(within(screen.getByText('keep')).getByRole('button'));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    expect(JSON.parse((mockFetch.mock.calls[0][1] as RequestInit).body as string).tags).toEqual([
+      'drop',
+    ]);
+
+    addTag('new');
+    expect(tagOrder()).toEqual(['drop', 'new']);
+
+    first.resolve(refused(403, 'You do not have permission'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(JSON.parse((mockFetch.mock.calls[1][1] as RequestInit).body as string).tags).toEqual([
+      'keep',
+      'drop',
+      'new',
+    ]);
+    expect(mockToast).toHaveBeenCalledWith('You do not have permission', 'warning');
+
+    second.resolve({ ok: true, status: 200, json: async () => ({}) });
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    expect(tagOrder()).toEqual(['keep', 'drop', 'new']);
+  });
+
   it('reports a refused description and keeps the draft and panel state', async () => {
     mockFetch.mockResolvedValue(refused(403, 'You do not have permission'));
     const { onRefresh } = renderWithSpies();
