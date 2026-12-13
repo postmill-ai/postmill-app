@@ -122,7 +122,31 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock(
   '@postmill-ai/react/translation/get.transation.service.client',
   () => ({
-    useT: () => (_key: string, fallback?: string) => fallback || _key,
+    // Mirror i18next's default HTML escaping so a missing
+    // `interpolation.escapeValue: false` on user text is observable here.
+    useT: () => (
+      _key: string,
+      fallback?: string,
+      params?: Record<string, any>
+    ) => {
+      const escapeValue = params?.interpolation?.escapeValue !== false;
+      return String(fallback || _key).replace(
+        /{{(\w+)}}/g,
+        (match, name) => {
+          if (!params || !(name in params)) return match;
+          const value = String(params[name]);
+          return escapeValue
+            ? value
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;')
+                .replaceAll('/', '&#x2F;')
+            : value;
+        }
+      );
+    },
   })
 );
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -166,6 +190,21 @@ const okResponse = (body: unknown) => ({
   status: 200,
   json: async () => body,
 });
+
+const saveMediaWithFailures = (failedNames: string[]) =>
+  vi.fn((url: string, init?: any) => {
+    if (url === '/files/limits') {
+      return Promise.resolve(okResponse(limits));
+    }
+    if (url === '/files/save-media') {
+      const { name } = JSON.parse(String(init?.body));
+      if (failedNames.includes(name)) {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve(okResponse(savedMedia(name)));
+    }
+    return Promise.resolve(okResponse({}));
+  });
 
 const transloaditComplete = (
   entries: Array<{ id: string; name: string; order?: number }>
@@ -465,5 +504,90 @@ describe('useUppyUploader queued batch locking', () => {
 
     expect(uppy.getState().files[id]).toBeUndefined();
     expect(lastLock()).toBe(false);
+  });
+
+  it('delivers the rows that saved and warns when a save-media request rejects', async () => {
+    h.fetch = saveMediaWithFailures(['b.png']);
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    const secondId = addFile(uppy, 'b.png');
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([
+          { id: firstId, name: 'a.png' },
+          { id: secondId, name: 'b.png', order: 1 },
+        ])
+      );
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(lastLock()).toBe(false);
+  });
+
+  it('still warns about the failed files when the host success callback throws', async () => {
+    h.fetch = saveMediaWithFailures(['b.png']);
+    const onUploadSuccess = vi.fn(() => {
+      throw new Error('host callback failed');
+    });
+    const { uppy } = renderUploader({ onUploadSuccess });
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    const secondId = addFile(uppy, 'b.png');
+    let completionError: unknown;
+    await act(async () => {
+      try {
+        await uppy.emit(
+          'complete',
+          transloaditComplete([
+            { id: firstId, name: 'a.png' },
+            { id: secondId, name: 'b.png', order: 1 },
+          ])
+        );
+      } catch (error) {
+        completionError = error;
+      }
+    });
+
+    expect(completionError).toBeInstanceOf(Error);
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(lastLock()).toBe(false);
+  });
+
+  it('shows failed file names literally instead of HTML-escaped', async () => {
+    h.fetch = saveMediaWithFailures(["John's & co.png"]);
+    const { uppy } = renderUploader();
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    const secondId = addFile(uppy, "John's & co.png");
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([
+          { id: firstId, name: 'a.png' },
+          { id: secondId, name: "John's & co.png", order: 1 },
+        ])
+      );
+    });
+
+    expect(h.toast).toHaveBeenCalledWith(
+      "Saved 1 of 2 files. Could not save: John's & co.png",
+      'warning'
+    );
   });
 });

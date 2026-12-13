@@ -508,32 +508,71 @@ export function useUppyUploader(props: {
             (item) => item.name
           );
 
-          const loadAllMedia = (
-            await Promise.all(
-              toSave.map(async ({ name, path, originalName, order }) => ({
-                file: await (
-                  await fetchRef.current('/files/save-media', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      name,
-                      originalName,
-                      path,
-                    }),
-                  })
-                ).json(),
-                order,
-              }))
+          // Each /files/save-media call persists its file independently. Settle
+          // them all so one rejected call (a network failure or a 2xx body that
+          // is not JSON) cannot discard the rows that already saved, and so the
+          // host and the user still learn what happened to the batch.
+          const settled = await Promise.allSettled(
+            toSave.map(async ({ name, path, originalName, order }) => ({
+              file: await (
+                await fetchRef.current('/files/save-media', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    name,
+                    originalName,
+                    path,
+                  }),
+                })
+              ).json(),
+              order,
+            }))
+          );
+
+          const loadAllMedia = settled
+            .flatMap((result) =>
+              result.status === 'fulfilled' ? [result.value] : []
             )
-          )
             .sort((a, b) => {
               return a.order - b.order;
             })
             .map((p) => p.file);
 
-          for (const savedFile of loadAllMedia) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          const failedNames = settled.flatMap((result, index) =>
+            result.status === 'rejected' ? [toSave[index].name] : []
+          );
+
+          // Report failures before handing anything to the host: a host
+          // callback that throws must not suppress the notice. The file names
+          // are user text, so they are interpolated without HTML escaping.
+          if (failedNames.length > 0) {
+            toastRef.current.show(
+              toSave.length > 1
+                ? tRef.current(
+                    'upload_save_partial',
+                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                    {
+                      saved: loadAllMedia.length,
+                      total: toSave.length,
+                      files: failedNames.join(', '),
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media.'
+                  ),
+              'warning'
+            );
           }
-          callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+          // Never confirm an empty batch: the host treats a callback as proof
+          // that the batch was delivered.
+          if (loadAllMedia.length > 0) {
+            for (const savedFile of loadAllMedia) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(loadAllMedia);
+          }
           return;
         }
 
