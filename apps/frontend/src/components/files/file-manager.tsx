@@ -213,6 +213,9 @@ export const FileManager: FC<{
   const browseRef = useRef<HTMLDivElement | null>(null);
   const resolvedHighlightRef = useRef<string | null>(null);
   const scrolledHighlightRef = useRef<string | null>(null);
+  // Only the /files page owns the address bar; a picker host must ignore the
+  // parameter (and a bare `?highlight=` from a job without a file is not a link).
+  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -309,6 +312,11 @@ export const FileManager: FC<{
     }
   }, [urlSync, foldersData, urlSegments, router]);
 
+  // The listing asks the server to pin the highlighted artifact onto page 1.
+  // Once the by-ids lookup resolves, the target id survives the canonical
+  // folder navigation (which drops the query) until the reveal completes.
+  const highlightId = highlightTarget?.id ?? highlightedFileId ?? highlightParam;
+
   const params = new URLSearchParams({ page: String(page + 1) });
   if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
   if (selectedFolderId) params.set('folderId', selectedFolderId);
@@ -317,10 +325,11 @@ export const FileManager: FC<{
   if (filterTag) params.set('tag', filterTag);
   if (sortField) params.set('sort', sortField);
   if (sortOrder) params.set('order', sortOrder);
+  if (highlightId) params.set('highlight', highlightId);
   params.set('limit', '24');
 
   const { data, mutate, isLoading, isValidating } = useSWR(
-    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${refreshKey ?? 0}`,
+    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${refreshKey ?? 0}-${highlightId || ''}`,
     async () => (await fetch(`/files?${params.toString()}`)).json(),
     // Keep the previous folder's grid on screen while the next one loads —
     // blanking to a full-area spinner on every folder click made navigation
@@ -408,10 +417,6 @@ export const FileManager: FC<{
     mutate();
     mutateFolders();
   }, [mutate, mutateFolders]);
-
-  // Only the /files page owns the address bar; a picker host must ignore the
-  // parameter (and a bare `?highlight=` from a job without a file is not a link).
-  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
 
   // Resolve the id through the existing org-scoped lookup — a foreign, deleted
   // or unknown id simply returns nothing and leaves the library at its root.

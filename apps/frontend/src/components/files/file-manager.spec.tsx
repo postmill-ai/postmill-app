@@ -513,6 +513,18 @@ describe('FileManager ?highlight= deep link', () => {
     await waitFor(() =>
       expect(mockPushState).toHaveBeenCalledWith(null, '', '/files/Brand%20assets')
     );
+    // …the listing asks the server to pin the highlighted file onto page 1…
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) =>
+            typeof url === 'string' &&
+            url.startsWith('/files?') &&
+            url.includes('folderId=d1') &&
+            url.includes('highlight=f9')
+        )
+      ).toBe(true)
+    );
     // …and the tile is selected once that folder's listing paints.
     await waitFor(() =>
       expect(

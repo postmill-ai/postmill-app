@@ -576,6 +576,7 @@ export class MediaJobLifecycleService {
           'success',
           `AI ${current.operation} ready`,
           `Your generated ${current.operation} is ready in the media library.`,
+          stored.mediaId,
         );
       }
       return true;
@@ -751,6 +752,7 @@ export class MediaJobLifecycleService {
         'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
+        stored.mediaId,
       );
     }
     return true;
@@ -1118,6 +1120,7 @@ export class MediaJobLifecycleService {
     type: 'success' | 'fail',
     subject: string,
     message: string,
+    fileId?: string,
   ): Promise<void> {
     try {
       await this._notificationService.notify({
@@ -1125,6 +1128,9 @@ export class MediaJobLifecycleService {
         category: 'media',
         title: subject,
         message,
+        // A completed artifact lives in the media library; the notification's
+        // View link must land on the file itself, not the library root.
+        ...(fileId ? { link: `/files?highlight=${encodeURIComponent(fileId)}` } : {}),
         metadata: { mediaJobId: job.id, operation: job.operation },
         channels: { email: false, push: false, inApp: true },
       });
