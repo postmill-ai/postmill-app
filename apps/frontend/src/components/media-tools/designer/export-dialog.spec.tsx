@@ -944,26 +944,86 @@ describe('ExportDialog video render recovery', () => {
 });
 
 describe('ExportDialog video render billing', () => {
-  it('leaves the in-progress state after a 402 response', async () => {
+  const capMessage = 'Your plan has reached its video export limit.';
+
+  const makeVideoStore = (names: string[] = ['Square', 'Story']) => {
     const store = createDesignerStore(400, 400);
     store.setState({
       designName: 'Summer Launch',
       doc: {
         version: 14,
         mode: 'video',
-        outputs: [{
-          id: 'video-output', formatId: 'custom', name: 'Square', width: 400, height: 400,
-          fps: 30, durationMs: 2000, tracks: [],
-        }],
+        outputs: names.map((name, index) => ({
+          id: `video-${String.fromCharCode(97 + index)}`,
+          formatId: 'custom',
+          name,
+          width: 400,
+          height: 400,
+          fps: 30,
+          durationMs: 2000,
+          tracks: [],
+        })),
       } as any,
     });
+    return store;
+  };
+
+  const renderCalls = () =>
+    mocks.fetch.mock.calls.filter(([url]) => url === '/media/designs/render-video');
+
+  const startThreeOutputBatch = async (names: string[]) => {
+    const state = { credits: 2, jobs: 0 };
+    const store = makeVideoStore(names);
     mocks.fetch.mockImplementation(async (url: string) => {
       if (url === '/media/designs/render-video') {
+        if (state.credits <= 0) {
+          return { ok: false, status: 402, json: async () => ({ message: capMessage }) };
+        }
+        state.credits--;
+        state.jobs++;
+        return { ok: true, status: 200, json: async () => ({ id: `job-${state.jobs}` }) };
+      }
+      if (url.startsWith('/media/designs/render-video/')) {
+        const id = url.split('/').pop();
         return {
-          ok: false,
-          status: 402,
-          json: async () => ({ message: 'Your plan has reached its video export limit.' }),
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'completed',
+            progress: 100,
+            artifactUrl: `/files/${id}.mp4`,
+            thumbnailUrl: `/files/${id}.jpg`,
+            fileId: `file-${id}`,
+          }),
         };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 3 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+    return { grantCredits: (credits: number) => { state.credits = credits; } };
+  };
+
+  const enqueuedOutputIndexes = () =>
+    renderCalls().map(([, options]) => JSON.parse(String(options?.body)).outputIndex);
+
+  it('stops at a 402 and keeps the outputs enqueued before the cap polling', async () => {
+    const store = makeVideoStore();
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        // First output enqueues; the second hits the video-export cap.
+        return renderCalls().length === 1
+          ? { ok: true, status: 200, json: async () => ({ id: 'job-a' }) }
+          : { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return { ok: true, status: 200, json: async () => ({ status: 'rendering', progress: 10 }) };
       }
       return { ok: true, json: async () => [] };
     });
@@ -974,18 +1034,90 @@ describe('ExportDialog video render billing', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
     fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
 
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
-      'Your plan has reached its video export limit.',
-      'warning',
-    ));
-    expect(screen.queryByRole('button', { name: 'Enqueuing...' })).toBeNull();
-    expect(screen.queryByText('Processing video render...')).toBeNull();
-    expect(screen.getByText('Render Failed')).toBeTruthy();
-    expect(screen.getByText('Your plan has reached its video export limit.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false);
+    // The batch stops at the cap instead of posting the remaining output again.
+    await waitFor(() => expect(renderCalls()).toHaveLength(2));
+    expect(await screen.findByText('Rendering Video')).toBeTruthy();
+    // The output enqueued before the cap is recorded and keeps polling.
+    await waitFor(() =>
+      expect(
+        mocks.fetch.mock.calls.some(([url]) => url === '/media/designs/render-video/job-a'),
+      ).toBe(true),
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('leaves the user on Start Render when the first output hits the cap', async () => {
+    const store = makeVideoStore();
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        return { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(1));
+    const start = await screen.findByRole('button', { name: 'Start Render' });
+    expect(start).toHaveProperty('disabled', false);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('records the outputs refused at the cap as skipped instead of Render Complete', async () => {
+    await startThreeOutputBatch(['Square', 'Story', 'Banner']);
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(3));
+    expect(await screen.findByText('Render Partially Complete')).toBeTruthy();
+    expect(screen.getByText('1 of 3 renders skipped')).toBeTruthy();
+    expect(screen.getByText(capMessage)).toBeTruthy();
+    expect(await screen.findByRole('link', { name: 'Square' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Story' })).toBeTruthy();
+    expect(screen.queryByText('Render Complete')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Banner' })).toBeNull();
+  });
+
+  it('retries only the output refused at the cap and keeps the completed renders', async () => {
+    const { grantCredits } = await startThreeOutputBatch(['Square', 'Story', 'Banner']);
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(3));
+    expect(await screen.findByText('Render Partially Complete')).toBeTruthy();
+
+    grantCredits(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry skipped' }));
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(4));
+    // The only extra POST is the skipped third output; A and B were not
+    // re-enqueued (which would have charged them twice).
+    expect(enqueuedOutputIndexes()).toEqual([0, 1, 2, 2]);
+    expect(await screen.findByText('Render Complete', {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Square' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Story' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Banner' })).toBeTruthy();
+  });
+
+  it('resumes only the skipped output from Back then Start Render', async () => {
+    const { grantCredits } = await startThreeOutputBatch(['Square', 'Story', 'Banner']);
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(3));
+    expect(await screen.findByText('Render Partially Complete')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    grantCredits(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(4));
+    expect(enqueuedOutputIndexes()).toEqual([0, 1, 2, 2]);
+    expect(await screen.findByText('Render Complete', {}, { timeout: 4000 })).toBeTruthy();
   });
 });
 
