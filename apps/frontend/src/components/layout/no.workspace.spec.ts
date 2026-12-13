@@ -10,6 +10,7 @@ import {
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
+  renewNoWorkspaceSaveBatchDeferral,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
 } from './no.workspace';
@@ -130,6 +131,35 @@ describe('NO_WORKSPACE save batch deferral deadline', () => {
     beginNoWorkspaceSaveBatch();
     expect(isNoWorkspaceSaveBatchActive()).toBe(true);
     vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('extends the deadline while an active batch still progresses', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceSaveBatch();
+
+    // A local upload can legitimately run for minutes; progress renews the
+    // window instead of letting a poll route away mid-batch.
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
+    renewNoWorkspaceSaveBatchDeferral();
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+
+    // Once the progress stops, the renewed window still expires.
+    vi.advanceTimersByTime(2);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('does not resurrect a batch that already overran the cap', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceSaveBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+
+    // Progress from a batch that already lost its window cannot re-arm it;
+    // only a new batch may do that.
+    renewNoWorkspaceSaveBatchDeferral();
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 });

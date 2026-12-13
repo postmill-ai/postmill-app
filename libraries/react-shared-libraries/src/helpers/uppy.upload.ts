@@ -31,6 +31,14 @@ export type LocalUploadOptions = {
    * delay the caller's notice.
    */
   shouldRetry?: (xhr: XMLHttpRequest) => boolean;
+  /**
+   * Observe every HTTP response before Uppy turns a failure into
+   * `upload-error`/`error` events. The caller needs this for a revoked
+   * workspace: Uppy's `error` listeners may clear the uploader state, which
+   * would drop the metadata of files that are still uploading before the
+   * caller can report the rows that already stored.
+   */
+  onAfterResponse?: (xhr: XMLHttpRequest) => void;
 };
 
 // Define the factory to return appropriate Uppy configuration
@@ -72,6 +80,8 @@ export const getUppyUploadPlugin = (
           headers: () => ({ ...csrfHeader() }),
           shouldRetry: (xhr: XMLHttpRequest) =>
             localOptions.shouldRetry ? localOptions.shouldRetry(xhr) : true,
+          onAfterResponse: (xhr: XMLHttpRequest) =>
+            localOptions.onAfterResponse?.(xhr),
         },
       };
 

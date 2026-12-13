@@ -20,7 +20,10 @@
  * polls included) defers too. Without that, an unmarked 403 could still unload
  * the tab mid-batch. That deferral is capped by
  * `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save that never settles cannot
- * keep the tab from ever reaching /no-workspace.
+ * keep the tab from ever reaching /no-workspace. A local upload renews the
+ * deadline on upload progress (`renewNoWorkspaceSaveBatchDeferral`), because a
+ * 1 GB video can legitimately outlast the cap; a stalled upload emits no
+ * progress and is still bounded.
  */
 
 /** Session key holding the count of rows saved just before the redirect. */
@@ -70,7 +73,8 @@ let deferralStartedAt = 0;
  * suppress the `NO_WORKSPACE` redirect for the life of the tab, leaving the
  * composer locked and the user on a workspace they no longer belong to. Normal
  * save-media latency is a few seconds; a minute is far above it, so only a
- * genuinely stuck batch hits the cap.
+ * genuinely stuck batch hits the cap. Local uploads can run for minutes (a 1 GB
+ * video), so they renew the deadline on progress while they are moving bytes.
  */
 export const NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS = 60_000;
 
@@ -113,6 +117,24 @@ export function endNoWorkspaceSaveBatch(): void {
 export function isNoWorkspaceSaveBatchActive(): boolean {
   releaseExpiredSaveBatches();
   return activeSaveBatches > 0;
+}
+
+/**
+ * Push the deferral deadline forward while an active batch is still making
+ * progress.
+ *
+ * A local upload can legitimately run for minutes (a 1 GB video on a slow
+ * connection), and the fixed cap alone would let a poll route away while rows
+ * were still being stored. Renewing on observed progress keeps the redirect
+ * deferred for the upload's lifetime without removing the bound: a batch that
+ * has genuinely stalled emits no progress, so its deadline is left to expire.
+ * A no-op once the batch has expired or settled.
+ */
+export function renewNoWorkspaceSaveBatchDeferral(): void {
+  if (activeSaveBatches === 0) {
+    return;
+  }
+  deferralStartedAt = Date.now();
 }
 
 /**
