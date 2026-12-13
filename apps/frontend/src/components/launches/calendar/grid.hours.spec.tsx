@@ -95,7 +95,8 @@ const renderDay = (day: string, publishDates: string[]) => {
     hourRange(
       // A day column is a zone-local date at midnight, matching the views.
       dayjs.tz(day, 'America/Los_Angeles'),
-      hour
+      hour,
+      'America/Los_Angeles'
     )
   );
 
@@ -128,7 +129,7 @@ describe('CalendarColumn hour matching', () => {
   beforeEach(() => {
     state.posts = [];
     vi.stubGlobal('localStorage', {
-      getItem: () => 'America/Los_Angeles',
+      getItem: () => 'America/New_York',
     });
   });
 

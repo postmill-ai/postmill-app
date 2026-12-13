@@ -48,14 +48,13 @@ import { metadata as providerMetadata } from './metadata';
  */
 type ChannelFetch = (
   input: RequestInfo | URL,
-  init?: RequestInit & { timeoutMs?: number }
+  init?: RequestInit & { timeoutMs?: number; validateRedirects?: boolean }
 ) => Promise<Response>;
 
 /**
  * Post media URLs are user-influenced, so they must be public HTTPS before they
- * reach the channel transport. `SocialAbstract.fetch` guarantees connect-time
- * private-IP blocking (and VPN egress), but unlike `safeFetch` it does not
- * require HTTPS or re-validate redirect hops — establish that here first.
+ * reach the channel transport. Media requests also set `validateRedirects` so
+ * the transport checks every hop while retaining per-channel VPN egress.
  */
 async function assertSafeMediaUrl(url: string): Promise<void> {
   if (!(await isSafePublicHttpsUrl(url))) {
@@ -104,10 +103,10 @@ async function reduceImageBySize(
   maxSizeKB = 976
 ) {
   try {
-    // The post image is user-influenced: require a public HTTPS URL before it
-    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    // The post image is user-influenced: require public HTTPS initially and at
+    // every redirect while using the channel transport (VPN egress + SSRF guard).
     await assertSafeMediaUrl(url);
-    const response = await fetchImpl(url);
+    const response = await fetchImpl(url, { validateRedirects: true });
     if (!response.ok) {
       throw new Error(`Failed to fetch image: ${response.statusText}`);
     }
@@ -186,10 +185,10 @@ async function uploadVideo(
   async function downloadVideo(
     url: string
   ): Promise<{ video: Buffer; size: number }> {
-    // The post video is user-influenced: require a public HTTPS URL before it
-    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    // The post video is user-influenced: require public HTTPS initially and at
+    // every redirect while using the channel transport (VPN egress + SSRF guard).
     await assertSafeMediaUrl(url);
-    const response = await fetchImpl(url);
+    const response = await fetchImpl(url, { validateRedirects: true });
     if (!response.ok) {
       throw new Error(`Failed to fetch video: ${response.statusText}`);
     }

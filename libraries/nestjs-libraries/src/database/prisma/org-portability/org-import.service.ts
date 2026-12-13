@@ -70,6 +70,12 @@ const PROVIDER_CONFIGS = new Set([
   'CommsProviderConfig',
   'ContentPackConfig',
 ]);
+const ENUM_VALUES = new Map<string, Set<string>>(
+  Prisma.dmmf.datamodel.enums.map((enumeration) => [
+    enumeration.name,
+    new Set(enumeration.values.map((value) => value.name)),
+  ]),
+);
 const sha256File = async (filePath: string): Promise<string> => {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(filePath)) hash.update(chunk);
@@ -713,8 +719,13 @@ export class OrgImportService {
     if (!definition) throw new BadRequestException(`Archive model ${model} is not supported.`);
     const row: Record<string, any> = { id: maps.ids[model].get(source.id) };
     for (const field of definition.fields) {
-      if (field.kind !== 'scalar' || field.name === 'id' || source[field.name] === undefined) continue;
+      if ((field.kind !== 'scalar' && field.kind !== 'enum') || field.name === 'id' || source[field.name] === undefined) continue;
       let value = source[field.name];
+      if (field.kind === 'enum' && value !== null && !ENUM_VALUES.get(field.type)?.has(value)) {
+        throw new BadRequestException(
+          `Archive value ${JSON.stringify(value)} for ${model}.${field.name} is not supported by this version.`
+        );
+      }
       if (value !== null && field.type === 'DateTime') value = new Date(value);
       if (value !== null && field.type === 'Json') value = this._mapJson(value, maps);
       if (value !== null && field.type === 'Bytes') value = Buffer.from(value, 'base64');
@@ -778,6 +789,7 @@ export class OrgImportService {
       if (target) row.entityId = maps.ids[target]?.get(row.entityId) ?? null;
     }
     if (model === 'FileFolder') row.storageProviderId = null;
+    if (model === 'CalendarShare') row.scope = source.scope;
     if (model === 'AIPromptTemplate') row.globalKey = null;
     if (model === 'AIBrandProfile' && Array.isArray(row.customFonts)) {
       const stagedPaths = new Set(maps.paths.values());
@@ -799,7 +811,7 @@ export class OrgImportService {
     }
     for (const field of ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS[model] || []) {
       if (model === 'CommsProviderConfig') row[field] = randomBytes(24).toString('base64url');
-      else if (model === 'AnalyticsShare' || model === 'DesignShare') row[field] = randomBytes(32).toString('hex');
+      else if (model === 'AnalyticsShare' || model === 'CalendarShare' || model === 'DesignShare') row[field] = randomBytes(32).toString('hex');
       else row[field] = null;
     }
     if (model === 'Integration') Object.assign(row, { disabled: true, inBetweenSteps: false, refreshNeeded: false });
@@ -807,7 +819,12 @@ export class OrgImportService {
     if (model === 'Plugs') row.activated = false;
     if (model === 'Post' && row.state !== 'PUBLISHED') row.state = 'DRAFT';
     if (model === 'Campaign') row.shareEnabled = false;
-    if (model === 'AnalyticsShare' || model === 'DesignShare') row.enabled = false;
+    if (model === 'CalendarShare') {
+      row.scopeKey = source.scope === 'CAMPAIGN'
+        ? `campaign:${row.campaignId}`
+        : source.scope === 'BRAND' ? `brand:${row.brandId}` : 'all';
+    }
+    if (model === 'AnalyticsShare' || model === 'CalendarShare' || model === 'DesignShare') row.enabled = false;
     if (PROVIDER_CONFIGS.has(model)) {
       if ('enabled' in row) row.enabled = false;
       if ('isActive' in row) row.isActive = false;

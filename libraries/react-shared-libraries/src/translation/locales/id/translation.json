@@ -7930,6 +7930,7 @@
   "oauth_failure": "Koneksi OAuth gagal",
   "oauth_lost_context": "Tidak dapat melanjutkan koneksi — silakan coba lagi.",
   "oauth_save_first": "Simpan Client ID dan Client Secret di atas terlebih dahulu, lalu hubungkan.",
+  "oauth_storage_unavailable": "Penyimpanan browser tidak tersedia. Aktifkan penyimpanan situs dan coba lagi.",
   "oauth_success": "Penyedia berhasil terhubung",
   "object_selection_failed": "Pemilihan objek gagal",
   "one_channel": "1 kanal",

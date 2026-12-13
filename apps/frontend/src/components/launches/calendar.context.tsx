@@ -735,8 +735,7 @@ export const CalendarWeekProvider: FC<{
       base = base.filter((post) => set.has(post.integration?.id || ''));
     }
     if (campaignFilter.length) {
-      const set = new Set(campaignFilter);
-      base = base.filter((post) => set.has(post.campaignId || ''));
+      base = base.filter((post) => matchesCampaignFilter(post, campaignFilter));
     }
     if (tagFilter.length) {
       const set = new Set(tagFilter);

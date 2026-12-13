@@ -279,7 +279,7 @@ export const Webhooks: FC = () => {
 
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
-            <div className="text-textColor/50 text-[14px]">{t('no_webhooks', 'No webhooks configured yet')}</div>
+            <div className="text-newTableText text-[14px]">{t('no_webhooks', 'No webhooks configured yet')}</div>
             <p className="text-[12px] text-newTableText max-w-[400px] text-center">
               {t('webhooks_empty_hint', 'Webhooks send updates to your apps whenever posts publish, comments arrive, or other events occur.')}
             </p>

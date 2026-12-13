@@ -75,7 +75,7 @@ import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
-import { EditAsVideoDialog } from './edit-as-video-dialog';
+import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
 import { addMediaToTimeline } from './add-media-to-timeline';
 import { writeDesignerMediaDrag } from './stock-media-drag';
@@ -1511,7 +1511,7 @@ const DesignerContent: FC<
                 designAutosave={designAutosave}
                 fetchFn={fetch}
                 onConverted={(design) => {
-                  store.getState().loadDesign(design.doc, design.id, design.name, null);
+                  loadConvertedDesign(store, design);
                   syncDesignLocation(design.id);
                 }}
                 onClose={close}

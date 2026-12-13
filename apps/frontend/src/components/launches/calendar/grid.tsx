@@ -19,7 +19,11 @@ import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.pr
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { usePostActions } from './helpers';
 import { CalendarItem } from './card';
-import { clusterCalendarCards, groupCalendarPosts } from './model';
+import {
+  calendarPostStatus,
+  clusterCalendarCards,
+  groupCalendarPosts,
+} from './model';
 import { Button } from '@postmill-ai/react/form/button';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { isInHourRange } from './hour-date';
@@ -436,42 +440,50 @@ const CalendarColumn: FC<{
               key={row[0].minute}
               className="flex items-stretch text-textColor p-[2.5px] relative"
             >
-              {row.map((card) => (
-                <div
-                  key={card.key}
-                  className="relative min-w-0 flex-1 flex flex-col p-[2.5px]"
-                >
-                  <CalendarItem
-                    display={display as 'day' | 'week' | 'month'}
-                    isBeforeNow={isBeforeNow}
-                    date={getDate}
-                    state={card.status === 'FAILED' ? 'ERROR' : card.post.state}
-                    statistics={openStatistics(card.post.id)}
-                    missingRelease={openMissingRelease(card.post.id)}
-                    editPost={editPost(card.post, false)}
-                    editTags={editTags(card.post)}
-                    duplicatePost={editPost(card.post, true)}
-                    copyDebugJson={
-                      user?.isSuperAdmin ? copyDebugJson(card.post) : undefined
-                    }
-                    openPostDetail={openPostDetail(card.post)}
-                    changeColor={changeColor(card.post)}
-                    post={card.post}
-                    card={card}
-                    campaignName={
-                      campaigns.find(
-                        (campaign) => campaign.id === card.post.campaignId
-                      )?.name
-                    }
-                    platformNames={platformNames}
-                    integrations={integrations}
-                    deletePost={deletePost(card.post)}
-                    deletePostFromPlatforms={deletePostFromPlatforms(card.post)}
-                    retryPost={() => retryPost(card.post.id)}
-                    reconnectChannel={() => reconnectChannel(card.post.integration)}
-                  />
-                </div>
-              ))}
+              {row.map((card) => {
+                const statusPost =
+                  card.posts.find(
+                    (candidate) => calendarPostStatus(candidate) === card.status
+                  ) || card.post;
+                return (
+                  <div
+                    key={card.key}
+                    className="relative min-w-0 flex-1 flex flex-col p-[2.5px]"
+                  >
+                    <CalendarItem
+                      display={display as 'day' | 'week' | 'month'}
+                      isBeforeNow={isBeforeNow}
+                      date={getDate}
+                      state={card.status === 'FAILED' ? 'ERROR' : card.post.state}
+                      statistics={openStatistics(card.post.id)}
+                      missingRelease={openMissingRelease(card.post.id)}
+                      editPost={editPost(card.post, false)}
+                      editTags={editTags(card.post)}
+                      duplicatePost={editPost(card.post, true)}
+                      copyDebugJson={
+                        user?.isSuperAdmin ? copyDebugJson(card.post) : undefined
+                      }
+                      openPostDetail={openPostDetail(card.post)}
+                      changeColor={changeColor(card.post)}
+                      post={card.post}
+                      card={card}
+                      campaignName={
+                        campaigns.find(
+                          (campaign) => campaign.id === card.post.campaignId
+                        )?.name
+                      }
+                      platformNames={platformNames}
+                      integrations={integrations}
+                      deletePost={deletePost(card.post)}
+                      deletePostFromPlatforms={deletePostFromPlatforms(card.post)}
+                      retryPost={() => retryPost(statusPost.id)}
+                      reconnectChannel={() =>
+                        reconnectChannel(statusPost.integration)
+                      }
+                    />
+                  </div>
+                );
+              })}
             </div>
           ))}
           {!showAll && cards.length > 3 && (

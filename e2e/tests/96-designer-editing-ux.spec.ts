@@ -2366,7 +2366,7 @@ test('command homes, palette search, and Ctrl shortcuts preserve layer and pixel
   await expect(page.getByText('Ctrl + Z', { exact: true })).toBeVisible();
   await expect(page.getByText('Alt + Ctrl + A', { exact: true })).toBeVisible();
   await expect(page.getByText('⌘Z', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click();
 
   await page.locator('[data-element-id="drop-target"]').click();
   await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
@@ -4336,18 +4336,18 @@ test('Bulk Create entry points preserve source context and batches survive navig
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Bulk Create', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Bulk Create' })).toContainText('Source: Editing UX');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click();
 
   await page.getByRole('menuitem', { name: 'File', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Bulk Create…', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Bulk Create' })).toContainText('Source: Editing UX');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click();
 
   await page.goto('/media/designer');
   await page.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }).click();
   await page.getByRole('button', { name: 'Open Editing UX', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Bulk Create' })).toContainText('Source: Editing UX');
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).last().click();
 
   await page.getByRole('button', { name: 'Browse templates', exact: true }).click();
   await openTemplateBulkCreate(page);
@@ -4420,7 +4420,7 @@ test('Start dialog Bulk Create keeps the selected template in the editor after c
 
   const dialog = page.getByRole('dialog', { name: 'Bulk Create' });
   await expect(dialog).toContainText('Source: Catalog Template');
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Catalog Template');
   await expect(page.getByText('Start a design', { exact: true })).toHaveCount(0);

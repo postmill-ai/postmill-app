@@ -211,6 +211,7 @@ export class FileRepository {
       select: {
         id: true,
         name: true,
+        type: true,
         originalName: true,
         path: true,
         thumbnail: true,

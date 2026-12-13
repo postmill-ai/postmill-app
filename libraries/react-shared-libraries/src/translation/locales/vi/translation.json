@@ -7930,6 +7930,7 @@
   "oauth_failure": "Kết nối OAuth thất bại",
   "oauth_lost_context": "Không thể tiếp tục kết nối — vui lòng thử lại.",
   "oauth_save_first": "Lưu Client ID và Client Secret ở trên trước, rồi kết nối.",
+  "oauth_storage_unavailable": "Bộ nhớ trình duyệt không khả dụng. Hãy bật bộ nhớ trang web và thử lại.",
   "oauth_success": "Đã kết nối nhà cung cấp thành công",
   "object_selection_failed": "Chọn đối tượng thất bại",
   "one_channel": "1 kênh",

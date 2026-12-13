@@ -80,6 +80,11 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['jsdom', 'isomorphic-dompurify', 'canvas'],
   experimental: {
     proxyTimeout: 90_000,
+    // The app has multiple root layouts (one per route group) and no single
+    // root layout, so an unmatched URL had no layout to compose a 404 from and
+    // Next fell back to its built-in shell — which renders a bare `<html>` with
+    // no `lang` (axe: html-has-lang). `global-not-found.tsx` owns the document.
+    globalNotFound: true,
     // Note: the dev-only `experimental.turbopackMemoryLimit` was removed with the
     // Next 16.3 upgrade — 16.3 manages the Turbopack dev cache itself (on-disk
     // cache eviction), and the key is rejected as unrecognized.

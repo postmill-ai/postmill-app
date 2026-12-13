@@ -7930,6 +7930,7 @@
   "oauth_failure": "OAuth bağlantısı başarısız",
   "oauth_lost_context": "Bağlantı sürdürülemedi — lütfen tekrar deneyin.",
   "oauth_save_first": "Önce yukarıdaki İstemci Kimliği ve İstemci Gizli Anahtarını kaydedin, sonra bağlanın.",
+  "oauth_storage_unavailable": "Tarayıcı depolaması kullanılamıyor. Site depolamasını etkinleştirip tekrar deneyin.",
   "oauth_success": "Sağlayıcı başarıyla bağlandı",
   "object_selection_failed": "Nesne seçimi başarısız",
   "one_channel": "1 kanal",
