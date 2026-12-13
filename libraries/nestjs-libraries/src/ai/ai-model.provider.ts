@@ -575,6 +575,7 @@ export class AIModelProvider {
     execute: (config: ResolvedConfig) => Promise<T>,
     scope: AIScope,
     orgId?: string,
+    deferSuccessAccounting = false,
   ): Promise<T> {
     let primaryErr: unknown;
 
@@ -584,19 +585,18 @@ export class AIModelProvider {
     if (this._circuitBreaker.canAttempt(primaryKey)) {
       try {
         const result = await execute(primaryConfig);
-        this._circuitBreaker.recordSuccess(primaryKey);
-        this._health.recordSuccess(primaryConfig.providerId);
+        // Streams resolve before they produce output, so success belongs to the
+        // stream wrapper's completion, not to construction.
+        if (!deferSuccessAccounting) {
+          this._recordDeferredSuccess(primaryConfig, orgId);
+        }
         return result;
       } catch (err) {
         // A caller abort (chat Stop / request cancellation) says nothing about
         // the provider and must not open the org's breaker or spend a fallback
         // call whose output nobody will read (KAN-1920).
         if (isCallerCancellation(err)) throw err;
-        primaryErr = toProviderError(err, primaryConfig.providerId, primaryConfig.adapter, primaryConfig.version);
-        this._health.recordError(primaryConfig.providerId);
-        if (countsTowardBreaker(primaryErr)) {
-          this._circuitBreaker.recordFailure(primaryKey);
-        }
+        primaryErr = this._recordDeferredFailure(err, primaryConfig, orgId);
       }
     } else {
       primaryErr = this._circuitOpenError(primaryConfig);
@@ -604,24 +604,15 @@ export class AIModelProvider {
 
     const fallbackConfig = await this._fallbackConfigFor(primaryConfig, scope, orgId);
     if (fallbackConfig) {
-      const fallbackKey = circuitBreakerKey(orgId, fallbackConfig.providerId);
       try {
         const result = await execute(fallbackConfig);
-        this._circuitBreaker.recordSuccess(fallbackKey);
-        this._health.recordSuccess(fallbackConfig.providerId);
+        if (!deferSuccessAccounting) {
+          this._recordDeferredSuccess(fallbackConfig, orgId);
+        }
         return result;
       } catch (fallbackErrRaw) {
         if (isCallerCancellation(fallbackErrRaw)) throw fallbackErrRaw;
-        const fallbackErr = toProviderError(
-          fallbackErrRaw,
-          fallbackConfig.providerId,
-          fallbackConfig.adapter,
-          fallbackConfig.version,
-        );
-        this._health.recordError(fallbackConfig.providerId);
-        if (countsTowardBreaker(fallbackErr)) {
-          this._circuitBreaker.recordFailure(fallbackKey);
-        }
+        const fallbackErr = this._recordDeferredFailure(fallbackErrRaw, fallbackConfig, orgId);
         if (this._isGovernanceError(primaryErr)) {
           throw primaryErr;
         }
@@ -630,6 +621,27 @@ export class AIModelProvider {
     }
 
     throw primaryErr;
+  }
+
+  /** A deferred operation actually reached the provider and completed. */
+  private _recordDeferredSuccess(config: ResolvedConfig, orgId?: string): void {
+    this._circuitBreaker.recordSuccess(circuitBreakerKey(orgId, config.providerId));
+    this._health.recordSuccess(config.providerId);
+  }
+
+  /**
+   * A deferred operation failed. Classify it once, record provider health, and
+   * count only real outages against the org-scoped breaker. Cancellation is the
+   * caller's choice, not a provider failure (KAN-1920).
+   */
+  private _recordDeferredFailure(err: unknown, config: ResolvedConfig, orgId?: string): unknown {
+    const providerErr = toProviderError(err, config.providerId, config.adapter, config.version);
+    if (isCallerCancellation(err)) return providerErr;
+    this._health.recordError(config.providerId);
+    if (countsTowardBreaker(providerErr)) {
+      this._circuitBreaker.recordFailure(circuitBreakerKey(orgId, config.providerId));
+    }
+    return providerErr;
   }
 
   // The scope image model: prefer the org's resolved `text-to-image` media
@@ -971,14 +983,16 @@ export class AIModelProvider {
         await this._budget.releaseReservation(budgetCheck.reservationId);
         throw err;
       }
-      // Record exactly once per stream, whichever way the consumer drains it:
-      // Mastra calls `consumeStream()`; Vercel `streamText` (CopilotKit's
-      // BuiltInAgent on /copilot/chat) reads `stream` directly and never calls
-      // it, so watch the stream's own `finish` part as well.
-      let recorded = false;
-      const recordOnce = async (usage: any) => {
-        if (recorded) return;
-        recorded = true;
+      // A doStream response resolves before the provider produces its output,
+      // so construction is not a success. Settle usage and provider accounting
+      // exactly once when the stream actually finishes or fails, whichever way
+      // the consumer drains it: Mastra calls `consumeStream()`; Vercel
+      // `streamText` (CopilotKit's BuiltInAgent on /copilot/chat) reads `stream`
+      // directly and never calls it, so watch the stream's own `finish` part.
+      let settled = false;
+      const settleSuccess = async (usage: any) => {
+        if (settled) return;
+        settled = true;
         await this._recordUsage({
           usage,
           span,
@@ -988,12 +1002,22 @@ export class AIModelProvider {
           scope,
           reservationId: budgetCheck.reservationId,
         });
+        this._recordDeferredSuccess(attempt, orgId);
       };
       // A stream that errors or is cancelled never reaches the finish part.
-      // Free the lease in that case rather than holding the cap for its TTL.
+      // Free the lease in that case rather than holding the cap for its TTL,
+      // and count a real outage against the provider's breaker.
+      const settleFailure = async (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        await this._budget.releaseReservation(budgetCheck.reservationId);
+        if (!isCallerCancellation(err)) {
+          this._recordDeferredFailure(err, attempt, orgId);
+        }
+      };
       const releaseLease = async () => {
-        if (recorded) return;
-        recorded = true;
+        if (settled) return;
+        settled = true;
         await this._budget.releaseReservation(budgetCheck.reservationId);
       };
       const originalConsume = response?.consumeStream?.bind(response);
@@ -1001,10 +1025,10 @@ export class AIModelProvider {
         response.consumeStream = async (...args: any[]) => {
           try {
             const consumed = await originalConsume(...args);
-            await recordOnce(consumed?.usage);
+            await settleSuccess(consumed?.usage);
             return consumed;
           } catch (err) {
-            await releaseLease();
+            await settleFailure(err);
             throw err;
           }
         };
@@ -1020,21 +1044,27 @@ export class AIModelProvider {
             try {
               const { done, value } = await sourceReader.read();
               if (done) {
-                await recordOnce(finishUsage);
+                await settleSuccess(finishUsage);
                 controller.close();
                 return;
               }
-              if (value?.type === 'finish') finishUsage = value.usage;
+              if (value?.type === 'finish') {
+                finishUsage = value.usage;
+                // Settle when the terminal part arrives: a consumer may close
+                // the reader right after `finish` without reading `done`.
+                await settleSuccess(finishUsage);
+              }
               controller.enqueue(value);
             } catch (err) {
-              await releaseLease();
+              await settleFailure(err);
               controller.error(err);
             }
           },
           async cancel(reason) {
             // If the provider already reported usage, settle it; otherwise the
-            // call produced no billable result and the lease is released.
-            if (finishUsage) await recordOnce(finishUsage);
+            // call produced no billable result and the lease is released. A
+            // caller cancel is never a provider failure.
+            if (finishUsage) await settleSuccess(finishUsage);
             else await releaseLease();
             try {
               await sourceReader.cancel(reason);
@@ -1053,7 +1083,7 @@ export class AIModelProvider {
     const generate = (opts: any) =>
       this._withDeferredFallback(config, (attempt) => generateWith(attempt, opts), scope, orgId);
     const stream = (opts: any) =>
-      this._withDeferredFallback(config, (attempt) => streamWith(attempt, opts), scope, orgId);
+      this._withDeferredFallback(config, (attempt) => streamWith(attempt, opts), scope, orgId, true);
 
     return new Proxy(raw as object, {
       get(target, prop) {
@@ -1236,8 +1266,7 @@ export class AIModelProvider {
         span,
         scope,
         orgId,
-        attempt.providerId,
-        attempt.modelId,
+        attempt,
         budgetCheck.reservationId,
       );
     };
@@ -1245,7 +1274,7 @@ export class AIModelProvider {
     const invoke = (input: any, options?: any) =>
       this._withDeferredFallback(config, (attempt) => invokeWith(attempt, input, options), scope, orgId);
     const stream = (input: any, options?: any) =>
-      this._withDeferredFallback(config, (attempt) => streamWith(attempt, input, options), scope, orgId);
+      this._withDeferredFallback(config, (attempt) => streamWith(attempt, input, options), scope, orgId, true);
 
     return new Proxy(raw as object, {
       get: (target, prop) => {
@@ -1345,13 +1374,13 @@ export class AIModelProvider {
             span,
             scope,
             orgId,
-            attempt.providerId,
-            attempt.modelId,
+            attempt,
             budgetCheck.reservationId,
           );
         },
         scope,
         orgId,
+        true,
       );
 
     return new Proxy(runnable as object, {
@@ -1368,18 +1397,19 @@ export class AIModelProvider {
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
-    providerId: string,
-    modelId: string,
+    config: ResolvedConfig,
     reservationId?: string,
   ): AsyncIterable<any> {
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
+        let streamCompleted = false;
         try {
           for await (const chunk of streamResult) {
             lastChunk = chunk;
             yield chunk;
           }
+          streamCompleted = true;
           const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
           // Record through even when usage is missing so the lease is released.
           await this._recordUsage({
@@ -1391,11 +1421,20 @@ export class AIModelProvider {
               : undefined,
             span,
             orgId,
-            providerId,
-            modelId,
+            providerId: config.providerId,
+            modelId: config.modelId,
             scope,
             reservationId,
           });
+          this._recordDeferredSuccess(config, orgId);
+        } catch (err) {
+          // A mid-stream provider failure is a real outage. Consumer
+          // cancellation (`break`/`return`) completes the generator without an
+          // error, so it never reaches this branch.
+          if (!streamCompleted) {
+            this._recordDeferredFailure(err, config, orgId);
+          }
+          throw err;
         } finally {
           // Runs on normal completion, a provider error, and when the consumer
           // stops early (`break`/`return` closes the generator).
