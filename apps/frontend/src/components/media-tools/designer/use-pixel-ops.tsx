@@ -215,6 +215,8 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           { type: el.type }
         ),
         approveLabel: t('designer_rasterize', 'Rasterize'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!ok) return null;
       canvas = rasterizeLayer(el);
@@ -650,6 +652,8 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         'The filters become part of the layer. They can no longer be retuned or removed.'
       ),
       approveLabel: t('designer_flatten', 'Flatten'),
+      cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!ok) return;
     store.getState().updateElement(el.id, flattenSmartFilters());

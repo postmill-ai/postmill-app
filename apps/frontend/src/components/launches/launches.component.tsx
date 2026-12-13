@@ -10,12 +10,16 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFireEvents } from '@postmill-ai/helpers/utils/use.fire.events';
-import { Calendar } from './calendar';
+import { Calendar, UndatedDraftsTray } from './calendar';
 import { DNDProvider } from '@postmill-ai/frontend/components/launches/helpers/dnd.provider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
-import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { PauseBanner } from '@postmill-ai/frontend/components/launches/post-pause';
+import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
+import { POSTS_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 
 // Kept as a shared export — imported by agents/agent.tsx.
 export const SVGLine = () => {
@@ -136,7 +140,6 @@ export const LaunchesComponent = () => {
   const fireEvents = useFireEvents();
   const t = useT();
   const { isLoading, data: integrationsRaw, mutate, error } = useIntegrationList();
-  const addChannel = useAddProvider(() => mutate(), false);
   // Guard at the consumer: `integrations` is iterated in a render `useMemo`
   // (`orderBy`), so a non-array value (error/edge response) throws during render
   // and white-screens the page. Coerce to an array so usage is always safe.
@@ -151,6 +154,10 @@ export const LaunchesComponent = () => {
       ['desc', 'asc', 'asc']
     );
   }, [integrations]);
+  useGuidedTourRegistration({
+    definition: POSTS_TOUR,
+    enabled: !isLoading && !error && sortedIntegrations.length > 0,
+  });
 
   const isSameOrigin = useCallback((opener: Window | null) => {
     // Reading `.location.origin` on a cross-origin window throws a SecurityError
@@ -213,6 +220,7 @@ export const LaunchesComponent = () => {
         <LaunchesAgentContext />
         <PostDeepLink />
         <div className="bg-newBgColorInner flex-1 flex-col flex p-[20px] mobile:p-[12px] gap-[12px]">
+          <UndatedDraftsTray />
           {error ? (
             <div className="flex-1 flex items-center justify-center">
               <div className="flex flex-col gap-[12px] text-center p-[16px]">
@@ -237,27 +245,21 @@ export const LaunchesComponent = () => {
             </div>
           ) : sortedIntegrations.length === 0 ? (
             <div className="flex-1 flex items-center justify-center">
-              <div className="flex flex-col gap-[12px] text-center max-w-[320px]">
-                <div className="font-[600] text-[20px]">
-                  {t('no_channels', 'No channels yet')}
-                </div>
-                <div className="text-[14px] text-textColor">
-                  {t('connect_your_accounts')}
-                </div>
-                <div>
-                  <button
-                    onClick={addChannel}
-                    className="bg-btnPrimary text-white px-[24px] py-[10px] rounded-[8px] text-[14px] cursor-pointer"
-                  >
-                    {t('add_channel', 'Add Channel')}
-                  </button>
-                </div>
-              </div>
+              <OnboardingEmptyState
+                icon={<CalendarIcon />}
+                title={t('no_channels', 'No channels yet')}
+                description={t(
+                  'posts_no_channels_description',
+                  'Connect a social channel to plan, publish and schedule your first post.'
+                )}
+                className="w-full max-w-[520px]"
+              />
             </div>
           ) : (
             <>
+              <PauseBanner />
               <Filters />
-              <div className="flex-1 flex">
+              <div className="flex-1 flex" data-tour="posts-calendar">
                 <Calendar />
               </div>
             </>
