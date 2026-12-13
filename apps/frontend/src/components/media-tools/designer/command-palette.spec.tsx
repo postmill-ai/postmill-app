@@ -4,9 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from './command-palette';
 import type { DesignerAction } from './actions';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
+  const translations: Record<string, string> = { designer_submenu_shapes: 'Formen' };
+  return {
+    useT: () => (key: string, fallback: string) => translations[key] ?? fallback,
+  };
+});
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -53,6 +56,30 @@ describe('CommandPalette', () => {
 
     expect(await screen.findByText('⌘S')).toBeDefined();
     expect(screen.queryByText('Ctrl + S')).toBeNull();
+  });
+
+  it('translates the submenu breadcrumb', () => {
+    render(
+      <CommandPalette
+        actions={[
+          {
+            id: 'insert-shape',
+            label: 'Rectangle',
+            menu: 'insert',
+            submenuPath: ['Shapes'],
+            run: vi.fn(),
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.change(screen.getByPlaceholderText('Type a command...'), {
+      target: { value: 'rectangle' },
+    });
+
+    expect(screen.getByText(/Formen/)).toBeDefined();
+    expect(screen.queryByText(/Shapes/)).toBeNull();
   });
 
   it('renders all selected-row text white on the accent and leaves other rows muted', () => {
