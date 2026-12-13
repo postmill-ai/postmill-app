@@ -399,8 +399,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    with a per-job timeout. Local renders stuck in `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
-   (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting
-   and the user can retry.
+   (env floor when it is gone) — plus a 60 s grace. The failure write is an atomic
+   `processing → failed` claim, so a render that finished after the sweep sampled it keeps
+   its completed outcome instead of being overwritten; the status poller then stops
+   waiting and the user can retry.
 
 ## Podman worker path
 
