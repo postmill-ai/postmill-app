@@ -7534,7 +7534,7 @@
   "designer_layer_mask": "图层蒙版",
   "designer_line_cap": "线帽",
   "designer_line_join": "连接",
-  "designer_dash_solid": "纯色",
+  "designer_dash_solid": "实线",
   "designer_dash_dashed": "虚线",
   "designer_dash_dotted": "点线",
   "designer_loading_channels_ellipsis": "加载频道中...",

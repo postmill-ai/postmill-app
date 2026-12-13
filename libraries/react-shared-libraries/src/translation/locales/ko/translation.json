@@ -7534,7 +7534,7 @@
   "designer_layer_mask": "레이어 마스크",
   "designer_line_cap": "캡",
   "designer_line_join": "조인",
-  "designer_dash_solid": "단색",
+  "designer_dash_solid": "실선",
   "designer_dash_dashed": "파선",
   "designer_dash_dotted": "점선",
   "designer_loading_channels_ellipsis": "채널 불러오는 중...",

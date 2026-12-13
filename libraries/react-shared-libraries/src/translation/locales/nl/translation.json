@@ -7534,7 +7534,7 @@
   "designer_layer_mask": "Laagmasker",
   "designer_line_cap": "Uiteinde",
   "designer_line_join": "Verbinding",
-  "designer_dash_solid": "Effen",
+  "designer_dash_solid": "Doorgetrokken",
   "designer_dash_dashed": "Gestreept",
   "designer_dash_dotted": "Gestippeld",
   "designer_loading_channels_ellipsis": "Kanalen laden...",

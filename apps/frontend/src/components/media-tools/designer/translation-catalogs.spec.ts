@@ -442,8 +442,33 @@ const LABEL_TABLE_KEYS = [
 // "Triangle" is the correct French term for the arrow-head shape, so the
 // translation legitimately matches English there.
 const LABEL_TABLE_TRANSLATION_TWINS = new Set(['fr:designer_arrow_triangle']);
+// The solid dash preset is a stroke style, not a fill type. In these locales
+// the fill label is a colour term (de "Einfarbig" = monochrome, it "Tinta
+// unita" = solid colour, …), so reusing it would mislabel the stroke control
+// next to the dashed/dotted options. Spanish, Portuguese, Russian and Turkish
+// legitimately use the same word for a solid fill and a solid line.
+const SOLID_DASH_MUST_NOT_REUSE_FILL_LABEL = [
+  'ar',
+  'de',
+  'fr',
+  'it',
+  'ja',
+  'ko',
+  'nl',
+  'pl',
+  'vi',
+  'zh',
+];
 
 describe('Designer label-table translation catalogs (KAN-256)', () => {
+  it('uses a stroke-style term for the solid dash preset, not the fill colour label', () => {
+    for (const locale of SOLID_DASH_MUST_NOT_REUSE_FILL_LABEL) {
+      const catalog = readCatalog(locale);
+      expect(catalog.designer_dash_solid, `${locale} solid dash preset`)
+        .not.toBe(catalog.designer_fill_solid);
+    }
+  });
+
   it('carries the shape and shortcut labels, translated, in every locale', () => {
     expect(LABEL_TABLE_KEYS).toHaveLength(20);
 

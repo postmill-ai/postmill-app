@@ -7534,7 +7534,7 @@
   "designer_layer_mask": "レイヤーマスク",
   "designer_line_cap": "線端",
   "designer_line_join": "線の結合",
-  "designer_dash_solid": "ソリッド",
+  "designer_dash_solid": "実線",
   "designer_dash_dashed": "破線",
   "designer_dash_dotted": "点線",
   "designer_loading_channels_ellipsis": "チャンネルを読み込み中...",
