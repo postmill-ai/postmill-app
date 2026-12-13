@@ -285,6 +285,20 @@ export function useUppyUploader(props: {
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
 
+    // The composer lock belongs to this uploader, not to whatever is still
+    // visible in Uppy. A completed batch can leave files behind for thumbnail
+    // generation or retry, while a second batch can already be queued. Track
+    // the transfers that still need to settle explicitly instead of inferring
+    // idleness from `getFiles()`.
+    const pendingFileIds = new Set<string>();
+    // A completion keeps this count raised while its `/files/save-media` calls
+    // and host callbacks run, so an overlapping batch cannot unlock it.
+    let pendingSettlements = 0;
+
+    const settleFiles = (fileIds: Iterable<string>) => {
+      for (const fileId of fileIds) pendingFileIds.delete(fileId);
+    };
+
     const uppy = new Uppy({
       autoProceed: true,
       restrictions: {
@@ -307,9 +321,31 @@ export function useUppyUploader(props: {
       },
     });
 
+    const releaseLockIfIdle = () => {
+      if (pendingSettlements > 0) return;
+
+      // Files removed outside this hook (for example a host calling
+      // `uppy.clear()`) do not always emit `file-removed`; drop ids that are no
+      // longer in Uppy before deciding the uploader is idle.
+      if (pendingFileIds.size > 0) {
+        const files = uppy.getState().files;
+        for (const fileId of pendingFileIds) {
+          if (!files[fileId]) pendingFileIds.delete(fileId);
+        }
+      }
+      if (pendingFileIds.size > 0) return;
+
+      setLockedRef.current(false);
+    };
+
     const removeSuccessfulFiles = (fileIds: string[]) => {
       const remove = () => {
+        // Settle before/without relying on `file-removed`: the host may have
+        // cleared these files already, and thumbnail cleanup must still end
+        // the batch.
+        settleFiles(fileIds);
         for (const fileId of fileIds) uppy.removeFile(fileId);
+        releaseLockIfIdle();
       };
       let thumbnailsPending = false;
       uppy.iteratePlugins((plugin) => {
@@ -369,6 +405,7 @@ export function useUppyUploader(props: {
     }
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
+      pendingFileIds.add(file.id);
       setLockedRef.current(true);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
@@ -377,11 +414,23 @@ export function useUppyUploader(props: {
         folderId: folderIdRef.current ?? '',
       });
     });
+    uppy.on('file-removed', (file) => {
+      settleFiles([file.id]);
+      releaseLockIfIdle();
+    });
     uppy.on('error', () => {
       if (!preserveFilesOnErrorRef.current) {
-        setTimeout(() => uppy.clear(), 0);
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
+        setTimeout(() => {
+          // `clear()` does not emit `file-removed`, so the tracked queue has
+          // to be emptied explicitly before releasing the lock.
+          pendingFileIds.clear();
+          fileOrderIndex = 0;
+          try {
+            uppy.clear();
+          } finally {
+            releaseLockIfIdle();
+          }
+        }, 0);
       }
       callbacksRef.current.onEnd();
     });
@@ -389,7 +438,12 @@ export function useUppyUploader(props: {
       callbacksRef.current.onStart();
     });
     uppy.on('upload-retry', (file) => {
+      if (!file) return;
       retryingFileIds.add(file.id);
+      // The failed file stayed visible for retry and was already settled from
+      // its original batch; the retry is a new transfer that holds the lock.
+      pendingFileIds.add(file.id);
+      setLockedRef.current(true);
     });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
@@ -411,68 +465,86 @@ export function useUppyUploader(props: {
       });
       if (!hasErrorInfo) uppy.info(message, 'error', 5000);
       callbacksRef.current.onFileUploadError?.(file, message);
+      // Uppy's single-file retryUpload does not emit `complete`, so a failed
+      // retry must settle itself. The file stays visible for another try.
+      if (retryingFileIds.delete(file.id)) {
+        settleFiles([file.id]);
+        releaseLockIfIdle();
+      }
     });
     uppy.on('complete', async (result) => {
-      removeSuccessfulFiles([...result.successful].map((file) => file.id));
+      // Keep the lock raised for the whole settlement: removing successful
+      // files, saving rows, and handing results to the host are all part of
+      // this batch. A second completion raises the count again.
+      pendingSettlements += 1;
 
-      callbacksRef.current.onEnd();
-      // Sort results by original add order to maintain file sequence
-      const sortedSuccessful = [...result.successful].sort((a, b) => {
-        const orderA = +((a.meta as any)?.addedOrder ?? 0);
-        const orderB = +((b.meta as any)?.addedOrder ?? 0);
-        return orderA - orderB;
-      });
+      try {
+        removeSuccessfulFiles([...result.successful].map((file) => file.id));
+        // A failed file is left in place for hosts that preserve it for retry,
+        // but its batch has settled and it no longer holds the composer lock.
+        settleFiles((result.failed ?? []).map((file) => file.id));
 
-      if (transloaditRef.current.length > 0) {
-        // @ts-ignore
-        const allRes = result.transloadit[0].results;
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        callbacksRef.current.onEnd();
+        // Sort results by original add order to maintain file sequence
+        const sortedSuccessful = [...result.successful].sort((a, b) => {
+          const orderA = +((a.meta as any)?.addedOrder ?? 0);
+          const orderB = +((b.meta as any)?.addedOrder ?? 0);
+          return orderA - orderB;
+        });
+
+        if (transloaditRef.current.length > 0) {
           // @ts-ignore
-          Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              order: +item.user_meta.addedOrder,
-            }));
-          }),
-          (item) => item.name
-        );
+          const allRes = result.transloadit[0].results;
+          const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+            // @ts-ignore
+            Object.values(allRes).flatMap((p: any[]) => {
+              return p.flatMap((item) => ({
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                order: +item.user_meta.addedOrder,
+              }));
+            }),
+            (item) => item.name
+          );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
+          const loadAllMedia = (
+            await Promise.all(
+              toSave.map(async ({ name, path, originalName, order }) => ({
+                file: await (
+                  await fetchRef.current('/files/save-media', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      name,
+                      originalName,
+                      path,
+                    }),
+                  })
+                ).json(),
+                order,
+              }))
+            )
           )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+            .sort((a, b) => {
+              return a.order - b.order;
+            })
+            .map((p) => p.file);
 
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
-        for (const savedFile of loadAllMedia) {
-          callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          for (const savedFile of loadAllMedia) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+          callbacksRef.current.onUploadSuccess(loadAllMedia);
+          return;
         }
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
-        return;
-      }
 
-      setLockedRef.current(false);
-      fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+        callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      } finally {
+        pendingSettlements -= 1;
+        fileOrderIndex = 0;
+        // Release only after this batch's rows are handed to the host and no
+        // queued batch, in-flight save, or held file remains.
+        releaseLockIfIdle();
+      }
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore
