@@ -80,6 +80,7 @@ export default defineConfig({
       'src/components/ai/**/*.spec.{ts,tsx}',
       'src/components/webhooks/**/*.spec.{ts,tsx}',
       'src/components/settings/shortlinks/**/*.spec.{ts,tsx}',
+      'src/components/autopost/**/*.spec.{ts,tsx}',
       'src/components/settings/brand/**/*.spec.{ts,tsx}',
       'src/components/settings/comms/**/*.spec.{ts,tsx}',
       'src/components/settings/template-store/**/*.spec.{ts,tsx}',
