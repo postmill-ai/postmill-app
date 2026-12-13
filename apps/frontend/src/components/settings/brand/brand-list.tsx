@@ -196,7 +196,7 @@ export const BrandList = () => {
               <EmptyState
                 title={t('no_brands_yet_title', 'No brands yet')}
                 description={t('no_brands_yet', 'No brands yet. Create your first brand to define your brand voice.')}
-                action={canCreate ? <Button onClick={openCreate}>{t('create_brand', 'Create Brand')}</Button> : undefined}
+                action={canCreate ? <Button onClick={openCreate}>{t('create_first_brand', 'Create your first brand')}</Button> : undefined}
               />
             </div>
           ) : null}
@@ -235,7 +235,7 @@ export const BrandList = () => {
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={logo.path} alt={t('brand_logo_for', '{{name}} logo', { name: brand.name, interpolation: { escapeValue: false } })} className="h-full w-full object-contain p-[6px]" />
               ) : (
-                <span className="text-[22px] font-[600] text-btnPrimaryAccent">{getBrandInitials(brand.name)}</span>
+                <span className="text-[22px] font-[600] text-textColor">{getBrandInitials(brand.name)}</span>
               );
 
               return (
@@ -298,7 +298,7 @@ export const BrandList = () => {
                     </div>
                     <div className="grid grid-cols-2 gap-x-[12px] gap-y-[5px] border-t border-newTableBorder pt-[8px] text-[12px]">
                       {[
-                        [t('assets_lower', 'assets'), brand.assets?.length || 0],
+                        [t('assets_lower', 'assets'), brand.assets?.filter((asset) => asset.kind !== 'sticker').length || 0],
                         [t('fonts_lower', 'fonts'), getBrandFontCount(brand)],
                         [t('formats_lower', 'formats'), brand.preferredFormats?.length || 0],
                         [t('templates_lower', 'templates'), brand.templateCount || 0],
@@ -319,13 +319,15 @@ export const BrandList = () => {
               );
             })}
             {canCreate ? (
-              <Button
-                secondary
-                onClick={openCreate}
-                className="aspect-square h-auto! w-full border-dashed text-[16px]"
-              >
-                {t('new_brand_card', '+ New brand')}
-              </Button>
+              <div role="listitem" className="min-w-0">
+                <Button
+                  secondary
+                  onClick={openCreate}
+                  className="aspect-square h-full! w-full border-dashed text-[16px]"
+                >
+                  {t('new_brand_card', '+ New brand')}
+                </Button>
+              </div>
             ) : null}
           </div>
         </>

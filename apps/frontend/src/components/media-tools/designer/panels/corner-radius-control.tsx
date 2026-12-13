@@ -28,7 +28,7 @@ export const CornerRadiusControl: FC<{
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">
+        <span className="text-[11px] text-newTableText">
           {t('designer_label_corner_radius', 'Corner radius')}
         </span>
         <button

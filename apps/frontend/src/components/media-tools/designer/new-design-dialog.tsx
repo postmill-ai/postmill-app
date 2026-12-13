@@ -2,6 +2,7 @@
 
 import React, { FC, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { defaultDesignName } from './design-name';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 
@@ -44,6 +45,7 @@ export const NewDesignDialog: FC<NewDesignDialogProps> = ({ store, onClose, guar
     // Label the single output as a custom format before any mode conversion
     // (setMode copies the source output's formatId/name).
     st.resizeOutput(0, width, height, mode === 'video' ? 'custom-video' : 'custom', `${width}×${height}`);
+    st.setDesignName(defaultDesignName(t('designer_custom_size_title', 'Custom size')));
     if (mode === 'video') st.setMode('video');
     st.setCurrentOutput(0);
     onClose();

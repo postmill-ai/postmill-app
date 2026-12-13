@@ -54,8 +54,8 @@ vi.mock('../hooks/useAlertRules', () => ({
 import { AlertRulesModal } from './alert-rules.modal';
 
 const INTEGRATIONS = [
-  { id: 'i1', name: 'Insta', identifier: 'instagram', picture: null },
-  { id: 'i2', name: 'My X', identifier: 'x', picture: null },
+  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null },
+  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null },
 ];
 
 const RULE = {
@@ -144,13 +144,13 @@ describe('AlertRulesModal', () => {
 
   it('does not HTML-escape channel names in the saved-rule sentence', () => {
     mockUseIntegrationList.mockReturnValue({
-      data: [{ id: 'i3', name: "Rick's Café & Bar", identifier: 'instagram', picture: null }],
+      data: [{ id: 'i3', name: "Rick's Café & Bar", identifier: 'instagram', providerName: 'Instagram', picture: null }],
     });
     stub({
       data: [{ ...RULE, integrationId: 'i3' }],
     });
     render(<AlertRulesModal />);
-    expect(screen.getByText(/on Rick's Café & Bar is at or above/)).toBeTruthy();
+    expect(screen.getByText(/on Instagram · Rick's Café & Bar is at or above/)).toBeTruthy();
     expect(
       screen.queryByText(/Rick&#39;s Café &amp; Bar/)
     ).toBeNull();
@@ -176,7 +176,7 @@ describe('AlertRulesModal', () => {
     stub({ data: [RULE] });
     render(<AlertRulesModal />);
     expect(
-      screen.getByText('Tell me when Followers on Insta is at or above 1,000')
+      screen.getByText('Tell me when Followers on Instagram · Insta is at or above 1,000')
     ).toBeTruthy();
     expect(screen.queryByText(/increase/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Enabled' })).toBeTruthy();
@@ -190,7 +190,7 @@ describe('AlertRulesModal', () => {
     );
     stub({ data: [RULE] });
     render(<AlertRulesModal />);
-    expect(screen.getByText('XLATED Followers Insta 1,000')).toBeTruthy();
+    expect(screen.getByText('XLATED Followers Instagram · Insta 1,000')).toBeTruthy();
     expect(screen.queryByText(/Tell me when Followers/)).toBeNull();
   });
 

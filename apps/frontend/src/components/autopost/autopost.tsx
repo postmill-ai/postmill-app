@@ -353,7 +353,7 @@ export const Autopost: FC = () => {
 
             {totalPages > 1 && (
               <div className="flex items-center justify-between mt-[16px] pt-[12px] border-t border-newTableBorder">
-                <div className="text-[12px] text-newTableText">{t('page_of', 'Page {page} of {total}', { page: String(page + 1), total: String(totalPages) })}</div>
+                <div className="text-[12px] text-newTableText">{t('page_of', 'Page {{page}} of {{total}}', { page: String(page + 1), total: String(totalPages) })}</div>
                 <div className="flex gap-[8px]">
                   <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0} className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40">{t('previous', 'Previous')}</button>
                   <button onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))} disabled={page >= totalPages - 1} className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40">{t('next', 'Next')}</button>
