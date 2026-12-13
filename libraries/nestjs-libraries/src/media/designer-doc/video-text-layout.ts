@@ -24,6 +24,10 @@ export interface CaptionWordPlacement {
   y: number;
   width: number;
   fontSize: number;
+  /** Leftmost painted ink, relative to the layout origin. Negative when the stroke or background box starts left of it. */
+  paintedLeft: number;
+  /** Rightmost painted ink, relative to the layout origin. */
+  paintedRight: number;
   /** Topmost painted ink, relative to the layout origin. Negative when a scaled word rises above it. */
   paintedTop: number;
   /** Bottommost painted ink, relative to the layout origin. */
@@ -39,11 +43,15 @@ export interface CaptionWordsLayout {
   words: CaptionWordPlacement[];
   contentWidth: number;
   contentHeight: number;
+  /** Leftmost painted ink across all words, relative to the layout origin. */
+  paintedLeft: number;
+  /** Rightmost painted ink across all words, relative to the layout origin. */
+  paintedRight: number;
   /** Topmost painted ink across all words, relative to the layout origin. */
   paintedTop: number;
   /** Bottommost painted ink across all words, relative to the layout origin. */
   paintedBottom: number;
-  /** An unsplittable word is wider than the caption box. */
+  /** Painted ink (glyph, background box or stroke) falls left or right of the caption box. */
   overflowX: boolean;
   /** Painted ink falls above or below the caption box. */
   overflowY: boolean;
@@ -175,8 +183,9 @@ export const layoutVideoText = (
  *
  * Both renderers grow a scaled word from its baseline: its top is
  * `y + fontSize - scaled`, so word-pop paints above the line. The painted
- * extent also includes each word's background box and the stroke ink, so
- * overflow is measured from what is actually drawn rather than the line box.
+ * extent also includes each word's background box and the stroke ink, on all
+ * four sides, so overflow is measured from what is actually drawn rather than
+ * the line box.
  */
 export const layoutCaptionWords = (
   words: CaptionLayoutWord[],
@@ -194,6 +203,8 @@ export const layoutCaptionWords = (
   let y = 0;
   let contentWidth = 0;
   let contentHeight = 0;
+  let paintedLeft = 0;
+  let paintedRight = 0;
   let paintedTop = 0;
   let paintedBottom = 0;
   let overflowX = false;
@@ -212,22 +223,29 @@ export const layoutCaptionWords = (
     // the stroke (lineWidth = strokeWidth × scale, centred on the glyph) add
     // ink beyond it.
     const strokePad = (strokeWidth * scale) / 2;
+    const inkPad = Math.max(strokePad, item.background ? 2 : 0);
+    const inkLeft = x - inkPad;
+    const inkRight = x + width + inkPad;
     const inkTop = Math.min(y + fontSize - scaledSize - strokePad, item.background ? y - 2 : Infinity);
     const inkBottom = Math.max(y + fontSize + strokePad, item.background ? y + scaledSize + 2 : -Infinity);
     placements.push({
-      word: item.word, x, y, width, fontSize: scaledSize, paintedTop: inkTop, paintedBottom: inkBottom,
+      word: item.word, x, y, width, fontSize: scaledSize,
+      paintedLeft: inkLeft, paintedRight: inkRight, paintedTop: inkTop, paintedBottom: inkBottom,
     });
     contentWidth = Math.max(contentWidth, x + width);
     contentHeight = Math.max(contentHeight, y + fontSize);
+    paintedLeft = Math.min(paintedLeft, inkLeft);
+    paintedRight = Math.max(paintedRight, inkRight);
     paintedTop = Math.min(paintedTop, inkTop);
     paintedBottom = Math.max(paintedBottom, inkBottom);
-    if (width > maxWidth + 0.5) overflowX = true;
+    if (inkLeft < -0.5 || inkRight > maxWidth + 0.5) overflowX = true;
     if (inkTop < -0.5 || inkBottom > maxHeight + 0.5) overflowY = true;
     x += width + spaceWidth;
   }
 
   return {
-    words: placements, contentWidth, contentHeight, paintedTop, paintedBottom, overflowX, overflowY,
+    words: placements, contentWidth, contentHeight,
+    paintedLeft, paintedRight, paintedTop, paintedBottom, overflowX, overflowY,
   };
 };
 

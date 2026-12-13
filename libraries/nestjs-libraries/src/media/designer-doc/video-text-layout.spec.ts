@@ -34,10 +34,15 @@ describe('layoutCaptionWords', () => {
   it('keeps an oversized first word unsplit and reports it as overflow', () => {
     const layout = layoutCaptionWords([{ word: 'abcdefgh' }], 40, 100, 10, tenPx);
     expect(layout.words).toEqual([
-      { word: 'abcdefgh', x: 0, y: 0, width: 80, fontSize: 10, paintedTop: 0, paintedBottom: 10 },
+      {
+        word: 'abcdefgh', x: 0, y: 0, width: 80, fontSize: 10,
+        paintedLeft: 0, paintedRight: 80, paintedTop: 0, paintedBottom: 10,
+      },
     ]);
     expect(layout.contentWidth).toBe(80);
     expect(layout.contentHeight).toBe(10);
+    expect(layout.paintedLeft).toBe(0);
+    expect(layout.paintedRight).toBe(80);
     expect(layout.overflowX).toBe(true);
     expect(layout.overflowY).toBe(false);
   });
@@ -84,12 +89,19 @@ describe('layoutCaptionWords', () => {
     );
     // Word "a": background starts 2px above the glyph top and ends 2px below
     // it; the 4px stroke adds 2px either side. Word "b" has only the stroke.
+    expect(layout.words[0].paintedLeft).toBe(-2);
+    expect(layout.words[0].paintedRight).toBe(12);
     expect(layout.words[0].paintedTop).toBe(-2);
     expect(layout.words[0].paintedBottom).toBe(12);
+    expect(layout.words[1].paintedLeft).toBe(18);
+    expect(layout.words[1].paintedRight).toBe(32);
     expect(layout.words[1].paintedTop).toBe(-2);
     expect(layout.words[1].paintedBottom).toBe(12);
+    expect(layout.paintedLeft).toBe(-2);
+    expect(layout.paintedRight).toBe(32);
     expect(layout.paintedTop).toBe(-2);
     expect(layout.paintedBottom).toBe(12);
+    expect(layout.overflowX).toBe(true);
     expect(layout.overflowY).toBe(true);
   });
 

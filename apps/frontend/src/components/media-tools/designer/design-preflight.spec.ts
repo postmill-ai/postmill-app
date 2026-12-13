@@ -511,6 +511,35 @@ describe('analyzeDesignerPreflight', () => {
     ]));
   });
 
+  it('uses caption stroke ink when checking text overlap', () => {
+    const word = 'abcdefghijklmnopqrst';
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'text-track', type: 'text', clips: [{
+            id: 'text-clip', text: 'B', x: 103, y: 100, width: 50, height: 50,
+            fontSize: 10, fill: '#ffffff', opacity: 1,
+          }] },
+          { id: 'caption-track', type: 'caption', clips: [{
+            id: 'caption-clip', text: word, words: [{ word, startMs: 0, endMs: 1000 }],
+            x: 0, y: 100, width: 100, height: 100, fontSize: 10, fill: '#ffffff', opacity: 1,
+            textStroke: { color: '#000000', width: 8 },
+          }] },
+        ],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+  });
+
   it('assesses a word that becomes active after an overlapping word ends', () => {
     // Bold Highlight widens the active word, and this transcript overlaps, so
     // the second word is only active once the first one's window ends.

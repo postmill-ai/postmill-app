@@ -359,7 +359,8 @@ export const analyzeDesignerPreflight = (
 
     let overflowX = false;
     let overflowY = false;
-    let contentWidth = 0;
+    let paintedLeft = 0;
+    let paintedRight = 0;
     let paintedTop = 0;
     let paintedBottom = 0;
     const strokeWidth = clip.textStroke?.width || 0;
@@ -376,7 +377,8 @@ export const analyzeDesignerPreflight = (
       if (!available) return false;
       overflowX ||= layout.overflowX;
       overflowY ||= layout.overflowY;
-      contentWidth = Math.max(contentWidth, layout.contentWidth);
+      paintedLeft = Math.min(paintedLeft, layout.paintedLeft);
+      paintedRight = Math.max(paintedRight, layout.paintedRight);
       paintedTop = Math.min(paintedTop, layout.paintedTop);
       paintedBottom = Math.max(paintedBottom, layout.paintedBottom);
       return true;
@@ -408,14 +410,16 @@ export const analyzeDesignerPreflight = (
       })))) return null;
     }
 
-    // A word-pop word rises above its line, so extend the measured box up to
-    // the topmost painted ink; box/canvas checks and overlap then see it.
+    // A word-pop word rises above its line and a background box or stroke adds
+    // ink around the glyph, so extend the measured box to every painted edge;
+    // box/canvas checks and overlap then see what the renderers actually draw.
+    const left = Math.min(0, paintedLeft);
     const top = Math.min(0, paintedTop);
     return {
       box: {
-        x: clip.x || 0,
+        x: (clip.x || 0) + left,
         y: (clip.y || 0) + top,
-        width: contentWidth,
+        width: paintedRight - left,
         height: paintedBottom - top,
         pivotX: clip.x,
         pivotY: clip.y,
