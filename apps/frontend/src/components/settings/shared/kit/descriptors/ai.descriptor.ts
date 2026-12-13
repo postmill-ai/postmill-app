@@ -177,6 +177,12 @@ export const aiDescriptor: ProviderSurfaceDescriptor<AiMeta> = {
     hub: { label: 'Hub', color: 'bg-newTableText/20 text-newTableText' },
   },
 
+  setupCapabilityMeta: {
+    text: { label: 'Writes posts', color: CAPABILITY_COLORS.text },
+    image: { label: 'Makes images', color: CAPABILITY_COLORS.image },
+    vision: { label: 'Reads images', color: CAPABILITY_COLORS.vision },
+  },
+
   form: {
     extraFields: [
       {

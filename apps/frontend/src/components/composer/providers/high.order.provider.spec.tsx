@@ -1,32 +1,93 @@
 import 'reflect-metadata';
 import React from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import dayjs from 'dayjs';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
+import { useFormContext } from 'react-hook-form';
 import { withProvider } from './high.order.provider';
+import { Input } from '@postmill-ai/react/form/input';
+import { DribbbleDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
+import { IsBoolean } from 'class-validator';
+import { designAttachmentKey } from '@postmill-ai/frontend/components/composer/design-format-matching';
 
-const fetchMock = vi.fn();
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  swr: vi.fn(),
+  openModal: vi.fn(),
+  mutate: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
+  const dayjs = (await import('dayjs')).default;
+  return { newDayjs: () => dayjs() };
+});
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => fetchMock,
+  useFetch: () => mocks.fetch,
 }));
 
 vi.mock('swr', () => ({
-  default: () => ({ data: { internalPlugs: [] }, isLoading: false }),
+  default: (key: string) => mocks.swr(key),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () =>
+    (key: string, fallback: string, params?: Record<string, string | number>) =>
+      Object.entries(params || {}).reduce(
+        (text, [name, value]) =>
+          text.replaceAll(`{{${name}}}`, String(value)),
+        fallback || key
+      ),
 }));
 
-vi.mock('@postmill-ai/frontend/components/launches/general.preview.component', () => ({
-  GeneralPreviewComponent: () => <div data-testid="preview" />,
+vi.mock('@copilotkit/react-textarea', () => ({
+  CopilotTextarea: (props: any) => <textarea {...props} />,
 }));
 
-vi.mock('@postmill-ai/frontend/components/composer/providers/channel.global.plugs', () => ({
-  ChannelGlobalPlugs: () => null,
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    hasPermission: () => true,
+  }),
 }));
+
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({
+    openModal: mocks.openModal,
+    closeAll: vi.fn(),
+  }),
+}));
+
+vi.mock(
+  '@postmill-ai/frontend/components/launches/general.preview.component',
+  async () => {
+    const ReactActual = await import('react');
+    const { IntegrationContext } = await import(
+      '@postmill-ai/frontend/components/launches/helpers/use.integration'
+    );
+    return {
+      GeneralPreviewComponent: () => {
+        const { date, postState } = ReactActual.useContext(IntegrationContext);
+        return (
+          <div
+            data-testid="preview"
+            data-date={date.toISOString()}
+            data-post-state={postState}
+          />
+        );
+      },
+    };
+  }
+);
 
 vi.mock('@postmill-ai/frontend/components/launches/internal.channels', () => ({
   InternalChannels: () => null,
@@ -45,6 +106,36 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const threadsChannel = {
+  ...channel,
+  id: 'threads-channel-1',
+  identifier: 'threads',
+  name: 'Threads channel',
+} as any;
+
+const autoPlug = {
+  title: 'Auto plug post',
+  description: 'Plug a follow-up post',
+  runEveryMilliseconds: 21600000,
+  methodName: 'autoPlugPost',
+  fields: [
+    {
+      name: 'likesAmount',
+      type: 'number',
+      placeholder: 'Amount of likes',
+      description: 'The amount of likes to trigger the plug',
+      validation: '/^\\d+$/',
+    },
+    {
+      name: 'post',
+      type: 'richtext',
+      placeholder: 'Post to plug',
+      description: 'Message content to plug',
+      validation: '/^[\\s\\S]{3,}$/g',
+    },
+  ],
+};
+
 const TestProvider = withProvider({
   postComment: PostComment.ALL,
   minimumCharacters: [],
@@ -52,21 +143,127 @@ const TestProvider = withProvider({
   maximumCharacters: 100,
 });
 
-const selectChannel = () => {
-  useLaunchStore.getState().addOrRemoveSelectedIntegration(channel, {});
+const RequiredSettings = () => {
+  const { register } = useFormContext();
+  return <Input label="Title" {...register('title')} />;
+};
+
+const RequiredProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: RequiredSettings,
+  dto: DribbbleDto,
+  maximumCharacters: 100,
+});
+
+class DefaultedSettingsDto {
+  @IsBoolean()
+  commentsEnabled!: boolean;
+
+  @IsBoolean()
+  duetEnabled!: boolean;
+}
+
+const DefaultedSettings = () => {
+  const { register } = useFormContext();
+  return (
+    <>
+      <input
+        aria-label="Comments enabled"
+        type="checkbox"
+        {...register('commentsEnabled', { value: true })}
+      />
+      <input
+        aria-label="Duet enabled"
+        type="checkbox"
+        {...register('duetEnabled', { value: false })}
+      />
+    </>
+  );
+};
+
+const DefaultedProvider = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: DefaultedSettings,
+  dto: DefaultedSettingsDto,
+  maximumCharacters: 100,
+});
+
+const TestSettings = () => {
+  const { register } = useFormContext();
+  return <input aria-label="Title" {...register('title')} />;
+};
+
+const TestProviderWithSettings = withProvider({
+  postComment: PostComment.ALL,
+  minimumCharacters: [],
+  SettingsComponent: TestSettings,
+  maximumCharacters: 100,
+});
+
+const ThreadsTestProvider = withProvider({
+  postComment: PostComment.POST,
+  minimumCharacters: [],
+  SettingsComponent: () => <div>Threads settings</div>,
+  maximumCharacters: 500,
+});
+
+const selectChannel = (integration = channel) => {
+  useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
+};
+
+const renderThreadsSettings = (savedPlugs: any[] = []) => {
+  useLaunchStore.getState().reset();
+  useLaunchStore.getState().setAllIntegrations([threadsChannel]);
+  useLaunchStore.getState().setDummy(false);
+  selectChannel(threadsChannel);
+  useLaunchStore.getState().setCurrent(threadsChannel.id);
+
+  const settingsRoot = document.createElement('div');
+  settingsRoot.id = 'social-settings';
+  document.body.appendChild(settingsRoot);
+
+  mocks.swr.mockImplementation((key: string) => ({
+    data:
+      key === '/integrations/plug/list'
+        ? {
+            plugs: [
+              {
+                identifier: 'threads',
+                name: 'Threads',
+                plugs: [autoPlug],
+              },
+            ],
+          }
+        : key === `plugs-${threadsChannel.id}`
+          ? savedPlugs
+          : { internalPlugs: [] },
+    isLoading: false,
+    mutate: mocks.mutate,
+  }));
+
+  return render(<ThreadsTestProvider id={threadsChannel.id} />);
 };
 
 describe('withProvider selection lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fetch.mockResolvedValue({ ok: true });
+    mocks.swr.mockImplementation(() => ({
+      data: { internalPlugs: [] },
+      isLoading: false,
+      mutate: mocks.mutate,
+    }));
     useLaunchStore.getState().reset();
-    useLaunchStore.getState().setAllIntegrations([channel]);
+    useLaunchStore.getState().setAllIntegrations([channel, threadsChannel]);
     useLaunchStore.getState().setDummy(true);
     selectChannel();
   });
 
   afterEach(() => {
     cleanup();
+    document.querySelector('#social-settings')?.remove();
     useLaunchStore.getState().reset();
   });
 
@@ -79,6 +276,345 @@ describe('withProvider selection lifecycle', () => {
 
     act(() => selectChannel());
     expect(container.firstChild).not.toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('focuses the requested provider settings field', () => {
+    vi.useFakeTimers();
+    const settingsRoot = document.createElement('div');
+    settingsRoot.id = 'social-settings';
+    document.body.appendChild(settingsRoot);
+    const ref = useLaunchStore.getState().selectedIntegrations[0].ref;
+    render(<TestProviderWithSettings id={channel.id} ref={ref} />);
+
+    act(() => ref?.current.fix('title'));
+    act(() => vi.runAllTimers());
+
+    expect(document.activeElement).toBe(document.querySelector('input[aria-label="Title"]'));
+    settingsRoot.remove();
+    vi.useRealTimers();
+  });
+
+  it('shows fresh plug controls and carries the inline threshold into setup', () => {
+    renderThreadsSettings();
+
+    const threshold = screen.getByLabelText(
+      'The amount of likes to trigger the plug'
+    ) as HTMLInputElement;
+    const activate = screen.getByRole('button', { name: 'Activate plug' });
+    expect(threshold.value).toBe('');
+
+    fireEvent.change(threshold, { target: { value: '25' } });
+    fireEvent.click(activate);
+
+    expect(mocks.openModal).toHaveBeenCalledTimes(1);
+    const modal = mocks.openModal.mock.calls[0][0];
+    expect(modal.children.props.draft).toMatchObject({ likesAmount: '25' });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps saved plug values and uses the existing activation endpoint', async () => {
+    renderThreadsSettings([
+      {
+        id: 'saved-plug-1',
+        activated: false,
+        plugFunction: 'autoPlugPost',
+        data: JSON.stringify([
+          { name: 'likesAmount', value: '10' },
+          { name: 'post', value: 'Saved follow-up' },
+        ]),
+      },
+    ]);
+
+    const threshold = screen.getByLabelText(
+      'The amount of likes to trigger the plug'
+    ) as HTMLInputElement;
+    expect(threshold.value).toBe('10');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Activate plug' }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith(
+        '/integrations/plugs/saved-plug-1/activate',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ status: true }),
+        })
+      )
+    );
+    expect(mocks.openModal).not.toHaveBeenCalled();
+    expect(mocks.mutate).toHaveBeenCalled();
+  });
+
+
+  it('provides the existing post state and current composer date to the preview', () => {
+    const initialDate = dayjs('2026-11-20T10:00:00');
+    act(() => {
+      useLaunchStore.getState().setCurrent(channel.id);
+      useLaunchStore.getState().setDate(initialDate);
+      useLaunchStore.getState().setGlobalValue([
+        { id: 'post-1', content: 'Main post', delay: 0, media: [] },
+      ]);
+    });
+
+    const { getByTestId } = render(
+      <ExistingDataContextProvider
+        value={{
+          integration: channel.id,
+          posts: [{ id: 'post-1', state: 'DRAFT' }],
+          settings: {},
+        }}
+      >
+        <TestProvider id={channel.id} />
+      </ExistingDataContextProvider>
+    );
+
+    expect(getByTestId('preview').getAttribute('data-post-state')).toBe('DRAFT');
+    expect(getByTestId('preview').getAttribute('data-date')).toBe(
+      initialDate.toISOString()
+    );
+
+    const nextDate = dayjs('2026-11-21T16:05:00');
+    act(() => useLaunchStore.getState().setDate(nextDate));
+    expect(getByTestId('preview').getAttribute('data-date')).toBe(
+      nextDate.toISOString()
+    );
+  });
+
+  it('writes first comments through the real provider form and sanitized settings', () => {
+    const ref = React.createRef<any>();
+    render(<TestProvider ref={ref} id={channel.id} />);
+
+    act(() => ref.current.setFirstComment('#launch #product'));
+
+    expect(ref.current.getFirstComment()).toBe('#launch #product');
+    expect(ref.current.getValues().settings.firstComment).toBe('#launch #product');
+  });
+});
+
+describe('withProvider inline settings and validation', () => {
+  const dribbble = {
+    ...channel,
+    id: 'dribbble-1',
+    identifier: 'dribbble',
+    providerName: 'Dribbble',
+    name: 'Design account',
+  };
+
+  beforeEach(() => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setAllIntegrations([dribbble]);
+    useLaunchStore.getState().setDummy(true);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(dribbble, {});
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'post-1', content: '<p>Shared text</p>', delay: 0, media: [] },
+    ]);
+    useLaunchStore.getState().setCurrent(dribbble.id);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('shows the missing title before submit and clears validation after editing', async () => {
+    const { container } = render(
+      <>
+        <div id="social-content">
+          <div id="social-settings" />
+        </div>
+        <RequiredProvider id={dribbble.id} />
+      </>
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Dribbble details' })
+    ).toBeTruthy();
+    expect(await screen.findByText('Title is required')).toBeTruthy();
+    expect(screen.queryByText('Design account Settings')).toBeNull();
+    expect(container.querySelector('#social-settings style')).toBeNull();
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().providerValidation[dribbble.id]?.valid
+      ).toBe(false)
+    );
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'A shot title' },
+    });
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().providerValidation[dribbble.id]
+      ).toEqual({ valid: true, errors: [] })
+    );
+    expect(screen.queryByText('Title is required')).toBeNull();
+  });
+
+  it('publishes a missing title while All is selected, before opening the form', async () => {
+    useLaunchStore.getState().setCurrent('global');
+    render(
+      <>
+        <div id="social-settings" />
+        <RequiredProvider id={dribbble.id} />
+      </>
+    );
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().providerValidation[dribbble.id]
+      ).toEqual({ valid: false, errors: ['Title is required'] })
+    );
+  });
+
+  it('validates registered defaults before the channel tab is opened and after it closes', async () => {
+    const defaulted = {
+      ...channel,
+      id: 'defaulted-1',
+      identifier: 'tiktok',
+      providerName: 'TikTok',
+    };
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setDummy(true);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(defaulted, {});
+    useLaunchStore.getState().setCurrent('global');
+    const providerRef = React.createRef<any>();
+    render(
+      <>
+        <div id="social-settings" />
+        <DefaultedProvider ref={providerRef} id={defaulted.id} />
+      </>
+    );
+
+    await waitFor(() =>
+      expect(
+        useLaunchStore.getState().providerValidation[defaulted.id]
+      ).toEqual({ valid: true, errors: [] })
+    );
+    const section = document.querySelector<HTMLElement>(
+      'section[data-id="defaulted-1"]'
+    );
+    expect(section?.hidden).toBe(true);
+    expect(
+      screen.getByRole('checkbox', { name: 'Comments enabled', hidden: true })
+    ).toBeDefined();
+    expect((await providerRef.current.isValid()).valid).toBe(true);
+    expect((await providerRef.current.isValid()).settings).toMatchObject({
+      commentsEnabled: true,
+      duetEnabled: false,
+    });
+
+    act(() => useLaunchStore.getState().setCurrent(defaulted.id));
+    expect(section?.hidden).toBe(false);
+    act(() => useLaunchStore.getState().setCurrent('global'));
+    expect(section?.hidden).toBe(true);
+    expect((await providerRef.current.isValid()).valid).toBe(true);
+    expect(
+      useLaunchStore.getState().providerValidation[defaulted.id]
+    ).toEqual({ valid: true, errors: [] });
+  });
+
+  it('keeps settings values when switching between the channel and All', async () => {
+    render(
+      <>
+        <div id="social-settings" />
+        <RequiredProvider id={dribbble.id} />
+      </>
+    );
+    const title = await screen.findByRole('textbox');
+    fireEvent.change(title, { target: { value: 'Preserved title' } });
+
+    act(() => useLaunchStore.getState().setCurrent('global'));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    act(() => useLaunchStore.getState().setCurrent(dribbble.id));
+    expect(screen.getByRole('textbox')).toHaveProperty(
+      'value',
+      'Preserved title'
+    );
+  });
+});
+
+
+describe('withProvider Designer format media', () => {
+  const catalog = {
+    design: { id: 'design-1', name: 'Launch' },
+    sourceFileId: 'file-ig',
+    sourceOutputId: 'ig',
+    formats: [
+      {
+        outputId: 'ig', formatId: 'ig-portrait', name: 'IG', width: 1080, height: 1350,
+        provider: 'instagram', category: 'social', file: { id: 'file-ig', path: '/ig.png' },
+      },
+      {
+        outputId: 'fb', formatId: 'fb-post', name: 'Facebook', width: 1200, height: 630,
+        provider: 'facebook', category: 'social', file: { id: 'file-fb', path: '/fb.png' },
+      },
+      {
+        outputId: 'story', formatId: 'ig-story', name: 'Story', width: 1080, height: 1920,
+        provider: 'instagram', category: 'story', file: { id: 'file-story', path: '/story.png' },
+      },
+    ],
+  } as const;
+
+  beforeEach(() => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.getState().setDummy(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('returns per-channel media with the same caption and no internal text fork', () => {
+    const instagram = { ...channel, id: 'ig', identifier: 'instagram' };
+    const facebook = { ...channel, id: 'fb', identifier: 'facebook' };
+    useLaunchStore.getState().setAllIntegrations([instagram, facebook]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(instagram, { post_type: 'post' });
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(facebook, { post_type: 'post' });
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'value-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+    ]);
+    const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+    useLaunchStore.getState().setDesignAttachment(attachmentKey, catalog as any);
+    const igRef = React.createRef<any>();
+    const fbRef = React.createRef<any>();
+
+    render(<><TestProvider ref={igRef} id="ig" /><TestProvider ref={fbRef} id="fb" /></>);
+
+    expect(igRef.current.getValues().values[0]).toMatchObject({
+      content: '<p>Same caption</p>', media: [{ id: 'file-ig' }],
+    });
+    expect(fbRef.current.getValues().values[0]).toMatchObject({
+      content: '<p>Same caption</p>', media: [{ id: 'file-fb' }],
+    });
+    expect(useLaunchStore.getState().internal).toEqual([]);
+
+    act(() => useLaunchStore.getState().setDesignManualSelection(attachmentKey, 'ig', 'story'));
+    expect(igRef.current.getValues().values[0].media[0].id).toBe('file-story');
+
+    act(() => useLaunchStore.getState().addRemoveInternal('ig'));
+    act(() => useLaunchStore.getState().setInternalValueMedia('ig', 0, [{ id: 'hand-picked', path: '/hand.png' }]));
+    act(() => useLaunchStore.getState().setDesignManualSelection(attachmentKey, 'ig', 'ig'));
+    expect(igRef.current.getValues().values[0].media).toEqual([{ id: 'hand-picked', path: '/hand.png' }]);
+  });
+
+  it('uses the provider form post_type to select Story media', () => {
+    const instagram = { ...channel, id: 'ig', identifier: 'instagram' };
+    useLaunchStore.getState().setAllIntegrations([instagram]);
+    useLaunchStore.getState().addOrRemoveSelectedIntegration(instagram, { post_type: 'story' });
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'value-1', content: '<p>Same caption</p>', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+    ]);
+    useLaunchStore.getState().setDesignAttachment(
+      designAttachmentKey('value-1', 'file-ig'),
+      catalog as any,
+    );
+    const igRef = React.createRef<any>();
+
+    render(<TestProvider ref={igRef} id="ig" />);
+
+    expect(igRef.current.getValues().values[0].media[0].id).toBe('file-story');
+    expect(useLaunchStore.getState().internal).toEqual([]);
   });
 });
