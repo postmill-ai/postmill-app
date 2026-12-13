@@ -1283,7 +1283,8 @@ describe('FileService — saved-media notice', () => {
         orgId: 'org-1',
         category: 'media',
         targetUserIds: ['user-1'],
-        channels: { email: false, push: false, inApp: true },
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         link: '/files',
         metadata: expect.objectContaining({
           reason: 'composer-left',

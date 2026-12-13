@@ -109,20 +109,40 @@ vi.mock('@postmill-ai/frontend/components/signature', () => ({
 import { Editor } from './editor';
 import { useLaunchStore } from './store';
 
-const renderEditor = (appendImages = vi.fn()) => {
-  const view = render(
-    <Editor
-      comments
-      totalPosts={1}
-      value=""
-      onChange={vi.fn()}
-      appendImages={appendImages}
-      selectedIntegration={[]}
-      dummy={false}
-      chars={{}}
-    />
-  );
-  return { ...view, appendImages };
+const editorElement = ({
+  appendImages = vi.fn(),
+  postId = 'post-1',
+  draftIntegrationId,
+}: {
+  appendImages?: ReturnType<typeof vi.fn>;
+  postId?: string;
+  draftIntegrationId?: string;
+} = {}) => (
+  <Editor
+    comments
+    totalPosts={1}
+    value=""
+    onChange={vi.fn()}
+    appendImages={appendImages}
+    selectedIntegration={[]}
+    dummy={false}
+    chars={{}}
+    postId={postId}
+    draftIntegrationId={draftIntegrationId}
+  />
+);
+
+const seedGlobalDraft = (postId = 'post-1') => {
+  useLaunchStore.setState({
+    current: 'global',
+    global: [{ id: postId, content: '', delay: 0, media: [] }],
+    internal: [],
+  });
+};
+
+const renderEditor = (options: Parameters<typeof editorElement>[0] = {}) => {
+  const view = render(editorElement(options));
+  return { ...view, appendImages: options.appendImages ?? vi.fn() };
 };
 
 beforeEach(() => {
@@ -142,6 +162,7 @@ afterEach(() => {
 
 describe('composer upload completion after leaving the composer', () => {
   it('attaches a batch that finishes while the editor is still mounted', () => {
+    seedGlobalDraft();
     const { appendImages } = renderEditor();
 
     const uploaded = [{ id: 'media-a', name: 'a.png' }];
@@ -149,7 +170,56 @@ describe('composer upload completion after leaving the composer', () => {
       h.uploaderOptions!.onUploadSuccess(uploaded);
     });
 
-    expect(appendImages).toHaveBeenCalledWith(uploaded);
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(appendImages).not.toHaveBeenCalled();
+    expect(h.toaster.show).not.toHaveBeenCalled();
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
+  it('attaches to a surviving draft when the editor remounts mid-upload', () => {
+    seedGlobalDraft();
+    const base = editorElement();
+    const { rerender } = render(base);
+    const firstUploader = h.uploaderOptions!;
+
+    // Reorder/delete increment the wrapper's mount key while the post remains.
+    rerender(React.cloneElement(base, { key: 'remounted' }));
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    act(() => {
+      firstUploader.onUploadSuccess(uploaded);
+    });
+
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(h.toaster.show).not.toHaveBeenCalled();
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
+  it('attaches to a surviving per-network draft when the editor remounts', () => {
+    useLaunchStore.setState({
+      current: 'integration-1',
+      global: [],
+      internal: [
+        {
+          integration: { id: 'integration-1' } as any,
+          integrationValue: [{ id: 'post-1', content: '', delay: 0, media: [] }],
+        },
+      ],
+    });
+    const base = editorElement({ draftIntegrationId: 'integration-1' });
+    const { rerender } = render(base);
+    const firstUploader = h.uploaderOptions!;
+
+    rerender(React.cloneElement(base, { key: 'remounted' }));
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    act(() => {
+      firstUploader.onUploadSuccess(uploaded);
+    });
+
+    expect(
+      useLaunchStore.getState().internal[0].integrationValue[0].media
+    ).toEqual(uploaded);
     expect(h.toaster.show).not.toHaveBeenCalled();
     expect(h.fetch).not.toHaveBeenCalled();
   });
