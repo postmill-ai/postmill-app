@@ -33,6 +33,19 @@ class RecordingVectorStoreAdapter implements VectorStoreAdapter {
     }
   }
 
+  async hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    return [...this.points.values()].some(
+      ({ organizationId: orgId, point }) =>
+        orgId === organizationId &&
+        point.sourceType === sourceType &&
+        point.sourceId === sourceId,
+    );
+  }
+
   async removeSource(
     organizationId: string,
     sourceType: string,

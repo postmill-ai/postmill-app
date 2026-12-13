@@ -126,6 +126,31 @@ export class PineconeVectorStoreAdapter implements VectorStoreAdapter {
     });
   }
 
+  async hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string
+  ): Promise<boolean> {
+    const dimension = Math.trunc(Number(this._cfg.dimension));
+    if (!Number.isInteger(dimension) || dimension <= 0) {
+      throw new Error('Invalid Pinecone embedding dimension');
+    }
+    // Any unit vector works: the metadata filter restricts the query to this
+    // source, and topK=1 only needs to answer whether a match exists.
+    const vector = new Array(dimension).fill(0);
+    vector[0] = 1;
+    const data = await this._dataFetch('/query', {
+      vector,
+      topK: 1,
+      filter: {
+        organizationId: { $eq: organizationId },
+        sourceType: { $eq: sourceType },
+        sourceId: { $eq: sourceId },
+      },
+    });
+    return (data?.matches?.length ?? 0) > 0;
+  }
+
   async removeSource(
     organizationId: string,
     sourceType: string,
