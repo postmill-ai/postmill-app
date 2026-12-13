@@ -241,6 +241,21 @@ describe('CalendarShareService', () => {
     }
   });
 
+  it('treats campaign drafts without a stored approval status as reviewable', async () => {
+    repository.listPublicPosts.mockResolvedValue([
+      post({ approvalStatus: null, campaignId: 'campaign-1' }),
+      post({ id: 'post-2', approvalStatus: null, campaignId: null }),
+    ]);
+    const result = await service.getPublicCalendar(
+      'secret-token',
+      '2026-12-07T00:00:00.000Z',
+      '2026-12-14T00:00:00.000Z',
+    );
+
+    expect(result.posts[0]).toMatchObject({ approvalStatus: null, reviewable: true });
+    expect(result.posts[1]).toMatchObject({ approvalStatus: null, reviewable: false });
+  });
+
   it('fails closed for missing links and deleted campaign targets', async () => {
     repository.findActiveByToken.mockResolvedValue(null);
     await expect(service.getPublicCalendar('bad', '2026-12-07', '2026-12-08')).rejects.toBeInstanceOf(NotFoundException);

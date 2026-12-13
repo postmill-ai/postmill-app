@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -171,6 +171,20 @@ describe('CalendarWeekProvider optimistic date overrides', () => {
   });
 });
 
+const ApprovalFilterProbe = () => {
+  const { posts, setApprovalFilter } = useCalendar();
+  return (
+    <>
+      <button type="button" onClick={() => setApprovalFilter(['pending'])}>
+        Pending approval
+      </button>
+      <div data-testid="approval-filter-posts">
+        {posts.map((post) => post.id).join(',')}
+      </div>
+    </>
+  );
+};
+
 describe('CalendarWeekProvider undated draft failures', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -225,6 +239,69 @@ describe('CalendarWeekProvider undated draft failures', () => {
         undatedCount: 0,
         hasError: false,
       })
+    );
+  });
+
+  it('keeps a null-status campaign draft in the pending approval filter', async () => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, {
+          p: [
+            {
+              i: 'legacy-campaign',
+              c: 'Campaign draft without a status',
+              d: '2030-01-01T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-1',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+            {
+              i: 'standalone-draft',
+              c: 'Standalone draft without a status',
+              d: '2030-01-01T10:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-2',
+              n: null,
+              tg: [],
+              ci: null,
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <ApprovalFilterProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
+        'legacy-campaign,standalone-draft'
+      )
+    );
+    fireEvent.click(screen.getByText('Pending approval'));
+    await waitFor(() =>
+      expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
+        'legacy-campaign'
+      )
     );
   });
 });

@@ -19,7 +19,8 @@ const post = (
   group: string,
   publishDate: string,
   state: CalendarPost['state'] = 'QUEUE',
-  approvalStatus?: string | null
+  approvalStatus?: string | null,
+  campaignId: string | null = null
 ) =>
   ({
     id,
@@ -27,6 +28,7 @@ const post = (
     publishDate: new Date(publishDate),
     state,
     approvalStatus,
+    campaignId,
     integration: { id: `integration-${id}`, providerIdentifier: 'instagram' },
     tags: [],
   } as CalendarPost);
@@ -125,5 +127,19 @@ describe('calendar card model', () => {
 
     expect(calendarPostStatus(future, now)).toBe('SCHEDULED');
     expect(calendarPostStatus(original, now)).toBe('PUBLISHED');
+  });
+
+  it('treats a campaign draft without a stored approval status as in review', () => {
+    expect(
+      calendarPostStatus(
+        post('legacy-campaign', 'g', '2030-01-01T10:00:00Z', 'DRAFT', null, 'campaign-1')
+      )
+    ).toBe('IN_REVIEW');
+  });
+
+  it('keeps a standalone draft without a stored approval status as draft', () => {
+    expect(
+      calendarPostStatus(post('legacy-standalone', 'g', '2030-01-01T10:00:00Z', 'DRAFT'))
+    ).toBe('DRAFT');
   });
 });
