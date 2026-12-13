@@ -259,3 +259,103 @@ describe('OrganizationRepository bootstrap registration (integration)', () => {
     }
   }, 30_000);
 });
+
+describe('OrganizationRepository deleteTeamMember credentials (integration)', () => {
+  it('removing a member revokes OAuth and federation credentials for that org only', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const userId = `remove-user-${suffix}`;
+    let orgIds: string[] = [];
+
+    try {
+      const organizationA = await prisma.organization.create({
+        data: { id: `remove-org-a-${suffix}`, name: 'Removal org A' },
+      });
+      const organizationB = await prisma.organization.create({
+        data: { id: `remove-org-b-${suffix}`, name: 'Removal org B' },
+      });
+      orgIds = [organizationA.id, organizationB.id];
+
+      await prisma.user.create({
+        data: { id: userId, email: `${userId}@example.com`, providerName: 'LOCAL' },
+      });
+      await prisma.userOrganization.createMany({
+        data: [
+          { userId, organizationId: organizationA.id },
+          { userId, organizationId: organizationB.id },
+        ],
+      });
+
+      for (const organizationId of orgIds) {
+        const app = await prisma.oAuthApp.create({
+          data: {
+            organizationId,
+            name: 'Removal test app',
+            redirectUrl: 'https://client.example.com/cb',
+            clientId: `client-${organizationId}`,
+            clientSecret: `secret-${organizationId}`,
+          },
+        });
+        await prisma.oAuthAuthorization.create({
+          data: {
+            oauthAppId: app.id,
+            userId,
+            organizationId,
+            accessToken: `token-${organizationId}`,
+          },
+        });
+        await prisma.federationGrant.create({
+          data: {
+            userId,
+            organizationId,
+            redirectUri: 'https://store.example.com/cb',
+            accessToken: `federation-${organizationId}`,
+          },
+        });
+      }
+
+      await repository.deleteTeamMember(organizationA.id, userId);
+
+      expect(
+        await prisma.userOrganization.count({
+          where: { userId, organizationId: organizationA.id },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.oAuthAuthorization.count({
+          where: { userId, organizationId: organizationA.id },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.federationGrant.count({
+          where: { userId, organizationId: organizationA.id },
+        })
+      ).toBe(0);
+      // The member still belongs to org B: its credentials must survive.
+      expect(
+        await prisma.userOrganization.count({
+          where: { userId, organizationId: organizationB.id },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.oAuthAuthorization.count({
+          where: { userId, organizationId: organizationB.id },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.federationGrant.count({
+          where: { userId, organizationId: organizationB.id },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.federationGrant.deleteMany({ where: { userId } });
+      await prisma.oAuthAuthorization.deleteMany({ where: { userId } });
+      await prisma.userOrganization.deleteMany({ where: { userId } });
+      await prisma.oAuthApp.deleteMany({ where: { organizationId: { in: orgIds } } });
+      await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.$disconnect();
+    }
+  });
+});

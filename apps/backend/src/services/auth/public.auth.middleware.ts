@@ -125,11 +125,20 @@ export class PublicAuthMiddleware implements NestMiddleware {
         }
 
         // Map the pos_ token to the granting user's ACTUAL org role (mirror the
-        // API-key branch) — never hard-code SUPERADMIN.
+        // API-key branch) — never hard-code SUPERADMIN. Fail closed when the
+        // granting membership is gone or disabled: OAuthService already
+        // enforces this, and keeping the check here means a future caller that
+        // bypasses that service still cannot fall back to a synthetic role.
         const oauthUserOrg = authorization.user?.organizations?.find(
           (o) => o.organizationId === authorization.organizationId
         );
-        const oauthRoleKey = oauthUserOrg?.roleRef?.key ?? 'member';
+        if (!oauthUserOrg || oauthUserOrg.disabled) {
+          res
+            .status(HttpStatus.UNAUTHORIZED)
+            .json({ msg: 'Invalid OAuth token' });
+          return;
+        }
+        const oauthRoleKey = oauthUserOrg.roleRef?.key ?? 'member';
 
         // @ts-ignore
         req.oauthScopes = scopes;

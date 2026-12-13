@@ -349,7 +349,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   in another org does not count. Consent and install also resolve the granting member's **current**
   `media:create`/`media:manage` through `RolesService` (the `OrgRbacGuard` path), so a read-only member
   cannot grant it and a later role downgrade or removed/disabled membership closes existing tokens
-  (`403 access_denied`).
+  (`403 access_denied`). Admin removal (`OrganizationRepository.deleteTeamMember`) also deletes that
+  membership's OAuth authorizations and federation grants in the same transaction as the membership;
+  self-leave is covered by the fail-closed membership checks even before its grant rows are cleaned up.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints

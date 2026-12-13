@@ -899,13 +899,28 @@ export class OrganizationRepository {
   }
 
   async deleteTeamMember(orgId: string, userId: string) {
-    return this._userOrg.model.userOrganization.delete({
-      where: {
-        userId_organizationId: {
-          userId,
-          organizationId: orgId,
+    // Removing a member must also retire every credential that acted for that
+    // membership. OAuth authorizations and federation grants are separate rows
+    // (not FK children of UserOrganization), so without this they outlive the
+    // membership and the ex-member keeps org access until the token expires.
+    // Fail-closed verification happens on every token use as well; this cleanup
+    // makes sure a later re-join cannot resurrect an old credential.
+    return this._transaction.model.$transaction(async (tx) => {
+      await tx.oAuthAuthorization.deleteMany({
+        where: { organizationId: orgId, userId },
+      });
+      await tx.federationGrant.deleteMany({
+        where: { organizationId: orgId, userId },
+      });
+
+      return tx.userOrganization.delete({
+        where: {
+          userId_organizationId: {
+            userId,
+            organizationId: orgId,
+          },
         },
-      },
+      });
     });
   }
 

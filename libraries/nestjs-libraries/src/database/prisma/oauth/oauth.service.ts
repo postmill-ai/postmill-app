@@ -381,7 +381,24 @@ export class OAuthService {
 
   async getOrgByOAuthToken(token: string) {
     const encrypted = this.lookupHash(token);
-    return this._oauthRepository.findByAccessToken(encrypted);
+    const authorization = await this._oauthRepository.findByAccessToken(encrypted);
+    if (!authorization) {
+      return null;
+    }
+
+    // The grant is personal to the user + org it was issued for. Token expiry
+    // and revocation are not enough: leaving or being removed from the org
+    // deletes the membership but not this row, so the access token would
+    // otherwise keep authenticating. Fail closed (the middleware maps null to
+    // 401) unless an enabled membership for the granting org still exists.
+    const membership = authorization.user?.organizations?.find(
+      (org) => org.organizationId === authorization.organizationId
+    );
+    if (!membership || membership.disabled) {
+      return null;
+    }
+
+    return authorization;
   }
 
   async getApprovedApps(userId: string) {

@@ -502,6 +502,17 @@ describe('FederationService (Postmill ID)', () => {
       await expect(exchange()).rejects.toMatchObject({ status: 400 });
     });
 
+    it('rejects a code whose consenting membership was removed before exchange', async () => {
+      const grant = makeGrant();
+      grant.user.organizations = [
+        { organizationId: 'other-org', roleRef: { key: 'owner' }, disabled: false },
+      ];
+      repository.findByCode.mockResolvedValue(grant);
+
+      await expect(exchange()).rejects.toMatchObject({ status: 400 });
+      expect(repository.markCodeExchanged).not.toHaveBeenCalled();
+    });
+
     it('rejects a redirect_uri mismatch (400)', async () => {
       await expect(
         service.exchangeCode('the-code', `${REDIRECT_URI}/other`, 'verifier-1')
@@ -627,6 +638,27 @@ describe('FederationService (Postmill ID)', () => {
         org: { id: 'org-1', name: 'Acme', role: 'owner' },
       });
     });
+
+    it('returns null when the granting membership was removed', async () => {
+      const grant = makeGrant({ scope: 'email org' });
+      grant.user.organizations = [
+        // A membership in a different org must not authenticate this grant.
+        { organizationId: 'other-org', roleRef: { key: 'owner' }, disabled: false },
+      ];
+      repository.findByAccessToken.mockResolvedValue(grant);
+
+      await expect(service.getUserInfo('posf_stale')).resolves.toBeNull();
+    });
+
+    it('returns null when the granting membership is disabled', async () => {
+      const grant = makeGrant({ scope: 'email org' });
+      grant.user.organizations = [
+        { organizationId: 'org-1', roleRef: { key: 'owner' }, disabled: true },
+      ];
+      repository.findByAccessToken.mockResolvedValue(grant);
+
+      await expect(service.getUserInfo('posf_disabled')).resolves.toBeNull();
+    });
   });
 
   describe('getDiscoveryDocument', () => {
@@ -723,6 +755,20 @@ describe('FederationService (Postmill ID)', () => {
       repository.findByAccessToken.mockResolvedValue(null);
 
       await expect(service.installTemplate('posf_nope', file)).rejects.toMatchObject({
+        status: 401,
+        response: { error: 'invalid_token' },
+      });
+      expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('401s when the granting membership was removed, even with templates:install', async () => {
+      const grant = makeGrant({ scope: 'profile org templates:install' });
+      grant.user.organizations = [
+        { organizationId: 'other-org', roleRef: { key: 'owner' }, disabled: false },
+      ];
+      repository.findByAccessToken.mockResolvedValue(grant);
+
+      await expect(service.installTemplate('posf_stale', file)).rejects.toMatchObject({
         status: 401,
         response: { error: 'invalid_token' },
       });

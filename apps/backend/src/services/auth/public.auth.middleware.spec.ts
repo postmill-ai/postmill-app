@@ -354,6 +354,52 @@ describe('PublicAuthMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it('returns 401 for a pos_ token whose granting membership was removed', async () => {
+    oauthService.getOrgByOAuthToken.mockResolvedValue({
+      organizationId: 'org-1',
+      scope: 'mcp:read',
+      organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+      user: {
+        id: 'user-1',
+        organizations: [
+          // Still a member elsewhere — must not authenticate this org's token.
+          { organizationId: 'other-org', roleId: 'role-owner', roleRef: { id: 'role-owner', key: 'owner' } },
+        ],
+      },
+    });
+    const req = mockReq('pos_stale', 'GET');
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+    expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid OAuth token' });
+    expect(next).not.toHaveBeenCalled();
+    expect((req as any).org).toBeUndefined();
+  });
+
+  it('returns 401 for a pos_ token whose granting membership is disabled', async () => {
+    oauthService.getOrgByOAuthToken.mockResolvedValue({
+      organizationId: 'org-1',
+      scope: 'mcp:read',
+      organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+      user: {
+        id: 'user-1',
+        organizations: [
+          { organizationId: 'org-1', roleId: 'role-member', roleRef: { id: 'role-member', key: 'member' }, disabled: true },
+        ],
+      },
+    });
+    const req = mockReq('pos_disabled', 'GET');
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+    expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid OAuth token' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('rejects a read-only pos_ token on a write route with 403', async () => {
     oauthService.getOrgByOAuthToken.mockResolvedValue({
       organizationId: 'org-1',
@@ -736,7 +782,16 @@ describe('PublicAuthMiddleware', () => {
           id: 'org-1',
           subscription: { subscriptionTier: 'PRO', cancelAt: at(-HOUR) },
         },
-        user: { id: 'user-1', organizations: [] },
+        user: {
+          id: 'user-1',
+          organizations: [
+            {
+              organizationId: 'org-1',
+              roleId: 'role-member',
+              roleRef: { id: 'role-member', key: 'member' },
+            },
+          ],
+        },
       });
       const req = mockReq('pos_oauthtoken', 'GET');
       const res = mockRes();

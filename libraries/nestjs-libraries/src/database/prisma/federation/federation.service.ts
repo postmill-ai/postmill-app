@@ -528,7 +528,7 @@ export class FederationService {
     const grant = await this._federationRepository.findByAccessToken(
       this.lookupHash(accessToken)
     );
-    if (!grant) {
+    if (!grant || !this.hasEnabledMembership(grant)) {
       return null;
     }
     return this.buildClaims(grant, this.sanitizeScope(grant.scope || undefined));
@@ -556,7 +556,7 @@ export class FederationService {
     const grant = await this._federationRepository.findByAccessToken(
       this.lookupHash(accessToken)
     );
-    if (!grant) {
+    if (!grant || !this.hasEnabledMembership(grant)) {
       throw new HttpException({ error: 'invalid_token' }, HttpStatus.UNAUTHORIZED);
     }
 
