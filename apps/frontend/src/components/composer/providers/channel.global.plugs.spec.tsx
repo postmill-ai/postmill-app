@@ -22,7 +22,21 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback: string) => fallback || key,
+  useT: () => (key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([name]) => name !== 'interpolation')
+      .reduce(
+        (text, [name, value]) =>
+          text.replaceAll(
+            `{{${name}}}`,
+            escapeValue
+              ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(value)
+          ),
+        fallback || key
+      );
+  },
 }));
 
 vi.mock('swr', () => ({
@@ -36,7 +50,7 @@ vi.mock('swr', () => ({
                 name: 'Threads',
                 plugs: [
                   {
-                    title: 'Auto plug post',
+                    title: "Rick's plug",
                     description: 'Add a follow-up post',
                     methodName: 'autoPlugPost',
                     runEveryMilliseconds: 21600000,
@@ -86,9 +100,10 @@ describe('ChannelGlobalPlugs editor', () => {
       </ModalManager>
     );
 
-    fireEvent.click(screen.getByText('Auto plug post'));
+    fireEvent.click(screen.getByText("Rick's plug"));
     const field = await screen.findByPlaceholderText('Post to plug');
 
+    expect(await screen.findByText("Auto Plug: Rick's plug")).toBeTruthy();
     expect(field.tagName).toBe('TEXTAREA');
     expect(mocks.copilotTextarea).not.toHaveBeenCalled();
     fireEvent.change(field, { target: { value: 'Follow-up post' } });
@@ -106,7 +121,7 @@ describe('ChannelGlobalPlugs editor', () => {
       </ModalManager>
     );
 
-    fireEvent.click(screen.getByText('Auto plug post'));
+    fireEvent.click(screen.getByText("Rick's plug"));
 
     expect(await screen.findByTestId('copilot-textarea')).toBeTruthy();
     expect(mocks.copilotTextarea).toHaveBeenCalled();

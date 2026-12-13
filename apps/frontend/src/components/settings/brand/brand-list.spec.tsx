@@ -299,6 +299,20 @@ describe('BrandList', () => {
     expect(screen.getByRole('button', { name: "Actions for Rick's Café" })).toBeTruthy();
   });
 
+  it('does not HTML-escape a brand name in the delete prompt', async () => {
+    brandsState = {
+      data: [brand({ id: 'brand-c', name: "Rick's Café", isDefault: false })],
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    fireEvent.click(await screen.findByRole('button', { name: "Actions for Rick's Café" }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+
+    await waitFor(() => expect(deleteDialogMock).toHaveBeenCalledWith('Delete "Rick\'s Café"?'));
+  });
+
   it('opens the same New brand dialog from the header and final grid card', async () => {
     renderList();
     await screen.findByRole('img', { name: 'Brand A logo' });
