@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
 
@@ -40,14 +40,34 @@ const openSwitcher = () =>
     screen.getByRole('button', { name: /select organization/i })
   );
 
+const originalLocation = window.location;
+const stubLocation = () => {
+  const location = { href: '', assign: vi.fn(), reload: vi.fn() };
+  Object.defineProperty(window, 'location', {
+    value: location,
+    writable: true,
+    configurable: true,
+  });
+  return location;
+};
+
 describe('OrganizationSelector leave action', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    stubLocation();
     mocks.orgs = [{ id: 'org-1', name: 'Current org' }];
     mocks.deleteDialog.mockResolvedValue(true);
     mocks.fetch.mockResolvedValue({
       ok: true,
       json: async () => ({ nextOrgId: 'org-2' }),
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
     });
   });
 
@@ -80,6 +100,7 @@ describe('OrganizationSelector leave action', () => {
   });
 
   it('posts to the leave endpoint and lands on the next organization', async () => {
+    const location = stubLocation();
     render(<OrganizationSelector />);
     openSwitcher();
 
@@ -93,6 +114,23 @@ describe('OrganizationSelector leave action', () => {
       })
     );
     expect(mocks.deleteDialog).toHaveBeenCalled();
+    await waitFor(() => expect(location.href).toBe('/dashboard'));
+  });
+
+  it('lands on no-workspace when there is no remaining organization', async () => {
+    const location = stubLocation();
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ nextOrgId: null }),
+    });
+    render(<OrganizationSelector />);
+    openSwitcher();
+
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /leave organization/i })
+    );
+
+    await waitFor(() => expect(location.href).toBe('/no-workspace'));
   });
 
   it('does nothing when the confirmation is dismissed', async () => {
