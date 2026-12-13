@@ -467,7 +467,7 @@ export class MediaJobLifecycleService {
   // File row + render-queue card. Best-effort: a failed sibling is logged and never fails the
   // primary job's completion — but the whole batch was billed, so a dropped sibling is reported
   // to the user through one persistent media notification naming how many artifacts were lost
-  // and why (§6.2).
+  // and why (§6.2). Returns the number of extras that landed.
   private async _landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
@@ -538,9 +538,13 @@ export class MediaJobLifecycleService {
         primary,
         'success',
         `AI ${primary.operation} batch ready`,
-        `${saved} extra file${saved === 1 ? '' : 's'} from this ${primary.operation} batch ${
+        `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
           saved === 1 ? 'was' : 'were'
-        } saved to the media library.`,
+        } saved to the media library, alongside the first.`,
+        {
+          link: '/files',
+          metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
+        },
       );
     }
 
@@ -1319,6 +1323,7 @@ export class MediaJobLifecycleService {
     type: 'success' | 'fail',
     subject: string,
     message: string,
+    extra?: { link?: string; metadata?: Record<string, unknown> },
   ): Promise<void> {
     try {
       await this._notificationService.notify({
@@ -1326,7 +1331,8 @@ export class MediaJobLifecycleService {
         category: 'media',
         title: subject,
         message,
-        metadata: { mediaJobId: job.id, operation: job.operation },
+        ...(extra?.link ? { link: extra.link } : {}),
+        metadata: { ...extra?.metadata, mediaJobId: job.id, operation: job.operation },
         channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {

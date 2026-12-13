@@ -20,7 +20,7 @@ function makeService() {
   const lifecycle = {
     createPendingJob: vi.fn().mockResolvedValue({ id: 'job-1' }),
     completeJob: vi.fn().mockResolvedValue(true),
-    landExtraArtifacts: vi.fn().mockResolvedValue(undefined),
+    landExtraArtifacts: vi.fn().mockResolvedValue(0),
     attachProviderJob: vi.fn().mockResolvedValue(undefined),
     failJob: vi.fn().mockResolvedValue(undefined),
     webhookUrlFor: vi.fn().mockReturnValue('https://api.example.com/webhook/job-1'),

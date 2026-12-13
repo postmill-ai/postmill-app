@@ -101,9 +101,11 @@ behavior.
 
 Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
 generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
-`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
-`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice.
+`landExtraArtifacts` sends **one** aggregate `media` in-app notice (`AI <operation> batch ready`,
+with `link: '/files'` and metadata `{ extraCount, batchPrimaryJobId, mediaJobId, operation }`) naming
+how many extra files were stored, so the paid extras are not discoverable only by browsing Files. It
+counts only siblings whose `completeJob` returned true; a fan-out that stores nothing sends no
+notice. The notice is sent once per primary job — the completion claim short-circuits re-runs.
 
 Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
 aggregates every terminally failed sibling into one in-app-only `media` notification (title/count,
