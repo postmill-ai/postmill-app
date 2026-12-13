@@ -315,6 +315,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   HTTP **403** (`org-rbac.guard.ts:98`). Question: "is this member allowed?"
 - `User.isSuperAdmin` bypasses RBAC (`org-rbac.guard.ts:75`) — **not** billing. A route
   may carry both decorators.
+- `@CheckIntegratorPolicies(...)` is the credential-scoped variant of the billing gate:
+  same `402` outcome, but enforced **only** for public-API credentials (API key / `pos_`
+  OAuth token) and never for the dashboard session cookie. Use it on dual-consumed public
+  routes where the in-app UI must stay ungated — e.g. `/public/v1/analytics/*` mutations
+  (KAN-1609). `PoliciesGuard` merges these policies only when `PublicAuthMiddleware`
+  stamped a header auth source.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by

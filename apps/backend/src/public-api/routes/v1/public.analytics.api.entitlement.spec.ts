@@ -237,6 +237,41 @@ describe('analytics mutation entitlement — KAN-1609', () => {
     },
   );
 
+  it('a Starter API key is blocked by the API entitlement, not the competitors cap, on POST /watchlist', async () => {
+    // `POST /watchlist` also carries a regular competitors limit. Grant it so
+    // the 402 is unambiguously the integrator-only API policy, not the route's
+    // existing billing policy.
+    const handler = routes.find(
+      ([name]) => name === 'addWatchlistEntry'
+    )?.[1];
+    expect(handler).toBeDefined();
+    const { guard, check } = guardFor([
+      [AuthorizationActions.Create, Sections.COMPETITORS],
+    ]);
+
+    const err = await guard
+      .canActivate(
+        buildContext(handler!, {
+          path: '/public/v1/analytics/watchlist',
+          authSource: 'api-key',
+          org,
+        }),
+      )
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SubscriptionException);
+    expect(err.getStatus()).toBe(HttpStatus.PAYMENT_REQUIRED);
+    expect(err.getResponse()).toEqual({
+      section: Sections.API,
+      action: AuthorizationActions.Create,
+    });
+    expect(check.mock.calls[0][3]).toEqual(
+      expect.arrayContaining([
+        [AuthorizationActions.Create, Sections.API],
+      ]),
+    );
+  });
+
   it('a regular read API policy would gate a Starter dashboard cookie', async () => {
     // Guards the metadata sweeper: @CheckPolicies([Read, API]) must not be used
     // on the analytics reads, because it binds the cookie caller too.

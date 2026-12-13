@@ -225,6 +225,44 @@ describe('PoliciesGuard', () => {
     }
   );
 
+  it.each(['api-key', 'oauth'])(
+    'does not let a regular read policy waive the integrator-only gate (%s)',
+    async (authSource) => {
+      // A route can carry both kinds: e.g. a read-parity policy plus an
+      // integrator-only write gate. The read-only waiver applies to the whole
+      // merged list, so it must not short-circuit when a non-read integrator
+      // policy is present.
+      const routePolicies: AbilityPolicy[] = [
+        [AuthorizationActions.Read, Sections.COMPETITORS],
+      ];
+      const integratorPolicies: AbilityPolicy[] = [
+        [AuthorizationActions.Create, Sections.API],
+      ];
+      mockPolicies(reflector, routePolicies, integratorPolicies);
+      permissionsService.check.mockResolvedValue(buildAbility(routePolicies));
+
+      const err = await guard
+        .canActivate(
+          buildContext({
+            path: '/public/v1/analytics/watchlist',
+            authSource,
+            org: { id: 'o1', createdAt: new Date(), users: [] },
+          })
+        )
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(SubscriptionException);
+      expect(err.getResponse()).toEqual({
+        section: Sections.API,
+        action: AuthorizationActions.Create,
+      });
+      expect(permissionsService.check.mock.calls[0][3]).toEqual([
+        ...routePolicies,
+        ...integratorPolicies,
+      ]);
+    }
+  );
+
   it('ignores integrator-only policies for dashboard cookie sessions', async () => {
     mockPolicies(reflector, undefined, [
       [AuthorizationActions.Create, Sections.API],
