@@ -372,23 +372,28 @@ export function useUppyUploader(props: {
         );
 
         // Each /files/save-media call persists its file independently. Settle
-        // them all so one rejected call (a network failure or a 2xx body that
-        // is not JSON) cannot discard the rows that already saved, and so the
-        // lock is released and the completion callback still runs.
+        // them all so one rejected call (a network failure, a non-OK response
+        // or a 2xx body that is not JSON) cannot discard the rows that already
+        // saved, and so the lock is released and the completion callback still
+        // runs.
         const settled = await Promise.allSettled(
-          toSave.map(async ({ name, path, originalName, order }) => ({
-            file: await (
-              await fetchRef.current('/files/save-media', {
-                method: 'POST',
-                body: JSON.stringify({
-                  name,
-                  originalName,
-                  path,
-                }),
-              })
-            ).json(),
-            order,
-          }))
+          toSave.map(async ({ name, path, originalName, order }) => {
+            const response = await fetchRef.current('/files/save-media', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                originalName,
+                path,
+              }),
+            });
+            // A non-OK response body is an error envelope, not a File row.
+            // Reject it so the row is probed instead of being confirmed to the
+            // composer as saved media.
+            if (!response.ok) {
+              throw new Error(`save-media responded ${response.status}`);
+            }
+            return { file: await response.json(), order };
+          })
         );
 
         const loadAllMedia: any[] = [];
