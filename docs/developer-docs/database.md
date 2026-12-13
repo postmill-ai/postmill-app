@@ -92,7 +92,7 @@ pnpm run prisma-migrate-deploy
 
 - **`prisma-migrate-dev`** authors and applies the migration locally; the committed migration is the source of truth for what every other environment applies via `prisma-migrate-deploy`.
 - **`prisma-schema-diff`** = `prisma migrate diff --from-url $DATABASE_URL --to-schema-datamodel [schema] --script` — the forward SQL only (no rollback); used to feed the destructive guard.
-- **`prisma-schema-check`** (`tools/db/schema-check.sh`) pipes the live `prisma-schema-diff` output into `tools/db/schema-destructive-guard.mjs` (Node, no deps); `pnpm run prisma-schema-check -- --file [path]` guards a saved diff instead, without touching the database. The guard reads SQL from `--file [path]` (or stdin) and **exits 1** if it finds `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT` or `ADD COLUMN ... NOT NULL` without a `DEFAULT`.
+- **`prisma-schema-check`** (`tools/db/schema-check.sh`) pipes the live `prisma-schema-diff` output into `tools/db/schema-destructive-guard.mjs` (Node, no deps); `pnpm run prisma-schema-check -- --file [path]` guards a saved diff instead, without touching the database. The guard reads SQL from `--file [path]` (or stdin) and **exits 1** if it finds `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT` or `ADD COLUMN ... NOT NULL` without a `DEFAULT`. The `NOT NULL` check runs per `ADD COLUMN` clause, so a `DROP NOT NULL`/`SET NOT NULL` on another clause of the same combined Prisma `ALTER TABLE` neither trips nor masks it.
 - **Destructive changes** (drops, in-place renames, a new required column) must follow an **expand/contract** plan — add the new shape, backfill, switch reads/writes, then drop the old shape in a follow-up migration — and the guard must be explicitly overridden with `ALLOW_DESTRUCTIVE_SCHEMA=true` to acknowledge the data-loss risk:
 
   ```bash
@@ -106,7 +106,7 @@ pnpm run prisma-migrate-deploy
 `.github/workflows/test.yml` enforces two gates on every PR:
 
 1. **Migration drift check** — applies the committed migrations to an empty CI Postgres with `prisma-migrate-deploy`, then runs `prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel [schema] --exit-code`. It exits 0 only when the deployed migrations fully represent the schema; a schema edit committed **without** a matching migration makes it exit 2 and fails the job.
-2. **Destructive schema guard** — diffs the PR schema against `origin/main`'s schema and runs `schema-destructive-guard.mjs --file` on the result, so a destructive change cannot merge without the `ALLOW_DESTRUCTIVE_SCHEMA` override.
+2. **Destructive schema guard** — runs the guard's own unit tests (`node --test tools/db/schema-destructive-guard.test.mjs`), then diffs the PR schema against `origin/main`'s schema and runs `schema-destructive-guard.mjs --file` on the result, so a destructive change cannot merge without the `ALLOW_DESTRUCTIVE_SCHEMA` override.
 
 > **Destructive pushes are exceptional** — they require the expand-contract procedure plus a DB snapshot taken immediately before the push.
 
@@ -154,14 +154,14 @@ See [Backend Conventions](./backend-conventions.md) for the full layering rules 
 | `audit/` | Audit log writes |
 | `auth-providers/` | Platform login provider config (`AuthProviderConfig`) |
 | `autopost/` | AutoPost CRUD |
-| `brands/` | Brand profiles (`AIBrandProfile`, many-per-org) |
+| `brands/` | Brand profiles (`AIBrandProfile`, many-per-org) and their hashtag sets (`BrandHashtagSet`) |
 | `campaigns/` | Campaign CRUD + post association |
 | `content-packs/` | Per-org content-pack config (`ContentPackConfig`) |
 | `design/` | Designer designs, batches, version history, recent opens, sharing, templates and folders (`Design`, `DesignBatch`, `DesignVersion`, `DesignerRecentOpen`, `DesignShare`, `DesignShareComment`, `DesignTemplate`, `DesignTemplateFolder`) |
 | `emails/` | Email send-log lifecycle |
 | `featured-providers/` | Curated featured-provider list |
 | `federation/` | Postmill ID signing key and grants (`InstanceIdentity`, `FederationGrant`) |
-| `file/` | Media file CRUD and folder operations |
+| `file/` | Media file CRUD, folder operations and usage tracking (`FileUsageEvent`) |
 | `health/` | Database ping for the `/health/ready` readiness probe |
 | `inngest-runs/` | Latest Inngest cron run per function (`InngestFunctionRun`) |
 | `integrations/` | Integration/plug/webhook management |
@@ -170,18 +170,19 @@ See [Backend Conventions](./backend-conventions.md) for the full layering rules 
 | `migration-ledger/` | Internal migration bookkeeping (`MigrationLedger`) |
 | `notifications/` | Notification delivery |
 | `oauth/` | OAuth app and authorization management |
-| `org-portability/` | Owner-only organization export/import jobs (`OrgPortabilityJob`), archive writer/reader, cross-domain import transaction |
+| `org-portability/` | Organization export (owner-only) / import (owner or admin) jobs (`OrgPortabilityJob`), archive writer/reader, cross-domain import transaction |
 | `organizations/` | Organization and user-org relationship |
-| `posts/` | Post CRUD, state transitions, recursive queries |
+| `posts/` | Post CRUD, state transitions, recursive queries, client calendar shares (`CalendarShare`) |
 | `provider-configs/` | `OrgProviderConfiguration` |
 | `retention/` | Retention-bound pruning queries for the `retention-purge` cron |
 | `roles/` | RBAC roles and permissions (`AppRole`/`Permission`) |
 | `sets/` | Content set management |
 | `short-links/` | Per-org short-link provider config |
 | `signatures/` | Signature management |
-| `social-comments/` | Social comment sync, read-state tracking |
+| `social-comments/` | Social comment sync, read-state tracking, inbox saved replies (`InboxSavedReply`) |
 | `storage/` | Storage provider config (S3, R2, B2, etc.) |
-| `subscriptions/` | Billing subscriptions, payment-webhook ledger (`PaymentEvent`) |
+| `subscriptions/` | Billing subscriptions, payment-webhook ledger (`PaymentEvent`), cancellation feedback (`SubscriptionCancellationFeedback`) |
+| `template-store/` | Template store registration, per-org pairing and sell submissions (`TemplateStoreRegistration`, `TemplateStorePairing`, `TemplateStoreSubmission`) |
 | `users/` | User CRUD, profiles (`UserProfile`), sessions |
 | `vpn/` | Per-org VPN/proxy provider config (`OrgVpnConfig`) |
 | `watchlist/` | Competitor account and metric tracking |
@@ -210,6 +211,8 @@ Models with encrypted fields:
 - `OAuthApp` — `clientSecret`
 - `OAuthAuthorization` — `accessToken`, `refreshToken`
 - `InstanceIdentity` — `privateKeyEnc` (the Postmill ID signing key)
+- `TemplateStoreRegistration` — `clientSecretEnc`, `registrationTokenEnc`
+- `TemplateStorePairing` — `accessTokenEnc`, `refreshTokenEnc`
 
 Refresh tokens for login sessions are **hashed**, not encrypted — `Session.tokenHash` stores `sha256(refreshToken)`; the token itself is never persisted.
 
@@ -240,4 +243,4 @@ total_connections ≈ (backend_replicas + inngest_workers) × DATABASE_CONNECTIO
 
 A reasonable start for a small/medium deployment: `DATABASE_CONNECTION_LIMIT=10`, `DATABASE_POOL_TIMEOUT=20`. Raise the limit only after confirming Postgres `max_connections` (or the pgBouncer pool) has room across **all** backend replicas plus the Inngest worker. When fronted by pgBouncer in transaction mode, set a low per-process limit and let the bouncer pool.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

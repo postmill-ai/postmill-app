@@ -11,6 +11,7 @@ import type {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { activateGradientTool } from '../gradient-draft';
 
 /**
  * The settings of a fill layer.
@@ -30,13 +31,24 @@ export const FillLayerInspector: FC<{
   const brandColors = useBrandColors();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
   const updateElements = store((s: any) => s.updateElements);
+  const updateElementsSilent = store((s: any) => s.updateElementsSilent);
 
   const style: DesignerFillStyle = element.fillStyle || { type: 'solid', color: '#2B5CD3' };
-  const set = (next: Partial<DesignerFillStyle>) =>
-    updateElements(ids, { fillStyle: { ...style, ...next } } as Partial<DesignerElement>);
+  const set = (next: Partial<DesignerFillStyle>, commit = true) =>
+    (commit ? updateElements : updateElementsSilent)(ids, {
+      fillStyle: { ...style, ...next },
+    } as Partial<DesignerElement>);
 
   return (
     <InspectorTabGroup for="style" active={tab}>
+      <button
+        type="button"
+        onClick={() => activateGradientTool(store, element)}
+        disabled={element.locked || element.hidden}
+        className="mb-2 min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover disabled:opacity-40"
+      >
+        {t('designer_draw_gradient', 'Draw on canvas')}
+      </button>
       <SegmentedControl
         value={style.type}
         options={[
@@ -49,7 +61,8 @@ export const FillLayerInspector: FC<{
       {style.type === 'gradient' ? (
         <GradientEditor
           value={style.gradient as DesignerGradient}
-          onChange={(g) => set({ gradient: g })}
+          onChange={(g) => set({ gradient: g }, false)}
+          onCommit={() => store.getState().pushHistory()}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
