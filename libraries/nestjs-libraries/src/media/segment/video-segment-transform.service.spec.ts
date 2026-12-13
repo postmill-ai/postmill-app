@@ -154,6 +154,7 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'make it anime',
       trimStartMs: 2000,
       trimEndMs: 5000,
+      userId: 'user-1',
     });
 
     expect(result).toBe('job-1');
@@ -172,6 +173,7 @@ describe('VideoSegmentTransformService', () => {
       'org-1',
       'make it anime',
       'https://cdn.example.com/uploads/segment.mp4',
+      'user-1',
     );
     expect(mockRmSync).toHaveBeenCalled();
   });
@@ -195,9 +197,15 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'p',
       trimStartMs: 0,
       trimEndMs: 10000,
+      userId: 'user-1',
     });
     expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
-    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'p', 'https://example.com/v.mp4');
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'p',
+      'https://example.com/v.mp4',
+      'user-1',
+    );
   });
 
   it('reads org-storage files through the storage adapter instead of safeFetch', async () => {

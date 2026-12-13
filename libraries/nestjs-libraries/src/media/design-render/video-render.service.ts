@@ -210,6 +210,7 @@ export class VideoRenderService {
       folderId?: string;
       templateStoreSubmissionId?: string;
     },
+    userId?: string,
   ) {
     const composition = body.composition || {};
     const scale = body.scale || 1;
@@ -240,6 +241,7 @@ export class VideoRenderService {
 
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
+      userId,
       provider: 'chromium-ffmpeg',
       operation: 'video',
       costUsd: 0,

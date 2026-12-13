@@ -2983,7 +2983,8 @@ export class AiDesignerConductorService {
         submitted = await this._aiDefaults.imageToVideo(
           ctx.orgId,
           prompt,
-          sourceUrl
+          sourceUrl,
+          ctx.userId
         );
       } catch (err) {
         if (!(err instanceof DefaultNotConfiguredError)) {
@@ -2996,7 +2997,7 @@ export class AiDesignerConductorService {
     }
     if (!submitted) {
       try {
-        submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt);
+        submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt, ctx.userId);
       } catch (err) {
         if (err instanceof DefaultNotConfiguredError) return null;
         throw err;
@@ -4967,7 +4968,7 @@ export class AiDesignerConductorService {
     // default — condition on the current subject when it is a still image.
     let submitted: string | undefined;
     try {
-      submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt);
+      submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt, ctx.userId);
     } catch (err) {
       if (!(err instanceof DefaultNotConfiguredError)) {
         this._logger.warn(
@@ -4984,7 +4985,12 @@ export class AiDesignerConductorService {
           : null;
       if (still) {
         try {
-          submitted = await this._aiDefaults.imageToVideo(ctx.orgId, prompt, still);
+          submitted = await this._aiDefaults.imageToVideo(
+            ctx.orgId,
+            prompt,
+            still,
+            ctx.userId
+          );
         } catch (err) {
           this._logger.warn(
             `Revise image-to-video failed: ${aiDesignerFailureLog(err)}`,

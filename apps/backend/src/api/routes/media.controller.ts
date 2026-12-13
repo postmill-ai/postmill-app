@@ -17,7 +17,8 @@ import {
 import { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiTags } from '@nestjs/swagger';
@@ -85,15 +86,16 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateVideoDto
   ) {
     try {
       let artifact: string;
       const prompt = body.prompt || '';
       if (body.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl);
+        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl, user.id);
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, user.id);
       }
       return { id: artifact, status: 'pending' };
     } catch (err) {
@@ -445,10 +447,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async upscaleVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: UpscaleVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl);
+      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl, user.id);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -463,10 +466,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async removeVideoBackground(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: RemoveVideoBackgroundDto
   ) {
     try {
-      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, { model: body.model });
+      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, {
+        model: body.model,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -481,10 +488,16 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoToVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoToVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl);
+      const result = await this._aiDefaults.videoToVideo(
+        org.id,
+        body.prompt,
+        body.videoUrl,
+        user.id,
+      );
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -506,10 +519,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoSegmentTransform(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoSegmentTransformDto
   ) {
     try {
-      const result = await this._videoSegmentTransform.transformSegment(org.id, body);
+      const result = await this._videoSegmentTransform.transformSegment(org.id, {
+        ...body,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -524,10 +541,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateMusic(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateMusicDto
   ) {
     try {
-      const result = await this._aiDefaults.textToMusic(org.id, body.prompt);
+      const result = await this._aiDefaults.textToMusic(org.id, body.prompt, user.id);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -542,10 +560,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateAvatar(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateAvatarDto
   ) {
     try {
-      const result = await this._aiDefaults.videoAvatar(org.id, body.script, { imageUrl: body.imageUrl });
+      const result = await this._aiDefaults.videoAvatar(org.id, body.script, {
+        imageUrl: body.imageUrl,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -560,6 +582,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateSlide(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateSlideDto
   ) {
     try {
@@ -575,6 +598,7 @@ export class MediaController {
         throw new BadRequestException('A prompt or at least one image is required');
       }
       const result = await this._aiDefaults.imageSlide(org.id, prompt, body.imageUrls, {
+        userId: user.id,
         fitMode: body.fitMode,
         aspect: body.aspect,
         width: body.width,

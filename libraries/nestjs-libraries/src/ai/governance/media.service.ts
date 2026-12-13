@@ -1902,7 +1902,10 @@ export class AiMediaService {
 
   // ── Video edits (async) ──
 
-  async upscaleVideo(videoUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
+  async upscaleVideo(
+    videoUrl: string,
+    options?: { orgId?: string; userId?: string; scale?: number },
+  ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'video-upscale');
 
     let lastError: Error | undefined;
@@ -1920,6 +1923,7 @@ export class AiMediaService {
           const costUsd = await this._chargeCost('video-upscale', candidate.adapter.identifier, candidate.adapter.identifier, options.orgId);
           const job = await this._lifecycle.createPendingJob({
             organizationId: options.orgId,
+            userId: options.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-upscale',
             costUsd,
@@ -1953,7 +1957,10 @@ export class AiMediaService {
     );
   }
 
-  async removeVideoBackground(videoUrl: string, options?: { orgId?: string; model?: string }): Promise<string> {
+  async removeVideoBackground(
+    videoUrl: string,
+    options?: { orgId?: string; userId?: string; model?: string },
+  ): Promise<string> {
     // A caller-pinned model (the Designer's White/Green-screen choice) must be
     // on the curated 'video-background' allowlist — the client sends a raw
     // Replicate model id, so without this check the field would be an
@@ -1979,6 +1986,7 @@ export class AiMediaService {
           const costUsd = await this._chargeCost('video-bg', candidate.adapter.identifier, candidate.adapter.identifier, options.orgId);
           const job = await this._lifecycle.createPendingJob({
             organizationId: options.orgId,
+            userId: options.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-bg',
             costUsd,

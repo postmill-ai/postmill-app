@@ -234,7 +234,7 @@ describe('agent tool characterization', () => {
       access: { mode: 'user' },
     });
 
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith(org.id, 'a cat walking');
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith(org.id, 'a cat walking', user.id);
     expect(result).toMatchObject({ id: 'video-1' });
   });
 
