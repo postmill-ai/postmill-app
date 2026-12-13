@@ -730,7 +730,11 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       appendImages(result);
-      uppy.clear();
+      // Do not clear the whole Uppy instance here. A second batch can still be
+      // queued or uploading, and clearing removes it from Uppy's state so its
+      // own completion is never delivered (the requests keep running and the
+      // media lands in Files with no notice). The uploader already removes the
+      // completed batch's successful files.
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},
