@@ -1607,7 +1607,14 @@ export class PostsService {
           orgId,
           posts[0].state,
           posts[0].integration?.providerVersion ?? undefined
-        ).catch((err) => {});
+        ).catch((err) => {
+          Logger.warn(
+            `Failed to re-emit post/publish after creating post ${posts[0].id}: ${
+              (err as Error)?.message
+            }`,
+            PostsService.name
+          );
+        });
       }
 
       Sentry.metrics.count('post_created', 1);
