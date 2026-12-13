@@ -2,11 +2,11 @@ import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import {
-  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
-  beginNoWorkspaceSaveBatch,
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
-  endNoWorkspaceSaveBatch,
-  isNoWorkspaceSaveBatchActive,
+  endNoWorkspaceBatch,
+  isNoWorkspaceBatchActive,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockShow = vi.fn();
@@ -174,8 +174,8 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 
   afterEach(() => {
-    while (isNoWorkspaceSaveBatchActive()) {
-      endNoWorkspaceSaveBatch();
+    while (isNoWorkspaceBatchActive()) {
+      endNoWorkspaceBatch();
     }
     consumeNoWorkspaceRedirectPending();
     window.history.pushState({}, '', '/');
@@ -222,7 +222,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
   it('defers an unmarked request while a save batch is in flight', async () => {
     window.history.pushState({}, '', '/files');
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
     try {
       // The app-wide unread-count poll carries no marker. It must not unload
       // the tab before the uploader can stash what the batch already saved.
@@ -235,7 +235,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
       expect(result).toBe(true);
       expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
     } finally {
-      endNoWorkspaceSaveBatch();
+      endNoWorkspaceBatch();
     }
 
     // The deferred poll recorded the lost workspace for the settling batch.
@@ -256,8 +256,8 @@ describe('LayoutContext afterRequest — no workspace', () => {
     vi.useFakeTimers();
     try {
       window.history.pushState({}, '', '/files');
-      beginNoWorkspaceSaveBatch();
-      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+      beginNoWorkspaceBatch();
+      vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
 
       // The save request never settled. The Deferred redirect must not hold the
       // tab hostage: the poll's NO_WORKSPACE routes as usual.

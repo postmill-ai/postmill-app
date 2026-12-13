@@ -1,10 +1,10 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  beginNoWorkspaceSaveBatch,
+  beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
-  endNoWorkspaceSaveBatch,
-  isNoWorkspaceSaveBatchActive,
+  endNoWorkspaceBatch,
+  isNoWorkspaceBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -220,8 +220,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  while (isNoWorkspaceSaveBatchActive()) {
-    endNoWorkspaceSaveBatch();
+  while (isNoWorkspaceBatchActive()) {
+    endNoWorkspaceBatch();
   }
   consumeNoWorkspaceRedirectPending();
   window.sessionStorage.clear();
@@ -320,7 +320,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       if (url === '/files/limits') {
         return { json: async () => limits };
       }
-      activeDuringSave.push(isNoWorkspaceSaveBatchActive());
+      activeDuringSave.push(isNoWorkspaceBatchActive());
       const { name } = JSON.parse(String(init?.body));
       return name === 'b.png'
         ? noWorkspaceResponse()
@@ -335,7 +335,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     // An app-wide poll's unmarked 403 is deferred too (the flag is active for
     // the whole batch), then released once the uploader owns the redirect.
     expect(activeDuringSave).toEqual([true, true]);
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
     expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
     expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
   });
@@ -357,7 +357,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       { id: 'file-2', name: 'b.png', order: 1 },
     ]);
 
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'a.png' }),
     ]);
@@ -385,14 +385,14 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     ]);
     expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
     expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
   });
 
   it('records its rows when a poll saw the lost workspace during another batch', async () => {
     // A second media-save batch (another post editor or the Files uploader) is
     // still saving. A poll/other request already answered NO_WORKSPACE and the
     // layout recorded the deferred redirect.
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
     try {
       markNoWorkspaceRedirectPending();
 
@@ -414,14 +414,14 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       // own save calls reported NO_WORKSPACE.
       expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     } finally {
-      endNoWorkspaceSaveBatch();
+      endNoWorkspaceBatch();
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
   });
 
   it('leaves the redirect to the last batch when another is in flight', async () => {
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
     try {
       const fetch = saveByName((name) =>
         name === 'b.png'
@@ -439,7 +439,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
       expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     } finally {
-      endNoWorkspaceSaveBatch();
+      endNoWorkspaceBatch();
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);

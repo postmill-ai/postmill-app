@@ -67,21 +67,26 @@ What the fetch wrapper does automatically:
   fetch never resolves — don't swallow that.
 - A request may set `deferNoWorkspaceRedirect: true` on its `RequestInit` (helpers in
   `components/layout/no.workspace.ts`) to handle a `NO_WORKSPACE` response itself. The uploader's
-  per-file `/files/save-media` calls use it because the batch must settle and report the rows that
-  already persisted; the caller then stashes the saved count, routes to `/no-workspace`, and the
-  page shows a persistent notice. Do not use it for ordinary reads.
-- While a media-save batch is in flight the uploader also calls `beginNoWorkspaceSaveBatch()` (paired
-  with `endNoWorkspaceSaveBatch()` in a `finally`), so **every** request — including app-wide polls
-  such as the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
+  per-file `/files/save-media` calls and the Designer's per-output upload calls use it because the
+  batch must settle and report the files that already persisted; the caller then stashes the saved
+  count, routes to `/no-workspace`, and the page shows a persistent notice. Do not use it for
+  ordinary reads.
+- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()` (paired with
+  `endNoWorkspaceBatch()` in a `finally`), so **every** request — including app-wide polls such as
+  the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
   deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
   request that noticed. A settling batch reads that flag without consuming it
-  (`isNoWorkspaceRedirectPending`) so it still records the rows it saved; the last settling batch
+  (`isNoWorkspaceRedirectPending`) so it still records the files it saved; the last settling batch
   consumes it (`consumeNoWorkspaceRedirectPending`) and routes. Overlapping batches must not navigate
   before the others finish — the consume returns false while any batch is active. The deferral is
-  capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS`; a save that never settles cannot suppress the
-  redirect forever, and the tab still reaches `/no-workspace`. Without this, an unmarked poll could
-  unload the tab before the saved rows were reported, or a hung save could leave the composer locked
-  on a workspace the user no longer belongs to.
+  capped by `NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS`; a save that never settles cannot suppress the
+  redirect forever, and the tab still reaches `/no-workspace`. A batch that can legitimately run
+  longer — the Designer static export, which renders and uploads one file per output — passes its
+  own bound (`NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS`) and calls
+  `extendNoWorkspaceBatchDeferral()` after every settled output, so only a task that stops making
+  progress hits the cap. Without this, an unmarked poll could unload the tab before the saved files
+  were reported, or a hung save could leave the composer locked on a workspace the user no longer
+  belongs to.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

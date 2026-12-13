@@ -18,9 +18,9 @@ import {
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
-  beginNoWorkspaceSaveBatch,
+  beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
-  endNoWorkspaceSaveBatch,
+  endNoWorkspaceBatch,
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
@@ -329,7 +329,7 @@ export function useUppyUploader(props: {
         // same moment, which would otherwise unload the tab before the notice
         // below is stashed.
         const settled = await (async () => {
-          beginNoWorkspaceSaveBatch();
+          beginNoWorkspaceBatch();
           try {
             return await Promise.allSettled(
               toSave.map(async ({ name, path, originalName, order }) => {
@@ -357,7 +357,7 @@ export function useUppyUploader(props: {
               })
             );
           } finally {
-            endNoWorkspaceSaveBatch();
+            endNoWorkspaceBatch();
           }
         })();
 
