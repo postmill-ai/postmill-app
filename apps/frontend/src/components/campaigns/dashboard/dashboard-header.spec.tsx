@@ -112,7 +112,7 @@ describe('campaign DashboardHeader permissions', () => {
     for (const label of ['Edit', 'Copy', 'Archive', 'Delete']) {
       expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
-    for (const label of ['Replies', 'Download CSV', 'Download PDF']) {
+    for (const label of ['Inbox', 'Download CSV', 'Download PDF']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
   });
@@ -189,5 +189,15 @@ describe('DashboardHeader mutation failures', () => {
     await action('Delete')();
     expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success');
     expect(mockMutate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('DashboardHeader navigation', () => {
+  it('labels the campaign inbox action Inbox and keeps it pointed at /replies', () => {
+    renderHeader();
+    const inbox = menuItems.find((item) => item.label === 'Inbox');
+
+    expect(inbox?.href).toBe('/replies?campaignId=c1');
+    expect(menuItems.some((item) => item.label === 'Replies')).toBe(false);
   });
 });

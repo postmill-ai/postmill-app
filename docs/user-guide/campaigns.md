@@ -23,7 +23,7 @@ Existing campaigns appear as cards with post count, engagement totals, and the l
 
 Click a campaign card to open its dashboard at `/campaigns/:id`. The page is organised into a header and six tabs; the selected tab (and any Posts filter or Settings section) is kept in the URL, so reloads and shared links reopen the same view.
 
-- **Header** — name, dates, status, colour, a **Share report** button, a **New post** button that opens the composer with the campaign preselected, and an actions menu (Edit, Copy, Replies, Archive/Unarchive, Delete Share, Download CSV, Download PDF, Delete).
+- **Header** — name, dates, status, colour, a **Share report** button, a **New post** button that opens the composer with the campaign preselected, and an actions menu (Edit, Copy, Inbox, Archive/Unarchive, Delete Share, Download CSV, Download PDF, Delete).
 
 ### Tabbed sections
 
@@ -50,7 +50,7 @@ Campaign analytics are **post-scoped** — they aggregate only the campaign's po
 
 ## Campaign Replies (Comments)
 
-Choose **Replies** from the dashboard header's actions menu to open the Inbox (`/replies`) filtered to the campaign's posts. Replying, liking, assigning, status changes, and bulk actions work as described in [Social Comments](./social-comments.md).
+Choose **Inbox** from the dashboard header's actions menu to open the Inbox (`/replies`) filtered to the campaign's posts. Replying, liking, assigning, status changes, and bulk actions work as described in [Social Comments](./social-comments.md).
 
 Replies are posted to the live platform, so a channel must support comment replies for the action to succeed.
 
@@ -96,7 +96,7 @@ From the dashboard or `/campaigns/:id/report`:
 
 ## Media and Comments Grouping
 
-Campaign-aware filters derive through the post's `campaignId`: the [Media Library](./media-library.md) groups a campaign's uploads, and the Inbox can be filtered to a campaign (the dashboard's **Replies** action opens it that way).
+Campaign-aware filters derive through the post's `campaignId`: the [Media Library](./media-library.md) groups a campaign's uploads, and the Inbox can be filtered to a campaign (the dashboard's **Inbox** action opens it that way).
 
 ## Purging Old Tags
 
