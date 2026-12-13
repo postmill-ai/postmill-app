@@ -199,6 +199,11 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
 
     event.preventDefault();
     const next = items[nextIndex];
+    // The target can still be folded into the overflow menu (`display:none`)
+    // when focus() runs, so the browser ignores it and the rerender can hide
+    // the tab we came from instead. Record it and retry after the active-key
+    // render pulls it into a visible slot; `onTabKeyDown` is unchanged for
+    // targets that are already visible.
     pendingFocusKey.current = next.key;
     select(next);
     tabRefs.current.get(next.key)?.focus();
@@ -208,6 +213,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     const key = pendingFocusKey.current;
     if (!key) return;
     pendingFocusKey.current = null;
+    // A rejected or no-op selection must not yank focus back later.
     if (key === activeKey) tabRefs.current.get(key)?.focus();
   }, [activeKey]);
 
