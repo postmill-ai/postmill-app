@@ -1310,7 +1310,6 @@
   "file_moved_successfully": "파일이 이동되었습니다",
   "new_folder": "새 폴더",
   "all_files": "모든 파일",
-  "upload_complete": "업로드 완료",
   "files_uploaded_to_folder": "\"{{folder}}\"에 파일을 업로드했습니다",
   "files_uploaded_to_other_folder": "다른 폴더에 파일을 업로드했습니다",
   "open_folder": "폴더 열기",

@@ -1313,7 +1313,6 @@
   "file_moved_successfully": "Fichier déplacé avec succès",
   "new_folder": "Nouveau dossier",
   "all_files": "Tous les fichiers",
-  "upload_complete": "Importation terminée",
   "files_uploaded_to_folder": "Fichiers importés dans « {{folder}} »",
   "files_uploaded_to_other_folder": "Fichiers importés dans un autre dossier",
   "open_folder": "Ouvrir le dossier",

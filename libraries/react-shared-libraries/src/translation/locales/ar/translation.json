@@ -1322,7 +1322,6 @@
   "file_moved_successfully": "تم نقل الملف بنجاح",
   "new_folder": "مجلد جديد",
   "all_files": "جميع الملفات",
-  "upload_complete": "اكتمل الرفع",
   "files_uploaded_to_folder": "تم رفع الملفات إلى \"{{folder}}\"",
   "files_uploaded_to_other_folder": "تم رفع الملفات إلى مجلد آخر",
   "open_folder": "فتح المجلد",

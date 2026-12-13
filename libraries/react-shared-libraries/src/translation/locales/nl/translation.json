@@ -1339,7 +1339,6 @@
   "file_moved_successfully": "Bestand verplaatst",
   "new_folder": "Nieuwe map",
   "all_files": "Alle bestanden",
-  "upload_complete": "Upload voltooid",
   "files_uploaded_to_folder": "Bestanden geüpload naar \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Bestanden geüpload naar een andere map",
   "open_folder": "Map openen",

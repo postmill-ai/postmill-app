@@ -1339,7 +1339,6 @@
   "file_moved_successfully": "File berhasil dipindahkan",
   "new_folder": "Folder baru",
   "all_files": "Semua file",
-  "upload_complete": "Unggahan selesai",
   "files_uploaded_to_folder": "File diunggah ke \"{{folder}}\"",
   "files_uploaded_to_other_folder": "File diunggah ke folder lain",
   "open_folder": "Buka folder",

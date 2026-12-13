@@ -1347,7 +1347,6 @@
   "file_moved_successfully": "Plik został przeniesiony",
   "new_folder": "Nowy folder",
   "all_files": "Wszystkie pliki",
-  "upload_complete": "Przesyłanie zakończone",
   "files_uploaded_to_folder": "Przesłano pliki do \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Przesłano pliki do innego folderu",
   "open_folder": "Otwórz folder",

@@ -1316,7 +1316,6 @@
   "file_moved_successfully": "Файл успешно перемещён",
   "new_folder": "Новая папка",
   "all_files": "Все файлы",
-  "upload_complete": "Загрузка завершена",
   "files_uploaded_to_folder": "Файлы загружены в \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Файлы загружены в другую папку",
   "open_folder": "Открыть папку",

@@ -1310,7 +1310,6 @@
   "file_moved_successfully": "ファイルを移動しました",
   "new_folder": "新規フォルダー",
   "all_files": "すべてのファイル",
-  "upload_complete": "アップロードが完了しました",
   "files_uploaded_to_folder": "ファイルを「{{folder}}」にアップロードしました",
   "files_uploaded_to_other_folder": "ファイルを別のフォルダにアップロードしました",
   "open_folder": "フォルダを開く",

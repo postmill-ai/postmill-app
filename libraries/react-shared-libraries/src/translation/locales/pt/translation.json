@@ -1313,7 +1313,6 @@
   "file_moved_successfully": "Arquivo movido com sucesso",
   "new_folder": "Nova pasta",
   "all_files": "Todos os arquivos",
-  "upload_complete": "Envio concluído",
   "files_uploaded_to_folder": "Ficheiros enviados para \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Ficheiros enviados para outra pasta",
   "open_folder": "Abrir pasta",

@@ -1310,7 +1310,6 @@
   "file_moved_successfully": "文件移动成功",
   "new_folder": "新建文件夹",
   "all_files": "所有文件",
-  "upload_complete": "上传完成",
   "files_uploaded_to_folder": "文件已上传到“{{folder}}”",
   "files_uploaded_to_other_folder": "文件已上传到其他文件夹",
   "open_folder": "打开文件夹",

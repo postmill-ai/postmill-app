@@ -1310,7 +1310,6 @@
   "file_moved_successfully": "Datei erfolgreich verschoben",
   "new_folder": "Neuer Ordner",
   "all_files": "Alle Dateien",
-  "upload_complete": "Upload abgeschlossen",
   "files_uploaded_to_folder": "Dateien in \"{{folder}}\" hochgeladen",
   "files_uploaded_to_other_folder": "Dateien in einen anderen Ordner hochgeladen",
   "open_folder": "Ordner öffnen",

@@ -1349,7 +1349,6 @@
   "file_moved_successfully": "File moved successfully",
   "new_folder": "New folder",
   "all_files": "All Files",
-  "upload_complete": "Upload complete",
   "files_uploaded_to_folder": "Files uploaded to \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Files uploaded to another folder",
   "open_folder": "Open folder",

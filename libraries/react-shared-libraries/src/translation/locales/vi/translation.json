@@ -1310,7 +1310,6 @@
   "file_moved_successfully": "Đã di chuyển tệp thành công",
   "new_folder": "Thư mục mới",
   "all_files": "Tất cả tệp",
-  "upload_complete": "Tải lên hoàn tất",
   "files_uploaded_to_folder": "Đã tải tệp lên \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Đã tải tệp lên thư mục khác",
   "open_folder": "Mở thư mục",

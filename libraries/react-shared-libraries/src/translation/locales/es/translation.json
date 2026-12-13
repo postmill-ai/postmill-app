@@ -1313,7 +1313,6 @@
   "file_moved_successfully": "Archivo movido correctamente",
   "new_folder": "Nueva carpeta",
   "all_files": "Todos los archivos",
-  "upload_complete": "Carga completada",
   "files_uploaded_to_folder": "Archivos subidos a \"{{folder}}\"",
   "files_uploaded_to_other_folder": "Archivos subidos a otra carpeta",
   "open_folder": "Abrir carpeta",

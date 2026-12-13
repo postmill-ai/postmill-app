@@ -1310,7 +1310,6 @@
   "file_moved_successfully": "Dosya başarıyla taşındı",
   "new_folder": "Yeni klasör",
   "all_files": "Tüm Dosyalar",
-  "upload_complete": "Yükleme tamamlandı",
   "files_uploaded_to_folder": "Dosyalar \"{{folder}}\" klasörüne yüklendi",
   "files_uploaded_to_other_folder": "Dosyalar başka bir klasöre yüklendi",
   "open_folder": "Klasörü aç",
