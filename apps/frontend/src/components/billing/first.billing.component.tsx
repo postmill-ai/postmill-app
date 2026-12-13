@@ -328,10 +328,10 @@ export const FirstBillingComponent = () => {
                 <button
                   type="button"
                   className={clsx(
-                    'm-0 p-0 border-0 bg-transparent h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
+                    'm-0 p-0 border-0 h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
                     period === 'MONTHLY'
                       ? 'bg-boxFocused text-textItemFocused'
-                      : 'cursor-pointer'
+                      : 'bg-transparent cursor-pointer'
                   )}
                   onClick={() => setPeriod('MONTHLY')}
                 >
@@ -340,10 +340,10 @@ export const FirstBillingComponent = () => {
                 <button
                   type="button"
                   className={clsx(
-                    'm-0 p-0 border-0 bg-transparent gap-[10px] h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
+                    'm-0 p-0 border-0 gap-[10px] h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
                     period === 'YEARLY'
                       ? 'bg-boxFocused text-textItemFocused'
-                      : 'cursor-pointer'
+                      : 'bg-transparent cursor-pointer'
                   )}
                   onClick={() => setPeriod('YEARLY')}
                 >
