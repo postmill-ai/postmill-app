@@ -1691,7 +1691,12 @@ export class AiMediaService {
           fileName,
           undefined,
           buffer.length,
-          { source: 'media-inline-edit-input' },
+          // `internal` hides the row from every user-facing library, search,
+          // folder, and media-picker query (same marker Designer working
+          // files use). `source` keeps its provenance queryable. Storage
+          // usage still counts it because getStorageBytes sums every
+          // non-deleted row, internal or not.
+          { internal: 'design-asset', source: 'media-inline-edit-input' },
         );
         return {
           url: saved.path,
