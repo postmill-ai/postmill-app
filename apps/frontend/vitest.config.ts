@@ -48,6 +48,7 @@ export default defineConfig({
       'src/components/launches/calendar.context.spec.{ts,tsx}',
       'src/components/launches/copilot-bridges.spec.{ts,tsx}',
       'src/components/launches/campaign-filter-select.spec.{ts,tsx}',
+      'src/components/launches/launch-filter-search-rtl.spec.{ts,tsx}',
       'src/components/launches/launches.component.spec.{ts,tsx}',
       'src/components/launches/brand-picker.spec.{ts,tsx}',
       'src/components/launches/tags.component.spec.{ts,tsx}',
