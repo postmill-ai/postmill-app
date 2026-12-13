@@ -117,6 +117,29 @@ describe('StepBrand', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a non-JSON body', () => Promise.reject(new Error('not json'))],
+    ['an empty body', () => Promise.resolve({})],
+    ['a message that is not a string', () => Promise.resolve({ message: 42 })],
+  ])('uses the save fallback when an update returns %s', async (_label, body) => {
+    brands = [existing];
+    renderStep();
+    fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'Renamed brand' } });
+    fetchMock.mockResolvedValueOnce({ ok: false, json: vi.fn(body) });
+
+    await act(async () => expect(await beforeContinue!()).toBe(false));
+    expect(toasterShow).toHaveBeenCalledWith('Failed to save', 'warning');
+  });
+
+  it('keeps the create fallback when a new brand request fails without a message', async () => {
+    renderStep();
+    fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'New brand' } });
+    fetchMock.mockResolvedValueOnce({ ok: false, json: vi.fn().mockRejectedValue(new Error('not json')) });
+
+    await act(async () => expect(await beforeContinue!()).toBe(false));
+    expect(toasterShow).toHaveBeenCalledWith('Failed to create brand', 'warning');
+  });
+
   it('blocks Continue when validation or saving fails', async () => {
     renderStep();
     fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'A brand' } });
