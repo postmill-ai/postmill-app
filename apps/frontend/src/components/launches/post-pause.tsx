@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useState } from 'react';
+import { FC, useCallback, useEffect, useState } from 'react';
 import dayjs from 'dayjs';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -19,7 +19,7 @@ import { MissedPausedPost } from '@postmill-ai/frontend/components/launches/use-
 
 const MissedPostRow: FC<{
   post: MissedPausedPost;
-  onSaved: () => void;
+  onSaved: (postId: string) => void;
 }> = ({ post, onSaved }) => {
   const fetch = useFetch();
   const toaster = useToaster();
@@ -45,7 +45,7 @@ const MissedPostRow: FC<{
         throw new Error('reschedule_failed');
       }
       toaster.show(t('post_rescheduled', 'Post rescheduled'), 'success');
-      onSaved();
+      onSaved(post.id);
     } catch {
       toaster.show(
         t('could_not_reschedule_post', 'Could not reschedule this post'),
@@ -91,6 +91,41 @@ const MissedPostRow: FC<{
   );
 };
 
+const MissedPostList: FC<{
+  posts: MissedPausedPost[];
+  onSaved: () => void;
+  onClose: () => void;
+}> = ({ posts, onSaved, onClose }) => {
+  const t = useT();
+  const [remainingPosts, setRemainingPosts] = useState(posts);
+
+  const handleSaved = useCallback(
+    (postId: string) => {
+      setRemainingPosts((current) => current.filter((post) => post.id !== postId));
+      onSaved();
+    },
+    [onSaved]
+  );
+
+  useEffect(() => {
+    if (!remainingPosts.length) onClose();
+  }, [onClose, remainingPosts]);
+
+  return (
+    <div className="flex flex-col gap-[12px]">
+      <div className="text-[14px] text-newTableText">
+        {t(
+          'missed_while_paused_description',
+          'These posts were not published. Choose a new date to schedule them again.'
+        )}
+      </div>
+      {remainingPosts.map((post) => (
+        <MissedPostRow key={post.id} post={post} onSaved={handleSaved} />
+      ))}
+    </div>
+  );
+};
+
 const usePauseActions = () => {
   const fetch = useFetch();
   const toaster = useToaster();
@@ -112,21 +147,11 @@ const usePauseActions = () => {
         title: t('missed_while_paused', 'Missed while paused'),
         size: 720,
         children: (close) => (
-          <div className="flex flex-col gap-[12px]">
-            <div className="text-[14px] text-newTableText">
-              {t(
-                'missed_while_paused_description',
-                'These posts were not published. Choose a new date to schedule them again.'
-              )}
-            </div>
-            {posts.map((post) => (
-              <MissedPostRow key={post.id} post={post} onSaved={close} />
-            ))}
-          </div>
+          <MissedPostList posts={posts} onSaved={refresh} onClose={close} />
         ),
       });
     },
-    [modals, t]
+    [modals, refresh, t]
   );
 
   const pause = useCallback(async () => {

@@ -204,7 +204,7 @@ const GradientToolOptions: React.FC<ToolOptionsBarProps> = ({ options, onChange 
         >
           {t('designer_gradient_colors_stops', 'Colors and stops')}
         </button>
-        <span className="text-[12px] text-textColor/50">
+        <span className="text-[12px] text-newTableText">
           {t('tool_opt_gradient_hint', 'Choose colors and stops, then drag across a supported layer.')}
         </span>
       </div>

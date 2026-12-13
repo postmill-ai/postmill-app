@@ -379,7 +379,7 @@ test('mobile light theme keeps Schedule primary and the picker Close secondary',
     dialog.getByTestId('draft-footer').locator('button.bg-btnPrimary'),
   ).toHaveCount(1);
 
-  await dialog.getByText('01/15/2027 12:00 PM', { exact: false }).click();
+  await dialog.getByText('Jan 15, 2027 12:00 PM', { exact: false }).nth(1).click();
   const pickerClose = dialog
     .getByTestId('draft-task-rail')
     .getByRole('button', { name: 'Close', exact: true });
@@ -411,9 +411,11 @@ test('published posts retain analytics, replies, and support IDs', async ({
   );
   await page.goto(`/posts?post=${POST_ID}`);
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('Analytics', { exact: true })).toBeVisible({
+  await expect(dialog.getByText('Results so far', { exact: true })).toBeVisible({
     timeout: 60_000,
   });
+  await expect(dialog.getByText('Views', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Likes', { exact: true })).toBeVisible();
   await expect(dialog.getByText('Replies', { exact: true })).toBeVisible();
   await expect(
     dialog.getByText('Looks delicious!', { exact: true }),

@@ -334,10 +334,9 @@ export const PicksSocialsComponent: FC<{
             )}
             {selectedList.length > 0 && (
               <span className="whitespace-nowrap">
-                {selectedList.length}{' '}
-                {selectedList.length === 1
-                  ? t('channel', 'channel')
-                  : t('channels', 'Channels')}
+                {t('selected_channels_count', '{{count}} channel', {
+                  count: selectedList.length,
+                })}
               </span>
             )}
             <DropdownArrowIcon rotated={open} />
@@ -485,7 +484,7 @@ export const PicksSocialsComponent: FC<{
             {transactional && (
               <div className="flex items-center gap-[8px] border-t border-newTableBorder p-[12px]">
                 <span className="flex-1 text-[13px] text-newTableText">
-                  {t('channels_selected_count', '{{count}} selected', {
+                  {t('n_selected_count', '{{count}} selected', {
                     count: draftSelectedIds.size,
                   })}
                 </span>

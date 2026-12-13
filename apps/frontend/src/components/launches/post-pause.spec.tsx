@@ -43,6 +43,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     ),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  getTimezone: () => 'UTC',
+  getTimezoneLabel: () => 'UTC',
   newDayjs: (...args: any[]) => dayjs(...args).local(),
 }));
 
@@ -118,5 +120,71 @@ describe('post pause controls', () => {
     expect(openModal).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Missed while paused' })
     );
+  });
+
+  it('keeps remaining missed posts available and refreshes after each reschedule', async () => {
+    calendarState.pauseStatus = { paused: true };
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          missedPosts: [
+            {
+              id: 'post-1',
+              kind: 'post',
+              content: 'First held post',
+              publishDate: '2026-06-10T11:00:00.000Z',
+              integration: { name: 'Main', providerIdentifier: 'x' },
+            },
+            {
+              id: 'post-2',
+              kind: 'post',
+              content: 'Second held post',
+              publishDate: '2026-06-10T11:30:00.000Z',
+              integration: { name: 'Main', providerIdentifier: 'x' },
+            },
+          ],
+        }),
+      })
+      .mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    render(<PauseBanner />);
+    fireEvent.click(screen.getByRole('button', { name: 'Resume posting' }));
+    await waitFor(() => expect(openModal).toHaveBeenCalled());
+
+    const closeModal = vi.fn();
+    const modal = openModal.mock.calls[0][0];
+    render(modal.children(closeModal));
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reschedule post' })[0]);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/posts/post-1/date',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    await waitFor(() =>
+      expect(calendarState.reloadCalendarView).toHaveBeenCalledTimes(2)
+    );
+    expect(calendarState.reloadPauseStatus).toHaveBeenCalledTimes(2);
+    expect(closeModal).not.toHaveBeenCalled();
+    expect(screen.queryByText('First held post')).toBeNull();
+    expect(screen.getByText('Second held post')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reschedule post' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/posts/post-2/date',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    await waitFor(() =>
+      expect(calendarState.reloadCalendarView).toHaveBeenCalledTimes(3)
+    );
+    expect(calendarState.reloadPauseStatus).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('Second held post')).toBeNull();
+    expect(closeModal).toHaveBeenCalledTimes(1);
   });
 });

@@ -292,7 +292,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <h2 className="text-[20px] font-bold text-textColor">{translate('designer_bulk_title', 'Bulk Create')}</h2>
               <button
                 onClick={() => setStep('home')}
-                className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
+                className="text-[13px] text-newTableText hover:text-textColor transition-colors"
               >
                 {translate('designer_back_arrow', 'Back')}
               </button>
@@ -338,12 +338,12 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               </h2>
               <button
                 onClick={() => setStep('home')}
-                className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
+                className="text-[13px] text-newTableText hover:text-textColor transition-colors"
               >
                 {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
-            <p className="text-[12px] text-textColor/50 mb-4">
+            <p className="text-[12px] text-newTableText mb-4">
               {mode === 'video'
                 ? translate('designer_pick_one_format_for_video', 'Pick one format for your video.')
                 : translate('designer_pick_one_or_more_formats', 'Pick one or more — each becomes a linked output tab. (min 1)')}
@@ -410,7 +410,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <h2 className="text-[18px] font-bold text-textColor">{translate('designer_custom_size_title', 'Custom size')}</h2>
               <button
                 onClick={() => setStep('formats')}
-                className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
+                className="text-[13px] text-newTableText hover:text-textColor transition-colors"
               >
                 {translate('designer_back_arrow', 'Back')}
               </button>

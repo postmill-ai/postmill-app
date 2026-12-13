@@ -408,7 +408,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     <div className="flex flex-col gap-5">
       <InspectorTabGroup for="text" active={tab} className="flex flex-col gap-5">
         <div className="flex flex-col gap-1.5">
-          <span className="text-[11px] text-textColor/50">{t('designer_type_tool', 'Type tool')}</span>
+          <span className="text-[11px] text-newTableText">{t('designer_type_tool', 'Type tool')}</span>
           <SegmentedControl
             value={activeTool === 'type-vertical' ? 'vertical' : 'horizontal'}
             options={[
@@ -516,7 +516,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                               : 'border-transparent bg-designerAccent/5 hover:border-designerAccent hover:bg-designerAccent/10'
                           }`}
                         >
-                          <span className="block text-[9px] text-textColor/50">
+                          <span className="block text-[9px] text-newTableText">
                             {t(`designer_text_category_${role}`, role === 'heading' ? 'Heading' : 'Body')}
                           </span>
                           <span
@@ -600,7 +600,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                       'designer_text_backdrop_description',
                       'Adds a solid or see-through box behind the text, so it stays readable on busy photos.'
                     )}
-                    className="text-textColor/50 hover:text-textColor"
+                    className="text-newTableText hover:text-textColor"
                   >
                     ⓘ
                   </button>
@@ -622,7 +622,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                   />
                 </button>
               </div>
-              <p className="text-[10px] leading-[14px] text-textColor/50">
+              <p className="text-[10px] leading-[14px] text-newTableText">
                 {t(
                   'designer_text_backdrop_description',
                   'Adds a solid or see-through box behind the text, so it stays readable on busy photos.'

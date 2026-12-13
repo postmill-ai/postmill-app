@@ -283,6 +283,32 @@ describe('createDesignerStore', () => {
     expect(store.getState().doc.outputs[1].children.map((el) => el.id)).toEqual(linkedIds);
   });
 
+  it('replaceElements keeps the target position in the layer stack', () => {
+    const store = createDesignerStore();
+    for (const id of ['below', 'target', 'above']) {
+      store.getState().addElement({
+        id, type: 'text', text: id, x: 0, y: 0, width: 80, height: 30,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      } as never);
+    }
+
+    store.getState().replaceElements(
+      ['target'],
+      [
+        { id: 'outline', type: 'shape', shape: 'rect', x: 0, y: 0, width: 40, height: 40, rotation: 0, opacity: 1, locked: false, hidden: false },
+      ] as never,
+      'Convert to outlines',
+      { scope: 'current' }
+    );
+
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['below', 'outline', 'above']);
+
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children.map((el) => el.id))
+      .toEqual(['below', 'target', 'above']);
+  });
+
   it('replaceElements keeps linked-output seeding for callers that rely on it', () => {
     const store = createDesignerStore();
     store.getState().addElement({

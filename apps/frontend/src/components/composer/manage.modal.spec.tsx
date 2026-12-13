@@ -741,6 +741,32 @@ describe('ManageModal', () => {
     expect(h.fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('posts an undated existing draft now without selecting a date', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: null }],
+    };
+    renderModal();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Choose a date before scheduling this draft',
+      'warning'
+    );
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/posts'
+    );
+    expect(JSON.parse(postCall[1].body).type).toBe('now');
+  });
+
   it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {
     renderModal({ dateExplicit: true });
     await act(async () => {

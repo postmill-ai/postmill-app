@@ -853,3 +853,76 @@ describe('DesignerCanvas safe-zone overlays', () => {
     expect((label.findOne('Text') as Konva.Text).fontSize()).toBe(24);
   });
 });
+
+describe('DesignerCanvas viewport controls', () => {
+  it('anchors labeled controls inside the usable canvas and synchronizes zoom actions', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+
+    const container = document.querySelector('.designer-canvas-container') as HTMLElement;
+    const controls = document.querySelector('[data-testid="canvas-zoom-controls"]') as HTMLElement;
+    expect(controls.className).toContain('bottom-3');
+    expect(controls.className).toContain('start-3');
+    expect(controls.className).not.toContain('right-4');
+    expect(controls.textContent).toContain('Fit');
+
+    const zoomIn = document.querySelector('[aria-label="Zoom in"]')!;
+    const zoomOut = document.querySelector('[aria-label="Zoom out"]')!;
+    await act(async () => {
+      fireEvent.click(zoomIn);
+    });
+    expect(store.getState().zoom).toBe(0.85 * 1.25);
+    expect(controls.textContent).toContain('106%');
+
+    await act(async () => {
+      fireEvent.click(zoomOut);
+    });
+    expect(store.getState().zoom).toBeCloseTo(0.85);
+    await act(async () => {
+      store.getState().setZoom(2);
+    });
+    expect(controls.textContent).toContain('200%');
+    await act(async () => {
+      fireEvent.click(document.querySelector('[aria-label="Fit to screen"]')!);
+    });
+    expect(store.getState().zoom).toBe(0.85);
+  });
+
+  it('preserves zoom and pan when only the docked workspace closes', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    await act(async () => {
+      store.getState().setZoom(3);
+      store.getState().setViewport(12, 34);
+    });
+
+    await act(async () => {
+      root!.render(<DesignerCanvas store={store} showRulers={false} dockedWorkspaceOpen={false} />);
+    });
+    offsetWidth = 820;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+
+    expect(store.getState().zoom).toBe(3);
+    expect(store.getState().viewportX).toBe(12);
+    expect(store.getState().viewportY).toBe(34);
+  });
+
+  it('refits after a genuine resize while the workspace remains docked', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    await act(async () => {
+      store.getState().setZoom(3);
+    });
+
+    offsetWidth = 300;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+
+    expect(store.getState().zoom).toBe(0.51);
+    expect(store.getState().viewportX).toBe(22.5);
+    expect(store.getState().viewportY).toBe(98);
+  });
+});

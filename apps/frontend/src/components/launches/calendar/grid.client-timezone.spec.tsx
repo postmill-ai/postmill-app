@@ -63,6 +63,7 @@ vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: () => vi.fn(),
     deletePost: () => vi.fn(),
+    deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: vi.fn(),
     openStatistics: vi.fn(),
     openMissingRelease: vi.fn(),
