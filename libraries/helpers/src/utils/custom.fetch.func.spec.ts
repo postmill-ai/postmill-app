@@ -195,4 +195,92 @@ describe('customFetch afterRequest', () => {
       response
     );
   });
+
+  it('hands afterRequest a clone of a failure response so it can read the body directly', async () => {
+    const response = makeResponse(402, {
+      message: 'Your plan has reached its storage limit.',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const moveToBilling = vi.fn((_message: string) => false);
+    const fetchWithBilling = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 402) return true;
+        const { message } = await current.json();
+        return moveToBilling(message);
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithBilling('/files/save-media', { method: 'POST' })
+    );
+
+    expect(moveToBilling).toHaveBeenCalledWith(
+      'Your plan has reached its storage limit.'
+    );
+    expect(settled).toBe(response);
+    await expect(settled.json()).resolves.toEqual({
+      message: 'Your plan has reached its storage limit.',
+    });
+  });
+
+  it('does not clone successful responses (streamed downloads stay untouched)', async () => {
+    const response = makeResponse(200, { ok: true });
+    const clone = vi.spyOn(response, 'clone');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchWithObserver = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => true,
+    });
+
+    const settled = await settleWithin(
+      fetchWithObserver('/media/designs/1/download')
+    );
+
+    expect(settled).toBe(response);
+    expect(clone).not.toHaveBeenCalled();
+    await expect(settled.json()).resolves.toEqual({ ok: true });
+  });
+
+  it('settles every save in a batch when one 402 is handled', async () => {
+    const saved = makeResponse(200, { id: 'media-1', name: 'a.png' });
+    const declined = makeResponse(402, {
+      message: 'Your plan has reached its storage limit.',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(saved).mockResolvedValueOnce(declined)
+    );
+
+    const fetchWithBilling = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 402) return true;
+        await current.json();
+        return false;
+      },
+    });
+
+    // What the Transloadit save-media batch does: one independent call per file.
+    const settled = await settleWithin(
+      Promise.allSettled([
+        fetchWithBilling('/files/save-media', { method: 'POST' }),
+        fetchWithBilling('/files/save-media', { method: 'POST' }),
+      ])
+    );
+
+    expect(settled.map((result) => result.status)).toEqual([
+      'fulfilled',
+      'fulfilled',
+    ]);
+    const [first, second] = settled as PromiseFulfilledResult<Response>[];
+    expect(first.value.ok).toBe(true);
+    expect(second.value.ok).toBe(false);
+    expect(second.value.status).toBe(402);
+    await expect(second.value.json()).resolves.toEqual({
+      message: 'Your plan has reached its storage limit.',
+    });
+  });
 });

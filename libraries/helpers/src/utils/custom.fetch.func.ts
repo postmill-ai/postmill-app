@@ -31,6 +31,10 @@ export interface Params {
    * dialogs). Its boolean return value is legacy: the wrapper always settles
    * with the response, so a handled refusal still reaches the caller, which
    * must check `response.ok`. Returning `false` must never strand a caller.
+   *
+   * It receives a clone of a failure response, so a handler that reads the
+   * body (the payment dialog needs the server's message) cannot consume it for
+   * the caller — the caller still needs that body to explain the refusal.
    */
   afterRequest?: (
     url: string,
@@ -76,14 +80,30 @@ export const customFetch = (
         : {}),
     });
 
-    // `afterRequest` may already have acted on the response (402 payment
-    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
-    // mean "handled". The caller still needs a settled promise so it can clear
-    // its in-progress UI; returning a never-settling promise left composer
-    // locks, "Merging…" states and the Designer's generating spinner stuck
-    // until the user cancelled or reloaded the original tab. Hand back the
-    // response instead; handlers must clone before reading the body.
-    await params?.afterRequest?.(url, options, fetchRequest);
+    if (params?.afterRequest) {
+      // Hand the handler a copy for failures: it may read the body (the billing
+      // dialog shows the server's message) and the caller must still be able to
+      // read the same body to explain the refusal after the dialog closes.
+      // Success responses are left alone — cloning a streamed download would
+      // buffer it in memory.
+      let observed = fetchRequest;
+      if (!fetchRequest.ok) {
+        try {
+          observed = fetchRequest.clone();
+        } catch {
+          // A body that cannot be cloned (already consumed) is still usable by
+          // the handler alone; never let observation break the caller's fetch.
+        }
+      }
+      await params.afterRequest(url, options, observed);
+    }
+
+    // Always settle with the response. `afterRequest` may have handled the
+    // refusal (billing/trial dialog, workspace redirect), but withholding the
+    // response used to leave composer locks, "Merging…" states and the
+    // Designer's generating spinner stuck until the user cancelled or reloaded
+    // the original tab. Callers check `res.ok` and reset; a handled refusal is
+    // not an error to swallow silently.
     return fetchRequest;
   };
 };
