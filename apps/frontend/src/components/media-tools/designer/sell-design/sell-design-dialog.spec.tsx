@@ -250,6 +250,17 @@ describe('SellDesignDialog review states', () => {
     expect(await screen.findByText(/exceeds the store size limits/)).toBeTruthy();
   });
 
+  it('uses localized handler-unavailable copy instead of the operator-facing backend message', async () => {
+    mocks.latest = makeSubmission('failed', {
+      errorCode: 'handler_unavailable',
+      processingError: 'The submission never started processing. The connected Inngest app may not have the template-store handler registered; re-sync it, then resume this submission.',
+    });
+    renderDialog();
+    expect(await screen.findByText(/did not start processing/)).toBeTruthy();
+    expect(screen.queryByText(/re-sync it/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Resume submission' })).toBeTruthy();
+  });
+
   it('offers to resume a submission whose Inngest handler was unavailable', async () => {
     mocks.latest = makeSubmission('failed', { errorCode: 'handler_unavailable' });
     mocks.submission = mocks.latest;
