@@ -75,7 +75,19 @@ export const DayView = () => {
       ),
     ];
     if (isToday && !slots.some((slot) => slot.time === currentHourStart)) {
-      slots.push({ integration: integrations, time: currentHourStart });
+      // The now row has no post to borrow a date from, so build its instant from
+      // the calendar day's start plus the elapsed minutes. Wrapping it through
+      // newDayjs keeps the row's wall time in the calendar zone; a plain dayjs
+      // value would read the runtime zone's hour (and label the row wrongly when
+      // the viewer's zone differs from the calendar's).
+      slots.push({
+        integration: integrations,
+        date: newDayjs(
+          currentDay.valueOf() + currentHourStart * 60_000,
+          timezone
+        ),
+        time: currentHourStart,
+      });
     }
     return sortBy(
       Object.values(groupBy(slots, (entry: any) => entry.time)),
@@ -100,7 +112,7 @@ export const DayView = () => {
           // wall clock (which always resolves to one occurrence).
           const rowDate =
             option[0].date ??
-            currentDay.startOf('day').add(option[0].time, 'minute').local();
+            newDayjs(currentDay.valueOf() + option[0].time * 60_000, timezone);
           return (
             <Fragment key={option[0].time}>
               <div className="text-center text-[14px] min-h-[21px]">
