@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import 'reflect-metadata';
 import { NotificationsController } from './notifications.controller';
+import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
 const notifyUploadComplete = vi.fn().mockResolvedValue(undefined);
 const getFolderDestination = vi.fn();
@@ -24,6 +26,15 @@ beforeEach(() => {
 });
 
 describe('NotificationsController upload completion', () => {
+  it('is gated on media create, like the upload whose folder it resolves', () => {
+    expect(
+      Reflect.getMetadata(
+        REQUIRE_PERMISSION_KEY,
+        NotificationsController.prototype.uploadComplete
+      )
+    ).toEqual({ resource: 'media', action: 'create' });
+  });
+
   it('resolves the owned folder and records one notice per destination', async () => {
     await controller.uploadComplete(
       { id: 'user-1' } as never,
