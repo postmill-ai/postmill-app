@@ -29,6 +29,11 @@ let mockMediaJobs: any = { data: undefined, isLoading: true, error: undefined, m
 vi.mock('../hooks/useMediaJobs', () => ({
   useMediaJobs: () => mockMediaJobs,
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title, description }: { title: string; description: string }) => (
+    <div data-testid="empty-state"><span>{title}</span><span>{description}</span></div>
+  ),
+}));
 
 import { MediaQueueWidget } from './media.queue';
 
@@ -111,6 +116,19 @@ describe('MediaQueueWidget', () => {
     expect(screen.getAllByText('failed').length).toBeGreaterThanOrEqual(2);
 
     expect(screen.getByText('Generation failed')).toBeTruthy();
+  });
+
+  it('uses theme-aware warning colors for the processing status pill', () => {
+    mockMediaJobs = { data: makeJobs(), isLoading: false };
+    render(<MediaQueueWidget />);
+
+    const pill = screen
+      .getAllByText('processing')
+      .find((element) => element.className.includes('rounded-full'))!;
+    expect(pill.className).toContain('bg-amber-500/10');
+    expect(pill.className).toContain('text-amber-800');
+    expect(pill.className).toContain('dark:text-amber-400');
+    expect(pill.className).not.toContain('text-(--chart-5');
   });
 
   it('navigates to that job in the render queue when a row is clicked', () => {

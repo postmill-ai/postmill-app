@@ -163,6 +163,37 @@ describe('BestTimeTab', () => {
     expect(cell?.getAttribute('title')).toBeNull();
   });
 
+  it('uses compact 24-hour header labels outside the US rule', () => {
+    window.localStorage.setItem('isUS', 'GLOBAL');
+    const slot = {
+      day: 1,
+      hour: 16,
+      engagement: 40,
+      postCount: 4,
+      avgEngagement: 10,
+      confidence: 'medium' as const,
+    };
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [
+          { day: 1, hour: 0, engagement: 0, postCount: 0, avgEngagement: 0 },
+          slot,
+        ],
+        bestSlots: [slot],
+        tz: 'Asia/Manila',
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const { container } = render(<BestTimeTab />);
+
+    expect(screen.getByText('Monday · 16:00')).toBeTruthy();
+    expect(container.querySelectorAll('.whitespace-nowrap').length).toBeGreaterThanOrEqual(24);
+    expect(screen.getByText('16')).toBeTruthy();
+    window.localStorage.clear();
+  });
+
   it('does not name a slot below the minimum sample', () => {
     const slot = {
       day: 1,

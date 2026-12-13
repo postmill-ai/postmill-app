@@ -31,6 +31,13 @@ interface LineChartProps {
    * none. The tooltip/data are unaffected — this is a pure background layer.
    */
   campaignBands?: CampaignBand[];
+  /**
+   * Optional display formatter for the x-axis ticks and tooltip title. Series
+   * dates stay ISO `YYYY-MM-DD` (so the year is never guessed); callers that
+   * need localized labels (Home's `chart_date_format`) pass one here. Defaults
+   * to `formatAnalyticsDate`.
+   */
+  formatDate?: (date: string, compact: boolean) => string;
 }
 
 export const LineChart: FC<LineChartProps> = ({
@@ -42,6 +49,7 @@ export const LineChart: FC<LineChartProps> = ({
   format = 'number',
   onPointClick,
   campaignBands,
+  formatDate,
 }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
@@ -64,6 +72,11 @@ export const LineChart: FC<LineChartProps> = ({
   useEffect(() => {
     onPointClickRef.current = onPointClick;
   }, [onPointClick]);
+  // Same for the date formatter: a new formatter must not recreate the chart.
+  const formatDateRef = useRef(formatDate);
+  useEffect(() => {
+    formatDateRef.current = formatDate;
+  }, [formatDate]);
 
   useEffect(() => {
     if (!ref.current) return;
@@ -217,7 +230,10 @@ export const LineChart: FC<LineChartProps> = ({
               callback(value) {
                 const label = labels[Number(value)];
                 return label
-                  ? formatAnalyticsDate(label, (ref.current?.clientWidth || 600) < 500)
+                  ? (formatDateRef.current ?? formatAnalyticsDate)(
+                      label,
+                      (ref.current?.clientWidth || 600) < 500
+                    )
                   : value;
               },
             },
@@ -241,7 +257,7 @@ export const LineChart: FC<LineChartProps> = ({
             callbacks: {
               title(items) {
                 const label = items[0]?.label;
-                return label ? formatAnalyticsDate(label) : '';
+                return label ? (formatDateRef.current ?? formatAnalyticsDate)(label, false) : '';
               },
               label(context) {
                 const label = context.dataset.label || '';

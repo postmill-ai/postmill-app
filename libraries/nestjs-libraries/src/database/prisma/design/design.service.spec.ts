@@ -73,6 +73,7 @@ describe('DesignService', () => {
     getDesignExportFiles: ReturnType<typeof vi.fn>;
     softDelete: ReturnType<typeof vi.fn>;
     saveFile: ReturnType<typeof vi.fn>;
+    getFolder: ReturnType<typeof vi.fn>;
     backfillDesignMetadata: ReturnType<typeof vi.fn>;
   };
   let previewService: {
@@ -134,6 +135,7 @@ describe('DesignService', () => {
       getDesignExportFiles: vi.fn(),
       softDelete: vi.fn(),
       saveFile: vi.fn(),
+      getFolder: vi.fn(),
       findInlineAssetByHash: vi.fn().mockResolvedValue(null),
       saveGeneratedMedia: vi.fn(),
       deleteFile: vi.fn().mockResolvedValue(undefined),
@@ -461,6 +463,26 @@ describe('DesignService', () => {
       );
     });
 
+    it('treats an API-created design with a name as user-named', async () => {
+      await service.createDesign('org-1', 'user-1', { name: 'Q1 launch', doc: makeDoc() });
+
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Q1 launch', isUserNamed: true }),
+      );
+    });
+
+    it('keeps the Designer generated-name marker when it is explicit', async () => {
+      await service.createDesign('org-1', 'user-1', {
+        name: 'Instagram Post · Dec 8',
+        doc: makeDoc(),
+        isUserNamed: false,
+      });
+
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ isUserNamed: false }),
+      );
+    });
+
     it('rejects an invalid doc with BadRequestException', async () => {
       await expect(
         service.createDesign('org-1', 'user-1', {
@@ -541,6 +563,56 @@ describe('DesignService', () => {
           height: 300,
         })
       );
+    });
+
+    it('validates an owned folder and persists a folder-only move', async () => {
+      fileService.getFolder.mockResolvedValue({ id: 'folder-1', organizationId: 'org-1' });
+
+      await service.updateDesign('org-1', 'd1', { folderId: 'folder-1' });
+
+      expect(fileService.getFolder).toHaveBeenCalledWith('org-1', 'folder-1');
+      expect(repository.update).toHaveBeenCalledWith('d1', 'org-1', { folderId: 'folder-1' });
+    });
+
+    it('allows unfiled moves without a folder lookup', async () => {
+      await service.updateDesign('org-1', 'd1', { folderId: null });
+
+      expect(fileService.getFolder).not.toHaveBeenCalled();
+      expect(repository.update).toHaveBeenCalledWith('d1', 'org-1', { folderId: null });
+    });
+
+    it('rejects a foreign or missing folder before updating', async () => {
+      fileService.getFolder.mockRejectedValue(new NotFoundException('Folder not found'));
+
+      await expect(service.updateDesign('org-1', 'd1', { folderId: 'foreign-folder' }))
+        .rejects.toThrow(NotFoundException);
+      expect(repository.update).not.toHaveBeenCalled();
+    });
+
+    it('passes the user-named flag through to the repository', async () => {
+      await service.updateDesign('org-1', 'd1', { name: 'Renamed', isUserNamed: true });
+
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        expect.objectContaining({ name: 'Renamed', isUserNamed: true }),
+      );
+    });
+
+    it('treats an API rename with no marker as user-named', async () => {
+      await service.updateDesign('org-1', 'd1', { name: 'Q1 launch' });
+
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        expect.objectContaining({ name: 'Q1 launch', isUserNamed: true }),
+      );
+    });
+
+    it('does not reset the user-named marker on a doc-only save', async () => {
+      await service.updateDesign('org-1', 'd1', { doc: makeDoc() });
+
+      expect(repository.update.mock.calls[0][2]).not.toHaveProperty('isUserNamed');
     });
 
     it('preserves the previous preview when the server fallback cannot render', async () => {

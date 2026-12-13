@@ -17,6 +17,7 @@ export interface InboxComment {
     integration: {
       name: string;
       providerIdentifier: string;
+      providerName?: string;
       picture: string | null;
     } | null;
   } | null;

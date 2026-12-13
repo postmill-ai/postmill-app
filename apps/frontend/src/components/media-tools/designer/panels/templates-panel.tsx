@@ -224,7 +224,11 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
       return;
     }
     const created = await res.json();
-    store.getState().loadDesign(doc, created.id, full.name, full.id);
+    store.getState().loadDesign(doc, created.id, full.name, full.id, null, {
+      folder: created.folder,
+      updatedAt: created.updatedAt,
+      isUserNamed: created.isUserNamed,
+    });
     await mutate();
     onClose?.();
   }, [activeBrand?.id, store, onClose, fetch, toaster, guard, decision, t, mutate]);

@@ -9,7 +9,7 @@ import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -168,7 +168,7 @@ export const GeneralPreviewComponent: FC<{
                   {!isGlobal ? integration?.display : ''}
                 </div>
               </div>
-              <SafeContent
+              <SocialTextContent
                 className={clsx(
                   'text-wrap whitespace-pre-wrap break-words',
                   'preview'

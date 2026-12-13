@@ -317,7 +317,7 @@ export const TeamsComponent = () => {
 
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
-            <div className="text-textColor/50 text-[14px]">{t('no_team_members', 'No team members yet')}</div>
+            <div className="text-newTableText text-[14px]">{t('no_team_members', 'No team members yet')}</div>
             <Button onClick={openInvite}>{t('invite_first_member', 'Invite your first member')}</Button>
           </div>
         )}

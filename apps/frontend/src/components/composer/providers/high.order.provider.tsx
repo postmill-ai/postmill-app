@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useState,
 } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
 import { IsOptional } from 'class-validator';
@@ -27,6 +28,8 @@ import { InternalChannels } from '@postmill-ai/frontend/components/launches/inte
 import { ChannelGlobalPlugs } from '@postmill-ai/frontend/components/composer/providers/channel.global.plugs';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { applyDesignFormatMatches } from '@postmill-ai/frontend/components/composer/design-format-matching';
 
@@ -43,6 +46,29 @@ interface CharacterCondition {
   type: 'post' | 'comment';
   maximumCharacters: number;
 }
+
+export const flattenProviderErrors = (errors: unknown): string[] => {
+  const messages: string[] = [];
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    const value = node as Record<string, unknown>;
+    if (typeof value.message === 'string') {
+      messages.push(value.message);
+    } else if (value.types && typeof value.types === 'object') {
+      const first = Object.values(value.types).find(
+        (message): message is string => typeof message === 'string'
+      );
+      if (first) messages.push(first);
+    }
+    Object.entries(value).forEach(([key, child]) => {
+      if (!['message', 'type', 'types', 'ref', 'root'].includes(key)) {
+        walk(child);
+      }
+    });
+  };
+  walk(errors);
+  return Array.from(new Set(messages));
+};
 
 export const withProvider = function <T extends object>(params: {
   comments?: boolean | 'no-media';
@@ -107,7 +133,7 @@ export const withProvider = function <T extends object>(params: {
       dummy,
       setChars,
       setComments,
-      setHide,
+      setProviderValidation,
       bumpSettingsRevision,
       designAttachments,
       designManualSelections,
@@ -120,7 +146,6 @@ export const withProvider = function <T extends object>(params: {
         dummy: state.dummy,
         internal: state.internal.find((p) => p.integration.id === props.id),
         integrations: state.selectedIntegrations,
-        setHide: state.setHide,
         allIntegrations: state.integrations,
         justCurrent: state.current,
         current: state.current === props.id,
@@ -134,6 +159,7 @@ export const withProvider = function <T extends object>(params: {
         setPostComment: state.setPostComment,
         setEditor: state.setEditor,
         setChars: state.setChars,
+        setProviderValidation: state.setProviderValidation,
         bumpSettingsRevision: state.bumpSettingsRevision,
       }))
     );
@@ -222,6 +248,32 @@ export const withProvider = function <T extends object>(params: {
       criteriaMode: 'all',
       reValidateMode: 'onChange',
     });
+    const [validationReady, setValidationReady] = useState(!dto);
+    const [settingsTarget, setSettingsTarget] = useState<HTMLElement | null>(null);
+    const { isValid, errors } = form.formState;
+
+    useEffect(() => {
+      setSettingsTarget(document.getElementById('social-settings'));
+    }, []);
+
+    useEffect(() => {
+      if (!dto || !settingsTarget) return;
+      let active = true;
+      void form.trigger().then(() => {
+        if (active) setValidationReady(true);
+      });
+      return () => {
+        active = false;
+      };
+    }, [form, settingsTarget]);
+
+    useEffect(() => {
+      if (!validationReady) return;
+      setProviderValidation(props.id, {
+        valid: dto ? isValid : true,
+        errors: dto ? flattenProviderErrors(errors) : [],
+      });
+    }, [errors, isValid, props.id, setProviderValidation, validationReady]);
     const postType = form.watch('post_type') || selectedIntegration.settings?.post_type || 'post';
 
     useEffect(() => {
@@ -256,19 +308,17 @@ export const withProvider = function <T extends object>(params: {
     const fix = useCallback(
       (field?: string) => {
         setCurrent(props.id);
-        setHide(true);
         if (field && field !== 'settings') {
           setTimeout(() => {
             form.setFocus(field, { shouldSelect: true });
           }, 0);
         }
       },
-      [form, props.id, setCurrent, setHide]
+      [form, props.id, setCurrent]
     );
     const preview = useCallback(() => {
       setCurrent(props.id);
-      setHide(true);
-    }, [props.id, setCurrent, setHide]);
+    }, [props.id, setCurrent]);
 
     useImperativeHandle(
       ref,
@@ -296,6 +346,13 @@ export const withProvider = function <T extends object>(params: {
             fix,
             preview,
           };
+        },
+        getFirstComment: () => String(form.getValues('firstComment') || ''),
+        setFirstComment: (firstComment: string) => {
+          form.setValue('firstComment', firstComment, {
+            shouldDirty: true,
+            shouldTouch: true,
+          });
         },
         getValues: () => {
           return {
@@ -382,32 +439,38 @@ export const withProvider = function <T extends object>(params: {
                 />
               ))}
             {(SettingsComponent || !!data?.internalPlugs?.length) &&
+              settingsTarget &&
               createPortal(
-                <div data-id={props.id} className={isGlobal ? 'bg-newSettings pb-[12px] px-[12px]' : 'hidden bg-newSettings px-[12px] pb-[12px]'}>
-                  {isGlobal && (
-                    <style>{`#wrapper-settings {display: flex !important} #social-empty {display: block !important;}`}</style>
+                <section
+                  data-id={props.id}
+                  hidden={!current}
+                  aria-label={t('platform_details', '{{platform}} details', {
+                    platform: getChannelPlatformName(
+                      selectedIntegration.integration
+                    ),
+                  })}
+                  className={clsx(
+                    'flex flex-col gap-[16px] rounded-[12px] border border-newTableBorder bg-newSettings p-[16px]',
+                    !current && 'hidden'
                   )}
-                  {isGlobal && (
-                    <div className="flex py-[20px] items-center gap-[15px]">
-                      <div className="relative">
-                        <SafeImage
-                          alt={selectedIntegration?.integration.name!}
-                          width={42}
-                          height={42}
-                          className="min-w-[42px] min-h-[42px] w-[42px] h-[42px] rounded-full"
-                          src={selectedIntegration?.integration.picture}
-                        />
-                        <SafeImage
-                          alt={selectedIntegration?.integration.identifier}
-                          width={16}
-                          height={16}
-                          className="rounded-[16px] min-w-[16px] min-h-[16px] w-[16px] h-[16px] absolute bottom-0 end-0"
-                          src={`/icons/platforms/${selectedIntegration?.integration.identifier}.png`}
-                        />
-                      </div>
-                      <div className="text-[20px]">{selectedIntegration?.integration.name}</div>
-                    </div>
-                  )}
+                >
+                  <h2 className="flex items-center gap-[8px] text-[16px] font-[600] text-textColor">
+                    <span aria-hidden="true" className="flex shrink-0">
+                      <PlatformIcon
+                        identifier={selectedIntegration.integration.identifier}
+                        name={getChannelPlatformName(
+                          selectedIntegration.integration
+                        )}
+                        size={22}
+                        rounded
+                      />
+                    </span>
+                    {t('platform_details', '{{platform}} details', {
+                      platform: getChannelPlatformName(
+                        selectedIntegration.integration
+                      ),
+                    })}
+                  </h2>
                   {SettingsComponent && <SettingsComponent />}
                   {!dummy && (
                     <ChannelGlobalPlugs
@@ -417,16 +480,8 @@ export const withProvider = function <T extends object>(params: {
                   {!!data?.internalPlugs?.length && !dummy && (
                     <InternalChannels plugs={data?.internalPlugs} />
                   )}
-                </div>,
-                document.querySelector('#social-settings') ||
-                  document.createElement('div')
-              )}
-            {current &&
-              !SettingsComponent &&
-              createPortal(
-                <style>{`#wrapper-settings {display: none !important;} #social-empty {display: block !important;}`}</style>,
-                document.querySelector('#social-settings') ||
-                  document.createElement('div')
+                </section>,
+                settingsTarget
               )}
           </div>
         </FormProvider>

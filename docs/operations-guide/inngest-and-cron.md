@@ -67,7 +67,8 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `media-jobs-poll` | Every minute | Poll pending external media-generation jobs, re-enqueue stale pending renders, and fail renders stuck in processing past their time budget |
 | `campaign-tag-purge` | Daily at 03:00 UTC | Delete `CampaignItem` tags for campaigns whose `endDate` is older than `CAMPAIGN_PURGE_DAYS` |
 | `payments-expire-canceled` | Daily at 03:15 UTC | Tear down subscriptions whose scheduled end has passed for providers that cannot keep a cancelled subscription alive until period end (e.g. PayPal); warns about Stripe subscriptions past their end with no teardown webhook |
-| `retention-purge` | Daily at 03:30 UTC | Bounded retention sweep for errors, notifications, multipart uploads, mastra traces, soft-deleted posts/files/design versions, blank canvases, AI Designer sessions, and IP/agent columns |
+| `retention-purge` | Daily at 03:30 UTC | Bounded retention sweep for errors, notifications, multipart uploads, mastra traces, file-usage events, soft-deleted posts/files/design versions, blank canvases, AI Designer sessions, and IP/agent columns |
+| `payments-renewal-reminders` | Daily at 03:45 UTC | Sends owner reminder emails three days before a trial ends and seven days before an annual renewal for PayPal, App Store and Google Play subscriptions, syncing their trial/period end from the provider first (Stripe reminders come from its webhooks). No-op when billing is off |
 | `digest-email-daily` | Daily at 09:00 America/New_York | Fans out one `digest/send-one` event per target for daily digests |
 | `digest-email-weekly` | Mondays at 09:00 America/New_York | Fans out one `digest/send-one` event per target for weekly digests |
 | `agent-digest` | Mondays at 07:00 America/New_York | Fans out one `agent/digest-org` event per org (disabled unless `AGENT_DIGEST_ENABLED=true`) |
@@ -86,6 +87,7 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `refresh-token` | `integration/refresh-token` | Refresh OAuth tokens before expiry; re-enqueues itself with a **unique** idempotency id per cycle (`refresh_<integrationId>_<uuid>`; a constant id would be dedup-dropped for 24h and black-hole the chain). Cancelled by `integration/refresh-token/cancel` (emitted on channel delete and before every (re)start). A chain terminates on channel deletion, when the integration is flagged `refreshNeeded`, or after 5 consecutive failed refresh cycles (5-minute sleep floor between retries) — bounding failure notifications per dead chain |
 | `streak-tracker` | `streak/start` | Update posting-streak gamification and send reminders |
 | `analytics-backfill` | `analytics/backfill` | On-demand historical backfill for one integration |
+| `post-import-published` | `post/import-published` | On channel connect or reconnect, import up to 50 of the account's own posts from the last 30 days as read-only `PUBLISHED` posts (X, Threads, Bluesky and Mastodon-family channels). Insert-only and deduplicated by channel and platform release id; no publishing, webhook, notification or post-quota side effects (concurrency 2) |
 | `send-email` | `email/send` | Transactional email delivery (no function-level rate limit; flood control is the 24h notification dedup at the source) |
 | `digest-send-one` | `digest/send-one` | Send a single daily/weekly digest email |
 | `agent-digest-org` | `agent/digest-org` | Generate and notify the weekly headless AI digest for one org |
@@ -137,7 +139,7 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | `MASTRA_TRACE_RETENTION_DAYS` | 30 days | Mastra traces/scorers hard-deleted |
 | `FILE_USAGE_EVENT_RETENTION_DAYS` | 30 days | `FileUsageEvent` idempotency-ledger rows hard-deleted (usage counters on `File` unaffected) |
 | `SOFT_DELETE_RETENTION_DAYS` | 30 days | Soft-deleted posts/files/design versions hard-purged |
-| `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Never-customized, content-free `Untitled Design` canvases soft-deleted |
+| `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Content-free canvases that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows) soft-deleted |
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | 90 days | AI Designer chat sessions hard-deleted |
 | `IP_RETENTION_DAYS` | 90 days | `User`/`Session` IP and user agent nulled |
 
@@ -167,6 +169,7 @@ In the Inngest dashboard (Cloud or local dev server) you should see scheduled ru
 - `media-jobs-poll` — every minute
 - `campaign-tag-purge` — daily
 - `payments-expire-canceled` — daily
+- `payments-renewal-reminders` — daily
 - `retention-purge` — daily
 - `digest-email-daily` — daily
 - `digest-email-weekly` — weekly
@@ -174,7 +177,7 @@ In the Inngest dashboard (Cloud or local dev server) you should see scheduled ru
 - `comms-matrix-sync` — every minute
 - `org-portability-expiry` — hourly (minute 17)
 
-Event-triggered functions (`post-publish-*`, `autopost-process`, `refresh-token`, `streak-tracker`, `send-email`, `digest-send-one`, `analytics-backfill`, `media-render`, `media-design-export`, `media-video-thumbnail`, `media-jobs-poll-job`, `agent-digest-org`, `analytics-sync-org`, `analytics-sync-integration`, `comments-sync-org`, `comms-inbound`, `comms-matrix-sync-one`, `org-portability-export`, `org-portability-import`, `template-store-submission`) appear as they are triggered.
+Event-triggered functions (`post-publish-*`, `autopost-process`, `refresh-token`, `streak-tracker`, `send-email`, `digest-send-one`, `analytics-backfill`, `post-import-published`, `media-render`, `media-design-export`, `media-video-thumbnail`, `media-jobs-poll-job`, `agent-digest-org`, `analytics-sync-org`, `analytics-sync-integration`, `comments-sync-org`, `comms-inbound`, `comms-matrix-sync-one`, `org-portability-export`, `org-portability-import`, `template-store-submission`) appear as they are triggered.
 
 If scheduled functions are not running, check that `USE_INNGEST=true` is set and that the backend `/api/inngest` endpoint returns HTTP 200. Also inspect `/health`: a non-empty `inngest.missingRequiredFunctions` means the built backend is missing a required handler. Sell Design preflight rejects new submissions in that state instead of creating an intent that cannot advance.
 
@@ -213,4 +216,4 @@ Enable in `.env`:
 AGENT_DIGEST_ENABLED=true
 ```
 
-> Verified against v1.6.0
+> Verified against v1.7.0

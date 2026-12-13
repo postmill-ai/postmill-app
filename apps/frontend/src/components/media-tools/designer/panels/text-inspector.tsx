@@ -24,6 +24,7 @@ import {
   pageChildren,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { SegmentedControl } from '../controls';
 
 interface TextInspectorProps {
   store: any;
@@ -126,6 +127,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
   const selectedIds = store((s: any) => s.selectedIds);
   const out = store((s: any) => s.doc.outputs[s.currentOutput]);
   const currentPage = store((s: any) => s.currentPage);
+  const activeTool = store((s: any) => s.activeTool);
 
   const textElements = useMemo(() => {
     const children = out ? pageChildren(out, currentPage) : [];
@@ -227,7 +229,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
             state.updateElement(element.id, patch);
             noteAppliedPatch(element, patch);
           }
-          state.pushHistory();
+          state.pushHistory('apply_text_style');
         };
       });
     },
@@ -280,7 +282,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     );
     const primaryIndex = next.findIndex((element: DesignerElement) => element.id === primary.id);
     next.splice(primaryIndex, 0, ...(group ? [group, backdrop] : [backdrop]));
-    state.commitActivePage(next, state.selectedIds, 'Add text backdrop');
+    state.commitActivePage(next, state.selectedIds, 'add_text_backdrop');
   }, [store]);
 
   const handleToggleBackdrop = useCallback(() => {
@@ -310,7 +312,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
           );
       }
     }
-    state.commitActivePage(next, state.selectedIds, 'Remove text backdrop');
+    state.commitActivePage(next, state.selectedIds, 'remove_text_backdrop');
   }, [handleAddBackdrop, store]);
 
   const handleDarkenBackground = useCallback(() => {
@@ -341,7 +343,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
     };
     const next = [...children];
     next.splice(children.findIndex((element: DesignerElement) => element.id === selected.id), 0, dimmer);
-    state.commitActivePage(next, state.selectedIds, 'Darken background');
+    state.commitActivePage(next, state.selectedIds, 'darken_background');
   }, [store]);
 
   const openTextColor = useCallback(() => {
@@ -405,6 +407,19 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
   return (
     <div className="flex flex-col gap-5">
       <InspectorTabGroup for="text" active={tab} className="flex flex-col gap-5">
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[11px] text-newTableText">{t('designer_type_tool', 'Type tool')}</span>
+          <SegmentedControl
+            value={activeTool === 'type-vertical' ? 'vertical' : 'horizontal'}
+            options={[
+              { value: 'horizontal', label: t('designer_orientation_horizontal', 'Horizontal') },
+              { value: 'vertical', label: t('designer_orientation_vertical', 'Vertical') },
+            ]}
+            onChange={(orientation) => store.getState().setActiveTool(
+              orientation === 'vertical' ? 'type-vertical' : 'type-horizontal'
+            )}
+          />
+        </div>
       {textElements.length > 0 && (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
@@ -501,7 +516,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                               : 'border-transparent bg-designerAccent/5 hover:border-designerAccent hover:bg-designerAccent/10'
                           }`}
                         >
-                          <span className="block text-[9px] text-textColor/50">
+                          <span className="block text-[9px] text-newTableText">
                             {t(`designer_text_category_${role}`, role === 'heading' ? 'Heading' : 'Body')}
                           </span>
                           <span
@@ -585,7 +600,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                       'designer_text_backdrop_description',
                       'Adds a solid or see-through box behind the text, so it stays readable on busy photos.'
                     )}
-                    className="text-textColor/50 hover:text-textColor"
+                    className="text-newTableText hover:text-textColor"
                   >
                     ⓘ
                   </button>
@@ -607,7 +622,7 @@ export const TextInspector: FC<TextInspectorProps> = ({ store, tab }) => {
                   />
                 </button>
               </div>
-              <p className="text-[10px] leading-[14px] text-textColor/50">
+              <p className="text-[10px] leading-[14px] text-newTableText">
                 {t(
                   'designer_text_backdrop_description',
                   'Adds a solid or see-through box behind the text, so it stays readable on busy photos.'
