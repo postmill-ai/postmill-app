@@ -794,7 +794,14 @@ export class IntegrationManager {
     name: string,
     data: any
   ): Promise<any> {
-    const getIntegration = await this._integrationRepository.getIntegrationById(
+    // 4.2c parity with the public /public/v1/integration-trigger/:id route:
+    // bound the token-refresh retries. A provider that keeps throwing
+    // RefreshToken (for example after provider-side revocation, or because the
+    // refresh returns a token the provider still rejects) must terminate after
+    // the initial call plus at most two retries instead of recursing forever.
+    const MAX_REFRESH_RETRIES = 2;
+
+    let getIntegration = await this._integrationRepository.getIntegrationById(
       orgId,
       integrationId
     );
@@ -827,28 +834,39 @@ export class IntegrationManager {
       throw new Error('Function not found');
     }
 
-    // Scope the provider call to the channel's VPN exit (undefined = direct
-    // egress). Dynamic tool dispatch (POST /integrations/function, plus mention
-    // autocomplete through the same chokepoint) runs outside publish, so it
-    // shares the publish path's per-channel egress resolution. The
-    // refresh-and-retry path re-enters callTool, which resolves the dispatcher
-    // again before retrying.
-    const vpnDispatcher = await this._channelEgressService.resolve(
-      getIntegration
-    );
-
-    try {
-      // @ts-ignore
-      return await runWithVpnDispatcher(vpnDispatcher, () =>
-        integrationProvider[name](
-          getIntegration.token,
-          data,
-          getIntegration.internalId,
-          getIntegration
-        )
+    for (let attempt = 0; attempt <= MAX_REFRESH_RETRIES; attempt++) {
+      // Scope the provider call to the channel's VPN exit (undefined = direct
+      // egress). Dynamic tool dispatch (POST /integrations/function, plus mention
+      // autocomplete through the same chokepoint) runs outside publish, so it
+      // shares the publish path's per-channel egress resolution. Each attempt
+      // re-resolves the dispatcher against the (possibly refreshed) row.
+      const vpnDispatcher = await this._channelEgressService.resolve(
+        getIntegration
       );
-    } catch (err) {
-      if (err instanceof RefreshTokenError) {
+
+      try {
+        // @ts-ignore
+        return await runWithVpnDispatcher(vpnDispatcher, () =>
+          integrationProvider[name](
+            getIntegration.token,
+            data,
+            getIntegration.internalId,
+            getIntegration
+          )
+        );
+      } catch (err) {
+        if (!(err instanceof RefreshTokenError)) {
+          throw toToolCallError(err, integrationProvider);
+        }
+
+        if (attempt >= MAX_REFRESH_RETRIES) {
+          this._logger.warn(
+            `Integration tool ${name} still rejected its token after ${MAX_REFRESH_RETRIES} refresh retries ` +
+              `(org ${orgId}, integration ${integrationId}); giving up`
+          );
+          throw toToolCallError(err, integrationProvider);
+        }
+
         const refreshed = await this._refreshIntegrationService.refresh(
           getIntegration
         );
@@ -860,9 +878,21 @@ export class IntegrationManager {
         if (integrationProvider.refreshWait) {
           await timer(10000);
         }
-        return this.callTool(orgId, integrationId, name, data);
+
+        // Refresh persists the new token; re-read the row so the retry uses it
+        // (and picks up any other fields the refresh updated).
+        const reloaded = await this._integrationRepository.getIntegrationById(
+          orgId,
+          integrationId
+        );
+        if (!reloaded) {
+          throw toToolCallError(err, integrationProvider);
+        }
+        getIntegration = reloaded;
       }
-      throw toToolCallError(err, integrationProvider);
     }
+
+    // Unreachable: the loop returns or throws on every iteration.
+    return false;
   }
 }
