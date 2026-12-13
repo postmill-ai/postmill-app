@@ -16,7 +16,9 @@
  * accepted — `isRenderableSrc` is the document's own `SrcSchema` URL contract.
  * A storage adapter with no public URL can persist a bare key or a root-relative
  * `/<key>` that the headless page cannot fetch; treating that as a resolve
- * would fail the render minutes later, so it is reported instead. Unresolvable
+ * would fail the render minutes later, so it is reported instead. The File row
+ * must also be visual media (`image*`/`video*`): a document or audio File is not
+ * a drawable source, and the frame renderer cannot decode one. Unresolvable
  * references are returned for the caller to report — never silently dropped.
  *
  * Kept structural/pure so it can be reused by other render entries. Audio
@@ -91,6 +93,10 @@ export async function resolveCompositionFileSources(
   const lookup = async (fileId: string): Promise<CompositionFileSource | null> => {
     const file = await resolveFile(fileId);
     if (!file || typeof file.path !== 'string' || !isRenderableSrc(file.path)) return null;
+    // A document/audio File row is not a drawable source: the frame renderer
+    // can only decode image/video media, so resolving one would fail the render
+    // late instead of reporting the reference here.
+    if (!mediaTypeHint(file.type)) return null;
     return file;
   };
 

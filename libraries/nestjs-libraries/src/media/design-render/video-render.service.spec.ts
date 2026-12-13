@@ -227,7 +227,11 @@ describe('VideoRenderService', () => {
   });
 
   it('resolves fileId-only clips to the owned File path before storing the payload', async () => {
-    fileService.getFileById.mockResolvedValue({ id: 'file-clip', path: '/uploads/org/clip.png' });
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-clip',
+      path: '/uploads/org/clip.png',
+      type: 'image/png',
+    });
     const composition = videoOutput(5000);
     (composition.tracks[0].clips[0] as any).src = undefined;
     (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
@@ -264,7 +268,30 @@ describe('VideoRenderService', () => {
   ])(
     'refuses to enqueue when a fileId-only clip resolves to %s',
     async (_label, path) => {
-      fileService.getFileById.mockResolvedValue({ id: 'file-clip', path });
+      fileService.getFileById.mockResolvedValue({ id: 'file-clip', path, type: 'image/png' });
+      const composition = videoOutput(5000);
+      (composition.tracks[0].clips[0] as any).src = undefined;
+      (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
+
+      await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+        'Media for clip c1 (file file-clip) could not be resolved',
+      );
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(inngestClient.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['a document', 'application/pdf'],
+    ['an audio file', 'audio/mpeg'],
+  ])(
+    'refuses to enqueue when a fileId-only clip resolves to %s File row',
+    async (_label, type) => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-clip',
+        path: '/uploads/org/2026/clip',
+        type,
+      });
       const composition = videoOutput(5000);
       (composition.tracks[0].clips[0] as any).src = undefined;
       (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
@@ -278,7 +305,11 @@ describe('VideoRenderService', () => {
   );
 
   it('resolves fileId-only clips for template previews too', async () => {
-    fileService.getFileById.mockResolvedValue({ id: 'file-clip', path: '/uploads/org/clip.png' });
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-clip',
+      path: '/uploads/org/clip.png',
+      type: 'image/png',
+    });
     const composition = videoOutput(5000);
     (composition.tracks[0].clips[0] as any).src = undefined;
     (composition.tracks[0].clips[0] as any).fileId = 'file-clip';

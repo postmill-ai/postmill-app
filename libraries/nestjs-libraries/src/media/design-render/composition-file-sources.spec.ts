@@ -72,19 +72,44 @@ describe('resolveCompositionFileSources', () => {
     });
   });
 
-  it('leaves mediaType off when the File row carries no visual type', async () => {
+  it.each([
+    ['a document', 'application/pdf'],
+    ['an audio file', 'audio/mpeg'],
+    ['an unknown type', 'application/octet-stream'],
+  ])('treats %s File row as unresolved instead of drawing it', async (_label, type) => {
     const composition = {
       ...video([]),
-      tracks: [{ id: 'track-image', type: 'image', clips: [clip({ fileId: 'file-1' })] }],
+      tracks: [{ id: 'track-image', type: 'image', clips: [clip({ id: 'clip-doc', fileId: 'file-1' })] }],
     };
 
     const result = await resolveCompositionFileSources(composition, async () => ({
       path: '/uploads/org/2026/abc123',
-      type: 'application/octet-stream',
+      type,
     }));
 
-    expect(result.composition.tracks[0].clips[0].src).toBe('/uploads/org/2026/abc123');
-    expect(result.composition.tracks[0].clips[0]).not.toHaveProperty('mediaType');
+    expect(result.composition).toBe(composition);
+    expect(result.resolved).toBe(0);
+    expect(result.unresolved).toEqual([
+      { fileId: 'file-1', clipId: 'clip-doc', trackId: 'track-image' },
+    ]);
+  });
+
+  it.each([
+    ['a document', 'application/pdf'],
+    ['an audio file', 'audio/mpeg'],
+  ])('reports a fileId-only background backed by %s as unresolved', async (_label, type) => {
+    const composition = {
+      ...video([]),
+      bg: { type: 'image', fileId: 'bg-file' },
+    };
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: '/uploads/org/bg-file',
+      type,
+    }));
+
+    expect(result.composition).toBe(composition);
+    expect(result.unresolved).toEqual([{ fileId: 'bg-file', background: true }]);
   });
 
   it('resolves an absolute http(s) File path', async () => {

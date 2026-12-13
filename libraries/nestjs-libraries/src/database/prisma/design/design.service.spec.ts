@@ -2001,7 +2001,11 @@ describe('DesignService', () => {
     });
 
     it('resolves a fileId-only imported clip to the org-owned File path', async () => {
-      fileService.getFileById.mockResolvedValue({ id: 'file-clip', path: '/uploads/org-1/clip.png' });
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-clip',
+        path: '/uploads/org-1/clip.png',
+        type: 'image/png',
+      });
       repository.create.mockImplementation((payload: any) => payload);
 
       const created = await service.importDesign('org-1', 'user-1', {
@@ -2035,7 +2039,34 @@ describe('DesignService', () => {
     ])(
       'keeps a fileId-only imported clip verbatim when the File path is %s',
       async (_label, path) => {
-        fileService.getFileById.mockResolvedValue({ id: 'file-clip', path });
+        fileService.getFileById.mockResolvedValue({
+          id: 'file-clip',
+          path,
+          type: 'image/png',
+        });
+        repository.create.mockImplementation((payload: any) => payload);
+
+        const created = await service.importDesign('org-1', 'user-1', {
+          buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyClip())),
+          originalname: 'fileid-only.json',
+        });
+
+        expect(created.doc.outputs[0].tracks[0].clips[0].fileId).toBe('file-clip');
+        expect(created.doc.outputs[0].tracks[0].clips[0].src).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['a document', 'application/pdf'],
+      ['an audio file', 'audio/mpeg'],
+    ])(
+      'keeps a fileId-only imported clip verbatim when the File row is %s',
+      async (_label, type) => {
+        fileService.getFileById.mockResolvedValue({
+          id: 'file-clip',
+          path: '/uploads/org-1/2026/clip',
+          type,
+        });
         repository.create.mockImplementation((payload: any) => payload);
 
         const created = await service.importDesign('org-1', 'user-1', {
