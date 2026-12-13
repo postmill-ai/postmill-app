@@ -18,10 +18,11 @@
  * `beginNoWorkspaceSaveBatch` — every `/files/save-media` batch and every local
  * `/files/upload-server` upload — so every other in-flight request (app-wide
  * polls included) defers too. Without that, an unmarked 403 could still unload
- * the tab mid-batch. That deferral is capped by
- * `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save that never settles cannot
- * keep the tab from ever reaching /no-workspace. A local upload renews the
- * deadline on upload progress (`renewNoWorkspaceSaveBatchDeferral`), because a
+ * the tab mid-batch. Each batch carries its own start time and is capped by
+ * `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS`, so a save that never settles cannot
+ * keep the tab from ever reaching /no-workspace, without an older batch's cap
+ * releasing a younger batch that is still saving. A local upload renews its own
+ * window on upload progress (`renewNoWorkspaceSaveBatchDeferral`), because a
  * 1 GB video can legitimately outlast the cap; a stalled upload emits no
  * progress and is still bounded.
  */
@@ -52,17 +53,26 @@ export function shouldDeferNoWorkspaceRedirect(
 }
 
 /**
- * Number of media batches (save calls or local uploads) currently in flight.
+ * One media batch (save calls or local uploads) in flight.
  *
  * A per-request marker alone is not enough: app-wide polls (the unread-count
  * poll revalidates every 30s and on focus) can receive `NO_WORKSPACE` while a
  * batch is still saving and would unload the tab before the uploader stashes
- * what already persisted. While any batch is active, every request defers the
- * redirect, and the uploader owns the route out when the batch settles.
+ * what already persisted. While any non-expired batch is active, every request
+ * defers the redirect, and the uploader owns the route out when the batch
+ * settles.
+ *
+ * The start time is per batch rather than shared: a shared start let an older
+ * batch's expiry release a younger batch that had only just begun saving, so an
+ * unmarked 403 could navigate before the younger batch stashed its rows. A
+ * local upload may restart its own window on progress.
  */
-let activeSaveBatches = 0;
+export type NoWorkspaceSaveBatch = {
+  startedAt: number;
+};
+
+const activeSaveBatches = new Set<NoWorkspaceSaveBatch>();
 let pendingRedirect = false;
-let deferralStartedAt = 0;
 
 /**
  * Upper bound on how long a save batch may hold the redirect.
@@ -78,63 +88,89 @@ let deferralStartedAt = 0;
  */
 export const NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS = 60_000;
 
-/**
- * Drop the deferral once the oldest active batch has outlived the cap. A late
- * settlement still stashes its rows, but nothing keeps the redirect deferred.
- */
-function releaseExpiredSaveBatches(): void {
-  if (activeSaveBatches === 0) {
-    return;
+/** Whether any tracked batch is still inside its own deferral window. */
+function hasUnexpiredSaveBatch(now: number): boolean {
+  for (const batch of activeSaveBatches) {
+    if (now - batch.startedAt < NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS) {
+      return true;
+    }
   }
-  if (Date.now() - deferralStartedAt < NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS) {
-    return;
-  }
-  activeSaveBatches = 0;
-  deferralStartedAt = 0;
+  return false;
 }
 
 /**
  * Mark a media batch (a save batch or a local upload) as in flight. Always pair
- * with {@link endNoWorkspaceSaveBatch} in a `finally` block so a failed batch
- * cannot leave the redirect deferred forever.
+ * with {@link endNoWorkspaceSaveBatch} in a `finally` block, passing back the
+ * returned handle so a failed batch cannot leave the redirect deferred forever
+ * (and so it never releases a different batch's window).
  */
-export function beginNoWorkspaceSaveBatch(): void {
-  if (activeSaveBatches === 0) {
-    deferralStartedAt = Date.now();
-  }
-  activeSaveBatches += 1;
-}
-
-/** Mark a media batch as settled. Never goes below zero. */
-export function endNoWorkspaceSaveBatch(): void {
-  activeSaveBatches = Math.max(0, activeSaveBatches - 1);
-  if (activeSaveBatches === 0) {
-    deferralStartedAt = 0;
-  }
-}
-
-/** Whether a media batch is still in flight (within the deferral cap). */
-export function isNoWorkspaceSaveBatchActive(): boolean {
-  releaseExpiredSaveBatches();
-  return activeSaveBatches > 0;
+export function beginNoWorkspaceSaveBatch(): NoWorkspaceSaveBatch {
+  const batch = { startedAt: Date.now() };
+  activeSaveBatches.add(batch);
+  return batch;
 }
 
 /**
- * Push the deferral deadline forward while an active batch is still making
- * progress.
+ * Mark a media batch (a save batch or a local upload) as settled.
  *
- * A local upload can legitimately run for minutes (a 1 GB video on a slow
- * connection), and the fixed cap alone would let a poll route away while rows
- * were still being stored. Renewing on observed progress keeps the redirect
- * deferred for the upload's lifetime without removing the bound: a batch that
- * has genuinely stalled emits no progress, so its deadline is left to expire.
- * A no-op once the batch has expired or settled.
+ * Pass the handle from {@link beginNoWorkspaceSaveBatch}. Omitting it releases
+ * the oldest tracked batch, for cleanup paths that did not keep the handle.
  */
-export function renewNoWorkspaceSaveBatchDeferral(): void {
-  if (activeSaveBatches === 0) {
+export function endNoWorkspaceSaveBatch(batch?: NoWorkspaceSaveBatch): void {
+  if (batch) {
+    activeSaveBatches.delete(batch);
     return;
   }
-  deferralStartedAt = Date.now();
+  let oldest: NoWorkspaceSaveBatch | undefined;
+  for (const entry of activeSaveBatches) {
+    if (!oldest || entry.startedAt < oldest.startedAt) {
+      oldest = entry;
+    }
+  }
+  if (oldest) {
+    activeSaveBatches.delete(oldest);
+  }
+}
+
+/**
+ * Whether a media batch is still in flight inside its own deferral window.
+ *
+ * Pass a handle to ask about that batch specifically (a local upload must not
+ * mistake another batch's window for its own). Expired entries stay tracked
+ * until their batch settles; they simply stop counting here. Removing them
+ * would make a late no-handle `end` release a younger batch that is still
+ * saving.
+ */
+export function isNoWorkspaceSaveBatchActive(
+  batch?: NoWorkspaceSaveBatch,
+): boolean {
+  const now = Date.now();
+  if (batch) {
+    return (
+      activeSaveBatches.has(batch) &&
+      now - batch.startedAt < NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS
+    );
+  }
+  return hasUnexpiredSaveBatch(now);
+}
+
+/**
+ * Restart a batch's own deferral window while it is still making progress.
+ *
+ * A local upload can legitimately run for minutes (a 1 GB video on a slow
+ * connection), and the fixed window alone would let a poll route away while
+ * rows were still being stored. Renewing on observed progress keeps the
+ * redirect deferred for the upload's lifetime without removing the bound: a
+ * batch that has genuinely stalled emits no progress, so its window is left to
+ * expire. A settled batch is no longer tracked, so renewing it is a no-op.
+ */
+export function renewNoWorkspaceSaveBatchDeferral(
+  batch: NoWorkspaceSaveBatch,
+): void {
+  if (!activeSaveBatches.has(batch)) {
+    return;
+  }
+  batch.startedAt = Date.now();
 }
 
 /**
@@ -160,10 +196,10 @@ export function isNoWorkspaceRedirectPending(): boolean {
 
 /** Read and clear the deferred redirect flag, once every batch has settled. */
 export function consumeNoWorkspaceRedirectPending(): boolean {
-  releaseExpiredSaveBatches();
   // Overlapping batches: the first to settle must not unload the tab before
-  // the others can stash the rows they saved.
-  if (activeSaveBatches > 0) {
+  // the others can stash the rows they saved. A batch past its own cap no
+  // longer holds the redirect; a younger one still saving does.
+  if (hasUnexpiredSaveBatch(Date.now())) {
     return false;
   }
   const pending = pendingRedirect;

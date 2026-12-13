@@ -134,16 +134,17 @@ describe('NO_WORKSPACE save batch deferral deadline', () => {
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
-  it('extends the deadline while an active batch still progresses', () => {
+  it('extends the window while an active batch still progresses', () => {
     vi.useFakeTimers();
-    beginNoWorkspaceSaveBatch();
+    const batch = beginNoWorkspaceSaveBatch();
 
     // A local upload can legitimately run for minutes; progress renews the
     // window instead of letting a poll route away mid-batch.
     vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
-    renewNoWorkspaceSaveBatchDeferral();
+    renewNoWorkspaceSaveBatchDeferral(batch);
     vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
     expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(isNoWorkspaceSaveBatchActive(batch)).toBe(true);
     expect(consumeNoWorkspaceRedirectPending()).toBe(false);
 
     // Once the progress stops, the renewed window still expires.
@@ -151,15 +152,84 @@ describe('NO_WORKSPACE save batch deferral deadline', () => {
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
-  it('does not resurrect a batch that already overran the cap', () => {
+  it('renews a batch whose progress resumes after a stall', () => {
     vi.useFakeTimers();
-    beginNoWorkspaceSaveBatch();
+    const batch = beginNoWorkspaceSaveBatch();
     vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
 
-    // Progress from a batch that already lost its window cannot re-arm it;
-    // only a new batch may do that.
-    renewNoWorkspaceSaveBatchDeferral();
+    // The upload was still running and started moving bytes again; the window
+    // restarts, because a batch is only abandoned once its progress stops.
+    renewNoWorkspaceSaveBatchDeferral(batch);
+    expect(isNoWorkspaceSaveBatchActive(batch)).toBe(true);
+  });
+
+  it('ignores renewal for a settled batch', () => {
+    vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
+    endNoWorkspaceSaveBatch(batch);
+    renewNoWorkspaceSaveBatchDeferral(batch);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps a younger batch deferred after an older batch crosses its cap', () => {
+    vi.useFakeTimers();
+    const older = beginNoWorkspaceSaveBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2);
+    const younger = beginNoWorkspaceSaveBatch();
+    try {
+      // The older batch is past its own cap; the younger one has only been
+      // saving for half a window and must still hold the redirect.
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2 + 1);
+      expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+      markNoWorkspaceRedirectPending();
+      expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+
+      // Once the younger batch's own window closes, the redirect is released.
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2 + 1);
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+      expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+    } finally {
+      endNoWorkspaceSaveBatch(younger);
+      endNoWorkspaceSaveBatch(older);
+    }
+  });
+
+  it('gives a batch that starts after an older cap its own window', () => {
+    vi.useFakeTimers();
+    const older = beginNoWorkspaceSaveBatch();
+    // Nothing checked the deadline while the first batch hung, so it is still
+    // tracked when the second batch starts.
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    const younger = beginNoWorkspaceSaveBatch();
+    try {
+      // The younger batch's window starts now, not at the older batch's start.
+      expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
+      expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+      vi.advanceTimersByTime(2);
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    } finally {
+      endNoWorkspaceSaveBatch(younger);
+      endNoWorkspaceSaveBatch(older);
+    }
+  });
+
+  it('ending an expired batch does not release a younger batch', () => {
+    vi.useFakeTimers();
+    const older = beginNoWorkspaceSaveBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2);
+    const younger = beginNoWorkspaceSaveBatch();
+    try {
+      // The older batch settles late, after its cap. The younger batch is
+      // still saving and keeps its own window.
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2 + 1);
+      endNoWorkspaceSaveBatch(older);
+      expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    } finally {
+      endNoWorkspaceSaveBatch(younger);
+      endNoWorkspaceSaveBatch(older);
+    }
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 });

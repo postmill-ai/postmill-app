@@ -28,7 +28,7 @@ import {
   renewNoWorkspaceSaveBatchDeferral,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
-import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
+import type { DeferredNoWorkspaceRedirectInit, NoWorkspaceSaveBatch } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -146,6 +146,9 @@ export function useUppyUploader(props: {
   // unaccounted for.
   const localBatchActiveRef = useRef(false);
   const localBatchFinishedRef = useRef(false);
+  // The handle for this uploader's own deferral window. Passing it back on
+  // release (and on renewal) keeps a stale batch from releasing a younger one.
+  const localBatchRef = useRef<NoWorkspaceSaveBatch | null>(null);
   // Set from the raw response before Uppy's `error` event runs. The `error`
   // handler must not clear the batch then: its state carries the addedOrder
   // metadata that a sibling's late `upload-success` still needs, and clearing
@@ -209,7 +212,9 @@ export function useUppyUploader(props: {
         return;
       }
       localBatchActiveRef.current = false;
-      endNoWorkspaceSaveBatch();
+      const batch = localBatchRef.current;
+      localBatchRef.current = null;
+      endNoWorkspaceSaveBatch(batch ?? undefined);
     };
 
     const beginLocalBatch = () => {
@@ -217,13 +222,16 @@ export function useUppyUploader(props: {
         return;
       }
       if (localBatchActiveRef.current) {
-        if (isNoWorkspaceSaveBatchActive()) {
+        const batch = localBatchRef.current;
+        if (batch && isNoWorkspaceSaveBatchActive(batch)) {
+          // Another autoProceed upload in the same batch started; keep the
+          // batch's original window rather than arming a second one.
           return;
         }
-        // The previous batch outlived the deferral cap without settling. Its
-        // marker no longer holds the redirect, so let this batch arm a fresh
-        // one instead of inheriting a flag that can never be released.
-        localBatchActiveRef.current = false;
+        // The previous batch outlived its own window without settling. Release
+        // its handle so it cannot linger, and let this upload arm a fresh
+        // window instead of inheriting a marker that can never be released.
+        releaseLocalBatch();
       }
       localBatchActiveRef.current = true;
       localBatchFinishedRef.current = false;
@@ -233,7 +241,7 @@ export function useUppyUploader(props: {
       // Hold off every other request's NO_WORKSPACE redirect while this batch
       // uploads: a poll that loses the workspace mid-batch would otherwise
       // unload the tab before the files that already stored are reported.
-      beginNoWorkspaceSaveBatch();
+      localBatchRef.current = beginNoWorkspaceSaveBatch();
     };
 
     // Stored rows in the order the user added them, matching the normal
@@ -477,11 +485,12 @@ export function useUppyUploader(props: {
       }
     });
     uppy.on('upload-progress', () => {
-      // A local upload can outlive the fixed deferral cap (a 1 GB video on a
-      // slow connection). Renew only while bytes are actually moving, so a
+      // A local upload can outlive the fixed deferral window (a 1 GB video on
+      // a slow connection). Renew only while bytes are actually moving, so a
       // stalled upload still expires and cannot pin the tab.
-      if (localBatchActiveRef.current) {
-        renewNoWorkspaceSaveBatchDeferral();
+      const batch = localBatchRef.current;
+      if (localBatchActiveRef.current && batch) {
+        renewNoWorkspaceSaveBatchDeferral(batch);
       }
     });
     uppy.on('complete', async (result) => {
@@ -523,7 +532,7 @@ export function useUppyUploader(props: {
         // same moment, which would otherwise unload the tab before the notice
         // below is stashed.
         const settled = await (async () => {
-          beginNoWorkspaceSaveBatch();
+          const saveBatch = beginNoWorkspaceSaveBatch();
           try {
             return await Promise.allSettled(
               toSave.map(async ({ name, path, originalName, order }) => {
@@ -551,7 +560,7 @@ export function useUppyUploader(props: {
               })
             );
           } finally {
-            endNoWorkspaceSaveBatch();
+            endNoWorkspaceSaveBatch(saveBatch);
           }
         })();
 
