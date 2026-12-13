@@ -1413,6 +1413,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       expect(result.mediaId).toBe('media-1');
     });
+
+    it('does not notify when the transcript could not be stored', async () => {
+      const { service, orgSettings, storageAdapter, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      storageAdapter.writeBuffer.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        service.storeTranscript({
+          organizationId: 'org-1',
+          provider: 'deepgram',
+          text: 'hello world',
+        }),
+      ).rejects.toThrow('storage down');
+
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
   });
 
   describe('processPendingJobs (polling sweep)', () => {
