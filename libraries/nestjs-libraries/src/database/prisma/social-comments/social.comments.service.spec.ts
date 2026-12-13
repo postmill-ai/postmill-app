@@ -1723,6 +1723,38 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('reconciles a direct comment anchored to the post id but keeps a reply to another comment', async () => {
+      // Slack, Telegram, the Mastodon/Misskey families, and Bluesky store a
+      // direct comment with the post's platform id as its parent. Those rows
+      // are top-level and must still be reconciled when the sweep omits them.
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        {
+          id: 'stored-post-anchored',
+          platformCommentId: 'platform-anchored',
+          parentPlatformCommentId: 'release-1',
+        },
+        {
+          id: 'stored-reply-to-comment',
+          platformCommentId: 'platform-reply',
+          parentPlatformCommentId: 'platform-anchored',
+        },
+      ]);
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-post-anchored'],
+        'org-1',
+        expect.any(Date),
+      );
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalledWith(
+        expect.arrayContaining(['stored-reply-to-comment']),
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
     it('keeps a stored own nested reply that a full sync returns by bare id', async () => {
       syncRepository.getActiveCommentIds.mockResolvedValue([
         { id: 'stored-own-reply', platformCommentId: '789', isOwn: true },

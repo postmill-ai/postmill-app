@@ -1115,8 +1115,14 @@ export class SocialCommentsService {
         orgId,
         snapshotAt,
       );
+      // Some adapters anchor a direct comment to the post id instead of leaving
+      // its parent empty (Slack, Telegram, the Mastodon-API and Misskey-API
+      // families, Bluesky). Those rows are still top-level for reconciliation;
+      // only rows whose parent is another comment id are replies we must keep.
+      const isReconcilable = (c: { parentPlatformCommentId?: string | null }) =>
+        !c.parentPlatformCommentId || c.parentPlatformCommentId === post.releaseId;
       const toDelete = existing
-        .filter((c) => !c.parentPlatformCommentId && !syncedIds.has(c.platformCommentId))
+        .filter((c) => isReconcilable(c) && !syncedIds.has(c.platformCommentId))
         .map((c) => c.id);
       await this._socialCommentsRepository.softDeleteCommentsByIds(
         toDelete,
