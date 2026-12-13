@@ -489,7 +489,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                 {inpaintMaskUrl ? t('designer_edit_mask', 'Edit mask') : t('designer_draw_mask', 'Draw mask…')}
               </button>
             )}
-            {inpaintMaskUrl && !masking && <div className="text-[10px] text-positive">{t('designer_mask_ready', 'Mask ready')}</div>}
+            {inpaintMaskUrl && !masking && <div className="text-[10px] text-(--positive)">{t('designer_mask_ready', 'Mask ready')}</div>}
             <AiGenerateButton
               busy={aiLoading === 'inpaint'}
               disabled={!!aiLoading || !element.src || !inpaintPrompt.trim() || !inpaintMaskUrl}
