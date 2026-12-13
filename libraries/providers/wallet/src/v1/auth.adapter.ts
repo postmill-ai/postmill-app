@@ -27,8 +27,12 @@ interface RedisLike {
 
 const WALLET_CHALLENGE_TTL_SECONDS = 60;
 
-function walletChallengeKey(publicKey: string): string {
-  return `wallet:${publicKey}`;
+// The challenge is part of the key so consuming one signed payload can never
+// delete a newer challenge issued for the same wallet. A single
+// `wallet:<publicKey>` key would make a stale replay GETDEL the replacement
+// challenge before noticing the value does not match.
+function walletChallengeKey(publicKey: string, challenge: string): string {
+  return `wallet:${publicKey}:${challenge}`;
 }
 
 interface WalletPayload {
@@ -65,7 +69,7 @@ class WalletAuthCapability implements AuthCapability {
     }
     const challenge = randomBytes(32).toString('hex');
     await this._redis.set(
-      walletChallengeKey(params.publicKey),
+      walletChallengeKey(params.publicKey, challenge),
       challenge,
       'EX',
       WALLET_CHALLENGE_TTL_SECONDS,
@@ -80,7 +84,9 @@ class WalletAuthCapability implements AuthCapability {
       return '';
     }
 
-    const redisGet = await this._redis.get(walletChallengeKey(publicKey));
+    const redisGet = await this._redis.get(
+      walletChallengeKey(publicKey, challenge),
+    );
     if (redisGet !== challenge) {
       return '';
     }
@@ -117,7 +123,9 @@ class WalletAuthCapability implements AuthCapability {
       throw new Error('Invalid wallet login payload');
     }
 
-    const stored = await this._redis.getdel(walletChallengeKey(publicKey));
+    const stored = await this._redis.getdel(
+      walletChallengeKey(publicKey, challenge),
+    );
     if (stored !== challenge) {
       throw new Error('Wallet login challenge was already used or expired');
     }

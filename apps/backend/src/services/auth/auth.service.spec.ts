@@ -853,6 +853,8 @@ describe('AuthService (backend)', () => {
           'ua'
         )
       ).rejects.toThrow('Invalid provider token');
+      // A credential that does not authenticate is never consumed.
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
     });
 
     it('consumes a single-use provider credential before resolving the account', async () => {
@@ -891,7 +893,7 @@ describe('AuthService (backend)', () => {
     });
 
     it('does not require consumeToken for reuse-based providers', async () => {
-      delete (providerInstance as any).consumeToken;
+      delete (providerInstance as { consumeToken?: unknown }).consumeToken;
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
       usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
 
@@ -1880,7 +1882,66 @@ describe('AuthService (backend)', () => {
         BadRequestException
       );
       expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('verifies a wallet payload twice across checkExists -> register but only one exchange can ever open a session', async () => {
+      let storedChallenge: string | null = 'challenge-1';
+      const wallet = {
+        generateLink: vi.fn(),
+        postRegistration: vi.fn(),
+        // Mirrors the adapter: verification reads the stored challenge
+        // non-destructively; only consumeToken removes it.
+        getToken: vi.fn(async (code: string) =>
+          storedChallenge === 'challenge-1' ? code : ''
+        ),
+        getUser: vi.fn(async (token: string) =>
+          token ? { id: 'wallet_pk', email: 'wallet_pk' } : false
+        ),
+        consumeToken: vi.fn(async () => {
+          if (storedChallenge !== 'challenge-1') {
+            throw new Error('Wallet login challenge was already used or expired');
+          }
+          storedChallenge = null;
+        }),
+      };
+      providerManager.getProvider.mockReturnValue(wallet);
+      usersService.getUserByProvider
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'user-1' });
+
+      // First hop only decides which form to show; the credential survives.
+      expect(await service.checkExists('WALLET', 'wallet-payload')).toEqual({
+        token: 'wallet-payload',
+        userId: undefined,
+        addedOrg: false,
+      });
+      expect(wallet.consumeToken).not.toHaveBeenCalled();
+
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-1',
+        users: [{ user: { id: 'user-1', email: 'wallet_pk' } }],
+      });
+
+      // The register hop burns the challenge and opens the session.
+      await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: 'wallet-payload' }),
+        'ip',
+        'ua'
+      );
+      expect(wallet.consumeToken).toHaveBeenCalledTimes(1);
+
+      // Replaying the same signed payload is rejected, not a second session.
+      await expect(
+        service.routeAuth(
+          Provider.WALLET,
+          makeRegisterBody({ providerToken: 'wallet-payload' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toMatchObject({ status: 400 });
     });
 
     it('checkExists returns the provider token when no account exists yet', async () => {
