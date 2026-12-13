@@ -5480,5 +5480,7 @@
   "sell_job_error_unknown": "Kontrola gotowości zgłoszenia wykryła problem. Spróbuj ponownie, a jeśli problem będzie się powtarzał, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
-  "sell_status_unknown": "Nieznany status"
+  "sell_status_unknown": "Nieznany status",
+  "upload_save_failed": "Nie udało się zapisać przesłanego pliku.",
+  "upload_save_partial": "Zapisano {{saved}} z {{total}} plików. Nie udało się zapisać: {{files}}"
 }

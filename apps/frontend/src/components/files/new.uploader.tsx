@@ -309,31 +309,65 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
+        // Each /files/save-media call persists its file independently. Settle
+        // them all so one rejected call (a network failure or a 2xx body that
+        // is not JSON) cannot discard the rows that already saved, and so the
+        // lock is released and the completion callback still runs.
+        const settled = await Promise.allSettled(
+          toSave.map(async ({ name, path, originalName, order }) => ({
+            file: await (
+              await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              })
+            ).json(),
+            order,
+          }))
+        );
+
+        const loadAllMedia = settled
+          .flatMap((result) =>
+            result.status === 'fulfilled' ? [result.value] : []
           )
-        )
           .sort((a, b) => {
             return a.order - b.order;
           })
           .map((p) => p.file);
 
+        const failedNames = settled.flatMap((result, index) =>
+          result.status === 'rejected' ? [toSave[index].name] : []
+        );
+
         setLockedRef.current(false);
         fileOrderIndex = 0;
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+        if (loadAllMedia.length > 0) {
+          callbacksRef.current.onUploadSuccess(loadAllMedia);
+        }
+
+        if (failedNames.length > 0) {
+          toastRef.current.show(
+            toSave.length > 1
+              ? tRef.current(
+                  'upload_save_partial',
+                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                  {
+                    saved: loadAllMedia.length,
+                    total: toSave.length,
+                    files: failedNames.join(', '),
+                  }
+                )
+              : tRef.current(
+                  'upload_save_failed',
+                  'Could not save the uploaded media.'
+                ),
+            'warning'
+          );
+        }
         return;
       }
 
