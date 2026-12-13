@@ -95,7 +95,10 @@ describe('OrgVpnConfigService', () => {
           : [],
     } as unknown as ProviderKernel;
 
-    dispatcher = { invalidate: vi.fn() } as unknown as VpnDispatcherService;
+    dispatcher = {
+      get: vi.fn(),
+      invalidate: vi.fn(),
+    } as unknown as VpnDispatcherService;
 
     resolution = {
       resolveVpn: vi.fn((identifier: string, options?: { version?: string; credentials?: Record<string, string>; orgId?: string }) => {
@@ -115,6 +118,8 @@ describe('OrgVpnConfigService', () => {
     // 3.7: channel-config repo — used only to clear orphaned vpnSelection on delete.
     channelConfigRepository = {
       getByOrg: vi.fn().mockResolvedValue([]),
+      getById: vi.fn().mockResolvedValue(null),
+      getByIdentifier: vi.fn().mockResolvedValue(null),
       updateById: vi.fn().mockResolvedValue({}),
     } as unknown as OrgProviderConfigRepository;
 
@@ -413,6 +418,114 @@ describe('OrgVpnConfigService', () => {
         ok: false,
         error: 'Proxy host is not a permitted public address.',
       });
+    });
+  });
+
+  describe('resolveDispatcherForIntegration', () => {
+    const vpnRow = {
+      id: 'cfg-1',
+      organizationId: 'org-1',
+      identifier: 'nordvpn',
+      name: null,
+      credentials: `enc:{"serviceCredentials":"user:pass"}`,
+      regions: JSON.stringify(['us-atlanta']),
+      enabled: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as any;
+
+    const channelRow = {
+      id: 'ch-1',
+      vpnSelection: JSON.stringify({
+        enabled: true,
+        identifier: 'nordvpn',
+        regionId: 'us-atlanta',
+        vpnVersion: 'v1',
+      }),
+    } as any;
+
+    it('resolves the dispatcher from the channel-bound config id', async () => {
+      const proxyDispatcher = { tag: 'vpn' } as any;
+      vi.mocked(channelConfigRepository.getById).mockResolvedValue(channelRow);
+      vi.spyOn(repository, 'getByIdentifier').mockResolvedValue(vpnRow);
+      vi.mocked(dispatcher.get).mockReturnValue(proxyDispatcher);
+
+      const result = await service.resolveDispatcherForIntegration(
+        'org-1',
+        'cfg-channel',
+        'nordvpn',
+      );
+
+      expect(channelConfigRepository.getById).toHaveBeenCalledWith(
+        'org-1',
+        'cfg-channel',
+      );
+      expect(dispatcher.get).toHaveBeenCalledWith(
+        'org-1',
+        'nordvpn',
+        expect.objectContaining({ version: 'v1' }),
+      );
+      expect(result).toBe(proxyDispatcher);
+    });
+
+    it('falls back to the provider identifier when the channel has no bound config', async () => {
+      vi.mocked(channelConfigRepository.getByIdentifier).mockResolvedValue(
+        channelRow,
+      );
+      vi.spyOn(repository, 'getByIdentifier').mockResolvedValue(vpnRow);
+      const proxyDispatcher = { tag: 'vpn' } as any;
+      vi.mocked(dispatcher.get).mockReturnValue(proxyDispatcher);
+
+      const result = await service.resolveDispatcherForIntegration(
+        'org-1',
+        null,
+        'nordvpn',
+      );
+
+      expect(channelConfigRepository.getByIdentifier).toHaveBeenCalledWith(
+        'org-1',
+        'nordvpn',
+      );
+      expect(result).toBe(proxyDispatcher);
+    });
+
+    it('returns undefined when the channel has no enabled VPN selection', async () => {
+      vi.mocked(channelConfigRepository.getById).mockResolvedValue({
+        id: 'ch-1',
+        vpnSelection: null,
+      } as any);
+
+      expect(
+        await service.resolveDispatcherForIntegration('org-1', 'ch-1', 'nordvpn'),
+      ).toBeUndefined();
+      expect(dispatcher.get).not.toHaveBeenCalled();
+    });
+
+    it('returns undefined when the selected proxy no longer resolves', async () => {
+      vi.mocked(channelConfigRepository.getById).mockResolvedValue({
+        id: 'ch-1',
+        vpnSelection: JSON.stringify({
+          enabled: true,
+          identifier: 'nordvpn',
+          regionId: 'se-stockholm',
+        }),
+      } as any);
+      vi.spyOn(repository, 'getByIdentifier').mockResolvedValue(vpnRow);
+
+      expect(
+        await service.resolveDispatcherForIntegration('org-1', 'ch-1', 'nordvpn'),
+      ).toBeUndefined();
+      expect(dispatcher.get).not.toHaveBeenCalled();
+    });
+
+    it('returns undefined (direct egress) when config resolution throws', async () => {
+      vi.mocked(channelConfigRepository.getById).mockRejectedValue(
+        new Error('db down'),
+      );
+
+      expect(
+        await service.resolveDispatcherForIntegration('org-1', 'ch-1', 'nordvpn'),
+      ).toBeUndefined();
     });
   });
 });
