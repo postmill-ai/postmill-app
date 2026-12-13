@@ -112,6 +112,28 @@ describe('analytics metric groups', () => {
     expect(followers.byChannel[1].reported).toBe(false);
   });
 
+  it('uses the earliest in-window follower level when no baseline exists', () => {
+    const groups = build({
+      compare: true,
+      snapshots: [
+        { integrationId: 'i1', metric: 'followers', value: 100, date: d('2026-01-02') },
+        { integrationId: 'i1', metric: 'followers', value: 150, date: d('2026-01-03') },
+      ],
+      previousSnapshots: [
+        { integrationId: 'i1', metric: 'followers', value: 200, date: d('2025-12-31') },
+        { integrationId: 'i1', metric: 'followers', value: 220, date: d('2026-01-01') },
+      ],
+    });
+    const followers = groups.find((group) => group.metric === 'group:followers_gained')!;
+    expect(followers.total).toBe(50);
+    expect(followers.previousTotal).toBe(20);
+    expect(followers.series.map((point) => [point.value, point.previousValue])).toEqual([
+      [0, 0],
+      [50, 20],
+    ]);
+    expect(followers.byChannel[0].reported).toBe(true);
+  });
+
   it('counts published activity in current and previous periods', () => {
     const groups = build({
       compare: true,

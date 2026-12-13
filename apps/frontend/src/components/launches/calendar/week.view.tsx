@@ -89,8 +89,8 @@ export const WeekView = () => {
                       <NowLine now={now} />
                     )}
                     <CalendarColumn
-                      getDate={hourDate(day.date, hour)}
-                      getEndDate={hourDate(day.date, hour + 1)}
+                      getDate={hourDate(day.date, hour, timezone)}
+                      getEndDate={hourDate(day.date, hour + 1, timezone)}
                     />
                   </div>
                 </Fragment>

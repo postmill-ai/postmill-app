@@ -148,11 +148,21 @@ describe('usePromptModal', () => {
     renderHarness('https://example.com');
     const dialog = await openPrompt();
 
-    fireEvent.click(dialog.querySelector('.mantine-Modal-close')!);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
 
     await waitFor(() =>
       expect(screen.getByTestId('result').textContent).toBe('null')
     );
+  });
+
+  it('gives the header close control an accessible name', async () => {
+    renderHarness();
+    const dialog = await openPrompt();
+
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    expect(close.tagName).toBe('BUTTON');
+    close.focus();
+    expect(document.activeElement).toBe(close);
   });
 
   it('resolves null when dismissed with Escape while the input is focused', async () => {
@@ -216,7 +226,7 @@ const triggerGuardedClose = (
   dialog: HTMLElement
 ) => {
   if (route === 'header') {
-    fireEvent.click(dialog.querySelector('.mantine-Modal-close')!);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
   } else if (route === 'Cancel') {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   } else if (route === 'Escape') {

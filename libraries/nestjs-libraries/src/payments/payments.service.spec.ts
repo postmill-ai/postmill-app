@@ -432,6 +432,44 @@ describe('upcoming payment reminders', () => {
 });
 
 describe('upcoming payment reminder sweep', () => {
+  it('checks candidates beyond the 200-row page cap', async () => {
+    const capability = fakeCapability({ name: 'paypal' });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({
+        currentPeriodEnd: new Date('2030-02-12T00:00:00.000Z'),
+        trialEndsAt: null,
+      }),
+    );
+    const f = build(capability, { paymentId: 'I-1', paymentProvider: 'paypal' });
+    const candidates = Array.from({ length: 201 }, (_, index) => ({
+      ...reminderSubscription({
+        id: `sub-${index.toString().padStart(3, '0')}`,
+        provider: 'paypal',
+      }),
+      organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: false },
+    }));
+    f.subscriptionService.findReminderCandidates.mockImplementation(
+      async (_now, _trialBefore, _renewalBefore, _limit, afterId?: string) => {
+        if (!afterId) return candidates.slice(0, 200);
+        if (afterId === candidates[199].id) return candidates.slice(200);
+        return [];
+      },
+    );
+
+    await expect(
+      f.service.sendUpcomingReminders(new Date('2030-01-12T00:00:00.000Z')),
+    ).resolves.toEqual({ checked: 201, synced: 0, reminded: 0, failed: 0 });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(201);
+    expect(f.subscriptionService.findReminderCandidates).toHaveBeenCalledTimes(2);
+    expect(f.subscriptionService.findReminderCandidates).toHaveBeenLastCalledWith(
+      new Date('2030-01-12T00:00:00.000Z'),
+      new Date('2030-01-15T00:00:00.000Z'),
+      new Date('2030-01-19T00:00:00.000Z'),
+      200,
+      candidates[199].id,
+    );
+  });
+
   it('refreshes live state and sends a provider-normalized trial reminder', async () => {
     const capability = fakeCapability({ name: 'paypal' });
     const now = new Date('2030-01-12T00:00:00.000Z');

@@ -202,7 +202,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
 
       <InspectorTabGroup for="layout" active={tab}>
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">{t('designer_label_fit_mode', 'Fit mode')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{t('designer_label_fit_mode', 'Fit mode')}</div>
         <SegmentedControl
           value={element.fitMode || 'fill'}
           options={[
@@ -240,7 +240,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
       />
 
       <div className="space-y-2">
-        <div className="text-[11px] text-textColor/50">{t('designer_label_border', 'Border')}</div>
+        <div className="text-[11px] text-newTableText">{t('designer_label_border', 'Border')}</div>
         <ColorSwatch
           label={t('color', 'Color')}
           value={element.stroke || '#000000'}
@@ -337,7 +337,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="image-photo-in-text" className="text-[11px] text-textColor/50">
+          <label htmlFor="image-photo-in-text" className="text-[11px] text-newTableText">
             {t('designer_label_photo_in_text', 'Photo in text')}
           </label>
           <input
@@ -392,7 +392,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
       </InspectorSection>
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="image-alt-text" className="text-[11px] text-textColor/50">{t('designer_label_alt_text', 'Alt text')}</label>
+        <label htmlFor="image-alt-text" className="text-[11px] text-newTableText">{t('designer_label_alt_text', 'Alt text')}</label>
         <input
           id="image-alt-text"
           type="text"
@@ -422,7 +422,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
       {isSingle && (
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-textColor/50">{t('designer_label_crop', 'Crop')}</span>
+            <span className="text-[11px] text-newTableText">{t('designer_label_crop', 'Crop')}</span>
             {element.crop && (
               <button
                 className="text-[10px] text-btnPrimaryAccent"

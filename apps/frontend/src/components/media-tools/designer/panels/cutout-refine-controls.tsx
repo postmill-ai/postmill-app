@@ -62,7 +62,7 @@ export const CutoutRefineControls: FC<{
         {t('designer_cutout_refinement', 'Cutout refinement')}
       </div>
       {!target.originalSrc && (
-        <p className="text-[11px] text-textColor/50">
+        <p className="text-[11px] text-newTableText">
           {t('designer_cutout_original_unavailable', 'Original background is unavailable for this flattened cutout.')}
         </p>
       )}
