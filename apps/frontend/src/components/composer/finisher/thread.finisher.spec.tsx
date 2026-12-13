@@ -113,4 +113,15 @@ describe('ThreadFinisher', () => {
       'Saved closing post'
     );
   });
+
+  it('keeps the Files destination visible for media saved from the finisher', () => {
+    renderFinisher('threads');
+
+    expect(
+      screen.getByText(/Thread finishers publish text only/)
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href')
+    ).toBe('/files');
+  });
 });
