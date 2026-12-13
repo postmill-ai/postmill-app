@@ -13,6 +13,7 @@ import {
   formatBestTimeZone,
   hasBestTimeSlot,
   hasEnoughBestTimeSample,
+  normalizePostDetailResponse,
 } from './utils';
 
 describe('formatCompactNumber', () => {
@@ -215,5 +216,70 @@ describe('best-time locale catalogs', () => {
         placeholders[sampleKey] || [],
       );
     }
+  });
+});
+
+describe('normalizePostDetailResponse', () => {
+  it('maps grouped metric series to latest values plus a series map', () => {
+    const result = normalizePostDetailResponse({
+      postId: 'p1',
+      content: 'Hello',
+      integration: { id: 'i1', name: 'X', identifier: 'x', picture: '' },
+      publishedAt: '2026-01-01T00:00:00.000Z',
+      metrics: {
+        impressions: [
+          { date: '2026-01-01', value: 100 },
+          { date: '2026-01-02', value: 250 },
+        ],
+        likes: [{ date: '2026-01-02', value: 12 }],
+      },
+    });
+
+    expect(result.metrics).toEqual({ impressions: 250, likes: 12 });
+    expect(result.series.impressions).toEqual([
+      { date: '2026-01-01', value: 100 },
+      { date: '2026-01-02', value: 250 },
+    ]);
+  });
+
+  it('returns empty maps for a post without snapshots', () => {
+    const result = normalizePostDetailResponse({
+      postId: 'p1',
+      content: 'Hello',
+      metrics: {},
+    });
+
+    expect(result.metrics).toEqual({});
+    expect(result.series).toEqual({});
+  });
+
+  it('tolerates missing metrics and series fields', () => {
+    const result = normalizePostDetailResponse({ postId: 'p1', content: 'Hello' });
+
+    expect(result.metrics).toEqual({});
+    expect(result.series).toEqual({});
+  });
+
+  it('keeps an already-normalized shape', () => {
+    const result = normalizePostDetailResponse({
+      postId: 'p1',
+      content: 'Hello',
+      metrics: { likes: 12 },
+      series: { likes: [{ date: '2026-01-02', value: 12 }] },
+    });
+
+    expect(result.metrics).toEqual({ likes: 12 });
+    expect(result.series.likes).toEqual([{ date: '2026-01-02', value: 12 }]);
+  });
+
+  it('drops malformed series points instead of passing them to the chart', () => {
+    const result = normalizePostDetailResponse({
+      postId: 'p1',
+      content: 'Hello',
+      metrics: { impressions: [{ date: '2026-01-01', value: 100 }, { nope: true }] },
+    });
+
+    expect(result.series.impressions).toEqual([{ date: '2026-01-01', value: 100 }]);
+    expect(result.metrics.impressions).toBe(100);
   });
 });

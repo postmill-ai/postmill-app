@@ -455,7 +455,7 @@ export class MediaJobLifecycleService {
           mediaJobId: current.id,
           provider: metadata?.provider || current.provider,
           mime,
-          source: 'ai-media',
+          source: metadata?.source || 'ai-media',
         },
       });
 

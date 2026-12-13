@@ -42,6 +42,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getBestTimePosts = mkMock();
       getBestTimeSnapshots = mkMock();
       getLastSnapshotDates = mkMock();
+      getLastSyncedDates = mkMock();
       getContentInsightPosts = mkMock();
       upsertChannelSnapshot = mkMock();
       listAnomalies = mkMock();
@@ -56,6 +57,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service', () => ({
   IntegrationService: class MockService {
     checkAnalytics = vi.fn();
+    getIntegrationsHealth = vi.fn().mockResolvedValue([]);
   },
 }));
 
@@ -857,6 +859,41 @@ describe('AnalyticsService', () => {
       // oldest point (>90d) rides a weekly rollup row; newest (≤90d) is daily.
       expect(points[0].granularity).toBe('weekly');
       expect(points[points.length - 1].granularity).toBe('daily');
+    });
+
+    it('counts published posts on channels without analytics snapshots', async () => {
+      (analyticsRepository.getPublishedPostActivity as any)
+        .mockResolvedValueOnce([
+          { integrationId: 'i1', publishDate: d(2024, 1, 2) },
+        ])
+        .mockResolvedValueOnce([
+          { integrationId: 'i2', publishDate: d(2023, 12, 31) },
+        ]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+        mockIntegration2,
+      ]);
+
+      const r = await service.getOverview(
+        mockOrg as any,
+        from,
+        to,
+        [],
+        true,
+        { campaignIds: ['A'] }
+      );
+
+      const posts = r.groups?.find(
+        (group) => group.metric === 'group:posts_published'
+      );
+      expect(posts).toMatchObject({ total: 1, previousTotal: 1 });
+      expect(posts?.byChannel).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ integrationId: 'i1', value: 1, previousValue: 0 }),
+          expect.objectContaining({ integrationId: 'i2', value: 0, previousValue: 1 }),
+        ])
+      );
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1', 'i2']);
     });
   });
 
@@ -1952,10 +1989,12 @@ describe('AnalyticsService', () => {
 
   // ── 6.6: data-health panel ──
   describe('getDataHealth (6.6)', () => {
-    it('labels unsupported providers and flags stale/coverage', async () => {
-      (analyticsRepository.getBestTimeIntegrations as any).mockResolvedValue([
-        { id: 'i1', name: 'IG', providerIdentifier: 'instagram', picture: null }, // supports analytics
-        { id: 'i2', name: 'Disc', providerIdentifier: 'discord', picture: null }, // no analytics
+    it('labels unsupported providers and returns stale and connection states', async () => {
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([
+        { id: 'i1', name: 'IG', providerIdentifier: 'instagram', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: false },
+        { id: 'i2', name: 'Disc', providerIdentifier: 'discord', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: false },
+        { id: 'i3', name: 'Paused FB', providerIdentifier: 'facebook', providerVersion: 'v1', picture: null, refreshNeeded: false, disabled: true },
+        { id: 'i4', name: 'Disconnected FB', providerIdentifier: 'facebook', providerVersion: 'v1', picture: null, refreshNeeded: true, disabled: false },
       ]);
       // i1 has 4 distinct covered days in the 7-day window
       (analyticsRepository.checkCoverage as any).mockResolvedValue([
@@ -1968,6 +2007,9 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getLastSnapshotDates as any).mockResolvedValue([
         { integrationId: 'i1', date: d(2020, 1, 1) },
       ]);
+      (analyticsRepository.getLastSyncedDates as any).mockResolvedValue([
+        { integrationId: 'i1', createdAt: new Date('2024-01-04T12:30:00.000Z') },
+      ]);
 
       const rows = await service.getDataHealth(mockOrg as any);
       const i1 = rows.find((r) => r.integrationId === 'i1')!;
@@ -1976,15 +2018,26 @@ describe('AnalyticsService', () => {
       expect(i1.supportsAnalytics).toBe(true);
       expect(i1.coverage).toBeCloseTo(4 / 7);
       expect(i1.stale).toBe(true);
+      expect(i1.lastSyncedAt).toBe('2024-01-04T12:30:00.000Z');
+      expect(i2.lastSyncedAt).toBeNull();
       // unsupported channel is labeled, not zeroed as "broken"
       expect(i2.supportsAnalytics).toBe(false);
       expect(i2.coverage).toBe(0);
       expect(i2.stale).toBe(false);
       expect(i2.lastSnapshotDate).toBeNull();
+      expect(i1.refreshNeeded).toBe(false);
+      expect(i1.disabled).toBe(false);
+      expect(rows.find((r) => r.integrationId === 'i3')?.disabled).toBe(true);
+      expect(rows.find((r) => r.integrationId === 'i4')?.refreshNeeded).toBe(true);
+      for (const row of rows) {
+        expect(row).not.toHaveProperty('token');
+        expect(row).not.toHaveProperty('refreshToken');
+      }
+      expect(analyticsRepository.getBestTimeIntegrations).not.toHaveBeenCalled();
     });
 
     it('empty org → empty array', async () => {
-      (analyticsRepository.getBestTimeIntegrations as any).mockResolvedValue([]);
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([]);
       expect(await service.getDataHealth(mockOrg as any)).toEqual([]);
     });
   });

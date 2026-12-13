@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import dayjs from 'dayjs';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import { aggregateSnapshots } from './analytics-aggregation';
 
 // convertLiveToSnapshots is a pure transform (no injected deps used), so a
 // bare-constructed instance is enough to exercise the R4.1 hardening.
@@ -156,6 +157,44 @@ describe('tryLiveFallback', () => {
     expect(result.snapshots).toEqual(persisted);
     expect(result.fallbackIntegrationIds).toEqual(['i1']);
     expect(result.failedIntegrationIds).toEqual([]);
+  });
+
+  it('keeps the latest stock metric after live rows replace persisted dates', async () => {
+    const checkAnalytics = vi.fn().mockResolvedValue([
+      {
+        label: 'Followers',
+        data: [
+          { date: '2026-01-01', total: 100 },
+          { date: '2026-01-02', total: 200 },
+          { date: '2026-01-03', total: 300 },
+        ],
+      },
+    ]);
+    const service = build(checkAnalytics);
+    const persistedFollowers = [
+      {
+        integrationId: 'i1',
+        metric: 'followers',
+        value: 250,
+        date: dayjs('2026-01-03').toDate(),
+      },
+    ];
+
+    const result = await service.tryLiveFallback(
+      persistedFollowers,
+      org,
+      ['i1'],
+      dbIntegrations,
+      from,
+      to
+    );
+
+    expect(result.snapshots.map((row) => dayjs(row.date).format('YYYY-MM-DD'))).toEqual([
+      '2026-01-01',
+      '2026-01-02',
+      '2026-01-03',
+    ]);
+    expect(aggregateSnapshots(result.snapshots, 'followers')).toBe(300);
   });
 
   it('keeps provider fan-out capped at five', async () => {

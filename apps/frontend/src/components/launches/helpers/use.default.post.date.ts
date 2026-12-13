@@ -17,14 +17,15 @@ interface DefaultPostDateLookup {
 export const useDefaultPostDate = (
   enabled: boolean,
   integrationIds: string[],
+  timezone = getTimezone(),
 ) => {
   const fetch = useFetch();
   const ids = integrationIds.join(',');
   const paramsKey = useMemo(() => {
-    const params = new URLSearchParams({ tz: getTimezone() });
+    const params = new URLSearchParams({ tz: timezone });
     if (ids) params.set('integrations', ids);
     return params.toString();
-  }, [ids]);
+  }, [ids, timezone]);
   const [lookup, setLookup] = useState<DefaultPostDateLookup | null>(null);
 
   useEffect(() => {

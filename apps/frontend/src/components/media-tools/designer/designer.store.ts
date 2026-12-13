@@ -13,7 +13,7 @@ import {
   disposeElementBuffers,
   reconcileBuffersWithDoc,
 } from './raster-layers';
-import { DEFAULT_TOOL_ID, getTool } from './tools';
+import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
 import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
@@ -105,6 +105,7 @@ import {
   type ClipArrangementFailure,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/clip-arrangement';
 import type { DesignerAssistantSuggestionEntry } from './panels/designer-assistant-cache';
+import { generatedLayerName } from './panels/layer-presentation';
 
 export type {
   DesignerDoc,
@@ -359,6 +360,18 @@ export interface DesignerActions {
   removeElement: (id: string, options?: ElementMutationOptions) => ElementMutationResult;
   removeElements: (ids: string[], options?: ElementMutationOptions) => ElementMutationResult;
   restoreMissingElements: (outputIndex: number) => number;
+  /**
+   * Atomically swap target elements for replacements and commit one history
+   * entry (replace-in-place actions). Pass `scope: 'current'` for actions that
+   * must stay local to the active format; the default mirrors `addElement`'s
+   * page-1 linked-output seeding.
+   */
+  replaceElements: (
+    targetIds: string[],
+    replacements: DesignerElement[],
+    label?: string,
+    options?: ElementMutationOptions
+  ) => void;
   applyMagicGrab: (id: string, background: DesignerElement, subject: DesignerElement) => boolean;
   applyMagicGrabClip: (
     target: { outputIndex: number; trackId: string; clipId: string },
@@ -843,9 +856,9 @@ export const createDesignerStore = (
         get().clearElementPreview();
         const { doc, currentOutput, currentPage, editFormatOnly } = get();
         const originId = element.originId || genId();
-        const baseEl = { ...element, id: element.id || genId(), originId };
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const baseEl = { ...element, id: element.id || genId(), originId };
         const beforeOriginId = beforeId
           ? sourceChildren.find((c) => c.id === beforeId)?.originId
           : undefined;
@@ -1223,6 +1236,84 @@ export const createDesignerStore = (
         return restored.restored;
       },
 
+      replaceElements: (targetIds, replacements, label, options) => {
+        if (isVideoMode() || isOutputFrozen(activeImage())) return;
+        if (!targetIds.length && !replacements.length) return;
+        get().clearElementPreview();
+        const { doc, currentOutput, currentPage, editFormatOnly, selectedIds } = get();
+        const remove = new Set(targetIds);
+        const baseEls = replacements.map((element) => {
+          const originId = element.originId || genId();
+          return { ...element, id: element.id || genId(), originId };
+        });
+        const nextSelection = baseEls.length
+          ? baseEls.map((el) => el.id)
+          : selectedIds.filter((s) => !remove.has(s));
+        const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
+        const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const kept = sourceChildren.filter((el) => !remove.has(el.id));
+        const removedIds = sourceChildren
+          .filter((el) => remove.has(el.id))
+          .map((el) => el.id);
+        // Replacements take the target's place in the paint order instead of
+        // jumping to the top of the stack. Without a target this is a pure
+        // add, which appends like addElement.
+        const firstTargetIndex = sourceChildren.findIndex((el) => remove.has(el.id));
+        const nextChildren = firstTargetIndex < 0
+          ? [...kept, ...baseEls]
+          : [
+              ...sourceChildren
+                .slice(0, firstTargetIndex)
+                .filter((el) => !remove.has(el.id)),
+              ...baseEls,
+              ...sourceChildren
+                .slice(firstTargetIndex)
+                .filter((el) => !remove.has(el.id)),
+            ];
+        // Cross-format seeding is a PAGE-1 behavior (same rule as addElement).
+        // Replace-in-place actions that must stay local to the active format
+        // (detach, convert to outlines) pass `scope: 'current'`.
+        if (currentPage > 0 || options?.scope === 'current' ||
+            (options?.scope !== 'all' && editFormatOnly)) {
+          const accepted = mutate({
+            doc: { ...doc, outputs: withActiveChildren(nextChildren) },
+            isDirty: true,
+            selectedIds: nextSelection,
+          });
+          if (!accepted) return;
+          get().pushHistory(label);
+          removedIds.forEach(disposeElementBuffers);
+          baseEls.forEach((el) => {
+            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentPage);
+          });
+          return;
+        }
+        const copyIdsByEl = new Map<string, Map<number, string>>();
+        const outs = doc.outputs.map((out, i) => {
+          if (i === currentOutput) {
+            return { ...out, children: nextChildren };
+          }
+          const target = out as DesignerOutput;
+          if (!baseEls.length || !outputsLinkedForInsertion(sourceOutput, target) || isOutputFrozen(out)) return out;
+          let children = target.children;
+          baseEls.forEach((baseEl) => {
+            const copy = seedCopy(baseEl, sourceOutput, target, baseEl.originId || genId());
+            const copyIds = copyIdsByEl.get(baseEl.id) || new Map<number, string>();
+            copyIds.set(i, copy.id);
+            copyIdsByEl.set(baseEl.id, copyIds);
+            children = [...children, copy];
+          });
+          return { ...out, children };
+        });
+        const accepted = mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: nextSelection });
+        if (!accepted) return;
+        get().pushHistory(label);
+        removedIds.forEach(disposeElementBuffers);
+        baseEls.forEach((el) => {
+          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, 0, copyIdsByEl.get(el.id));
+        });
+      },
+
       applyMagicGrab: (id, background, subject) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return false;
         const children = activePageChildren();
@@ -1548,13 +1639,16 @@ export const createDesignerStore = (
 
         const children = activePageChildren();
         const gid = genId();
-        const groupEl: DesignerElement = {
+        const groupBase: DesignerElement = {
           id: genId(),
           type: 'group',
-          name: 'Group',
           // A group's box is derived from its members; it has none of its own.
           x: 0, y: 0, width: 0, height: 0,
           rotation: 0, opacity: 1, locked: false, hidden: false,
+        };
+        const groupEl = {
+          ...groupBase,
+          name: generatedLayerName(children, groupBase),
         };
 
         // Insert the container just below the lowest member so z-order holds.
@@ -1652,10 +1746,6 @@ export const createDesignerStore = (
         const el: DesignerElement = {
           id: '',
           type: kind,
-          name:
-            kind === 'group' ? 'Group'
-            : kind === 'fill' ? 'Fill'
-            : 'Adjustment',
           x: 0,
           y: 0,
           // Fill and adjustment layers cover the whole artboard by default,
@@ -2187,9 +2277,14 @@ export const createDesignerStore = (
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
         if (!t || t.pending) return;
+        const railGroup = railGroupOfTool(toolId);
         mutate({
           activeTool: toolId,
-          lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },
+          lastToolPerGroup: {
+            ...get().lastToolPerGroup,
+            [t.group]: toolId,
+            ...(railGroup ? { [railMemoryKey(railGroup.id)]: toolId } : {}),
+          },
         });
       },
       setToolOption: (toolId, key, value) =>

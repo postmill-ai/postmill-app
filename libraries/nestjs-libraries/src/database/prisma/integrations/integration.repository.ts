@@ -501,6 +501,7 @@ export class IntegrationRepository {
         id: true,
         name: true,
         providerIdentifier: true,
+        providerVersion: true,
         picture: true,
         refreshNeeded: true,
         disabled: true,

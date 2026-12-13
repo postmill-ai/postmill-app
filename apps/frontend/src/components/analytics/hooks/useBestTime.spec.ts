@@ -44,6 +44,12 @@ describe('useBestTime', () => {
     expect(mockUseSWR.mock.calls[0][0]).toContain('tz=');
   });
 
+  it('uses an explicit calendar client zone when provided', () => {
+    renderHook(() => useBestTime(['i1'], undefined, true, 'Australia/Sydney'));
+
+    expect(mockUseSWR.mock.calls[0][0]).toContain('tz=Australia%2FSydney');
+  });
+
   it('a single-channel selection sends `integration` and not `integrations` (6.4)', () => {
     renderHook(() => useBestTime(['i1', 'i2'], 'i1'));
     const key = mockUseSWR.mock.calls[0][0] as string;

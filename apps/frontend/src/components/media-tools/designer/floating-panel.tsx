@@ -52,11 +52,8 @@ interface FloatingPanelProps {
    * layer (z-100) and inside modals (z-200+) — instead of document.body.
    */
   portalContainer?: HTMLElement | null;
-  /**
-   * Pinned below the scroll area — an action row belongs to the panel, not to
-   * its content, so it must not scroll away with a long list.
-   */
-  footer?: ReactNode;
+  /** Pinned between the title and scrollable content. */
+  header?: ReactNode;
   /** Fixed panel width in px. */
   width?: number;
   position: FloatingPanelPosition;
@@ -74,7 +71,7 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
   title,
   onClose,
   children,
-  footer,
+  header,
   mobile = false,
   topInset = TOP_INSET_FALLBACK,
   portalContainer,
@@ -246,11 +243,9 @@ export const FloatingPanel: FC<FloatingPanelProps> = ({
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-3">{children}</div>
+      {header && <div className="shrink-0">{header}</div>}
 
-      {footer && (
-        <div className="shrink-0 border-t border-studioBorder">{footer}</div>
-      )}
+      <div className="flex-1 min-h-0 overflow-y-auto p-3">{children}</div>
 
       <div
         onPointerDown={onResizePointerDown}

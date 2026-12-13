@@ -73,7 +73,15 @@ vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () =>
 
 import { CommentInbox } from './comment.inbox';
 
-const setComments = (comments: Array<{ id: string; content: string; authorName: string }> = []) => {
+const setComments = (
+  comments: Array<{
+    id: string;
+    content: string;
+    authorName: string;
+    platformCreatedAt?: string;
+    post?: { id: string; content: string };
+  }> = []
+) => {
   inboxResult = { data: { comments }, isLoading: false, mutate: vi.fn() };
 };
 
@@ -149,6 +157,19 @@ describe('CommentInbox empty states', () => {
     expect(screen.getByText('No comments yet.')).toBeTruthy();
   });
 
+  it('treats a brand-only filter as active and clears it', () => {
+    searchParams = new URLSearchParams('brandId=brand-1');
+    render(<CommentInbox />);
+
+    expect(inboxKeys().at(-1)).toContain('brandId=brand-1');
+    expect(screen.getByText('Nothing matches these filters')).toBeTruthy();
+    expect(screen.queryByText('No comments yet.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+
+    expect(inboxKeys().at(-1)).toBe('/posts/inbox?');
+    expect(screen.getByText('No comments yet.')).toBeTruthy();
+  });
+
   it('treats search as a filter and restores loaded comments when cleared', () => {
     setComments([{ id: 'c1', content: 'First comment', authorName: 'Ann' }]);
     render(<CommentInbox />);
@@ -162,6 +183,32 @@ describe('CommentInbox empty states', () => {
     expect((input as HTMLInputElement).value).toBe('');
     expect(screen.getByTestId('card-c1')).toBeTruthy();
     expect(screen.queryByText('Nothing matches these filters')).toBeNull();
+  });
+
+  it('keeps an older high-priority post ahead of a newer low-priority post', () => {
+    setComments([
+      {
+        id: 'high',
+        content: 'High priority comment',
+        authorName: 'Ann',
+        platformCreatedAt: '2024-01-01T10:00:00Z',
+        post: { id: 'post-a', content: 'Post A' },
+      },
+      {
+        id: 'low',
+        content: 'Low priority comment',
+        authorName: 'Ben',
+        platformCreatedAt: '2024-01-05T10:00:00Z',
+        post: { id: 'post-b', content: 'Post B' },
+      },
+    ]);
+    render(<CommentInbox />);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'High priority first' }));
+
+    expect(
+      screen.getAllByTestId(/^card-/).map((card) => card.getAttribute('data-testid'))
+    ).toEqual(['card-high', 'card-low']);
   });
 
   it('preserves priority sorting when filters are cleared', () => {

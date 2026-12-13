@@ -19,7 +19,7 @@ import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/lan
 
 /**
  * Home formats dates with dayjs patterns that name the month and weekday
- * (`dashboard_date_format`, `chart_date_format`). dayjs itself defaults to
+ * (`dashboard_date_format`). dayjs itself defaults to
  * English, so pick the UI locale on the returned instance. Reading
  * `i18next.resolvedLanguage` at render time keeps this in sync after a
  * language change (useT re-renders the component).
