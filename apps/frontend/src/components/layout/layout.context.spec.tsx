@@ -2,6 +2,7 @@ import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import {
+  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
@@ -249,6 +250,28 @@ describe('LayoutContext afterRequest — no workspace', () => {
     // Once the batch settles, ordinary requests route as before.
     expect(afterBatch).toBe(false);
     expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops deferring unmarked requests once a batch overruns the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      window.history.pushState({}, '', '/files');
+      beginNoWorkspaceSaveBatch();
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+
+      // The save request never settled. The Deferred redirect must not hold the
+      // tab hostage: the poll's NO_WORKSPACE routes as usual.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(false);
+      expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

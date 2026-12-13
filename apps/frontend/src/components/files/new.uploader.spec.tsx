@@ -388,6 +388,38 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
+  it('records its rows when a poll saw the lost workspace during another batch', async () => {
+    // A second media-save batch (another post editor or the Files uploader) is
+    // still saving. A poll/other request already answered NO_WORKSPACE and the
+    // layout recorded the deferred redirect.
+    beginNoWorkspaceSaveBatch();
+    try {
+      markNoWorkspaceRedirectPending();
+
+      const fetch = saveByName((name) =>
+        saveMediaResponse(200, savedMedia(`media-${name}`, name)),
+      );
+
+      const { onUploadSuccess } = await completeWith(fetch, [
+        { id: 'file-1', name: 'a.png', order: 0 },
+      ]);
+
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ name: 'a.png' }),
+      ]);
+      // The other batch is still in flight, so this one must not unload the
+      // tab before that batch can report its own rows.
+      expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+      // Its persisted row still belongs in the notice, even though none of its
+      // own save calls reported NO_WORKSPACE.
+      expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    } finally {
+      endNoWorkspaceSaveBatch();
+    }
+
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+
   it('leaves the redirect to the last batch when another is in flight', async () => {
     beginNoWorkspaceSaveBatch();
     try {

@@ -74,10 +74,14 @@ What the fetch wrapper does automatically:
   with `endNoWorkspaceSaveBatch()` in a `finally`), so **every** request — including app-wide polls
   such as the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
   deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
-  request that noticed; the last settling batch then stashes the notice and routes. Overlapping
-  batches must not navigate before the others finish — `consumeNoWorkspaceRedirectPending()` returns
-  false while any batch is active. Without this, an unmarked poll could unload the tab before the
-  saved rows were reported.
+  request that noticed. A settling batch reads that flag without consuming it
+  (`isNoWorkspaceRedirectPending`) so it still records the rows it saved; the last settling batch
+  consumes it (`consumeNoWorkspaceRedirectPending`) and routes. Overlapping batches must not navigate
+  before the others finish — the consume returns false while any batch is active. The deferral is
+  capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS`; a save that never settles cannot suppress the
+  redirect forever, and the tab still reaches `/no-workspace`. Without this, an unmarked poll could
+  unload the tab before the saved rows were reported, or a hung save could leave the composer locked
+  on a workspace the user no longer belongs to.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

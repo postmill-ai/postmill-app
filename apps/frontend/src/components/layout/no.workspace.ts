@@ -16,7 +16,9 @@
  *
  * The uploader also marks the whole batch with `beginNoWorkspaceSaveBatch`, so
  * every other in-flight request (app-wide polls included) defers too. Without
- * that, an unmarked 403 could still unload the tab mid-batch.
+ * that, an unmarked 403 could still unload the tab mid-batch. That deferral is
+ * capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save that never
+ * settles cannot keep the tab from ever reaching /no-workspace.
  */
 
 /** Session key holding the count of rows saved just before the redirect. */
@@ -56,6 +58,35 @@ export function shouldDeferNoWorkspaceRedirect(
  */
 let activeSaveBatches = 0;
 let pendingRedirect = false;
+let deferralStartedAt = 0;
+
+/**
+ * Upper bound on how long a save batch may hold the redirect.
+ *
+ * A `/files/save-media` response can stall (or the shared fetch wrapper can
+ * substitute a promise that never settles), and the batch marker is only
+ * released when every save settles. Without a bound, a single hung save would
+ * suppress the `NO_WORKSPACE` redirect for the life of the tab, leaving the
+ * composer locked and the user on a workspace they no longer belong to. Normal
+ * save-media latency is a few seconds; a minute is far above it, so only a
+ * genuinely stuck batch hits the cap.
+ */
+export const NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS = 60_000;
+
+/**
+ * Drop the deferral once the oldest active batch has outlived the cap. A late
+ * settlement still stashes its rows, but nothing keeps the redirect deferred.
+ */
+function releaseExpiredSaveBatches(): void {
+  if (activeSaveBatches === 0) {
+    return;
+  }
+  if (Date.now() - deferralStartedAt < NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS) {
+    return;
+  }
+  activeSaveBatches = 0;
+  deferralStartedAt = 0;
+}
 
 /**
  * Mark a media-save batch as in flight. Always pair with
@@ -63,16 +94,23 @@ let pendingRedirect = false;
  * leave the redirect deferred forever.
  */
 export function beginNoWorkspaceSaveBatch(): void {
+  if (activeSaveBatches === 0) {
+    deferralStartedAt = Date.now();
+  }
   activeSaveBatches += 1;
 }
 
 /** Mark a media-save batch as settled. Never goes below zero. */
 export function endNoWorkspaceSaveBatch(): void {
   activeSaveBatches = Math.max(0, activeSaveBatches - 1);
+  if (activeSaveBatches === 0) {
+    deferralStartedAt = 0;
+  }
 }
 
-/** Whether a media-save batch is still in flight. */
+/** Whether a media-save batch is still in flight (within the deferral cap). */
 export function isNoWorkspaceSaveBatchActive(): boolean {
+  releaseExpiredSaveBatches();
   return activeSaveBatches > 0;
 }
 
@@ -86,8 +124,20 @@ export function markNoWorkspaceRedirectPending(): void {
   pendingRedirect = true;
 }
 
+/**
+ * Whether a deferred `NO_WORKSPACE` redirect is waiting for a batch to settle.
+ *
+ * Read-only, so an overlapping batch can tell the workspace is gone and record
+ * the rows it saved without stealing the redirect from the batch that settles
+ * last (and therefore performs it).
+ */
+export function isNoWorkspaceRedirectPending(): boolean {
+  return pendingRedirect;
+}
+
 /** Read and clear the deferred redirect flag, once every batch has settled. */
 export function consumeNoWorkspaceRedirectPending(): boolean {
+  releaseExpiredSaveBatches();
   // Overlapping batches: the first to settle must not unload the tab before
   // the others can stash the rows they saved.
   if (activeSaveBatches > 0) {

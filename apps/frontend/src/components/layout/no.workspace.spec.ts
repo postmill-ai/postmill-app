@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NO_WORKSPACE_SAVED_MEDIA_KEY,
+  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceSaveBatch,
   clearNoWorkspaceSavedMedia,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
+  isNoWorkspaceRedirectPending,
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
@@ -77,6 +79,58 @@ describe('NO_WORKSPACE save batch', () => {
     endNoWorkspaceSaveBatch();
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
     expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+  });
+
+  it('reads the deferred redirect without clearing it', () => {
+    beginNoWorkspaceSaveBatch();
+    try {
+      markNoWorkspaceRedirectPending();
+
+      // A settling batch can tell the workspace is gone without stealing the
+      // redirect from the batch that must still perform it.
+      expect(isNoWorkspaceRedirectPending()).toBe(true);
+      expect(isNoWorkspaceRedirectPending()).toBe(true);
+    } finally {
+      endNoWorkspaceSaveBatch();
+    }
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+});
+
+describe('NO_WORKSPACE save batch deferral deadline', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    while (isNoWorkspaceSaveBatchActive()) {
+      endNoWorkspaceSaveBatch();
+    }
+    consumeNoWorkspaceRedirectPending();
+  });
+
+  it('stops deferring once a batch overruns the deadline', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceSaveBatch();
+    markNoWorkspaceRedirectPending();
+
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+
+    vi.advanceTimersByTime(2);
+    // The save never settled; the redirect must not stay deferred forever.
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+
+  it('re-arms the deadline for a later batch', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceSaveBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+
+    beginNoWorkspaceSaveBatch();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 });
 

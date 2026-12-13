@@ -21,6 +21,7 @@ import {
   beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
+  isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   stashNoWorkspaceSavedMedia,
@@ -368,7 +369,11 @@ export function useUppyUploader(props: {
           .sort((a, b) => a.order - b.order)
           .map((outcome) => outcome.file);
         const lostWorkspace =
-          consumeNoWorkspaceRedirectPending() ||
+          // A poll or another request may have recorded the lost workspace
+          // while this batch was saving. Read it without consuming: an
+          // overlapping batch still in flight has to perform the redirect, but
+          // this batch's rows still belong in the notice.
+          isNoWorkspaceRedirectPending() ||
           outcomes.some((outcome) => 'noWorkspace' in outcome);
 
         setLockedRef.current(false);
