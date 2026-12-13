@@ -156,6 +156,17 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressRateLimitToast) {
           return true;
         }
+        // An AI budget refusal shares the 429 status but is not throttling. The
+        // caller renders the org-budget message + settings link, so a generic
+        // "too many requests" toast would misdiagnose the failure.
+        const errorType = await response
+          .clone()
+          .json()
+          .then((body) => body?.error)
+          .catch(() => null);
+        if (errorType === 'BudgetExceeded') {
+          return true;
+        }
         const now = Date.now();
         if (now - lastRateLimitToastAt > RATE_LIMIT_TOAST_WINDOW_MS) {
           lastRateLimitToastAt = now;

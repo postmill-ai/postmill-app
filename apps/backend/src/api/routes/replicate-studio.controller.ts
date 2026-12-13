@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Post,
+  UseFilters,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
@@ -19,9 +20,11 @@ import { ReplicateEnhanceService } from '@postmill-ai/nestjs-libraries/media/rep
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { EstimateDto, RunSyncDto, RunAsyncDto, SaveUrlDto, MergeDto, EnhancePromptDto } from '@postmill-ai/nestjs-libraries/dtos/replicate';
 import { estimate } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
+import { ReplicateBudgetFilter } from '@postmill-ai/backend/api/routes/replicate-budget.filter';
 
 @ApiTags('Replicate Studio')
 @Controller('/media/replicate')
+@UseFilters(ReplicateBudgetFilter)
 export class ReplicateStudioController {
   constructor(
     private readonly _runner: ReplicateRunnerService,
