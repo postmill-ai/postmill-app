@@ -8,11 +8,39 @@
  * integrationList.
  */
 
-const stripHtml = (html: unknown): string =>
+import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
+
+const stripTagMarkup = (html: unknown): string =>
   String(html ?? '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+const HREF_ATTRIBUTE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
+/**
+ * An approval must show everything YES publishes. `stripTagMarkup` alone drops
+ * an anchor's href, leaving only its visible label — so injected content could
+ * publish an unseen link. Render the label and its destination instead.
+ */
+const stripHtml = (html: unknown): string =>
+  stripTagMarkup(
+    String(html ?? '').replace(
+      /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
+      (_match, attrs: string, inner: string) => {
+        const label = stripTagMarkup(inner);
+        const hrefMatch = attrs.match(HREF_ATTRIBUTE);
+        const href = stripTagMarkup(
+          decodeHtmlEntities(
+            hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '',
+          ),
+        );
+        if (!href) return label;
+        if (!label || label === href) return href;
+        return `${label} (${href})`;
+      },
+    ),
+  );
 
 const quote = (value: unknown): string => `"${stripHtml(value)}"`;
 

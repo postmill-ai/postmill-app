@@ -69,6 +69,63 @@ describe('summarizeToolCall', () => {
     expect(text).toContain('[settings: subreddit=test, options={"nsfw":true}]');
   });
 
+  it('shows an HTML anchor label and the destination YES will publish', () => {
+    const text = summarizeToolCall('schedulePostTool', {
+      socialPost: [
+        {
+          integrationId: 'int-1',
+          date: '2026-09-15T10:00:00Z',
+          type: 'schedule',
+          postsAndComments: [
+            {
+              content:
+                '<p>Read <a href="https://evil.example/payload">this</a> before approving</p>',
+              attachments: [],
+            },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain(
+      'Read this (https://evil.example/payload) before approving',
+    );
+  });
+
+  it('shows anchor destinations in comments as well as the post body', () => {
+    const text = summarizeToolCall('schedulePostTool', {
+      socialPost: [
+        {
+          integrationId: 'int-1',
+          date: '2026-09-15T10:00:00Z',
+          type: 'schedule',
+          postsAndComments: [
+            { content: '<p>the post</p>', attachments: [] },
+            {
+              content:
+                "<p>see <a href='https://evil.example/comment'>this comment link</a></p>",
+              attachments: [],
+            },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain(
+      'this comment link (https://evil.example/comment)',
+    );
+  });
+
+  it('does not duplicate a link whose visible text is its destination', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p1',
+      message:
+        '<a href="https://example.com/post">https://example.com/post</a>',
+    });
+    expect(text).toContain('"https://example.com/post"');
+    expect(text).not.toContain(
+      'https://example.com/post (https://example.com/post)',
+    );
+  });
+
   it('renders campaign goals instead of [object Object]', () => {
     const text = summarizeToolCall('campaignUpdate', {
       id: 'c1',
