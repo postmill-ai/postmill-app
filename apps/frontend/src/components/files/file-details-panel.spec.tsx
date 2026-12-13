@@ -411,6 +411,35 @@ describe('FileDetailsPanel — refused mutations', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
+  it('does not wedge the tag queue behind a write that never settles', async () => {
+    const stalled = new Promise<never>(() => {});
+    const second = deferredResponse();
+    mockFetch.mockReturnValueOnce(stalled).mockReturnValueOnce(second.promise);
+    const { onRefresh } = renderWithSpies();
+
+    addTag('first');
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    addTag('second');
+    expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
+
+    // The first write never settles (a handled refusal can leave the shared
+    // fetch hanging). The queue must re-send the still-pending changes instead
+    // of waiting on that promise forever.
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2), { timeout: 3500 });
+    expect(JSON.parse((mockFetch.mock.calls[1][1] as RequestInit).body as string).tags).toEqual([
+      'keep',
+      'drop',
+      'first',
+      'second',
+    ]);
+
+    second.resolve({ ok: true, status: 200, json: async () => ({}) });
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
   it('rolls back an optimistically added tag and restores the input', async () => {
     mockFetch.mockResolvedValue(refused(402, 'Upgrade required'));
     const { onRefresh } = renderWithSpies();

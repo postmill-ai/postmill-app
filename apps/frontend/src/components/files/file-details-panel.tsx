@@ -65,6 +65,37 @@ const applyTagChanges = (base: string[], changes: TagChange[]): string[] =>
     return list.filter((tag) => tag !== change.tag);
   }, base);
 
+// A handled refusal can leave the shared fetch on a promise that never settles
+// (the billing/redirect branches), and a network call can simply stall. Tag
+// writes are serialized, so without a liveness bound one dead request would
+// wedge every later edit. Two seconds is far longer than a healthy tag PUT;
+// the retry re-sends the whole pending set, so an accepted-but-slow write is
+// never dropped from the next body.
+const TAG_WRITE_TIMEOUT_MS = 2000;
+
+class TagWriteTimeoutError extends Error {
+  constructor() {
+    super('tag write timed out');
+    this.name = 'TagWriteTimeoutError';
+  }
+}
+
+const raceTagWrite = <T,>(promise: Promise<T>, onTimeout: () => void): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Reject before aborting: aborting rejects the fetch promise with an
+      // AbortError, and the race must settle as a timeout so the queue knows to
+      // retry rather than treat the request as a terminal network failure.
+      reject(new TagWriteTimeoutError());
+      onTimeout();
+    }, TAG_WRITE_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+};
+
 /**
  * Save a file to disk. The `download` attribute is ignored for cross-origin
  * URLs (uploads on S3/R2/CDN storage), so those are fetched into a blob and
@@ -126,7 +157,8 @@ export const FileDetailsPanel: FC<{
   // write had persisted).
   const confirmedTags = useRef<string[]>(tags);
   const queuedTagChanges = useRef<TagChange[]>([]);
-  const tagWriteChain = useRef<Promise<void>>(Promise.resolve());
+  const tagWriteRunning = useRef(false);
+  const tagWriteTimeouts = useRef(0);
   const [copied, setCopied] = useState(false);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -184,51 +216,87 @@ export const FileDetailsPanel: FC<{
     toaster.show(t('description_saved', 'Description saved'), 'success');
   }, [description, file, fetch, onRefresh, reportMutationError, toaster, t]);
 
+  const flushTagQueue = useCallback(async () => {
+    if (tagWriteRunning.current) return;
+    tagWriteRunning.current = true;
+    try {
+      while (queuedTagChanges.current.length) {
+        // Snapshot the pending changes; anything queued while this write is in
+        // flight waits for the next iteration, so every body is built from the
+        // last confirmed array plus the changes not yet settled.
+        const batch = queuedTagChanges.current.slice();
+        const nextTags = applyTagChanges(confirmedTags.current, batch);
+        const fallback =
+          batch[batch.length - 1]?.kind === 'remove'
+            ? t('failed_to_remove_tag', 'Failed to remove tag')
+            : t('failed_to_add_tag', 'Failed to add tag');
+        const controller = new AbortController();
+        let timedOut = false;
+        let res: Response | undefined;
+        try {
+          res = await raceTagWrite(
+            fetch(`/files/${file.id}/tags`, {
+              method: 'PUT',
+              body: JSON.stringify({ tags: nextTags }),
+              signal: controller.signal,
+            }),
+            () => {
+              timedOut = true;
+              controller.abort();
+            }
+          );
+        } catch {
+          if (timedOut && tagWriteTimeouts.current === 0) {
+            // The request never settled. Abort it and re-send every change
+            // that is still queued instead of hinging the queue on a dead
+            // promise. Keeping the batch pending (rather than dropping it)
+            // means the retry body still contains a tag that a slow but
+            // accepted first request may have persisted.
+            tagWriteTimeouts.current = 1;
+            continue;
+          }
+          tagWriteTimeouts.current = 0;
+          queuedTagChanges.current = queuedTagChanges.current.filter(
+            (queued) => !batch.includes(queued)
+          );
+          const failedAdd = [...batch].reverse().find((change) => change.kind === 'add');
+          if (failedAdd) {
+            // Give the refused tag back to the user to retry without retyping.
+            setTagsInput((current) => current || failedAdd.tag);
+          }
+          toaster.show(fallback, 'warning');
+          setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
+          continue;
+        }
+        tagWriteTimeouts.current = 0;
+        queuedTagChanges.current = queuedTagChanges.current.filter(
+          (queued) => !batch.includes(queued)
+        );
+        if (res?.ok) {
+          confirmedTags.current = nextTags;
+          onRefresh();
+        } else if (!res || res.status !== 429) {
+          // A 429 already gets the shared localized rate-limit notice.
+          toaster.show(res ? await readErrorMessage(res, fallback) : fallback, 'warning');
+          const refusedAdd = [...batch].reverse().find((change) => change.kind === 'add');
+          if (refusedAdd) {
+            setTagsInput((current) => current || refusedAdd.tag);
+          }
+        }
+        setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
+      }
+    } finally {
+      tagWriteRunning.current = false;
+    }
+  }, [file, fetch, onRefresh, toaster, t]);
+
   const enqueueTagChange = useCallback(
     (change: TagChange) => {
       queuedTagChanges.current = [...queuedTagChanges.current, change];
       setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
-      // Serialize the writes: the next request is built only after this one has
-      // settled, from `confirmedTags` plus the settled change. That makes the
-      // accepted request body authoritative and keeps failure rollbacks from
-      // clobbering a tag another request persisted (or from resurrecting one it
-      // rejected).
-      tagWriteChain.current = tagWriteChain.current.then(async () => {
-        const nextTags = applyTagChanges(confirmedTags.current, [change]);
-        const fallback =
-          change.kind === 'add'
-            ? t('failed_to_add_tag', 'Failed to add tag')
-            : t('failed_to_remove_tag', 'Failed to remove tag');
-        let accepted = false;
-        try {
-          const res = await fetch(`/files/${file.id}/tags`, {
-            method: 'PUT',
-            body: JSON.stringify({ tags: nextTags }),
-          });
-          if (res.ok) {
-            accepted = true;
-            confirmedTags.current = nextTags;
-            onRefresh();
-          } else if (res.status !== 429) {
-            // A 429 already gets the shared localized rate-limit notice.
-            toaster.show(await readErrorMessage(res, fallback), 'warning');
-          }
-        } catch {
-          toaster.show(fallback, 'warning');
-        } finally {
-          queuedTagChanges.current = queuedTagChanges.current.filter((queued) => queued !== change);
-          if (!accepted && change.kind === 'add') {
-            // Give the refused tag back to the user to retry without retyping.
-            setTagsInput((current) => current || change.tag);
-          }
-          setTags(applyTagChanges(confirmedTags.current, queuedTagChanges.current));
-        }
-      }).catch(() => {
-        // A failed task must not break the queue for later tag writes; the
-        // refusal has already been surfaced above.
-      });
+      void flushTagQueue();
     },
-    [file, fetch, onRefresh, toaster, t]
+    [flushTagQueue]
   );
 
   const handleAddTag = useCallback((tag: string) => {
