@@ -3,6 +3,10 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationService } from './integration.service';
 import { IntegrationRepository } from './integration.repository';
 import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
@@ -842,6 +846,57 @@ describe('IntegrationService.processPlugs', () => {
       }),
       'post-1',
       { likesAmount: '10' }
+    );
+  });
+});
+
+describe('IntegrationService.getMentionsForQuery', () => {
+  it('runs the live mention lookup inside the channel VPN dispatcher', async () => {
+    const integrationRow = {
+      id: 'integration-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerConfigId: null,
+    };
+    const repository = {
+      getIntegrationById: vi.fn().mockResolvedValue(integrationRow),
+      getMentions: vi.fn().mockResolvedValue([]),
+      insertMentions: vi.fn(),
+    } as any;
+    const dispatcher = { id: 'vpn' } as any;
+    const channelEgress = {
+      run: vi.fn(async (_integration: any, operation: () => any) =>
+        runWithVpnDispatcher(dispatcher, operation)
+      ),
+    };
+    const integrationManager = {
+      callTool: vi.fn().mockImplementation(() => {
+        expect(getVpnDispatcher()).toBe(dispatcher);
+        return Promise.resolve([]);
+      }),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      integrationManager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      channelEgress as any
+    );
+
+    await service.getMentionsForQuery('org-1', 'integration-1', 'dan');
+
+    expect(channelEgress.run).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-1', providerIdentifier: 'x' }),
+      expect.any(Function)
+    );
+    expect(integrationManager.callTool).toHaveBeenCalledWith(
+      'org-1',
+      'integration-1',
+      'mention',
+      { query: 'dan' }
     );
   });
 });

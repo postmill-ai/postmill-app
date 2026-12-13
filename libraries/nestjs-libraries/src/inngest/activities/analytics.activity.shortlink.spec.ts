@@ -145,6 +145,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       resolution as any,
       {} as any, // _emailLogService
       {} as any, // _notificationService
+      { resolve: vi.fn().mockResolvedValue(undefined) } as any, // _channelEgressService
     );
   });
 

@@ -111,9 +111,11 @@ export class IntegrationService {
     let newList: any[] | { none: true } = [];
     try {
       newList =
-        (await this._integrationManager.callTool(orgId, integrationId, 'mention', {
-          query,
-        })) || [];
+        (await this._runWithChannelEgress(getIntegration, () =>
+          this._integrationManager.callTool(orgId, integrationId, 'mention', {
+            query,
+          })
+        )) || [];
     } catch (err) {
       this._logger.warn((err as Error)?.message ?? String(err));
     }
@@ -730,6 +732,9 @@ export class IntegrationService {
     );
   }
 
+  // Plugs, auto-reposts and mention lookups call the provider outside publish.
+  // Scope each call to the channel's VPN exit when one is configured; non-VPN
+  // channels resolve to `undefined` and keep direct egress.
   private _runWithChannelEgress<T>(
     integration: Integration,
     operation: () => Promise<T> | T
