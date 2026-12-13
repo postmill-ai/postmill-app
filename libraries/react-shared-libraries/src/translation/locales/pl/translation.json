@@ -2740,7 +2740,6 @@
   "studio_runway_runway_image_to_video_desc": "Animuj obraz źródłowy do klipu wideo za pomocą Runway Gen-4.",
   "studio_runway_runway_image_to_video_model_label": "Model",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "Obraz źródłowy",
   "studio_runway_runway_image_to_video_prompt_label": "Prompt",
   "studio_runway_runway_image_to_video_prompt_placeholder": "Opisz ruch…",

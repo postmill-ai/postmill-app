@@ -2704,7 +2704,6 @@
   "studio_runway_runway_image_to_video_desc": "Anima una imagen de origen convirtiéndola en un clip de video con Runway Gen-4.",
   "studio_runway_runway_image_to_video_model_label": "Modelo",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "Imagen de origen",
   "studio_runway_runway_image_to_video_prompt_label": "Instrucción",
   "studio_runway_runway_image_to_video_prompt_placeholder": "Describe el movimiento…",

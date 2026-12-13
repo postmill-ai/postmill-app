@@ -2701,7 +2701,6 @@
   "studio_runway_runway_image_to_video_desc": "Animiere ein Ausgangsbild mit Runway Gen-4 zu einem Videoclip.",
   "studio_runway_runway_image_to_video_model_label": "Modell",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "Ausgangsbild",
   "studio_runway_runway_image_to_video_prompt_label": "Prompt",
   "studio_runway_runway_image_to_video_prompt_placeholder": "Beschreibe die Bewegung…",
