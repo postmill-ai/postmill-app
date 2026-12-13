@@ -21,12 +21,25 @@ test('Create Post tour persists Skip, suppresses every tour, and replays from He
   const channels = page.locator('[data-tour="create-post-channels"]');
   await expect(channels).toBeVisible();
   await expect(tour.getByText('Step 1 of 4')).toBeVisible();
-  const channelAvatar = channels.locator('img[alt]').first();
-  if (await channelAvatar.count()) {
-    await channelAvatar.click();
-  } else {
-    await channels.getByRole('button').first().click();
-  }
+
+  // Follow the step's own call to action: the picker it opens is 360x440 at a
+  // higher stacking order, so the step card must move clear of it instead of
+  // being painted over. Playwright's click then proves Next stays hit-testable.
+  await channels.getByRole('button', { name: 'Edit channels' }).click();
+  const picker = page.getByRole('dialog', { name: 'Channels' });
+  await expect(picker).toBeVisible();
+  const cardBox = await tour.boundingBox();
+  const pickerBox = await picker.boundingBox();
+  expect(cardBox, 'step card should have a layout box').not.toBeNull();
+  expect(pickerBox, 'channel picker should have a layout box').not.toBeNull();
+  expect(
+    cardBox!.x < pickerBox!.x + pickerBox!.width &&
+      cardBox!.x + cardBox!.width > pickerBox!.x &&
+      cardBox!.y < pickerBox!.y + pickerBox!.height &&
+      cardBox!.y + cardBox!.height > pickerBox!.y,
+    'step card should not overlap the opened channel picker'
+  ).toBe(false);
+
   await tour.getByRole('button', { name: 'Next' }).click();
   await expect(
     page.getByRole('dialog', { name: 'Write your post' })

@@ -25,18 +25,50 @@ const FOCUSABLE =
 const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), Math.max(min, max));
 
+const isVisibleElement = (element: HTMLElement) => {
+  if (element.hidden || element.closest('[hidden], [aria-hidden="true"]')) {
+    return false;
+  }
+  const style = window.getComputedStyle(element);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+};
+
 export const getGuidedTourTarget = (step: GuidedTourStep) => {
   if (typeof document === 'undefined') return null;
   const element = document.querySelector<HTMLElement>(
     `[data-tour="${step.target}"]`
   );
-  if (!element || element.hidden || element.closest('[hidden], [aria-hidden="true"]')) {
-    return null;
+  return element && isVisibleElement(element) ? element : null;
+};
+
+/**
+ * Dialogs opened from inside a step's target — the channel picker opened from
+ * "Edit channels", for example — are absolutely positioned outside the
+ * target's layout box. They still belong to the step: the spotlight has to
+ * cover them so they stay clickable, and the card has to be placed clear of
+ * them instead of underneath their higher stacking order.
+ */
+export const getGuidedTourTargetDialogs = (target: HTMLElement) =>
+  Array.from(target.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
+    (dialog) => isVisibleElement(dialog)
+  );
+
+export const getGuidedTourTargetBounds = (target: HTMLElement): Rect => {
+  const rect = target.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.top;
+  let right = rect.right;
+  let bottom = rect.bottom;
+  for (const dialog of getGuidedTourTargetDialogs(target)) {
+    const dialogRect = dialog.getBoundingClientRect();
+    left = Math.min(left, dialogRect.left);
+    top = Math.min(top, dialogRect.top);
+    right = Math.max(right, dialogRect.right);
+    bottom = Math.max(bottom, dialogRect.bottom);
   }
-  const style = window.getComputedStyle(element);
-  if (style.display === 'none' || style.visibility === 'hidden') return null;
-  const rect = element.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0 ? element : null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
 };
 
 export const resolveGuidedTourSteps = (definition: GuidedTourDefinition) =>
@@ -151,12 +183,12 @@ export const GuidedTourOverlay: FC<{
         else closeRef.current();
         return;
       }
-      const rect = target.getBoundingClientRect();
+      const rect = getGuidedTourTargetBounds(target);
       const padded = {
-        x: Math.max(0, rect.left - 8),
-        y: Math.max(0, rect.top - 8),
-        width: Math.min(window.innerWidth - Math.max(0, rect.left - 8), rect.width + 16),
-        height: Math.min(window.innerHeight - Math.max(0, rect.top - 8), rect.height + 16),
+        x: Math.max(0, rect.x - 8),
+        y: Math.max(0, rect.y - 8),
+        width: Math.min(window.innerWidth - Math.max(0, rect.x - 8), rect.width + 16),
+        height: Math.min(window.innerHeight - Math.max(0, rect.y - 8), rect.height + 16),
       };
       const cardWidth = Math.min(380, window.innerWidth - 24);
       const measuredHeight = cardRef.current?.getBoundingClientRect().height || 260;
@@ -170,11 +202,27 @@ export const GuidedTourOverlay: FC<{
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(target);
     if (cardRef.current) observer?.observe(cardRef.current);
+    // Opening the picker from the target does not resize the target itself,
+    // so watch its subtree to pick up the popover and re-place the card.
+    let mutationFrame = 0;
+    const mutations =
+      typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => {
+        cancelAnimationFrame(mutationFrame);
+        mutationFrame = requestAnimationFrame(update);
+      });
+    mutations?.observe(target, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
+    });
     window.addEventListener('resize', update);
     window.addEventListener('scroll', update, true);
     return () => {
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(mutationFrame);
       observer?.disconnect();
+      mutations?.disconnect();
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update, true);
     };
@@ -191,6 +239,20 @@ export const GuidedTourOverlay: FC<{
     if (!overlayReady || !target) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const frame = requestAnimationFrame(() => cardRef.current?.focus());
+    const focusRoots = () => {
+      const roots: HTMLElement[] = [];
+      if (cardRef.current) roots.push(cardRef.current);
+      // A picker opened from the spotlight is part of the step, not of the
+      // dimmed page, so it stays inside the keyboard cycle.
+      roots.push(...getGuidedTourTargetDialogs(target));
+      return roots;
+    };
+    const focusable = () =>
+      focusRoots().flatMap((root) =>
+        Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+          (element) => !element.closest('[hidden]')
+        )
+      );
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -199,24 +261,21 @@ export const GuidedTourOverlay: FC<{
         return;
       }
       if (event.key !== 'Tab' || !cardRef.current) return;
-      const focusable = Array.from(
-        cardRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)
-      ).filter((element) => !element.closest('[hidden]'));
-      if (!focusable.length) {
+      const items = focusable();
+      if (!items.length) {
         event.preventDefault();
         cardRef.current.focus();
         return;
       }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey && (active === first || active === cardRef.current)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (active === last || !cardRef.current.contains(active))) {
-        event.preventDefault();
-        first.focus();
+      const active = document.activeElement as HTMLElement | null;
+      const index = active ? items.indexOf(active) : -1;
+      event.preventDefault();
+      if (index === -1) {
+        (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+        return;
       }
+      const delta = event.shiftKey ? -1 : 1;
+      items[(index + delta + items.length) % items.length].focus();
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
