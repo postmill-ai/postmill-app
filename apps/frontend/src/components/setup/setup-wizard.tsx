@@ -161,6 +161,12 @@ export function SetupWizard() {
       }
     }
     setCompletedSteps((prev) => new Set(prev).add(currentStep));
+    setSkippedSteps((prev) => {
+      if (!prev.has(currentStep)) return prev;
+      const next = new Set(prev);
+      next.delete(currentStep);
+      return next;
+    });
     setCurrentStep((step) => Math.min(step + 1, steps.length - 1));
   }, [currentStepId, aiProviderActive, advancing, currentStep, steps.length]);
 
