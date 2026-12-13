@@ -8457,5 +8457,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Các lượt xóa thành công trên nền tảng không thể hoàn tác. Bài đăng vẫn ở lại Postmill để bạn có thể thử lại các kênh bị lỗi.",
   "remote_delete_confirmation_one": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
-  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác."
+  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
+  "upload_save_failed": "Không thể xác nhận rằng {{file}} đã được lưu. Tệp có thể đã có trong thư viện Tệp; hãy kiểm tra ở đó trước khi tải lên lại.",
+  "upload_save_partial": "Đã lưu {{saved}} trên {{total}} tệp. Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó."
 }

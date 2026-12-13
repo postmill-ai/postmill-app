@@ -110,7 +110,10 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (_key: string, fallback: string, options?: Record<string, unknown>) =>
+    fallback.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+      String(options?.[name] ?? '')
+    ),
 }));
 
 vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
@@ -168,6 +171,38 @@ const refusedResponse = (status: number, body: unknown) => ({
   status,
   json: async () => body,
 });
+
+const unreadableResponse = () => ({
+  ok: true,
+  status: 200,
+  json: async () => {
+    throw new SyntaxError('Unexpected end of JSON input');
+  },
+});
+
+// The row the server persisted for a Transloadit artifact: save-media stores
+// the artifact URL as the File.path.
+const persistedMedia = (name: string) => ({
+  ...savedMedia(`media-${name}`, name),
+  path: `https://cdn.test/${name}`,
+});
+
+const searchQuery = (url: string) =>
+  new URL(url, 'http://backend.test').searchParams.get('q') || '';
+
+// Every save returns a 2xx whose body cannot be parsed; the reconciliation
+// lookup decides whether the row is surfaced or reported as unconfirmed.
+const saveWithLookup = (lookup: (name: string) => unknown) =>
+  vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/files/limits') return okResponse(limits);
+    if (url.startsWith('/files/search?')) return lookup(searchQuery(url));
+    return unreadableResponse();
+  });
+
+const lookupCalls = () =>
+  (h.fetch as any).mock.calls.filter(([url]: [string]) =>
+    String(url).startsWith('/files/search?')
+  );
 
 const renderUploader = () => {
   const onUploadSuccess = vi.fn();
@@ -250,6 +285,8 @@ describe('useUppyUploader Transloadit save-media refusals', () => {
       expect(h.toast).toHaveBeenCalledWith('Storage quota exceeded', 'warning');
       expect(onEnd).toHaveBeenCalled();
       expect(h.setLocked).toHaveBeenLastCalledWith(false);
+      // A refusal is a definite non-save; no library reconciliation is needed.
+      expect(lookupCalls()).toHaveLength(0);
     }
   );
 
@@ -334,5 +371,182 @@ describe('useUppyUploader Transloadit save-media refusals', () => {
       expect.objectContaining({ name: 'b.png' }),
     ]);
     expect(h.toast).not.toHaveBeenCalled();
+  });
+});
+
+describe('useUppyUploader persisted saves with unreadable responses', () => {
+  const complete = async (
+    files: Array<{ id: string; name: string }>
+  ): Promise<void> => {
+    await act(async () => {});
+    const uppy = h.instances[0];
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(files));
+    });
+  };
+
+  it('surfaces the persisted row when a 2xx body cannot be read', async () => {
+    h.fetch = saveWithLookup((name) => okResponse([persistedMedia(name)]));
+    const { onUploadSuccess, onFileUploadSuccess, onEnd } = renderUploader();
+
+    await complete([{ id: 'file-1', name: 'a.png' }]);
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+    expect(lookupCalls()).toHaveLength(1);
+    // The server committed the row, so the host receives it instead of a
+    // failure notice that invites a duplicate retry.
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-a.png', path: 'https://cdn.test/a.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalled();
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it('tells the user the file may already be in the library when it cannot be found', async () => {
+    h.fetch = saveWithLookup(() => okResponse([]));
+    const { onUploadSuccess, onFileUploadSuccess, onEnd } = renderUploader();
+
+    await complete([{ id: 'file-1', name: 'a.png' }]);
+
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    // The raw parse error must not leak into the warning.
+    expect(h.toast).not.toHaveBeenCalledWith(
+      'Unexpected end of JSON input',
+      'warning'
+    );
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+    expect(onEnd).toHaveBeenCalled();
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not confirm a same-named row stored at a different path', async () => {
+    h.fetch = saveWithLookup((name) =>
+      okResponse([
+        { ...savedMedia(`media-${name}`, name), path: 'https://cdn.test/other.png' },
+      ])
+    );
+    const { onUploadSuccess } = renderUploader();
+
+    await complete([{ id: 'file-1', name: 'a.png' }]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+  });
+
+  it('reports an unconfirmed save when the library lookup is refused', async () => {
+    h.fetch = saveWithLookup(() =>
+      refusedResponse(503, { message: 'Service unavailable' })
+    );
+    const { onUploadSuccess } = renderUploader();
+
+    await complete([{ id: 'file-1', name: 'a.png' }]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it('reports an unconfirmed save when the library lookup throws', async () => {
+    h.fetch = saveWithLookup(() => {
+      throw new TypeError('Failed to fetch');
+    });
+    const { onUploadSuccess } = renderUploader();
+
+    await complete([{ id: 'file-1', name: 'a.png' }]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+  });
+
+  it('surfaces a persisted row after a dropped connection', async () => {
+    h.fetch = vi.fn(async (url: string) => {
+      if (url === '/files/limits') return okResponse(limits);
+      if (url.startsWith('/files/search?')) {
+        return okResponse([persistedMedia(searchQuery(url))]);
+      }
+      throw new TypeError('Failed to fetch');
+    });
+    const { onUploadSuccess } = renderUploader();
+
+    await complete([{ id: 'file-1', name: 'a.png' }]);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('keeps every saved row in order when one body is unreadable', async () => {
+    h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') return okResponse(limits);
+      if (url.startsWith('/files/search?')) {
+        return okResponse([persistedMedia(searchQuery(url))]);
+      }
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (body.name === 'b.png') return unreadableResponse();
+      return okResponse(savedMedia(`media-${body.name}`, body.name));
+    });
+    const { onUploadSuccess, onFileUploadSuccess } = renderUploader();
+
+    await complete([
+      { id: 'file-1', name: 'a.png' },
+      { id: 'file-2', name: 'b.png' },
+    ]);
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('names every unconfirmed file in a multi-file batch', async () => {
+    h.fetch = saveWithLookup(() => okResponse([]));
+    const { onUploadSuccess } = renderUploader();
+
+    await complete([
+      { id: 'file-1', name: 'a.png' },
+      { id: 'file-2', name: 'b.png' },
+    ]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not confirm: a.png, b.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
+    );
   });
 });
