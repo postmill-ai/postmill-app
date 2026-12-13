@@ -493,34 +493,36 @@ export class MediaJobLifecycleService {
       }
     }
 
-    // Append after the fan-out so a real storage failure remains the first (shown) reason; the
-    // cap entries still make the lost count equal every artifact the provider billed for.
+    // Keep the cap as a count instead of one `dropped` entry per over-cap URL: a runaway
+    // provider response must not grow this list without bound, and a real storage failure
+    // should remain the first (shown) reason.
     if (overCap > 0) {
       this._logger.warn(
         `Batch for job ${primary.id} returned ${urls.length} extra artifacts; ` +
           `${overCap} exceeded the ${MAX_EXTRA_ARTIFACTS}-artifact fan-out cap and were not landed`,
       );
-      for (let i = 0; i < overCap; i += 1) dropped.push(EXTRA_ARTIFACTS_CAP_REASON);
     }
 
-    if (dropped.length > 0) {
+    if (dropped.length > 0 || overCap > 0) {
       // Attempted covers the primary plus every extra the provider returned, so the notice
       // reads as a batch outcome ("2 of 3 images …") rather than an opaque extras fraction.
-      await this._notifyDroppedArtifacts(primary, urls.length + 1, saved, dropped);
+      await this._notifyDroppedArtifacts(primary, urls.length + 1, saved, dropped, overCap);
     }
   }
 
   // The generation already charged the user for every artifact the provider returned; a
-  // storage refusal or other storage error must not leave the extra ones silently missing.
-  // One aggregated in-app notice per generation (not per artifact) names what was lost.
+  // storage refusal, other storage error, or the §6.2 cap must not leave the extra ones
+  // silently missing. One aggregated in-app notice per generation (not per artifact) names
+  // what was lost. `capped` counts over-cap artifacts, which have no stored error to quote.
   private async _notifyDroppedArtifacts(
     primary: AIMediaJob,
     attempted: number,
     saved: number,
     dropped: string[],
+    capped = 0,
   ): Promise<void> {
-    const lost = dropped.length;
-    const reason = dropped[0];
+    const lost = dropped.length + capped;
+    const reason = dropped[0] ?? EXTRA_ARTIFACTS_CAP_REASON;
     const title = lost === 1
       ? `1 generated ${artifactsNoun(primary.operation, 1)} was not saved`
       : `${lost} generated ${artifactsNoun(primary.operation, lost)} were not saved`;
