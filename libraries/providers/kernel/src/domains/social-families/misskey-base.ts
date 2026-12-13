@@ -2,6 +2,7 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -16,6 +17,7 @@ import { Integration } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '../social-base';
+import { runSocialDelete } from '../social-delete';
 
 /**
  * Misskey-API family base — shared by every Misskey-fork channel (Misskey,
@@ -343,6 +345,27 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
         status: 'completed',
       },
     ];
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    return runSocialDelete(() =>
+      this.fetch(
+        `${instanceUrl}/api/notes/delete`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ i: accessToken, noteId: postDetails.releaseId }),
+        },
+        this.identifier
+      )
+    );
   }
 
   async dynamicComment(

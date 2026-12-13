@@ -2,13 +2,14 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
-import { safeFetch, SocialAbstract } from '@postmill-ai/provider-kernel';
+import { safeFetch, SocialAbstract, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { createHash, randomBytes } from 'crypto';
 import mime from 'mime-types';
 import { Integration } from '@prisma/client';
@@ -311,6 +312,34 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         };
       })
     );
+  }
+
+  async deletePost(
+    userId: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    return runSocialDelete(async () => {
+      const method = postDetails.parentReleaseId ? 'wall.deleteComment' : 'wall.delete';
+      const idParam = postDetails.parentReleaseId ? 'comment_id' : 'post_id';
+      const response = await this.fetch(
+        `https://api.vk.com/method/${method}?v=5.251&access_token=${encodeURIComponent(
+          accessToken
+        )}&client_id=${encodeURIComponent(clientInformation?.client_id || '')}&owner_id=${encodeURIComponent(
+          userId
+        )}&${idParam}=${encodeURIComponent(postDetails.releaseId)}`,
+        { method: 'POST' }
+      );
+      const result = await response.json();
+      if (result.error) {
+        if ([15, 100, 200, 211, 212].includes(result.error.error_code)) {
+          throw Object.assign(new Error('Content not found'), { status: 404 });
+        }
+        throw new Error('VK deletion failed');
+      }
+    });
   }
 
   async post(

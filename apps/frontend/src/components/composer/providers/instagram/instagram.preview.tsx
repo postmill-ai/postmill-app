@@ -2,20 +2,18 @@
 
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { PostPreviewDate } from '@postmill-ai/frontend/components/launches/helpers/post.preview.date';
-import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
+import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC } from 'react';
-import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const InstagramPreview: FC<{
   maximumCharacters?: number;
 }> = (props) => {
   const { value: topValue, integration, date, postState } = useIntegration();
-  const mediaDir = useMediaDirectory();
   const t = useT();
 
   const renderContent = topValue.map((p) => {
@@ -54,6 +52,7 @@ export const InstagramPreview: FC<{
 
     return { text: finalValue, images: p.image, id: p.id };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
   return (
     <div className="py-[10px] flex flex-col px-[15px] w-full gap-[10px] bg-bgInstagram rounded-[12px]">
       <div className="flex gap-[10px] items-center">
@@ -73,26 +72,30 @@ export const InstagramPreview: FC<{
         </div>
       </div>
       {!!renderContent?.[0]?.images?.length ? (
-        <SliderComponent
-          className="h-[585px] rounded-[8px] overflow-hidden"
-          list={renderContent?.[0]?.images.map((image) => (
-            <a
-              key={image.id}
-              className="flex-1"
-              href={mediaDir.set(image.path)}
-              target="_blank"
-            >
-              <VideoOrImage autoplay={true} src={mediaDir.set(image.path)} />
-            </a>
-          ))}
-        />
+        <div
+          className={designFormat ? 'w-full' : 'contents'}
+          style={designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : undefined}
+        >
+          <SliderComponent
+            className={designFormat ? 'h-full rounded-[8px] overflow-hidden' : 'h-[585px] rounded-[8px] overflow-hidden'}
+            list={renderContent?.[0]?.images.map((image) => (
+              <ComposerMediaPreview
+                key={image.id}
+                media={image}
+                isContain={!!image.designFormat}
+                controlsClassName="bottom-[32px]"
+                className={image.designFormat ? 'h-full w-full' : undefined}
+              />
+            ))}
+          />
+        </div>
       ) : (
         <div
           style={{ background: 'url(/no-video-youtube.png)' }}
           className="bg-cover! w-full aspect-[calc(16/9)] rounded-[8px] overflow-hidden"
         />
       )}
-      <SafeContent
+      <SocialTextContent
         className="text-[14px] font-[400] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />
@@ -188,7 +191,7 @@ export const InstagramPreview: FC<{
                 </div>
                 <div className="flex flex-col gap-[6px] flex-1">
                   <div className="flex gap-[4px] py-[8px]">
-                    <SafeContent
+                    <SocialTextContent
                       className="whitespace-pre-line text-[14px] font-[400] flex-1"
                       content={value.text}
                     />

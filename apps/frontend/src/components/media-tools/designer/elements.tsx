@@ -30,6 +30,7 @@ import {
 import { pathContours, tracePathContours } from '@postmill-ai/nestjs-libraries/media/designer-doc/path-geometry';
 import { warpedOutlines } from '@postmill-ai/nestjs-libraries/media/designer-doc/warp';
 import { arcPathData } from '@postmill-ai/nestjs-libraries/media/designer-doc/curved-text';
+import { projectTextOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import {
   arrowHeadPoints,
   strokeEndpoints,
@@ -1171,7 +1172,8 @@ export const CanvasElements: FC<ElementsProps> = ({
     return anchors;
   }, [expanded, elements]);
 
-  const renderLeaf = (el: DesignerElement): ReactNode => {
+  const renderLeaf = (sourceEl: DesignerElement): ReactNode => {
+        const el = projectTextOrientation(sourceEl);
         // A styled layer draws inside StyledLayer, which owns the blend and the
         // opacity so they apply to the finished stack rather than to the bare
         // layer — the server's `ignoreBlend`, for the same reason.

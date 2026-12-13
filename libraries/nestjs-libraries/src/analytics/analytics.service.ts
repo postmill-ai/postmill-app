@@ -39,6 +39,8 @@ import {
 import { getRetentionDays } from './analytics-aggregation';
 import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
+import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
 
@@ -103,6 +105,7 @@ export class AnalyticsService {
     private liveFallbackService: AnalyticsLiveFallbackService,
     private _webhooksService: WebhooksService,
     private _notificationService: NotificationService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   // ── Pure aggregation helpers (retained as thin private delegators so the
@@ -286,6 +289,54 @@ export class AnalyticsService {
     compare: boolean,
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsMetricDetailResponse> {
+    if (isMetricGroup(metric)) {
+      const overview = await this.overviewService.getOverview(
+        org, from, to, integrationIds, compare, opts
+      );
+      const group = overview.groups?.find((item) => item.metric === metric);
+      if (!group) throw new NotFoundException(`Unknown metric group: ${metric}`);
+      const totalValue = group.byChannel.reduce((sum, channel) => sum + channel.value, 0) || 1;
+      const changes = group.byChannel.map((channel) => ({
+        integrationId: channel.integrationId,
+        name: channel.name,
+        identifier: channel.identifier,
+        providerName: this.integrationManager.getSocialProviderName(channel.identifier),
+        picture: channel.picture,
+        value: channel.value,
+        previousValue: channel.previousValue || 0,
+        percentageChange: channel.percentageChange,
+      }));
+      return {
+        metric: group.metric,
+        label: group.label,
+        format: group.format,
+        total: group.total,
+        previousTotal: group.previousTotal,
+        percentageChange: group.percentageChange,
+        series: group.series,
+        byChannel: group.byChannel.map((channel) => ({
+          integrationId: channel.integrationId,
+          name: channel.name,
+          identifier: channel.identifier,
+          providerName: this.integrationManager.getSocialProviderName(channel.identifier),
+          picture: channel.picture,
+          value: channel.value,
+          percentageChange: channel.percentageChange,
+          share: Math.round((channel.value / totalValue) * 10000) / 100,
+        })),
+        topPosts: [],
+        movers: {
+          up: changes
+            .filter((channel) => (channel.percentageChange || 0) > 0)
+            .sort((a, b) => (b.percentageChange || 0) - (a.percentageChange || 0))
+            .slice(0, 3),
+          down: changes
+            .filter((channel) => (channel.percentageChange || 0) < 0)
+            .sort((a, b) => (a.percentageChange || 0) - (b.percentageChange || 0))
+            .slice(0, 3),
+        },
+      };
+    }
     return this.detailService.getMetricDetail(
       org, metric, from, to, integrationIds, compare, opts
     );
@@ -298,6 +349,28 @@ export class AnalyticsService {
     integrationIds: string[],
     opts: { campaignIds?: string[] } = {}
   ) {
+    if (isMetricGroup(metric)) {
+      const from = dayjs(date).format('YYYY-MM-DD');
+      const overview = await this.overviewService.getOverview(
+        org, from, from, integrationIds, false, opts
+      );
+      const group = overview.groups?.find((item) => item.metric === metric);
+      if (!group) throw new NotFoundException(`Unknown metric group: ${metric}`);
+      return {
+        date,
+        metric,
+        label: group.label,
+        value: group.series.find((point) => point.date === date)?.value || 0,
+        byChannel: group.byChannel.map((channel) => ({
+          integrationId: channel.integrationId,
+          name: channel.name,
+          identifier: channel.identifier,
+          picture: channel.picture,
+          value: channel.series.find((point) => point.date === date)?.value || 0,
+        })),
+        posts: [],
+      };
+    }
     return this.detailService.getDayDetail(org, date, metric, integrationIds, opts);
   }
 
@@ -342,8 +415,8 @@ export class AnalyticsService {
     return this.insightsService.getBestTimeAnalyticsContext(orgId);
   }
 
-  async getRecommendations(org: Organization) {
-    return this.insightsService.getRecommendations(org);
+  async getRecommendations(org: Organization, tz?: string) {
+    return this.insightsService.getRecommendations(org, tz);
   }
 
   async getBestTimeData(orgId: string, integrationIds?: string[], tz?: string) {
@@ -1296,7 +1369,18 @@ export class AnalyticsService {
     orgId: string,
     opts: { limit?: number; includeDismissed?: boolean } = {},
   ) {
-    return this.analyticsRepository.listAnomalies(orgId, opts);
+    const anomalies = await this.analyticsRepository.listAnomalies(orgId, opts);
+    return anomalies.map((anomaly) => ({
+      ...anomaly,
+      integration: anomaly.integration
+        ? {
+            ...anomaly.integration,
+            providerName: this.integrationManager.getSocialProviderName(
+              anomaly.integration.providerIdentifier
+            ),
+          }
+        : anomaly.integration,
+    }));
   }
 
   async dismissAnomaly(orgId: string, id: string): Promise<{ success: boolean }> {
