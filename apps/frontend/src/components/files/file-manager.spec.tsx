@@ -9,7 +9,7 @@ let mockPermissionAllowed = true;
 let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files', search: '' };
-const uploaderProps = vi.hoisted(() => ({ current: null as any }));
+const uploaderProps = vi.hoisted(() => ({ current: null as any, empty: null as any }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -50,6 +50,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
   FileUploader: (props: { label?: string }) => {
     uploaderProps.current = props;
+    // The empty-state uploader unmounts after a folder switch, so keep its
+    // props separately to emulate a batch that finishes after it is gone.
+    if (props.label) uploaderProps.empty = props;
     return <div data-testid={props.label ? 'empty-uploader' : 'uploader'}>{props.label}</div>;
   },
 }));
@@ -132,6 +135,7 @@ beforeEach(() => {
     navigation.pathname = String(url);
   });
   uploaderProps.current = null;
+  uploaderProps.empty = null;
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
   navigation.search = '';
@@ -604,6 +608,25 @@ describe('FileManager upload destination notice', () => {
     completeUpload([{ id: 'f1', folderId: 'd1' }]);
 
     expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('keeps the destination notice for a batch started from the empty state', async () => {
+    respondWith({ files: [], folders: FOLDERS });
+    renderManager();
+    await openFolder('Brand assets');
+    await openFolder('Logos');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+    const emptyUploader = uploaderProps.empty;
+    expect(emptyUploader).not.toBeNull();
+
+    await backToAllFiles();
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+
+    // The empty-state uploader is gone from the tree by now, exactly as when a
+    // batch finishes after the user leaves the folder it was started in.
+    act(() => emptyUploader.onUploadComplete([{ id: 'f1', folderId: 'd1a' }]));
+
+    expect(await screen.findByText('Files uploaded to "Brand assets / Logos"')).toBeTruthy();
   });
 
   it('names All Files when a root batch finishes while a folder is open', async () => {
