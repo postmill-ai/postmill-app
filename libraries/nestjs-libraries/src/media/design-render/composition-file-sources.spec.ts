@@ -112,6 +112,48 @@ describe('resolveCompositionFileSources', () => {
     expect(result.unresolved).toEqual([{ fileId: 'bg-file', background: true }]);
   });
 
+  it.each([
+    ['a video file', 'video/mp4'],
+    ['a bare video category', 'video'],
+  ])(
+    'reports a fileId-only image background backed by %s as unresolved',
+    async (_label, type) => {
+      const composition = {
+        ...video([]),
+        bg: { type: 'image', fileId: 'bg-file' },
+      };
+
+      const result = await resolveCompositionFileSources(composition, async () => ({
+        path: '/uploads/org/bg-file',
+        type,
+      }));
+
+      // An image background cannot draw a video: `loadImage` would fail and the
+      // renderer would swallow it, exporting the frame without a background.
+      expect(result.composition).toBe(composition);
+      expect(result.resolved).toBe(0);
+      expect(result.unresolved).toEqual([{ fileId: 'bg-file', background: true }]);
+    },
+  );
+
+  it('still resolves a video File row for a video clip', async () => {
+    const composition = {
+      ...video([]),
+      tracks: [{ id: 'track-video', type: 'video', clips: [clip({ fileId: 'file-1' })] }],
+    };
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: '/uploads/org/2026/clip',
+      type: 'video/mp4',
+    }));
+
+    expect(result.resolved).toBe(1);
+    expect(result.composition.tracks[0].clips[0]).toMatchObject({
+      src: '/uploads/org/2026/clip',
+      mediaType: 'video',
+    });
+  });
+
   it('resolves an absolute http(s) File path', async () => {
     const composition = video([clip({ fileId: 'file-1' })]);
 
