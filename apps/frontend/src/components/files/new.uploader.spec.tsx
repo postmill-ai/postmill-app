@@ -28,13 +28,31 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-    vars
-      ? Object.entries(vars).reduce(
-          (text, [key, value]) => text.replace(`{{${key}}}`, String(value)),
-          fallback
-        )
-      : fallback,
+  // Mirror i18next: interpolated values are HTML-escaped unless the caller
+  // opts out with `interpolation: { escapeValue: false }`.
+  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) => {
+    if (!vars) return fallback;
+    const values: Record<string, unknown> = { ...vars };
+    const escapeValue =
+      (values.interpolation as { escapeValue?: boolean } | undefined)
+        ?.escapeValue !== false;
+    delete values.interpolation;
+    return Object.entries(values).reduce((text, [key, value]) => {
+      const stringValue = String(value);
+      return text.replace(
+        `{{${key}}}`,
+        escapeValue
+          ? stringValue
+              .replaceAll('&', '&amp;')
+              .replaceAll('<', '&lt;')
+              .replaceAll('>', '&gt;')
+              .replaceAll('"', '&quot;')
+              .replaceAll("'", '&#39;')
+              .replaceAll('/', '&#x2F;')
+          : stringValue
+      );
+    }, fallback);
+  },
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -194,6 +212,26 @@ describe('useUppyUploader', () => {
       'warning'
     );
     expect(FakeXMLHttpRequest.requests).toHaveLength(0);
+  });
+
+  it('shows an oversized file name literally instead of HTML-escaping it', async () => {
+    const { uppy } = setup({
+      validateBeforeAdd: true,
+      allowedFileTypes: 'application/pdf',
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    expect(() =>
+      uppy.addFile(
+        makeFile('R&D <final>.pdf', 'application/pdf', 60 * 1024 ** 2)
+      )
+    ).toThrow();
+
+    const message = 'R&D <final>.pdf is 60 MB; the document limit is 50 MB.';
+    expect(uppy.getState().info).toContainEqual(
+      expect.objectContaining({ type: 'error', message })
+    );
+    expect(mockToast).toHaveBeenCalledWith(message, 'warning');
   });
 
   it('uses the composer allowlist instead of claiming MOV and WebM are supported', async () => {
