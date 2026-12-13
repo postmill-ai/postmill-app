@@ -1062,7 +1062,10 @@ describe('FileService — importFromPath provider selection', () => {
       saveFile: vi.fn().mockRejectedValue(new Error('db down')),
     };
     const storageService = {
-      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi.fn(
+        (_org: string, _bytes: number, write: (tx?: unknown) => Promise<unknown>) =>
+          write()
+      ),
     };
     const service = new FileService(fileRepository as any, storageService as any);
 
@@ -1073,6 +1076,38 @@ describe('FileService — importFromPath provider selection', () => {
     ).rejects.toThrow('db down');
 
     expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('bulkSave cleans up the failed item and later unsaved copies, keeping saved ones', async () => {
+    const firstCleanup = vi.fn().mockResolvedValue(undefined);
+    const failedCleanup = vi.fn().mockResolvedValue(undefined);
+    const laterCleanup = vi.fn().mockResolvedValue(undefined);
+    const fileRepository = {
+      getFolder: vi.fn().mockResolvedValue({ id: 'folder-r2' }),
+      saveFile: vi
+        .fn()
+        .mockResolvedValueOnce({ id: 'file-1' })
+        .mockRejectedValueOnce(new Error('db down')),
+    };
+    const storageService = {
+      withHostedStorageQuota: vi.fn(
+        (_org: string, _bytes: number, write: (tx?: unknown) => Promise<unknown>) =>
+          write()
+      ),
+    };
+    const service = new FileService(fileRepository as any, storageService as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://r2.example.com/a.png', fileSize: 1, folderId: 'folder-r2', cleanup: firstCleanup },
+        { name: 'b.png', path: 'https://r2.example.com/b.png', fileSize: 1, folderId: 'folder-r2', cleanup: failedCleanup },
+        { name: 'c.png', path: 'https://r2.example.com/c.png', fileSize: 1, folderId: 'folder-r2', cleanup: laterCleanup },
+      ])
+    ).rejects.toThrow('db down');
+
+    expect(firstCleanup).not.toHaveBeenCalled();
+    expect(failedCleanup).toHaveBeenCalledOnce();
+    expect(laterCleanup).toHaveBeenCalledOnce();
   });
 });
 

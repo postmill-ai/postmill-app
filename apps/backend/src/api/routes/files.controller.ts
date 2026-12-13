@@ -283,7 +283,7 @@ export class FilesController {
       return await this._fileService.saveFile(
         org.id,
         body.name,
-        imported.path,
+        imported.path ?? body.path,
         body.originalName || undefined,
         body.folderId,
         imported.fileSize
@@ -514,7 +514,7 @@ export class FilesController {
           );
           return {
             ...item,
-            path: imported.path,
+            path: imported.path ?? item.path,
             fileSize: imported.fileSize,
             ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
           };
