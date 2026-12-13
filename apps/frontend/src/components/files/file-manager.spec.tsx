@@ -567,6 +567,26 @@ describe('FileManager file deep links', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('opens a linked file even when it is not on the current grid page', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: FILES }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: [], pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f1');
+    expect(window.location.search).toBe('');
+  });
+
   it('opens the linked preview when an ordinary re-render happens before the lookup resolves', async () => {
     navigation.search = '?fileId=f1';
     window.history.replaceState(null, '', '/files?fileId=f1');
@@ -597,6 +617,25 @@ describe('FileManager file deep links', () => {
 
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
     expect(window.location.search).toBe('');
+  });
+
+  it('clears a deep link that resolves to no file without opening a preview', async () => {
+    navigation.search = '?fileId=missing';
+    window.history.replaceState(null, '', '/files?fileId=missing');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: [] }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
   it('ignores a deep link when the grid is not url-synced', async () => {

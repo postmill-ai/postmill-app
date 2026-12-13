@@ -82,10 +82,10 @@ BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true
 optional `targetUserIds`/`targetRoles` filters.
 
 `notifyGeneratedImageSaved(orgId, userId, file)` covers synchronous generation routes whose
-caller may have left before the response: it addresses the in-app row to the requesting user
-(`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the Files
-page opens that file's preview). Callers treat it as best-effort — the saved file is already the
-durable result.
+caller may have left before the response: it addresses its in-app row to the requesting user
+(`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the
+Files page resolves that file and opens its preview, even when the file is not on the current
+grid page). Callers treat it as best-effort — the saved file is already the durable result.
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
