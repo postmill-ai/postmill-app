@@ -489,8 +489,11 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     pendingClipHistoryLabel.current = null;
   }, [locked, store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
-    if (commit) updateClip(updates);
-    else updateClipSilent(updates);
+    if (commit) {
+      updateClip(updates);
+      return true;
+    }
+    return updateClipSilent(updates);
   }, [updateClip, updateClipSilent]);
 
   const replacePicker = useMediaPicker({
