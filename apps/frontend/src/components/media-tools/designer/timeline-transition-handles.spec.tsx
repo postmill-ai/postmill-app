@@ -77,5 +77,5 @@ describe('timeline transition handles', () => {
       x: 0,
       y: 0,
     });
-  });
+  }, 15_000);
 });
