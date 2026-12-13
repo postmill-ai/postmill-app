@@ -374,7 +374,12 @@ export const createDesignAutosave = ({
   const enqueueSave = (request: SaveRequest, force = false): Promise<SaveResult> => {
     const queue = queueFor(request);
     const pending = queue.pending.get(request.sentDoc) ?? [];
-    const existing = force ? undefined : pending.find((entry) => entry.name === request.sentName);
+    // An invalidated entry will be dropped unsent, so joining it would silently
+    // swallow this request — the failed-restore recovery save is the reason a
+    // fresh write must be queued for the current document.
+    const existing = force
+      ? undefined
+      : pending.find((entry) => entry.name === request.sentName && !isStaleWrite(entry.request));
     if (existing) {
       if (request.immediate) previewTasks.get(request.sentDoc)?.start();
       return existing.promise;

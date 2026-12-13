@@ -978,6 +978,41 @@ describe('createDesignAutosave retry bound', () => {
     expect(callsTo(fetchMock, 'POST', '/files/stale-preview/trash')).toHaveLength(1);
     expect(store.getState().isDirty).toBe(false);
   });
+
+  it('queues a fresh write after invalidation instead of joining the dropped entry', async () => {
+    const store = createDesignerStore();
+    store.getState().setDesignId('design-recover');
+    addText(store, 'Unsaved edit');
+    const pendingDoc = store.getState().doc;
+    let resolveParkedPreview!: (preview: PreviewUpload) => void;
+    const parkedPreview = new Promise<PreviewUpload>((resolve) => {
+      resolveParkedPreview = resolve;
+    });
+    const uploadPreview = vi
+      .fn()
+      .mockReturnValueOnce(parkedPreview)
+      .mockResolvedValue({ previewFileId: 'recovery-preview' });
+    const fetchMock = vi.fn(() => Promise.resolve(okJson({})));
+    const autosave = createDesignAutosave({ store, fetchFn: fetchMock, uploadPreview });
+
+    autosave.save(pendingDoc);
+    await flush();
+    // A restore invalidates the parked write, then fails before replacing the
+    // document; the recovery save must not join that dropped entry.
+    autosave.invalidatePendingWrites('design-recover');
+    autosave.save(store.getState().doc);
+    await flush();
+    expect(callsTo(fetchMock, 'PUT', '/media/designs/design-recover')).toHaveLength(0);
+
+    resolveParkedPreview({ previewFileId: 'stale-preview' });
+    await flush();
+
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-recover');
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse((puts[0][1] as RequestInit).body as string).doc).toEqual(pendingDoc);
+    expect(callsTo(fetchMock, 'POST', '/files/stale-preview/trash')).toHaveLength(1);
+    expect(store.getState().isDirty).toBe(false);
+  });
 });
 
 describe('createDesignAutosave scheduling', () => {
