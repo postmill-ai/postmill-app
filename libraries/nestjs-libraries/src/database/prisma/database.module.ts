@@ -121,10 +121,7 @@ import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/ba
 import { DemoSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/demo-seeder';
 import { FeaturedProviderSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/featured-provider.seeder';
 import { DesignTemplateSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/design-template.seeder';
-import {
-  runDatabaseSeedOnInit,
-  shouldRunDatabaseSeedOnInit,
-} from './database-seed-on-init';
+import { startDatabaseSeedOnInit } from './database-seed-on-init';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
 import { InngestRunRepository } from '@postmill-ai/nestjs-libraries/database/prisma/inngest-runs/inngest-run.repository';
 import { HealthRepository } from '@postmill-ai/nestjs-libraries/database/prisma/health/health.repository';
@@ -324,19 +321,13 @@ import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/pris
         backfill: BackfillService,
         featured: FeaturedProviderSeeder,
         designTemplates: DesignTemplateSeeder,
-      ) => {
-        if (!shouldRunDatabaseSeedOnInit()) return false;
-        runDatabaseSeedOnInit({
+      ) =>
+        startDatabaseSeedOnInit({
           rbac: seeder,
           backfill,
           featured,
           designTemplates,
-        }).catch((e: unknown) => {
-          const msg = e instanceof Error ? e.message : String(e);
-          new Logger('DatabaseModule').error(`RBAC seed/backfill/featured/templates failed: ${msg}`);
-        });
-        return true;
-      },
+        }) !== false,
       inject: [RbacSeeder, BackfillService, FeaturedProviderSeeder, DesignTemplateSeeder],
     },
     {
