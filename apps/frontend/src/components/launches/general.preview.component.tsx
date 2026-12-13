@@ -6,6 +6,10 @@ import clsx from 'clsx';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { FC } from 'react';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
+import {
+  renderMentionPlaceholders,
+  replaceMentionsWithPlaceholders,
+} from '@postmill-ai/helpers/utils/mention.placeholder';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
@@ -23,12 +27,7 @@ export const GeneralPreviewComponent: FC<{
   const renderContent = topValue.map((p) => {
     const newContent = stripHtmlValidation(
       'normal',
-      p.content.replace(
-        /<span.*?data-mention-id="([.\s\S]*?)"[.\s\S]*?>([.\s\S]*?)<\/span>/gi,
-        (match, match1, match2) => {
-          return `[[[${match2}]]]`;
-        }
-      ),
+      replaceMentionsWithPlaceholders(p.content),
       true
     );
 
@@ -39,18 +38,12 @@ export const GeneralPreviewComponent: FC<{
     );
 
     const finalValue =
-      newContent
-        .slice(start, end)
-        .replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-          return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-        }) +
+      renderMentionPlaceholders(newContent.slice(start, end)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      newContent.slice(end).replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-        return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-      }) +
+      renderMentionPlaceholders(newContent.slice(end)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image, id: p.id };

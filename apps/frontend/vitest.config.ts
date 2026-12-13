@@ -33,6 +33,7 @@ export default defineConfig({
       'src/components/errors/**/*.spec.{ts,tsx}',
       'src/components/ui/**/*.spec.{ts,tsx}',
       'src/components/launches/post-detail/*.spec.{ts,tsx}',
+      'src/components/launches/general.preview.component.spec.{ts,tsx}',
       'src/components/launches/calendar.spec.{ts,tsx}',
       'src/components/launches/launches.component.spec.{ts,tsx}',
       'src/components/launches/tags.component.spec.{ts,tsx}',
