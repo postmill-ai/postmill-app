@@ -544,6 +544,8 @@ export interface DesignerElement {
   align?: 'left' | 'center' | 'right' | 'justify';
   /** Vertical alignment of the wrapped text block inside the element box. */
   verticalAlign?: 'top' | 'middle' | 'bottom';
+  /** Optional-additive doc v18: editable text source rendered one grapheme per line. */
+  textOrientation?: 'horizontal' | 'vertical';
   lineHeight?: number;
   letterSpacing?: number;
   /**
@@ -800,6 +802,8 @@ export interface VideoClip {
   rotation?: number;
   opacity?: number;
   text?: string;
+  /** Optional-additive doc v18: horizontal source or grapheme-wise vertical layout. */
+  textOrientation?: 'horizontal' | 'vertical';
   fontFamily?: string;
   fontSize?: number;
   // drift-resolved: fontWeight present in frontend, absent server copy
@@ -1408,6 +1412,7 @@ const elementCommon = {
   fill: ColorSchema.optional(),
   align: z.enum(['left', 'center', 'right', 'justify']).optional(),
   verticalAlign: z.enum(['top', 'middle', 'bottom']).optional(),
+  textOrientation: z.enum(['horizontal', 'vertical']).optional(),
   textPath: z.string().max(MAX_TEXT_LEN).optional(),
   textTransform: z.enum(['none', 'uppercase', 'lowercase', 'capitalize']).optional(),
   paragraphSpacing: z.number().min(0).max(500).optional(),
@@ -1842,6 +1847,7 @@ const clipCommon = {
     })
     .optional(),
   text: z.string().max(MAX_TEXT_LEN).optional(),
+  textOrientation: z.enum(['horizontal', 'vertical']).optional(),
   // TTS provenance (script + voice + optional tone/provider pin) for
   // voiceover clips — additive, so docs saved before the field existed keep
   // validating unchanged.

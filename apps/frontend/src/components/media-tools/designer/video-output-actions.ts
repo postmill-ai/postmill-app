@@ -77,7 +77,7 @@ export const freezeFrameAt = (
     tracks: output.tracks.map((candidate) =>
       candidate.id === trackId ? { ...candidate, clips } : candidate
     ),
-  }, 'Freeze frame');
+  }, 'freeze_frame');
 };
 
 export const commitCaptionClips = (
@@ -88,5 +88,5 @@ export const commitCaptionClips = (
   const state = store.getState();
   const output = state.doc.outputs[outputIndex] as VideoOutput;
   const updated = withCaptionClips(output, clips, genId);
-  return state.commitVideoOutput(outputIndex, updated, 'Add captions');
+  return state.commitVideoOutput(outputIndex, updated, 'add_captions');
 };

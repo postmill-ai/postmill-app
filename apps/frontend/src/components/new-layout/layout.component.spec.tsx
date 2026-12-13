@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 
@@ -7,6 +7,9 @@ const mockT = vi.fn((_key: string, fallback?: string, opts?: Record<string, any>
   if (opts?.count !== undefined) return fallback.replace('{{count}}', String(opts.count));
   return fallback;
 });
+const mockOpenModal = vi.fn();
+const mockCloseAll = vi.fn();
+const mockOpenChannel = vi.fn();
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
@@ -130,15 +133,15 @@ vi.mock('../layout/chrome.extension.component', () => ({
   ChromeExtensionComponent: () => <div data-testid="chrome-ext">Chrome</div>,
 }));
 
-// CreateMenu ("+" dropdown) deps — kept inert; the dropdown is closed in these tests.
+// CreateMenu ("+" dropdown) deps — kept inert; tests inspect the action calls.
 vi.mock('../layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
+  useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
   // BottomTabBar reads this to hide itself while a modal is open; no modals in these tests.
   useHasOpenModals: () => false,
 }));
 
 vi.mock('../launches/add.provider.component', () => ({
-  useAddProvider: () => vi.fn(),
+  useAddProvider: () => mockOpenChannel,
 }));
 
 vi.mock('../layout/mode.component', () => ({
@@ -252,6 +255,9 @@ describe('LayoutComponent header', () => {
   beforeEach(() => {
     useRealSwr = false;
     mockReplace.mockClear();
+    mockOpenModal.mockClear();
+    mockCloseAll.mockClear();
+    mockOpenChannel.mockClear();
     mockPermissions = {
       isLoaded: true,
       isResolved: true,
@@ -285,6 +291,91 @@ describe('LayoutComponent header', () => {
 
     const settingSvg = container.querySelector('svg[width="40"][height="40"]');
     expect(settingSvg).toBeNull();
+  });
+
+  it('create menu uses the required order, divider, and equal-size labels for admins', () => {
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    const menu = screen.getByRole('menu');
+    const items = within(menu).getAllByRole('menuitem');
+
+    expect(items.map((item) => item.textContent)).toEqual([
+      'New post',
+      'New design',
+      'New campaign',
+      'Bulk import posts',
+      'Connect a channel',
+    ]);
+    for (const item of items) {
+      expect(item.querySelector('span')?.classList.contains('text-[13px]')).toBe(
+        true
+      );
+    }
+
+    const separator = within(menu).getByRole('separator');
+    expect(separator.previousElementSibling).toBe(items[2]);
+    expect(separator.nextElementSibling).toBe(items[3]);
+  });
+
+  it('create menu hides only the channel action for non-admins', () => {
+    mockPermissions.isAdmin = false;
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    const menu = screen.getByRole('menu');
+    const items = within(menu).getAllByRole('menuitem');
+
+    expect(items.map((item) => item.textContent)).toEqual([
+      'New post',
+      'New design',
+      'New campaign',
+      'Bulk import posts',
+    ]);
+    const separator = within(menu).getByRole('separator');
+    expect(separator.previousElementSibling).toBe(items[2]);
+    expect(separator.nextElementSibling).toBe(items[3]);
+    expect(menu.lastElementChild).toBe(items[3]);
+  });
+
+  it('create menu preserves every navigation and action', () => {
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    expect(screen.getByRole('menuitem', { name: 'New post' }).getAttribute('href')).toBe(
+      '/posts/post'
+    );
+    expect(screen.getByRole('menuitem', { name: 'New design' }).getAttribute('href')).toBe(
+      '/media/designer'
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New campaign' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mockOpenModal).toHaveBeenCalledTimes(1);
+    expect(mockOpenModal.mock.calls[0][0].title).toBe('New campaign');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Bulk import posts' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mockOpenModal).toHaveBeenCalledTimes(2);
+    expect(mockOpenModal.mock.calls[1][0].title).toBe('Bulk import posts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Connect a channel' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mockOpenChannel).toHaveBeenCalledTimes(1);
   });
 
   it('avatar menu renders Profile, Settings, Logout in order when clicked', () => {
