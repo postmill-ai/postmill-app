@@ -18,13 +18,17 @@ const placeholders = (value: string) =>
 const english = readCatalog('en');
 
 describe('Transloadit save-media notices', () => {
-  it('localizes both notices in every locale', () => {
+  it('localizes every notice in every locale', () => {
     const locales = fs.readdirSync(localeRoot);
     expect(locales).toHaveLength(16);
 
     for (const locale of locales) {
       const catalog = readCatalog(locale);
-      for (const key of ['upload_save_failed', 'upload_save_partial']) {
+      for (const key of [
+        'upload_save_failed',
+        'upload_save_partial',
+        'upload_save_partial_refused',
+      ]) {
         expect(catalog[key], `${locale} ${key}`).toBeTruthy();
         expect(placeholders(catalog[key]), `${locale} ${key} placeholders`).toEqual(
           placeholders(english[key])

@@ -534,11 +534,11 @@ export function useUppyUploader(props: {
         const loadAllMedia = confirmed.flatMap((outcome) =>
           outcome.status === 'saved' ? [outcome.file] : []
         );
-        const unresolvedNames = confirmed.flatMap((outcome) =>
-          outcome.status === 'saved' ? [] : [outcome.name]
-        );
-        const hasUnconfirmed = confirmed.some(
-          (outcome) => outcome.status === 'unreadable'
+        // Only an outcome whose save could not be confirmed belongs in the
+        // "check your library" list. A refused save is a definite failure and
+        // must not be described as possibly already saved.
+        const unconfirmedNames = confirmed.flatMap((outcome) =>
+          outcome.status === 'unreadable' ? [outcome.name] : []
         );
         const refusedMessage = confirmed.find(
           (outcome) => outcome.status === 'refused'
@@ -552,26 +552,53 @@ export function useUppyUploader(props: {
         if (loadAllMedia.length > 0) {
           callbacksRef.current.onUploadSuccess(loadAllMedia);
         }
-        if (hasUnconfirmed && unresolvedNames.length > 0) {
+        if (unconfirmedNames.length > 0) {
           // The row may still be in the library (the insert committed but the
           // response was lost). Point the user there instead of asserting the
           // save failed, so a retry does not duplicate the file.
+          const unconfirmedFiles = unconfirmedNames.join(', ');
+          const refusalText =
+            refusedMessage?.status === 'refused'
+              ? refusedMessage.message.trim()
+              : '';
+          const refusal =
+            refusalText && !/[.!?]$/.test(refusalText)
+              ? `${refusalText}.`
+              : refusalText;
+          // The toaster shows one notice at a time. A mixed batch must keep the
+          // definite refusal and the unconfirmed files in that single notice so
+          // neither is dropped.
+          let notice: string;
+          if (refusal) {
+            notice = tRef.current(
+              'upload_save_partial_refused',
+              'Saved {{saved}} of {{total}} files. {{refusal}} Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.',
+              {
+                saved: loadAllMedia.length,
+                total: confirmed.length,
+                refusal,
+                files: unconfirmedFiles,
+              }
+            );
+          } else if (confirmed.length > 1) {
+            notice = tRef.current(
+              'upload_save_partial',
+              'Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.',
+              {
+                saved: loadAllMedia.length,
+                total: confirmed.length,
+                files: unconfirmedFiles,
+              }
+            );
+          } else {
+            notice = tRef.current(
+              'upload_save_failed',
+              'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
+              { file: unconfirmedFiles }
+            );
+          }
           toastRef.current.show(
-            confirmed.length > 1
-              ? tRef.current(
-                  'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.',
-                  {
-                    saved: loadAllMedia.length,
-                    total: confirmed.length,
-                    files: unresolvedNames.join(', '),
-                  }
-                )
-              : tRef.current(
-                  'upload_save_failed',
-                  'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
-                  { file: unresolvedNames[0] }
-                ),
+            notice,
             'warning',
             '/files',
             tRef.current('files', 'Files')

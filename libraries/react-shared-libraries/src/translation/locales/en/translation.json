@@ -8459,5 +8459,6 @@
   "remote_delete_confirmation_one": "Permanently delete {{count}} published release from Postmill and every supported platform. This cannot be undone.",
   "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone.",
   "upload_save_failed": "Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.",
-  "upload_save_partial": "Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there."
+  "upload_save_partial": "Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.",
+  "upload_save_partial_refused": "Saved {{saved}} of {{total}} files. {{refusal}} Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there."
 }

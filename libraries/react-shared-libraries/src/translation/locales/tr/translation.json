@@ -8459,5 +8459,6 @@
   "remote_delete_confirmation_one": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
   "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
   "upload_save_failed": "{{file}} dosyasının kaydedildiği doğrulanamadı. Dosya kitaplığında zaten olabilir; yeniden yüklemeden önce orayı kontrol edin.",
-  "upload_save_partial": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler."
+  "upload_save_partial": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler.",
+  "upload_save_partial_refused": "{{total}} dosyadan {{saved}} tanesi kaydedildi. {{refusal}} Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler."
 }

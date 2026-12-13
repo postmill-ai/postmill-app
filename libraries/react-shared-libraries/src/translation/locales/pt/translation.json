@@ -8465,5 +8465,6 @@
   "remote_delete_confirmation_many": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "remote_delete_confirmation_other": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "upload_save_failed": "Não foi possível confirmar que {{file}} foi salvo. Ele pode já estar na biblioteca de arquivos; verifique lá antes de enviá-lo novamente.",
-  "upload_save_partial": "Salvos {{saved}} de {{total}} arquivos. Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá."
+  "upload_save_partial": "Salvos {{saved}} de {{total}} arquivos. Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá.",
+  "upload_save_partial_refused": "Salvos {{saved}} de {{total}} arquivos. {{refusal}} Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá."
 }

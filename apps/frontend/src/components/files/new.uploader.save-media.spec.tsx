@@ -550,3 +550,90 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
     );
   });
 });
+
+describe('useUppyUploader mixed refused and unreadable save batches', () => {
+  const complete = async (
+    files: Array<{ id: string; name: string }>
+  ): Promise<void> => {
+    await act(async () => {});
+    const uppy = h.instances[0];
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(files));
+    });
+  };
+
+  // The unconfirmed file is `a.png` (2xx with an unreadable body and no
+  // persisted row); the refused file is `b.png` (402 with a server message).
+  const savesMixed = () =>
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') return okResponse(limits);
+      if (url.startsWith('/files/search?')) return okResponse([]);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (body.name === 'a.png') return unreadableResponse();
+      return refusedResponse(402, { message: 'Storage quota exceeded' });
+    });
+
+  it.each([
+    ['unreadable first', ['a.png', 'b.png']],
+    ['refused first', ['b.png', 'a.png']],
+  ])(
+    'surfaces the refusal and keeps the refused file out of the unconfirmed list (%s)',
+    async (_label, names) => {
+      h.fetch = savesMixed();
+      const { onUploadSuccess, onFileUploadSuccess } = renderUploader();
+
+      await complete(
+        names.map((name, index) => ({ id: `file-${index + 1}`, name }))
+      );
+
+      expect(onFileUploadSuccess).not.toHaveBeenCalled();
+      expect(onUploadSuccess).not.toHaveBeenCalled();
+      expect(lookupCalls()).toHaveLength(1);
+      expect(h.toast).toHaveBeenCalledTimes(1);
+      const [message, variant, url, label] = h.toast.mock.calls[0];
+      // One notice carries both outcomes: the definite refusal keeps its
+      // message and only the unreadable file is named as unconfirmed.
+      expect(message).toBe(
+        'Saved 0 of 2 files. Storage quota exceeded. Could not confirm: a.png. Check your Files library before uploading them again — they may already be there.'
+      );
+      expect(variant).toBe('warning');
+      expect(url).toBe('/files');
+      expect(label).toBe('Files');
+      expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    }
+  );
+
+  it('keeps a saved row when the same batch has a refusal and an unreadable save', async () => {
+    h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') return okResponse(limits);
+      if (url.startsWith('/files/search?')) return okResponse([]);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (body.name === 'b.png') return unreadableResponse();
+      if (body.name === 'c.png') {
+        return refusedResponse(402, { message: 'Storage quota exceeded' });
+      }
+      return okResponse(savedMedia(`media-${body.name}`, body.name));
+    });
+    const { onUploadSuccess, onFileUploadSuccess } = renderUploader();
+
+    await complete([
+      { id: 'file-1', name: 'a.png' },
+      { id: 'file-2', name: 'b.png' },
+      { id: 'file-3', name: 'c.png' },
+    ]);
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'a.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledTimes(1);
+    const [message] = h.toast.mock.calls[0];
+    expect(message).toContain('Saved 1 of 3 files');
+    expect(message).toContain('Storage quota exceeded');
+    expect(message).toContain('Could not confirm: b.png');
+    expect(message).not.toContain('Could not confirm: c.png');
+  });
+});
