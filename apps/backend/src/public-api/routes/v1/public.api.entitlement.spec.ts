@@ -70,6 +70,17 @@ function hasNonReadApiPolicy(handler: RouteHandler): boolean {
   );
 }
 
+// A regular @CheckPolicies API policy binds the dashboard cookie whatever its
+// action is. The analytics read-parity waiver only applies to integrators, so a
+// READ API policy still returns 402 for a Starter session cookie.
+function hasAnyApiPolicy(handler: RouteHandler): boolean {
+  return handler.policies.some(([, section]) => section === Sections.API);
+}
+
+function dashboardGateOffenders(handlers: RouteHandler[]): RouteHandler[] {
+  return handlers.filter(hasAnyApiPolicy);
+}
+
 function hasIntegratorApiPolicy(handler: RouteHandler): boolean {
   return handler.integratorPolicies.some(
     ([action, section]) =>
@@ -202,18 +213,33 @@ describe('public analytics mutation entitlement coverage — KAN-1609', () => {
   });
 
   it('never gates the dashboard with a regular API policy on analytics', () => {
-    // A regular @CheckPolicies binds the session cookie too. The dashboard
-    // consumes analytics on Starter orgs (Sections.API is false), so the API
-    // entitlement must be integrator-only here.
-    const offenders = handlers
-      .filter((handler) => hasNonReadApiPolicy(handler))
-      .map(describeRoute);
+    // A regular @CheckPolicies binds the session cookie for every action,
+    // including READ: the read-parity waiver is integrator-only. The dashboard
+    // consumes analytics on Starter orgs (Sections.API is false), so any
+    // regular API policy would break it.
+    const offenders = dashboardGateOffenders(handlers).map(describeRoute);
 
     expect(
       offenders,
       'Analytics routes must use @CheckIntegratorPolicies for the API ' +
         'entitlement; @CheckPolicies would break the dashboard on Starter.'
     ).toEqual([]);
+  });
+
+  it('flags a synthetic handler with a regular read API policy as a dashboard gate', () => {
+    // Regression: the sweep used to look only for non-read API policies, so a
+    // future @CheckPolicies([Read, API]) on a read analytics route went
+    // unnoticed even though the guard returns 402 for a Starter cookie.
+    const synthetic: RouteHandler = {
+      name: 'syntheticOverview',
+      httpMethod: RequestMethod.GET,
+      path: 'overview',
+      policies: [[AuthorizationActions.Read, Sections.API]],
+      integratorPolicies: [],
+    };
+
+    expect(hasNonReadApiPolicy(synthetic)).toBe(false);
+    expect(dashboardGateOffenders([synthetic])).toEqual([synthetic]);
   });
 
   it('keeps read analytics routes on the read-parity posture', () => {

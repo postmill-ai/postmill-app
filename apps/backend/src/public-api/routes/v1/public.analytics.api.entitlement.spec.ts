@@ -6,6 +6,10 @@ import { Reflector } from '@nestjs/core';
 import { PoliciesGuard } from '@postmill-ai/backend/services/auth/permissions/permissions.guard';
 import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import {
+  AbilityPolicy,
+  CheckPolicies,
+} from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
   AuthorizationActions,
   Sections,
   SubscriptionException,
@@ -43,6 +47,17 @@ function buildContext(handler: RouteMethod, request: Record<string, unknown>) {
     getClass: () => PublicAnalyticsV1Controller,
     switchToHttp: () => ({ getRequest: () => request }),
   } as unknown as ExecutionContext;
+}
+
+// A bare handler with optional regular @CheckPolicies metadata. Used to prove
+// that a READ API policy on an analytics read route still gates the dashboard:
+// the read-parity waiver only applies to API-key/OAuth integrators.
+function syntheticReadHandler(...policies: AbilityPolicy[]): RouteMethod {
+  const handler = () => undefined;
+  if (policies.length) {
+    CheckPolicies(...policies)(handler);
+  }
+  return handler;
 }
 
 function buildAbility(grants: Array<[AuthorizationActions, Sections]>) {
@@ -221,4 +236,45 @@ describe('analytics mutation entitlement — KAN-1609', () => {
       ]);
     },
   );
+
+  it('a regular read API policy would gate a Starter dashboard cookie', async () => {
+    // Guards the metadata sweeper: @CheckPolicies([Read, API]) must not be used
+    // on the analytics reads, because it binds the cookie caller too.
+    const handler = syntheticReadHandler([
+      AuthorizationActions.Read,
+      Sections.API,
+    ]);
+    const { guard, check } = guardFor([]);
+
+    const err = await guard
+      .canActivate(
+        buildContext(handler, {
+          path: '/public/v1/analytics/overview',
+          authSource: 'cookie',
+          org,
+        }),
+      )
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(SubscriptionException);
+    expect(err.getStatus()).toBe(HttpStatus.PAYMENT_REQUIRED);
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a Starter dashboard cookie when no regular API policy is present', async () => {
+    const handler = syntheticReadHandler();
+    const { guard, check } = guardFor([]);
+
+    await expect(
+      guard.canActivate(
+        buildContext(handler, {
+          path: '/public/v1/analytics/overview',
+          authSource: 'cookie',
+          org,
+        }),
+      ),
+    ).resolves.toBe(true);
+
+    expect(check).not.toHaveBeenCalled();
+  });
 });
