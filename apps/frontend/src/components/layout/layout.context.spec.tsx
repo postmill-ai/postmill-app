@@ -2,11 +2,13 @@ import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import {
-  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
-  beginNoWorkspaceSaveBatch,
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
-  endNoWorkspaceSaveBatch,
-  isNoWorkspaceSaveBatchActive,
+  endNoWorkspaceBatch,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockShow = vi.fn();
@@ -174,8 +176,9 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 
   afterEach(() => {
-    while (isNoWorkspaceSaveBatchActive()) {
-      endNoWorkspaceSaveBatch();
+    flushExpiredNoWorkspaceBatchNotices();
+    while (isNoWorkspaceBatchActive()) {
+      endNoWorkspaceBatch();
     }
     consumeNoWorkspaceRedirectPending();
     window.history.pushState({}, '', '/');
@@ -222,7 +225,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
   it('defers an unmarked request while a save batch is in flight', async () => {
     window.history.pushState({}, '', '/files');
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
     try {
       // The app-wide unread-count poll carries no marker. It must not unload
       // the tab before the uploader can stash what the batch already saved.
@@ -235,7 +238,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
       expect(result).toBe(true);
       expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
     } finally {
-      endNoWorkspaceSaveBatch();
+      endNoWorkspaceBatch();
     }
 
     // The deferred poll recorded the lost workspace for the settling batch.
@@ -252,12 +255,40 @@ describe('LayoutContext afterRequest — no workspace', () => {
     expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
   });
 
+  it('reports an expired export batch before the cap-triggered redirect', async () => {
+    vi.useFakeTimers();
+    try {
+      window.history.pushState({}, '', '/files');
+      const flushNotice = vi.fn();
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        flushNotice
+      );
+      vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+
+      // The export is still in flight but it already uploaded outputs; the
+      // poll's NO_WORKSPACE must route and report them rather than drop them.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(false);
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+      expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+      endNoWorkspaceBatch(flushNotice);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops deferring unmarked requests once a batch overruns the deadline', async () => {
     vi.useFakeTimers();
     try {
       window.history.pushState({}, '', '/files');
-      beginNoWorkspaceSaveBatch();
-      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+      beginNoWorkspaceBatch();
+      vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
 
       // The save request never settled. The Deferred redirect must not hold the
       // tab hostage: the poll's NO_WORKSPACE routes as usual.

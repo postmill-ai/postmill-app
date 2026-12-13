@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
   NO_WORKSPACE_SAVED_MEDIA_KEY,
-  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
-  beginNoWorkspaceSaveBatch,
+  beginNoWorkspaceBatch,
   clearNoWorkspaceSavedMedia,
   consumeNoWorkspaceRedirectPending,
-  endNoWorkspaceSaveBatch,
+  endNoWorkspaceBatch,
+  extendNoWorkspaceBatchDeferral,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
   isNoWorkspaceRedirectPending,
-  isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
   shouldDeferNoWorkspaceRedirect,
@@ -35,54 +38,54 @@ describe('NO_WORKSPACE redirect opt-out', () => {
   });
 });
 
-describe('NO_WORKSPACE save batch', () => {
+describe('NO_WORKSPACE batch', () => {
   afterEach(() => {
-    while (isNoWorkspaceSaveBatchActive()) {
-      endNoWorkspaceSaveBatch();
+    while (isNoWorkspaceBatchActive()) {
+      endNoWorkspaceBatch();
     }
     consumeNoWorkspaceRedirectPending();
   });
 
   it('stays active until every overlapping batch settles', () => {
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
 
-    beginNoWorkspaceSaveBatch();
-    beginNoWorkspaceSaveBatch();
-    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    beginNoWorkspaceBatch();
+    beginNoWorkspaceBatch();
+    expect(isNoWorkspaceBatchActive()).toBe(true);
 
-    endNoWorkspaceSaveBatch();
-    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    endNoWorkspaceBatch();
+    expect(isNoWorkspaceBatchActive()).toBe(true);
 
-    endNoWorkspaceSaveBatch();
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    endNoWorkspaceBatch();
+    expect(isNoWorkspaceBatchActive()).toBe(false);
   });
 
   it('never goes below zero on an unbalanced end', () => {
-    endNoWorkspaceSaveBatch();
-    endNoWorkspaceSaveBatch();
+    endNoWorkspaceBatch();
+    endNoWorkspaceBatch();
 
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
-    beginNoWorkspaceSaveBatch();
-    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    beginNoWorkspaceBatch();
+    expect(isNoWorkspaceBatchActive()).toBe(true);
   });
 
   it('holds a deferred redirect until the last batch settles', () => {
-    beginNoWorkspaceSaveBatch();
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
+    beginNoWorkspaceBatch();
     markNoWorkspaceRedirectPending();
 
-    endNoWorkspaceSaveBatch();
+    endNoWorkspaceBatch();
     expect(consumeNoWorkspaceRedirectPending()).toBe(false);
     // Still saved for the batch that is in flight.
     expect(consumeNoWorkspaceRedirectPending()).toBe(false);
 
-    endNoWorkspaceSaveBatch();
+    endNoWorkspaceBatch();
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
     expect(consumeNoWorkspaceRedirectPending()).toBe(false);
   });
 
   it('reads the deferred redirect without clearing it', () => {
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
     try {
       markNoWorkspaceRedirectPending();
 
@@ -91,46 +94,124 @@ describe('NO_WORKSPACE save batch', () => {
       expect(isNoWorkspaceRedirectPending()).toBe(true);
       expect(isNoWorkspaceRedirectPending()).toBe(true);
     } finally {
-      endNoWorkspaceSaveBatch();
+      endNoWorkspaceBatch();
     }
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
   });
 });
 
-describe('NO_WORKSPACE save batch deferral deadline', () => {
+describe('NO_WORKSPACE batch deferral deadline', () => {
   afterEach(() => {
     vi.useRealTimers();
-    while (isNoWorkspaceSaveBatchActive()) {
-      endNoWorkspaceSaveBatch();
+    flushExpiredNoWorkspaceBatchNotices();
+    while (isNoWorkspaceBatchActive()) {
+      endNoWorkspaceBatch();
     }
     consumeNoWorkspaceRedirectPending();
   });
 
   it('stops deferring once a batch overruns the deadline', () => {
     vi.useFakeTimers();
-    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceBatch();
     markNoWorkspaceRedirectPending();
 
-    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
-    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS - 1);
+    expect(isNoWorkspaceBatchActive()).toBe(true);
     expect(consumeNoWorkspaceRedirectPending()).toBe(false);
 
     vi.advanceTimersByTime(2);
     // The save never settled; the redirect must not stay deferred forever.
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+
+  it('honors a longer per-batch deadline for a multi-output export', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS);
+
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    // A save batch would have expired here; the export batch is still fine.
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+
+    vi.advanceTimersByTime(
+      NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS -
+        NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+    );
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+  });
+
+  it('re-arms the deadline for every settled output of an export', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS);
+
+    // Spend most of the first window, then settle one output.
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS - 1_000);
+    extendNoWorkspaceBatchDeferral(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS);
+
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS - 1_000);
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+
+    vi.advanceTimersByTime(1_001);
+    // The hung task after the last settlement still hits the bound.
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+  });
+
+  it('does not revive an expired batch when a late task settles', () => {
+    vi.useFakeTimers();
+    beginNoWorkspaceBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+
+    extendNoWorkspaceBatchDeferral();
+    expect(isNoWorkspaceBatchActive()).toBe(false);
   });
 
   it('re-arms the deadline for a later batch', () => {
     vi.useFakeTimers();
-    beginNoWorkspaceSaveBatch();
-    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    beginNoWorkspaceBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
 
-    beginNoWorkspaceSaveBatch();
-    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
-    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
-    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    beginNoWorkspaceBatch();
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+  });
+
+  it('flushes the notice of an expired batch only when the redirect happens', () => {
+    vi.useFakeTimers();
+    const flushNotice = vi.fn();
+    beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS, flushNotice);
+
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS - 1);
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(2);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    // Expiry alone does not report anything: a slow task that recovers must
+    // not leave a stale saved-files notice behind.
+    expect(flushNotice).not.toHaveBeenCalled();
+
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).toHaveBeenCalledTimes(1);
+    // The flusher runs once; a second redirect has nothing left to report.
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the notice of a batch that settles after its deadline', () => {
+    vi.useFakeTimers();
+    const flushNotice = vi.fn();
+    beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS, flushNotice);
+
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    endNoWorkspaceBatch(flushNotice);
+
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).not.toHaveBeenCalled();
   });
 });
 

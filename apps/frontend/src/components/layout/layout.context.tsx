@@ -15,7 +15,8 @@ import {
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import {
-  isNoWorkspaceSaveBatchActive,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   shouldDeferNoWorkspaceRedirect,
@@ -103,15 +104,16 @@ function LayoutContextInner(params: { children: ReactNode }) {
           .then((body) => body?.error)
           .catch(() => null);
         if (error === 'NO_WORKSPACE') {
-          // A media-save batch can have already persisted rows when a later
-          // call reports NO_WORKSPACE. Let that request settle so its caller
-          // can confirm them, then route with a notice reporting what was saved.
-          // The marker covers the save calls themselves; the batch-wide flag
+          // A batch that persists files one request at a time (media saves, a
+          // Designer export) can have already written files when a later call
+          // reports NO_WORKSPACE. Let that request settle so its caller can
+          // confirm them, then route with a notice reporting what was saved.
+          // The marker covers the batch's own requests; the batch-wide flag
           // covers any other request (e.g. the unread-count poll) that loses
           // the workspace at the same moment.
           if (
             shouldDeferNoWorkspaceRedirect(options) ||
-            isNoWorkspaceSaveBatchActive()
+            isNoWorkspaceBatchActive()
           ) {
             // A poll may be the only request that sees the lost workspace.
             // Record it so the settling batch still routes away.
@@ -119,6 +121,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
             return true;
           }
           if (window.location.pathname !== '/no-workspace') {
+            // A batch may have overrun its deferral bound while still holding
+            // files that already reached the Files library. Record them now:
+            // the redirect unloads the tab before the batch can settle.
+            flushExpiredNoWorkspaceBatchNotices();
             navigateToNoWorkspace();
           }
           return false;

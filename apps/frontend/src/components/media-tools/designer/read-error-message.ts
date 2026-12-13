@@ -32,10 +32,17 @@ const GENERIC_REASONS = new Set([
   'Gateway Timeout',
 ]);
 
-export async function readErrorMessage(
+export interface ErrorEnvelope {
+  /** Human-readable reason, same precedence as {@link readErrorMessage}. */
+  message: string;
+  /** Machine-readable code from the body's `error` field, when it is a string. */
+  code: string;
+}
+
+export async function readErrorEnvelope(
   res: Response,
   fallback: string
-): Promise<string> {
+): Promise<ErrorEnvelope> {
   try {
     const body = await res.json();
     const message = (() => {
@@ -51,13 +58,25 @@ export async function readErrorMessage(
     })();
     const error =
       typeof body?.error === 'string' && body.error ? body.error : null;
+    const code = error ?? '';
     if (message && error) {
-      return GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
-        ? error
-        : message;
+      return {
+        message:
+          GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
+            ? error
+            : message,
+        code,
+      };
     }
-    return message || error || fallback;
+    return { message: message || error || fallback, code };
   } catch {
-    return fallback;
+    return { message: fallback, code: '' };
   }
+}
+
+export async function readErrorMessage(
+  res: Response,
+  fallback: string
+): Promise<string> {
+  return (await readErrorEnvelope(res, fallback)).message;
 }
