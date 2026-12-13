@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createInstance } from 'i18next';
 
 const localeRoot = path.resolve(
   __dirname,
@@ -36,5 +37,31 @@ describe('Transloadit save-media notices', () => {
         }
       }
     }
+  });
+
+  it('requires escaping to be disabled to show a failed file name as typed', async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'en',
+      defaultNS: 'translation',
+      resources: { en: { translation: english } },
+    });
+    const params = {
+      saved: 1,
+      total: 2,
+      files: "John's & co.png",
+    };
+
+    // i18next escapes interpolated values by default, which would show the
+    // name as `John&#39;s &amp; co.png` in the toast.
+    expect(i18n.t('upload_save_partial', params)).toBe(
+      'Saved 1 of 2 files. Could not save: John&#39;s &amp; co.png'
+    );
+    expect(
+      i18n.t('upload_save_partial', {
+        ...params,
+        interpolation: { escapeValue: false },
+      })
+    ).toBe("Saved 1 of 2 files. Could not save: John's & co.png");
   });
 });
