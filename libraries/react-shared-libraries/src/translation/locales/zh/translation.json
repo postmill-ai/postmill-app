@@ -6926,6 +6926,8 @@
   "analytics_alert_view_metric": "查看指标",
   "analytics_alert_view_post": "查看热门帖子",
   "analytics_alert_vs_baseline": "对比{{baseline}}均值",
+  "analytics_alert_vs_prior_7d": "对比前7天总计{{baseline}}",
+  "analytics_alert_vs_threshold": "对比{{baseline}}阈值",
   "analytics_alerts_empty_desc": "突增和骤降的异常提醒将显示在这里。",
   "analytics_alerts_empty_title": "暂无提醒",
   "analytics_alerts_error": "加载提醒失败",

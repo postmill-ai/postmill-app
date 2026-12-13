@@ -3,7 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_k: string, d: string) => d,
+  useT: () => (_k: string, d: string, params?: Record<string, unknown>) =>
+    d.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+      String(params?.[name] ?? '')
+    ),
 }));
 
 vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
@@ -15,12 +18,17 @@ vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
 const mockDismiss = vi.fn();
 const mockMutate = vi.fn();
 const mockUseAnomalies = vi.fn();
+const mockUseAlertRules = vi.fn();
 vi.mock('../hooks/useAnomalies', () => ({
   useAnomalies: () => mockUseAnomalies(),
+}));
+vi.mock('../hooks/useAlertRules', () => ({
+  useAlertRules: () => mockUseAlertRules(),
 }));
 
 import { AlertsSection, AnomalyOverviewStrip } from './alerts.section';
 import type { AnomalyRow } from '../hooks/useAnomalies';
+import type { AlertRule } from '../hooks/useAlertRules';
 
 const row = (over: Partial<AnomalyRow> = {}): AnomalyRow => ({
   id: 'a1',
@@ -44,7 +52,10 @@ const row = (over: Partial<AnomalyRow> = {}): AnomalyRow => ({
   ...over,
 });
 
-function stub(over: Partial<ReturnType<typeof mockUseAnomalies>> = {}) {
+function stub(
+  over: Partial<ReturnType<typeof mockUseAnomalies>> = {},
+  rules: AlertRule[] = []
+) {
   mockUseAnomalies.mockReturnValue({
     data: undefined,
     isLoading: false,
@@ -53,7 +64,28 @@ function stub(over: Partial<ReturnType<typeof mockUseAnomalies>> = {}) {
     mutate: mockMutate,
     ...over,
   });
+  mockUseAlertRules.mockReturnValue({
+    data: rules,
+    isLoading: false,
+    error: undefined,
+    mutate: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+  });
 }
+
+const rule = (over: Partial<AlertRule> = {}): AlertRule => ({
+  id: 'rule-1',
+  integrationId: null,
+  metric: 'impressions',
+  comparator: 'gte',
+  threshold: 1000,
+  direction: 'up',
+  enabled: true,
+  lastFiredAt: null,
+  ...over,
+});
 
 describe('AlertsSection', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -124,6 +156,45 @@ describe('AlertsSection', () => {
     // Exactly one rule-fired row is badged.
     expect(screen.getAllByText('Rule').length).toBe(1);
     expect(screen.getByRole('button', { name: /Manage alert rules/i })).toBeTruthy();
+  });
+
+  it('labels a threshold rule baseline as its threshold, not an average', () => {
+    stub(
+      { data: [row({ ruleId: 'rule-1', baseline: 1000 })] },
+      [rule({ id: 'rule-1', comparator: 'gte', threshold: 1000 })]
+    );
+    render(<AlertsSection />);
+    expect(screen.getByText('vs 1.0K threshold')).toBeTruthy();
+    expect(screen.queryByText('vs 1.0K avg')).toBeNull();
+  });
+
+  it('labels an lte rule baseline as its threshold', () => {
+    stub(
+      { data: [row({ ruleId: 'rule-1', baseline: 250, direction: 'drop' })] },
+      [rule({ id: 'rule-1', comparator: 'lte', threshold: 250, direction: 'down' })]
+    );
+    render(<AlertsSection />);
+    expect(screen.getByText('vs 250 threshold')).toBeTruthy();
+  });
+
+  it('labels a change_pct rule baseline as the prior 7-day total', () => {
+    stub(
+      {
+        data: [
+          row({ ruleId: 'rule-1', value: 875, baseline: 700, deviation: 0.25 }),
+        ],
+      },
+      [rule({ id: 'rule-1', comparator: 'change_pct', threshold: 20 })]
+    );
+    render(<AlertsSection />);
+    expect(screen.getByText('vs 700 prior 7 days')).toBeTruthy();
+    expect(screen.queryByText('vs 700 avg')).toBeNull();
+  });
+
+  it('keeps the average label for detector alerts', () => {
+    stub({ data: [row({ baseline: 5000 })] });
+    render(<AlertsSection />);
+    expect(screen.getByText('vs 5.0K avg')).toBeTruthy();
   });
 });
 

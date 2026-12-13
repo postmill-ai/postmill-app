@@ -6926,6 +6926,8 @@
   "analytics_alert_view_metric": "Statistiek bekijken",
   "analytics_alert_view_post": "Topbericht bekijken",
   "analytics_alert_vs_baseline": "t.o.v. gem. {{baseline}}",
+  "analytics_alert_vs_prior_7d": "t.o.v. totaal vorige 7 dagen {{baseline}}",
+  "analytics_alert_vs_threshold": "t.o.v. drempel {{baseline}}",
   "analytics_alerts_empty_desc": "Afwijkingswaarschuwingen voor pieken en dalen verschijnen hier.",
   "analytics_alerts_empty_title": "Geen waarschuwingen",
   "analytics_alerts_error": "Waarschuwingen laden mislukt",

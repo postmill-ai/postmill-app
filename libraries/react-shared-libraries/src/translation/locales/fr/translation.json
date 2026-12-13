@@ -6931,6 +6931,8 @@
   "analytics_alert_view_metric": "Voir la mesure",
   "analytics_alert_view_post": "Voir la meilleure publication",
   "analytics_alert_vs_baseline": "vs moy. {{baseline}}",
+  "analytics_alert_vs_prior_7d": "vs total des 7 jours précédents {{baseline}}",
+  "analytics_alert_vs_threshold": "vs seuil {{baseline}}",
   "analytics_alerts_empty_desc": "Les alertes d'anomalie pour les pics et les chutes apparaîtront ici.",
   "analytics_alerts_empty_title": "Aucune alerte",
   "analytics_alerts_error": "Échec du chargement des alertes",

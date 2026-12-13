@@ -6926,6 +6926,8 @@
   "analytics_alert_view_metric": "Lihat metrik",
   "analytics_alert_view_post": "Lihat postingan teratas",
   "analytics_alert_vs_baseline": "vs rata-rata {{baseline}}",
+  "analytics_alert_vs_prior_7d": "vs total 7 hari sebelumnya {{baseline}}",
+  "analytics_alert_vs_threshold": "vs ambang batas {{baseline}}",
   "analytics_alerts_empty_desc": "Peringatan anomali untuk lonjakan dan penurunan akan muncul di sini.",
   "analytics_alerts_empty_title": "Tidak ada peringatan",
   "analytics_alerts_error": "Gagal memuat peringatan",

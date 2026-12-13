@@ -6926,6 +6926,8 @@
   "analytics_alert_view_metric": "Xem chỉ số",
   "analytics_alert_view_post": "Xem bài đăng hàng đầu",
   "analytics_alert_vs_baseline": "so với mức trung bình {{baseline}}",
+  "analytics_alert_vs_prior_7d": "so với tổng 7 ngày trước {{baseline}}",
+  "analytics_alert_vs_threshold": "so với ngưỡng {{baseline}}",
   "analytics_alerts_empty_desc": "Cảnh báo bất thường khi tăng hoặc giảm sẽ xuất hiện ở đây.",
   "analytics_alerts_empty_title": "Không có cảnh báo",
   "analytics_alerts_error": "Không tải được cảnh báo",

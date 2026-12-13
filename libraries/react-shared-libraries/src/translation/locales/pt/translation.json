@@ -6931,6 +6931,8 @@
   "analytics_alert_view_metric": "Ver métrica",
   "analytics_alert_view_post": "Ver publicação em destaque",
   "analytics_alert_vs_baseline": "vs. média de {{baseline}}",
+  "analytics_alert_vs_prior_7d": "vs. total dos 7 dias anteriores de {{baseline}}",
+  "analytics_alert_vs_threshold": "vs. limite de {{baseline}}",
   "analytics_alerts_empty_desc": "Alertas de anomalias para picos e quedas aparecerão aqui.",
   "analytics_alerts_empty_title": "Nenhum alerta",
   "analytics_alerts_error": "Falha ao carregar alertas",
