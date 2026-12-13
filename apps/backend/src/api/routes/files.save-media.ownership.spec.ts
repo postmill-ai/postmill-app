@@ -35,8 +35,18 @@ function makeService(
 ) {
   const storageService = {
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(prefixes),
+    resolveAdapterForPath: vi.fn(async (_orgId: string, filePath: string) => {
+      const match = prefixes
+        .filter((prefix) => filePath.startsWith(prefix))
+        .sort((a, b) => b.length - a.length)[0];
+      return match ? { adapter, configId: null } : null;
+    }),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    resolveAdapterForFolderWithConfigId: vi
+      .fn()
+      .mockResolvedValue({ adapter, configId: null }),
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
   };
   const service = new FileService({} as any, storageService as any);
   return { service, storageService };
@@ -81,6 +91,7 @@ describe('FileService.importFromPath — storage object ownership', () => {
     await expect(service.importFromPath('org-caller', ownUrl)).resolves.toEqual({
       buffer: Buffer.alloc(17, 2),
       fileSize: 17,
+      path: ownUrl,
     });
     expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-caller', 17);
   });

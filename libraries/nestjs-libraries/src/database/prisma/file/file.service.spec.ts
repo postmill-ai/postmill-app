@@ -1362,6 +1362,9 @@ describe('FileService — importFromPath error mapping', () => {
         .fn()
         .mockResolvedValue(['https://app.example.com/uploads/']),
       isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      resolveAdapterForPath: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
       resolveAdapterForFolderWithConfigId: vi
         .fn()
@@ -1441,6 +1444,9 @@ describe('FileService — discarding a refused import', () => {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
         overrides.prefixes ?? ['https://app.example.com/uploads/'],
       ),
+      resolveAdapterForPath: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     };
     const service = new FileService(repository as any, storage as any);
@@ -1465,7 +1471,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', 'https://evil.example.com/uploads/x.png'),
     ).resolves.toBe(false);
 
-    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForPath).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 

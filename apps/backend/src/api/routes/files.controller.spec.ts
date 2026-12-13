@@ -381,9 +381,15 @@ describe('FilesController', () => {
   // POST /save-media
   // ---------------------------------------------------------------------------
   describe('POST /save-media', () => {
-    it('uses FileService.importFromPath and saves the file', async () => {
+    it('uses FileService.importFromPath and saves the resolved path', async () => {
       const controller = makeController();
-      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://provider-b.example.com/copied.png',
+        cleanup,
+      });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
       const result = await controller.saveMedia(org, {
@@ -400,12 +406,35 @@ describe('FilesController', () => {
       expect(mockSaveFile).toHaveBeenCalledWith(
         'org-1',
         'asset.png',
-        'https://cdn.example.com/uploads/asset.png',
+        'https://provider-b.example.com/copied.png',
         undefined,
         'folder-1',
         4,
       );
+      expect(cleanup).not.toHaveBeenCalled();
       expect(result).toEqual({ id: 'file-1' });
+    });
+
+    it('discards a cross-provider copy when the File row cannot be saved', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://provider-b.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toThrow('db down');
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
     });
 
     it('returns false when name is missing', async () => {
@@ -488,9 +517,19 @@ describe('FilesController', () => {
   // POST /bulk/save
   // ---------------------------------------------------------------------------
   describe('POST /bulk/save', () => {
-    it('uses FileService.importFromPath for each item and bulk saves', async () => {
+    it('uses FileService.importFromPath for each item and bulk saves the resolved paths', async () => {
       const controller = makeController();
-      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('x'), fileSize: 1 });
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://provider-b.example.com/a.png',
+        })
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('y'),
+          fileSize: 2,
+          path: 'https://cdn.example.com/b.png',
+        });
       mockBulkSave.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
 
       const result = await controller.bulkSaveFiles(org, {
@@ -514,10 +553,44 @@ describe('FilesController', () => {
         'f-1',
       );
       expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
-        expect.objectContaining({ name: 'a.png', fileSize: 1 }),
-        expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
+        expect.objectContaining({
+          name: 'a.png',
+          path: 'https://provider-b.example.com/a.png',
+          fileSize: 1,
+        }),
+        expect.objectContaining({
+          name: 'b.png',
+          path: 'https://cdn.example.com/b.png',
+          folderId: 'f-1',
+          fileSize: 2,
+        }),
       ]);
       expect(result).toHaveLength(2);
+    });
+
+    it('discards copies made by fulfilled imports when a sibling import fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://provider-b.example.com/a.png',
+          cleanup,
+        })
+        .mockRejectedValueOnce(new HttpException('Storage object not found', 404));
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+            { name: 'b.png', path: 'https://cdn.example.com/missing.png' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 404 });
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockBulkSave).not.toHaveBeenCalled();
     });
   });
 
