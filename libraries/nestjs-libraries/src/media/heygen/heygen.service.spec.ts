@@ -67,14 +67,21 @@ function makeService() {
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
     resolveAdapterForFolder: vi.fn(),
   };
+  const aiSettings = { updateMediaJob: vi.fn().mockResolvedValue(undefined) };
+  const budget = {
+    checkBudget: vi.fn().mockResolvedValue({ allowed: true }),
+    recordSpend: vi.fn().mockResolvedValue(undefined),
+    releaseReservation: vi.fn().mockResolvedValue(undefined),
+  };
   const service = new HeyGenService(
     orgMediaProviderSettings as never,
     lifecycle as never,
-    {} as never,
+    aiSettings as never,
     storage as never,
     fileService as never,
+    budget as never,
   );
-  return { service, lifecycle, fileService, storageAdapter };
+  return { service, lifecycle, fileService, storageAdapter, aiSettings, budget };
 }
 
 describe('HeyGenService', () => {
@@ -369,5 +376,136 @@ describe('HeyGenService', () => {
     })).resolves.toEqual({ jobs: [{ language: 'French', jobId: 'job-2' }] });
     expect(lifecycle.failJob).toHaveBeenCalledTimes(1);
     expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-2', 'translate:tr-fr', 'org-1');
+  });
+});
+
+describe('HeyGenService budget admission and spend (KAN-1635)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSafeFetch.mockReset();
+    mockRedisGet.mockResolvedValue(null);
+    mockRedisSet.mockResolvedValue('OK');
+    mockSubmitHeyGenTts.mockResolvedValue({
+      artifactUrl: 'https://cdn.heygen/voice.mp3',
+      durationSeconds: 2.5,
+    });
+  });
+
+  it('refuses an avatar run before creating a job when the org cap is exhausted', async () => {
+    const { service, lifecycle, budget } = makeService();
+    budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+    await expect(service.createAvatarVideo('org-1', 'user-1', {
+      scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+    })).rejects.toMatchObject({
+      name: 'BudgetExceeded',
+      message: 'org_budget_exceeded',
+      scope: 'media',
+      organizationId: 'org-1',
+    });
+
+    expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+      reservationUsd: 0.5,
+    });
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+    expect(budget.recordSpend).not.toHaveBeenCalled();
+    expect(budget.releaseReservation).not.toHaveBeenCalled();
+  });
+
+  it('charges an accepted avatar run under the job-keyed id and writes costUsd', async () => {
+    const { service, lifecycle, aiSettings, budget } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-1', status: 'pending' } }));
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-av' });
+
+    await expect(service.createAvatarVideo('org-1', 'user-1', {
+      scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+    })).resolves.toEqual({ jobId: 'job-1' });
+
+    expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-1', 'org-1');
+    expect(budget.recordSpend).toHaveBeenCalledWith({
+      id: 'media-charge-job-1',
+      scope: 'media',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      provider: 'heygen',
+      model: 'heygen',
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0.5,
+      reservationId: 'res-av',
+    });
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', { costUsd: 0.5 });
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-av');
+  });
+
+  it('charges an accepted voiceover with the audio estimate', async () => {
+    const { service, aiSettings, budget } = makeService();
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-tts' });
+
+    await expect(service.textToSpeech('org-1', 'user-1', {
+      voiceId: 'voice-1',
+      text: 'Fresh coffee.',
+    })).resolves.toEqual({ jobId: 'job-1' });
+
+    expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+      reservationUsd: 0.1,
+    });
+    expect(budget.recordSpend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'media-charge-job-1',
+        provider: 'heygen',
+        costUsd: 0.1,
+        reservationId: 'res-tts',
+      }),
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', { costUsd: 0.1 });
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-tts');
+  });
+
+  it('reserves the whole translation batch and charges each accepted language', async () => {
+    const { service, budget } = makeService();
+    mockSafeFetch.mockImplementation((_url, init) => {
+      const language = JSON.parse(init.body).output_languages[0];
+      return Promise.resolve(json({ data: { video_translation_ids: [language === 'Spanish' ? 'tr-es' : 'tr-fr'] } }));
+    });
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-tr' });
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      url: 'https://cdn.postmill.example/source.mp4',
+      languages: ['Spanish', 'French'],
+    })).resolves.toEqual({
+      jobs: [{ language: 'Spanish', jobId: 'job-1' }, { language: 'French', jobId: 'job-2' }],
+    });
+
+    expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+      reservationUsd: 1,
+    });
+    expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+    expect(budget.recordSpend).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      id: 'media-charge-job-1',
+      costUsd: 0.5,
+      reservationId: 'res-tr',
+    }));
+    expect(budget.recordSpend).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      id: 'media-charge-job-2',
+      costUsd: 0.5,
+      reservationId: 'res-tr',
+    }));
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-tr');
+  });
+
+  it('records no spend when HeyGen rejects the submission, and releases the lease', async () => {
+    const { service, aiSettings, budget } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ error: { message: 'bad request' } }, 400));
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-rej' });
+
+    await expect(service.createAvatarVideo('org-1', 'user-1', {
+      scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+    })).rejects.toThrow('HeyGen video generation failed');
+
+    expect(budget.recordSpend).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-rej');
   });
 });

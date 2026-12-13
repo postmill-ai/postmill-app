@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, UseFilters } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
@@ -14,9 +14,13 @@ import {
   TextToSpeechDto,
   TranslateVideoDto,
 } from '@postmill-ai/nestjs-libraries/dtos/heygen';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 
 @ApiTags('HeyGen Studio')
 @Controller('/media/heygen')
+// A budget refusal on any paid HeyGen route maps to the standard 429
+// BudgetExceeded envelope (KAN-1635).
+@UseFilters(MediaBudgetFilter)
 export class HeyGenController {
   constructor(private readonly _heygen: HeyGenService) {}
 

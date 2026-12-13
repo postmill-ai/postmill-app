@@ -8,6 +8,9 @@ import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { redactError } from '@postmill-ai/provider-kernel';
+import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 import {
   heyGenHeaders,
   heyGenVideoOutput,
@@ -55,6 +58,7 @@ export class HeyGenService {
     private readonly _aiSettings: AiSettingsService,
     private readonly _storage: StorageService,
     private readonly _fileService: FileService,
+    private readonly _budget: BudgetService,
   ) {}
 
   // ── Credentials ──
@@ -70,6 +74,62 @@ export class HeyGenService {
 
   private async _getApiKey(orgId: string): Promise<string> {
     return (await this._getConfig(orgId)).key;
+  }
+
+  // KAN-1635: HeyGen runs on the org's key, so the org-wide AI budget applies
+  // here exactly as it does to the media facade. Admit before creating the job
+  // or touching HeyGen, reserving the per-operation estimate so concurrent runs
+  // cannot overshoot the cap. `units` covers a batch (one reservation for N
+  // translations, charged once per accepted translation).
+  private async _admit(
+    orgId: string,
+    operation: 'avatar' | 'audio' | 'video',
+    units = 1,
+  ): Promise<{ costUsd: number; reservationId?: string }> {
+    const costUsd = OPERATION_COST_USD[operation];
+    const check = await this._budget.checkBudget('media', orgId, 'heygen', {
+      reservationUsd: costUsd * Math.max(1, units),
+    });
+    if (!check.allowed) {
+      throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
+    }
+    return { costUsd, reservationId: check.reservationId };
+  }
+
+  // Charge one accepted HeyGen run. The deterministic, job-keyed id is also the
+  // reversal lookup key used by MediaJobLifecycleService when the job later
+  // fails or times out; AIMediaJob.costUsd is written only after the charge row
+  // exists so a ledger failure cannot be reversed into free headroom.
+  private async _charge(
+    orgId: string,
+    userId: string,
+    jobId: string,
+    costUsd: number,
+    reservationId?: string,
+  ): Promise<void> {
+    try {
+      await this._budget.recordSpend({
+        id: `media-charge-${jobId}`,
+        scope: 'media',
+        organizationId: orgId,
+        userId: userId || undefined,
+        provider: 'heygen',
+        model: 'heygen',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd,
+        reservationId,
+      });
+      await this._aiSettings.updateMediaJob(orgId, jobId, { costUsd });
+    } catch (err) {
+      this._logger.warn(
+        `HeyGen spend recording failed for org ${orgId}: ${(err as Error)?.message}`,
+      );
+    }
+  }
+
+  private async _release(reservationId?: string): Promise<void> {
+    if (reservationId) await this._budget.releaseReservation(reservationId);
   }
 
   private _headers(apiKey: string): Record<string, string> {
@@ -159,43 +219,52 @@ export class HeyGenService {
     payload: Record<string, unknown>,
   ): Promise<{ jobId: string }> {
     const { key: apiKey, version } = await this._getConfig(orgId);
-    // Create the ledger row first so the completion webhook can be addressed to it.
-    const job = await this._lifecycle.createPendingJob({
-      organizationId: orgId,
-      userId: userId || undefined,
-      provider: 'heygen',
-      operation: 'avatar',
-      model: 'heygen',
-      version,
-      folderId: params.folderId,
-      inputJson: params.inputJson,
-    });
-
-    const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
-
+    const { costUsd, reservationId } = await this._admit(orgId, 'avatar');
     try {
-      const res = await safeFetch(`${BASE}/v3/videos`, {
-        method: 'POST',
-        headers: this._headers(apiKey),
-        body: JSON.stringify({
-          ...payload,
-          ...(webhook ? { callback_url: webhook, callback_id: job.id } : {}),
-        }),
+      // Create the ledger row first so the completion webhook can be addressed to it.
+      const job = await this._lifecycle.createPendingJob({
+        organizationId: orgId,
+        userId: userId || undefined,
+        provider: 'heygen',
+        operation: 'avatar',
+        model: 'heygen',
+        version,
+        folderId: params.folderId,
+        inputJson: params.inputJson,
       });
 
-      if (!res.ok) throw new Error(`HeyGen video generation failed: ${redactError(await res.text())}`);
-      const body = (await res.json()) as HeyGenGenerateResponse;
-      const videoId = body.data?.video_id;
-      if (!videoId) {
-        const msg = typeof body.error === 'string' ? body.error : body.error?.message;
-        throw new Error(msg || 'HeyGen returned no video id');
-      }
+      const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
 
-      await this._lifecycle.attachProviderJob(job.id, `video:${videoId}`, orgId);
-      return { jobId: job.id };
-    } catch (err) {
-      await this._lifecycle.failJob(job, (err as Error).message, { notify: false });
-      throw err;
+      try {
+        const res = await safeFetch(`${BASE}/v3/videos`, {
+          method: 'POST',
+          headers: this._headers(apiKey),
+          body: JSON.stringify({
+            ...payload,
+            ...(webhook ? { callback_url: webhook, callback_id: job.id } : {}),
+          }),
+        });
+
+        if (!res.ok) throw new Error(`HeyGen video generation failed: ${redactError(await res.text())}`);
+        const body = (await res.json()) as HeyGenGenerateResponse;
+        const videoId = body.data?.video_id;
+        if (!videoId) {
+          const msg = typeof body.error === 'string' ? body.error : body.error?.message;
+          throw new Error(msg || 'HeyGen returned no video id');
+        }
+
+        await this._lifecycle.attachProviderJob(job.id, `video:${videoId}`, orgId);
+        // Charge only once HeyGen accepted the job and it is tracked. A rejected
+        // submission stays uncharged; a later failure is reversed by the
+        // lifecycle via the job-keyed charge row.
+        await this._charge(orgId, userId, job.id, costUsd, reservationId);
+        return { jobId: job.id };
+      } catch (err) {
+        await this._lifecycle.failJob(job, (err as Error).message, { notify: false });
+        throw err;
+      }
+    } finally {
+      await this._release(reservationId);
     }
   }
 
@@ -249,34 +318,47 @@ export class HeyGenService {
     params: { voiceId: string; text: string; folderId?: string | null },
   ): Promise<{ jobId: string }> {
     const { key: apiKey, version } = await this._getConfig(orgId);
-
-    const job = await this._lifecycle.createPendingJob({
-      organizationId: orgId,
-      userId: userId || undefined,
-      provider: 'heygen',
-      operation: 'audio',
-      model: 'heygen',
-      version,
-      folderId: params.folderId,
-      inputJson: JSON.stringify({ voiceId: params.voiceId, text: params.text }),
-    });
+    const { costUsd, reservationId } = await this._admit(orgId, 'audio');
+    let accepted = false;
 
     try {
-      const speech = await submitHeyGenTts((url, init) => safeFetch(String(url), init), {
-        apiKey,
-        voiceId: params.voiceId,
-        text: params.text,
+      const job = await this._lifecycle.createPendingJob({
+        organizationId: orgId,
+        userId: userId || undefined,
+        provider: 'heygen',
+        operation: 'audio',
+        model: 'heygen',
+        version,
+        folderId: params.folderId,
+        inputJson: JSON.stringify({ voiceId: params.voiceId, text: params.text }),
       });
-      await this._lifecycle.completeJob(
-        job,
-        speech.artifactUrl,
-        { provider: 'heygen', mime: 'audio/mpeg', durationSeconds: speech.durationSeconds },
-        params.folderId,
-      );
-      return { jobId: job.id };
-    } catch (err) {
-      await this._lifecycle.failJob(job, (err as Error).message, { notify: false });
-      throw err;
+
+      try {
+        const speech = await submitHeyGenTts((url, init) => safeFetch(String(url), init), {
+          apiKey,
+          voiceId: params.voiceId,
+          text: params.text,
+        });
+        // The provider did the work — charge before local storage. A storage
+        // failure keeps the charge, matching the lifecycle's other media paths.
+        accepted = true;
+        await this._charge(orgId, userId, job.id, costUsd, reservationId);
+        await this._lifecycle.completeJob(
+          job,
+          speech.artifactUrl,
+          { provider: 'heygen', mime: 'audio/mpeg', durationSeconds: speech.durationSeconds },
+          params.folderId,
+        );
+        return { jobId: job.id };
+      } catch (err) {
+        await this._lifecycle.failJob(job, (err as Error).message, {
+          notify: false,
+          ...(accepted ? { reverseSpend: false } : {}),
+        });
+        throw err;
+      }
+    } finally {
+      await this._release(reservationId);
     }
   }
 
@@ -308,42 +390,50 @@ export class HeyGenService {
     const sourceUrl = params.url || (params.fileId ? await this._resolvePublicUrl(orgId, params.fileId) : null);
     if (!sourceUrl) throw new ForbiddenException('A source video is required');
 
-    const jobs: Array<{ language: string; jobId: string }> = [];
-    for (const language of params.languages) {
-      const job = await this._lifecycle.createPendingJob({
-        organizationId: orgId,
-        userId: userId || undefined,
-        provider: 'heygen',
-        operation: 'video',
-        model: 'heygen',
-        version,
-        folderId: params.folderId,
-        inputJson: JSON.stringify({ source: sourceUrl, language }),
-      });
-      try {
-        const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
-        const res = await safeFetch(`${BASE}/v3/video-translations`, {
-          method: 'POST',
-          headers: this._headers(apiKey),
-          body: JSON.stringify({
-            video: { type: 'url', url: sourceUrl },
-            output_languages: [language],
-            title: `translate-${language}`,
-            ...(webhook ? { callback_url: webhook, callback_id: job.id } : {}),
-          }),
+    // One paid run per target language: reserve the whole batch up front, charge
+    // each accepted translation, and release whatever the batch did not use.
+    const { costUsd, reservationId } = await this._admit(orgId, 'video', params.languages.length);
+    try {
+      const jobs: Array<{ language: string; jobId: string }> = [];
+      for (const language of params.languages) {
+        const job = await this._lifecycle.createPendingJob({
+          organizationId: orgId,
+          userId: userId || undefined,
+          provider: 'heygen',
+          operation: 'video',
+          model: 'heygen',
+          version,
+          folderId: params.folderId,
+          inputJson: JSON.stringify({ source: sourceUrl, language }),
         });
-        if (!res.ok) throw new Error(`HeyGen translation failed: ${redactError(await res.text())}`);
-        const body = (await res.json()) as { data?: { video_translation_ids?: string[] } };
-        const id = body.data?.video_translation_ids?.[0];
-        if (!id) throw new Error('HeyGen returned no translation id');
-        await this._lifecycle.attachProviderJob(job.id, `translate:${id}`, orgId);
-        jobs.push({ language, jobId: job.id });
-      } catch (err) {
-        await this._lifecycle.failJob(job, (err as Error).message, { notify: false });
+        try {
+          const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);
+          const res = await safeFetch(`${BASE}/v3/video-translations`, {
+            method: 'POST',
+            headers: this._headers(apiKey),
+            body: JSON.stringify({
+              video: { type: 'url', url: sourceUrl },
+              output_languages: [language],
+              title: `translate-${language}`,
+              ...(webhook ? { callback_url: webhook, callback_id: job.id } : {}),
+            }),
+          });
+          if (!res.ok) throw new Error(`HeyGen translation failed: ${redactError(await res.text())}`);
+          const body = (await res.json()) as { data?: { video_translation_ids?: string[] } };
+          const id = body.data?.video_translation_ids?.[0];
+          if (!id) throw new Error('HeyGen returned no translation id');
+          await this._lifecycle.attachProviderJob(job.id, `translate:${id}`, orgId);
+          await this._charge(orgId, userId, job.id, costUsd, reservationId);
+          jobs.push({ language, jobId: job.id });
+        } catch (err) {
+          await this._lifecycle.failJob(job, (err as Error).message, { notify: false });
+        }
       }
+      if (jobs.length === 0) throw new ForbiddenException('All translations failed to start');
+      return { jobs };
+    } finally {
+      await this._release(reservationId);
     }
-    if (jobs.length === 0) throw new ForbiddenException('All translations failed to start');
-    return { jobs };
   }
 
   private async _readFileBytes(orgId: string, fileId: string): Promise<{ buffer: Buffer; mime: string }> {
