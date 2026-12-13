@@ -6,10 +6,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_k: string, d: string) => d,
 }));
 
-// Avoid pulling the shared ProviderIcon (brand SVG registry) into the test.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name?: string }) => (
-    <div data-testid="channel-avatar">{name}</div>
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName?: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
   ),
 }));
 
@@ -39,6 +38,7 @@ const row = (over: Partial<AnomalyRow> = {}): AnomalyRow => ({
     id: 'int-1',
     name: 'Twitter',
     providerIdentifier: 'x',
+    providerName: 'X',
     picture: null,
   },
   ...over,
@@ -84,7 +84,7 @@ describe('AlertsSection', () => {
     });
     const onContentStatus = vi.fn();
     render(<AlertsSection onContentStatus={onContentStatus} />);
-    expect(screen.getAllByTestId('channel-avatar').length).toBe(2);
+    expect(screen.getAllByTestId('channel-identity').length).toBe(2);
     expect(onContentStatus).toHaveBeenCalledWith('content');
     expect(screen.getByText('Impressions')).toBeTruthy();
     expect(screen.getByText('Likes')).toBeTruthy();

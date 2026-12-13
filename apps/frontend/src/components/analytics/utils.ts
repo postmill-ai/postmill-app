@@ -1,9 +1,12 @@
+import { MIN_BEST_TIME_POSTS } from '@postmill-ai/nestjs-libraries/analytics/analytics-constants';
+import { formatBestTimeHour } from './best-time.utils';
+
 export interface KPI {
   metric: string;
   label: string;
-  format: 'number' | 'percent' | 'currency' | 'time';
+  format: 'number' | 'count' | 'percent' | 'currency' | 'time';
   total: number;
-  previousTotal: number;
+  previousTotal: number | null;
   percentageChange: number | null;
   sparkline: { date: string; value: number }[];
 }
@@ -26,6 +29,7 @@ export interface ChannelKPI {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName?: string;
   picture: string;
   kpis: { metric: string; label: string; format: string; total: number; previousTotal: number; percentageChange: number | null }[];
   value?: number;
@@ -36,13 +40,40 @@ export interface ChannelKPI {
 
 export interface ByPlatform {
   identifier: string;
+  providerName?: string;
   value: number;
+}
+
+export interface OverviewMetricGroup {
+  metric: string;
+  label: string;
+  definition: string;
+  format: KPI['format'];
+  primary: boolean;
+  sources: string[];
+  total: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
+  series: SeriesPoint[];
+  byChannel: {
+    integrationId: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture: string | null;
+    value: number;
+    previousValue: number | null;
+    percentageChange: number | null;
+    reported: boolean;
+    series: SeriesPoint[];
+  }[];
 }
 
 export interface OverviewResponse {
   range: { from: string; to: string };
   kpis: KPI[];
   series: Record<string, SeriesPoint[]>;
+  groups?: OverviewMetricGroup[];
   byChannel: ChannelKPI[];
   breakdown: { byPlatform: ByPlatform[] };
   // Org-wide derived metrics (6.2) — engagement rate + reach-per-follower.
@@ -65,7 +96,7 @@ export interface ChannelDetailResponse {
 export interface Post {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   publishedEarlier?: boolean;
   metrics: Record<string, number>;
@@ -79,16 +110,64 @@ export interface PostsResponse {
 export interface PostDetail {
   postId: string;
   content: string;
-  integration: { id: string; name: string; identifier: string; picture: string };
+  integration: { id: string; name: string; identifier: string; providerName?: string; picture: string };
   publishedAt: string;
   metrics: Record<string, number>;
   series: Record<string, SeriesPoint[]>;
 }
 
+const isSeriesPoint = (value: unknown): value is SeriesPoint =>
+  !!value &&
+  typeof value === 'object' &&
+  typeof (value as SeriesPoint).date === 'string' &&
+  Number.isFinite((value as SeriesPoint).value);
+
+/**
+ * The post-detail endpoint returns metrics grouped by metric as time series:
+ * `{ metrics: { impressions: [{ date, value }] } }`. The drawer wants the
+ * latest value per metric for its stat grid and the full points for its charts,
+ * as `{ metrics: { impressions: 123 }, series: { impressions: [...] } }`.
+ *
+ * Normalize here (and tolerate the already-normalized shape) so a post with no
+ * snapshots can't hand `undefined` to `PostDetailChart` and crash the drawer.
+ */
+export const normalizePostDetailResponse = (raw: any): PostDetail => {
+  const metrics: Record<string, number> = {};
+  const series: Record<string, SeriesPoint[]> = {};
+
+  const rawMetrics =
+    raw?.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
+  for (const [metric, value] of Object.entries(rawMetrics)) {
+    if (Array.isArray(value)) {
+      const points = value.filter(isSeriesPoint);
+      series[metric] = points;
+      const latest = points[points.length - 1];
+      if (latest) metrics[metric] = latest.value;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      metrics[metric] = value;
+    }
+  }
+
+  const rawSeries =
+    raw?.series && typeof raw.series === 'object' ? raw.series : {};
+  for (const [metric, points] of Object.entries(rawSeries)) {
+    if (Array.isArray(points)) series[metric] = points.filter(isSeriesPoint);
+  }
+
+  return { ...raw, metrics, series };
+};
+
 export interface MetricDrillPost {
   postId: string;
   content: string;
   integrationId: string;
+  integration?: {
+    id: string;
+    name: string;
+    identifier: string;
+    providerName?: string;
+    picture?: string;
+  };
   publishedAt: string;
   value: number;
 }
@@ -96,6 +175,8 @@ export interface MetricDrillPost {
 export interface MetricMover {
   integrationId: string;
   name: string;
+  identifier?: string;
+  providerName?: string;
   percentageChange: number | null;
 }
 
@@ -115,8 +196,9 @@ export interface MetricDetailResponse {
 export interface DayDetailResponse {
   date: string;
   metric: string;
+  label?: string;
   value: number;
-  byChannel: { integrationId: string; name: string; identifier: string; picture: string; value: number }[];
+  byChannel: { integrationId: string; name: string; identifier: string; providerName?: string; picture: string; value: number }[];
   posts: Post[];
 }
 
@@ -222,4 +304,70 @@ export function formatCompactNumber(value: number): string {
 
 export function formatPercent(value: number): string {
   return value.toFixed(1) + '%';
+}
+
+export interface BestTimeValue {
+  day: number | null;
+  hour: number | null;
+  tz: string;
+  sampleSize: number;
+}
+
+type AnalyticsTranslate = (
+  key: string,
+  fallback: string,
+  params?: Record<string, unknown>,
+) => string;
+
+export const MIN_BEST_TIME_SAMPLE = MIN_BEST_TIME_POSTS;
+
+const FULL_DAY_LABELS = [
+  { key: 'sunday', fallback: 'Sunday' },
+  { key: 'monday', fallback: 'Monday' },
+  { key: 'tuesday', fallback: 'Tuesday' },
+  { key: 'wednesday', fallback: 'Wednesday' },
+  { key: 'thursday', fallback: 'Thursday' },
+  { key: 'friday', fallback: 'Friday' },
+  { key: 'saturday', fallback: 'Saturday' },
+];
+
+export function formatBestTimeSlot(
+  t: AnalyticsTranslate,
+  slot: Pick<BestTimeValue, 'day' | 'hour'>,
+): string {
+  const day = FULL_DAY_LABELS[slot.day ?? 0] || FULL_DAY_LABELS[0];
+  return t('best_time_slot', '{{day}} · {{time}}', {
+    day: t(day.key, day.fallback),
+    // One time style across the date picker, heatmap, slots, recommendations,
+    // Home and the composer: 12-hour inside the US rule, 24-hour elsewhere.
+    time: formatBestTimeHour(slot.hour ?? 0),
+    interpolation: { escapeValue: false },
+  });
+}
+
+export function hasBestTimeSlot(
+  slot: Pick<BestTimeValue, 'day' | 'hour'>,
+): slot is { day: number; hour: number } {
+  return slot.day !== null && slot.hour !== null;
+}
+
+export function formatBestTimeSample(
+  t: AnalyticsTranslate,
+  count: number,
+): string {
+  return t('best_time_sample', 'Based on {{count}} posts', { count });
+}
+
+export function formatBestTimeZone(
+  t: AnalyticsTranslate,
+  timezone: string,
+): string {
+  return t('best_time_zone', '{{tz}} time', {
+    tz: timezone,
+    interpolation: { escapeValue: false },
+  });
+}
+
+export function hasEnoughBestTimeSample(sampleSize: number): boolean {
+  return sampleSize >= MIN_BEST_TIME_SAMPLE;
 }

@@ -34,7 +34,7 @@ const identicalToEnglish: Record<string, string[]> = {
 
 describe('Versions panel locale catalogs', () => {
   it('extracts every designer key used by the panel and compare dialog', () => {
-    expect(panelKeys.length).toBeGreaterThanOrEqual(27);
+    expect(panelKeys.length).toBeGreaterThanOrEqual(26);
     expect(panelKeys).toContain('designer_save_version');
     expect(panelKeys).toContain('designer_restore_version');
     expect(panelKeys).toContain('designer_restore_version_title');

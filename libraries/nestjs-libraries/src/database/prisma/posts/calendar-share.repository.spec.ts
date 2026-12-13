@@ -35,7 +35,7 @@ describe('CalendarShareRepository', () => {
     await expect(repository.findActiveByToken('token', new Date())).resolves.toBeNull();
   });
 
-  it.each(['CAMPAIGN', 'BRAND', 'ALL'] as const)('scopes public %s posts to the organization and active channel', async (scope) => {
+  it.each(['CAMPAIGN', 'BRAND', 'ALL'] as const)('scopes public %s posts to the organization and allows channelless drafts', async (scope) => {
     post.findMany.mockResolvedValue([]);
     await repository.listPublicPosts(target(scope), new Date('2026-12-07'), new Date('2026-12-14'));
     const query = post.findMany.mock.calls[0][0];
@@ -43,7 +43,10 @@ describe('CalendarShareRepository', () => {
       organizationId: 'org-1',
       deletedAt: null,
       parentPostId: null,
-      integration: { deletedAt: null, organizationId: 'org-1' },
+      OR: [
+        { integrationId: null },
+        { integration: { deletedAt: null, organizationId: 'org-1' } },
+      ],
       ...(scope === 'CAMPAIGN' ? { campaignId: 'campaign-1' } : {}),
       ...(scope === 'BRAND' ? { brandId: 'brand-1' } : {}),
     });
@@ -63,6 +66,10 @@ describe('CalendarShareRepository', () => {
       state: 'DRAFT',
       approvalStatus: 'pending',
       deletedAt: null,
+      OR: [
+        { integrationId: null },
+        { integration: { deletedAt: null, organizationId: 'org-1' } },
+      ],
     });
     expect(post.findMany.mock.calls[0][0].select).toMatchObject({
       id: true,
@@ -78,6 +85,10 @@ describe('CalendarShareRepository', () => {
     const query = post.updateMany.mock.calls[0][0];
     expect(query.where).toMatchObject({
       id: 'post-1', organizationId: 'org-1', campaignId: 'campaign-1', state: 'DRAFT', approvalStatus: 'pending',
+      OR: [
+        { integrationId: null },
+        { integration: { deletedAt: null, organizationId: 'org-1' } },
+      ],
     });
     expect(query.data).toMatchObject({
       approvalStatus: 'approved', approvedById: null, approvedAt: null,
@@ -89,7 +100,14 @@ describe('CalendarShareRepository', () => {
     const now = new Date();
     post.updateMany.mockResolvedValue({ count: 1 });
     await repository.transitionReview(target('ALL'), 'post-1', 'request-changes', 'Client', 'Revise', now);
-    expect(post.updateMany.mock.calls[0][0].data).toMatchObject({
+    const query = post.updateMany.mock.calls[0][0];
+    expect(query.where).toMatchObject({
+      OR: [
+        { integrationId: null },
+        { integration: { deletedAt: null, organizationId: 'org-1' } },
+      ],
+    });
+    expect(query.data).toMatchObject({
       approvalStatus: 'rejected', approvedById: null, approvedAt: null,
       clientChangesRequestedBy: 'Client', clientChangesRequestedAt: now,
       clientChangeNote: 'Revise', clientApprovedBy: null, clientApprovedAt: null,
