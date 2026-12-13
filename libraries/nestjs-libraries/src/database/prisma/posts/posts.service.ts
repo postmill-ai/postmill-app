@@ -1729,6 +1729,7 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
+    this._assertNotImported(getPostById);
 
     if (
       status === 'schedule' &&
@@ -2068,6 +2069,7 @@ export class PostsService {
     date: string,
     action: 'schedule' | 'update' = 'schedule'
   ) {
+    await this._assertGroupNotImported(orgId, group);
     const posts = await this._postRepository.getPostRootsByGroup(orgId, group);
     if (!posts.length) {
       throw new NotFoundException('Post not found');
