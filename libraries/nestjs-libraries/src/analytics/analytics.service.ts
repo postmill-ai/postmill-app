@@ -970,6 +970,21 @@ export class AnalyticsService {
         .startOf('day')
         .toDate();
 
+      type RuleFiring = {
+        ruleId: string;
+        // Normalized spike/drop for this rule firing, used for notification metadata.
+        direction: 'spike' | 'drop';
+        // The evaluation context forwarded to notifyAnalyticsAnomaly.
+        rule: {
+          comparator: string;
+          threshold: number;
+          direction: string;
+          value: number;
+          baseline: number;
+          deviation: number;
+        };
+      };
+
       type Pending = {
         row: {
           organizationId: string;
@@ -987,14 +1002,10 @@ export class AnalyticsService {
         canNotify: boolean;
         integrationName: string;
         topPostTitle?: string;
-        rule?: {
-          comparator: string;
-          threshold: number;
-          direction: string;
-          value: number;
-          baseline: number;
-          deviation: number;
-        };
+        // KAN-1956: every rule that fired on this shared anomaly key. The row
+        // carries one ruleId (the first), but each firing keeps its own
+        // evaluation context so no rule's notification is silently dropped.
+        rules: RuleFiring[];
       };
       const pending: Pending[] = [];
 
@@ -1184,6 +1195,7 @@ export class AnalyticsService {
           integrationName:
             intById.get(fg.integrationId)?.name || 'a channel',
           topPostTitle: rc?.topPostTitle,
+          rules: [],
         });
       }
 
@@ -1220,13 +1232,17 @@ export class AnalyticsService {
             if (!evaluated) continue;
 
             firedRuleIds.add(rule.id);
-            const notificationRule = {
-              comparator: rule.comparator,
-              threshold: rule.threshold,
-              direction: rule.direction,
-              value: evaluated.value,
-              baseline: evaluated.baseline,
-              deviation: evaluated.deviation,
+            const firing: RuleFiring = {
+              ruleId: rule.id,
+              direction: evaluated.direction as 'spike' | 'drop',
+              rule: {
+                comparator: rule.comparator,
+                threshold: rule.threshold,
+                direction: rule.direction,
+                value: evaluated.value,
+                baseline: evaluated.baseline,
+                deviation: evaluated.deviation,
+              },
             };
 
             // R4.3: a detector row may already be pending for the SAME
@@ -1235,6 +1251,11 @@ export class AnalyticsService {
             // losing the ruleId attribution while both notifications still fire.
             // Instead, attach the rule to the existing row and ensure it notifies
             // (a user-defined rule fire is always notify-worthy).
+            //
+            // KAN-1956: multiple rules can match the same key. Attach every
+            // firing so each one keeps its own evaluation context and gets its
+            // own notification; the row keeps the first rule's attribution and
+            // stored evaluation.
             const existing = pending.find(
               (pp) =>
                 pp.row.integrationId === g.integrationId &&
@@ -1242,22 +1263,23 @@ export class AnalyticsService {
                 dayjs(pp.row.date).isSame(dayjs(evaluated.date), 'day')
             );
             if (existing) {
-              // The single ledger row for this key must describe what its
-              // baseline IS: a rule row's baseline is the rule threshold
-              // (gte/lte) or the prior 7-day sum (change_pct), never the
-              // detector's trailing mean. Overwrite the detector evaluation so
-              // the persisted row agrees with the rule comparator the card and
-              // notification use — otherwise a 500 threshold is rendered as
-              // `vs 100 avg` off the detector's baseline. Keep the detector's
-              // root-cause hint (topPostId); it is still the dominant post for
-              // the same integration/metric/day.
-              existing.row.ruleId = rule.id;
-              existing.row.value = evaluated.value;
-              existing.row.baseline = evaluated.baseline;
-              existing.row.deviation = evaluated.deviation;
-              existing.row.direction = evaluated.direction;
+              if (!existing.row.ruleId) {
+                // KAN-1957: the single ledger row for this key must describe
+                // what its baseline IS: a rule row's baseline is the rule
+                // threshold (gte/lte) or the prior 7-day sum (change_pct), never
+                // the detector's trailing mean. Overwrite the detector
+                // evaluation so the persisted row agrees with the rule
+                // comparator the card and notification use — otherwise a 500
+                // threshold is rendered as `vs 100 avg` off the detector's
+                // baseline. Keep the detector's root-cause hint (topPostId).
+                existing.row.ruleId = rule.id;
+                existing.row.value = evaluated.value;
+                existing.row.baseline = evaluated.baseline;
+                existing.row.deviation = evaluated.deviation;
+                existing.row.direction = evaluated.direction;
+              }
               existing.canNotify = true;
-              existing.rule = notificationRule;
+              existing.rules.push(firing);
               continue;
             }
 
@@ -1277,7 +1299,7 @@ export class AnalyticsService {
               canNotify: true,
               integrationName:
                 intById.get(g.integrationId)?.name || 'a channel',
-              rule: notificationRule,
+              rules: [firing],
             });
           }
         }
@@ -1289,9 +1311,12 @@ export class AnalyticsService {
 
       if (pending.length === 0) return;
 
-      // Notification cap: 3/org/day, highest |deviation| first. Cooldown-passing
-      // anomalies are stamped even when they fall outside the cap: they still
-      // reach the webhook channel, and cooldown must cover every delivery path.
+      // Notification cap: 3 anomaly keys/org/day, highest |deviation| first;
+      // every rule that fired on a selected key still gets its own notification
+      // (KAN-1956), while cap-suppressed keys still persist their rows.
+      // Cooldown-passing anomalies are stamped even when they fall outside the
+      // cap: they still reach the webhook channel, and cooldown must cover every
+      // delivery path.
       const notifiable = pending
         .filter((p) => p.canNotify)
         .sort((a, b) => Math.abs(b.row.deviation) - Math.abs(a.row.deviation));
@@ -1375,26 +1400,36 @@ export class AnalyticsService {
       }
 
       for (const p of createdForUsers) {
-        try {
-          await this._notificationService.notifyAnalyticsAnomaly({
-            orgId,
-            integrationName: p.integrationName,
-            metric: METRIC_REGISTRY[p.row.metric]?.label || p.row.metric,
-            metricKey: p.row.metric,
-            direction: p.row.direction as 'spike' | 'drop',
-            value: p.row.value,
-            baseline: p.row.baseline,
-            deviation: p.row.deviation,
-            integrationId: p.row.integrationId,
-            topPostTitle: p.topPostTitle,
-            rule: p.rule,
-          });
-        } catch (err) {
-          this.logger.warn('notifyAnalyticsAnomaly failed', {
-            error: (err as Error)?.message,
-            integrationId: p.row.integrationId,
-            metric: p.row.metric,
-          });
+        // KAN-1956: one notification per fired rule (or one detector
+        // notification when no rule fired). A pending row shared by several
+        // rules must not collapse them into the last rule's context.
+        const firings: (RuleFiring | null)[] =
+          p.rules.length > 0 ? p.rules : [null];
+        for (const firing of firings) {
+          try {
+            await this._notificationService.notifyAnalyticsAnomaly({
+              orgId,
+              integrationName: p.integrationName,
+              metric: METRIC_REGISTRY[p.row.metric]?.label || p.row.metric,
+              metricKey: p.row.metric,
+              direction: firing
+                ? firing.direction
+                : (p.row.direction as 'spike' | 'drop'),
+              value: firing ? firing.rule.value : p.row.value,
+              baseline: firing ? firing.rule.baseline : p.row.baseline,
+              deviation: firing ? firing.rule.deviation : p.row.deviation,
+              integrationId: p.row.integrationId,
+              topPostTitle: p.topPostTitle,
+              ...(firing ? { rule: firing.rule } : {}),
+            });
+          } catch (err) {
+            this.logger.warn('notifyAnalyticsAnomaly failed', {
+              error: (err as Error)?.message,
+              integrationId: p.row.integrationId,
+              metric: p.row.metric,
+              ruleId: firing?.ruleId,
+            });
+          }
         }
       }
     } catch (err) {
