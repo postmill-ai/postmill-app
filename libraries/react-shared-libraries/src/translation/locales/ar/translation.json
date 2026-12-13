@@ -5445,6 +5445,10 @@
   "sell_mode_video": "تصميم فيديو",
   "sell_status_unknown": "حالة غير معروفة",
   "no_workspace_saved_media_title": "وصلت ملفاتك المرفوعة إلى مكتبة الملفات",
+  "no_workspace_saved_media_description_zero": "لم يكتمل حفظ أي ملفات قبل تغيّر صلاحيتك على مساحة العمل.",
   "no_workspace_saved_media_description_one": "اكتمل حفظ {{count}} ملف قبل تغيّر صلاحيتك على مساحة العمل بقليل. إذا استُعيدت صلاحيتك فستجده في مكتبة الملفات.",
+  "no_workspace_saved_media_description_two": "اكتمل حفظ {{count}} ملفين قبل تغيّر صلاحيتك على مساحة العمل بقليل. إذا استُعيدت صلاحيتك فستجدهما في مكتبة الملفات.",
+  "no_workspace_saved_media_description_few": "اكتمل حفظ {{count}} ملفات قبل تغيّر صلاحيتك على مساحة العمل بقليل. إذا استُعيدت صلاحيتك فستجدها في مكتبة الملفات.",
+  "no_workspace_saved_media_description_many": "اكتمل حفظ {{count}} ملفًا قبل تغيّر صلاحيتك على مساحة العمل بقليل. إذا استُعيدت صلاحيتك فستجدها في مكتبة الملفات.",
   "no_workspace_saved_media_description_other": "اكتمل حفظ {{count}} ملفات قبل تغيّر صلاحيتك على مساحة العمل بقليل. إذا استُعيدت صلاحيتك فستجدها في مكتبة الملفات."
 }
