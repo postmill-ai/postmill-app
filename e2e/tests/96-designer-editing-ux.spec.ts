@@ -1024,6 +1024,55 @@ test('focal editor adjusts an existing image without fit metadata', async ({ pag
   expect(saved.focalPoint).toEqual({ x: 1, y: 0.5 });
 });
 
+test('focal editor repositions a legacy crop without fit metadata', async ({ page }) => {
+  const focalImage = {
+    id: 'legacy-crop-image', name: 'Legacy cropped image', type: 'image',
+    src: FOCAL_IMAGE_DATA_URL, x: 150, y: 100, width: 100, height: 200,
+    naturalWidth: 400, naturalHeight: 200,
+    crop: { x: 0, y: 0, width: 100, height: 200 },
+    rotation: 0, opacity: 1, locked: false, hidden: false,
+  };
+  const state = await installMocks(page, {
+    version: 13,
+    mode: 'image',
+    outputs: [{
+      id: 'legacy-crop', formatId: 'custom-square', name: 'Square', width: 400, height: 400,
+      background: '#ffffff', children: [focalImage],
+    }],
+  });
+
+  await openDesigner(page);
+  await fitContextMenuCanvas(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="legacy-crop-image"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Focal point preview' })).toBeVisible();
+  await expect(page.getByText('Focal point applies when the image is cropped (Cover).')).toHaveCount(0);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('0');
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([255, 0, 0, 255]);
+
+  await page.getByRole('button', { name: 'Set focal point: 100%, 50%' }).click();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+
+  const before = state.saveDocs.length;
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(before);
+  const saved = (state.saveDocs.at(-1) as any).outputs[0].children[0];
+  expect(saved.fitMode).toBeUndefined();
+  expect(saved.crop).toEqual({ x: 300, y: 0, width: 100, height: 200 });
+  expect(saved.focalPoint).toEqual({ x: 1, y: 0.5 });
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
+  await fitContextMenuCanvas(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="legacy-crop-image"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('100');
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+});
+
 test('selected words retain independent colors through autosave and reopen', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
