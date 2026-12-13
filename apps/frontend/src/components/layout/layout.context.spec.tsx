@@ -151,8 +151,15 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
 });
 
 describe('LayoutContext afterRequest — payment required', () => {
+  const make402 = () =>
+    new Response(JSON.stringify({ message: 'Your plan has reached its limit.' }), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
   beforeEach(() => {
     mockDeleteDialog.mockResolvedValue(false);
+    vi.spyOn(window, 'open').mockImplementation(() => null);
     render(
       <LayoutContext>
         <div>child</div>
@@ -172,12 +179,37 @@ describe('LayoutContext afterRequest — payment required', () => {
     const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
 
     expect(result).toBe(true);
+    expect(window.open).not.toHaveBeenCalled();
     expect(mockDeleteDialog).toHaveBeenCalledWith(
       body.message,
       'Move to billing',
       'Payment Required'
     );
     await expect(response.json()).resolves.toEqual(body);
+  });
+
+  it('opens billing when the user moves to billing and leaves the body readable', async () => {
+    mockDeleteDialog.mockResolvedValueOnce(true);
+    const response = make402();
+
+    const result = await capturedAfterRequest(
+      '/media/generate-image-with-prompt',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'Your plan has reached its limit.',
+      'Move to billing',
+      'Payment Required'
+    );
+    expect(window.open).toHaveBeenCalledWith('/billing', '_blank');
+    // `false` tells the wrapper the dialog was handled; the caller still gets a
+    // settled response and the original body must not have been consumed.
+    expect(result).toBe(false);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Your plan has reached its limit.',
+    });
   });
 });
 
