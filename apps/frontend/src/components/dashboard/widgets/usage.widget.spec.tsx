@@ -4,6 +4,7 @@ import { render, screen, within } from '@testing-library/react';
 import { UsageWidget } from './usage.widget';
 import { useUsage } from '../hooks/useUsage';
 import { useAiUsage } from '../hooks/useAiUsage';
+import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -85,6 +86,34 @@ describe('UsageWidget', () => {
 
     expect(screen.getByTestId('empty-state')).toBeTruthy();
     expect(screen.getByTestId('empty-title').textContent).toBe('Usage data unavailable');
+    expect(screen.getByTestId('empty-desc').textContent).toBe(
+      'Plan usage and AI spend need billing access. Ask an admin for it.'
+    );
+  });
+
+  it('explains a permission failure when only the plan request fails', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 403),
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('empty-desc').textContent).toBe(
+      'Plan usage and AI spend need billing access. Ask an admin for it.'
+    );
+  });
+
+  it('explains a permission failure when only the AI request fails', () => {
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 403),
+    });
+
+    render(<UsageWidget />);
+
     expect(screen.getByTestId('empty-desc').textContent).toBe(
       'Plan usage and AI spend need billing access. Ask an admin for it.'
     );
