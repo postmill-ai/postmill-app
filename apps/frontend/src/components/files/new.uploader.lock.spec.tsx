@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   saveRequests: [] as Array<{ resolve: (value: any) => void }>,
   locks: [] as boolean[],
   thumbnailsPending: false,
+  clearThrows: false,
   toast: vi.fn(),
 }));
 
@@ -30,6 +31,11 @@ vi.mock('@uppy/core', () => {
     info() {}
     setState() {}
     clear() {
+      if (h.clearThrows) {
+        throw new Error(
+          'The installed uploader plugin does not allow removing files during an upload.'
+        );
+      }
       this.files = {};
     }
 
@@ -243,6 +249,7 @@ beforeEach(() => {
   h.saveRequests = [];
   h.locks = [];
   h.thumbnailsPending = false;
+  h.clearThrows = false;
   h.toast.mockClear();
   h.fetch = vi.fn((url: string) => {
     if (url === '/files/limits') {
@@ -561,6 +568,50 @@ describe('useUppyUploader queued batch locking', () => {
       h.saveRequests[0].resolve(okResponse(savedMedia('a.png')));
       await firstCompletion;
     });
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the lock and loading state when the error clear is refused while a second batch is queued', async () => {
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const failedId = addFile(uppy, 'failed.png');
+    const queuedId = addFile(uppy, 'queued.png');
+    expect(lastLock()).toBe(true);
+
+    // With Transloadit driving the upload, `clear()` refuses to remove files
+    // while the assembly upload is in flight. The queued batch therefore stays
+    // in Uppy even though the error handler asked for a queue reset.
+    h.clearThrows = true;
+    act(() => uppy.setFileState(failedId, { error: 'Could not upload failed.png' }));
+    await act(async () => {
+      await uppy.emit('error', new Error('Could not upload failed.png'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(uppy.getState().files[failedId]).toBeDefined();
+    expect(uppy.getState().files[queuedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: queuedId, name: 'queued.png', order: 1 }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('queued.png')));
+      await completion;
+    });
+
+    expect(lastLock()).toBe(false);
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 });

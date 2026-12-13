@@ -431,12 +431,22 @@ export function useUppyUploader(props: {
     uppy.on('error', () => {
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => {
-          // `clear()` does not emit `file-removed`, so the tracked queue has
-          // to be emptied explicitly before releasing the lock.
-          pendingFileIds.clear();
           fileOrderIndex = 0;
+          // The file that failed no longer holds the composer lock. Settle just
+          // those ids: a second batch that is still queued or uploading is not
+          // part of this failure and must keep the lock and the host's loading
+          // state raised until it settles itself.
+          settleFiles(
+            Object.values(uppy.getState().files)
+              .filter((file) => file.error)
+              .map((file) => file.id)
+          );
           try {
             uppy.clear();
+          } catch {
+            // Transloadit refuses `clear()` while an assembly upload is in
+            // flight. Its files stay in Uppy, so the queued batch stays tracked
+            // and `releaseLockIfIdle` reconciles only what is actually gone.
           } finally {
             releaseLockIfIdle();
           }
