@@ -438,15 +438,20 @@ export class AiSettingsRepository {
   // drive-on-read listJobs, HeyGenService.getJob); a plain `update` lets two callers
   // both complete one job (double download/File row/notification). Callers proceed
   // only when this returns 1 — the row was still in one of `from` when we flipped it.
+  //
+  // `patch` rides along in the same conditional write, so a terminal transition that
+  // carries the outcome (e.g. `completed` + artifactUrl) lands atomically with the
+  // status flip. A loser must not write the outcome it never owned.
   async claimMediaJobStatus(
     organizationId: string,
     id: string,
     from: string[],
     to: string,
+    patch?: { artifactUrl?: string | null; error?: string | null },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: to },
+      data: { status: to, ...patch },
     });
     return res.count;
   }

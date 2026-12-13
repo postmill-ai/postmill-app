@@ -392,7 +392,13 @@ export class DesignExportService {
       return;
     }
 
-    await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
+    // §3.1: claim pending→processing atomically so a late dispatch can never
+    // resurrect a job another path already finished or the sweep already failed.
+    const started = await this._aiSettings.claimMediaJobStatus(orgId, jobId, ['pending'], 'processing');
+    if (started !== 1) {
+      this._logger.log(`Design export ${jobId} is no longer pending; skipping duplicate run`);
+      return;
+    }
 
     let userId = job.userId ?? undefined;
     try {
@@ -423,6 +429,33 @@ export class DesignExportService {
           },
         })
       );
+
+      // §3.1 truthful outcome: only a runner that still owns a `processing` row may
+      // complete it. If the sweep declared this job dead while the export was
+      // finishing, the member already got (or is getting) a failure notice — a
+      // late unconditional `completed` would contradict it and leave a "failed"
+      // job pointing at a live artifact. The status + artifactUrl land in one
+      // conditional write, so no window exposes `completed` without its artifact.
+      const completed = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'completed',
+        { artifactUrl: path, error: null }
+      );
+      if (completed !== 1) {
+        this._logger.warn(
+          `Design export ${jobId} was declared finished by another path; discarding the late artifact`
+        );
+        try {
+          await this._fileService.deleteFile(orgId, created.id);
+        } catch (err) {
+          this._logger.warn(
+            `Design export ${jobId}: removing the late artifact failed: ${(err as Error)?.message}`
+          );
+        }
+        return;
+      }
 
       // COPY the source preview as the artifact thumbnail — never reference
       // the preview file itself: DesignService._cleanupReplacedFile
@@ -455,11 +488,6 @@ export class DesignExportService {
         }
       }
 
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'completed',
-        artifactUrl: path,
-        error: null,
-      });
       await this.notifyExportCompleted(orgId, userId, jobId, name, created.id);
       if (previewBuffer) {
         void this._designService.regenPreviews(orgId, {
@@ -475,8 +503,23 @@ export class DesignExportService {
     } catch (err) {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
-      await this.notifyExportFailed({ ...job, userId }, message);
+      // Same conditional guard as completion: if the sweep already failed this
+      // job, keep its outcome (and its single failure notice) instead of
+      // rewriting the row from a losing runner.
+      const failed = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'failed',
+        { error: message }
+      );
+      if (failed !== 1) {
+        this._logger.warn(
+          `Design export ${jobId} was already terminal; keeping the recorded outcome`
+        );
+      } else {
+        await this.notifyExportFailed({ ...job, userId }, message);
+      }
     }
   }
 
