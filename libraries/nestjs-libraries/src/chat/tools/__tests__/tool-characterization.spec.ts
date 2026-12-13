@@ -123,7 +123,7 @@ describe('agent tool characterization', () => {
       integrationService as any,
       refreshIntegrationService as any,
       {
-        resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+        resolve: vi.fn().mockResolvedValue(undefined),
       } as any
     );
 

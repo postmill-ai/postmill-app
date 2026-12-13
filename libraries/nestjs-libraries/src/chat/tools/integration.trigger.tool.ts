@@ -8,7 +8,7 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
-import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import {
   getVpnDispatcher,
   runWithVpnDispatcher,
@@ -24,7 +24,7 @@ export class IntegrationTriggerTool implements AgentToolInterface {
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
-    private _orgVpnConfigService: OrgVpnConfigService
+    private _channelEgressService: ChannelEgressService
   ) {}
   private readonly _logger = new Logger(IntegrationTriggerTool.name);
   private static readonly MAX_REFRESH_ATTEMPTS = 2;
@@ -114,12 +114,9 @@ export class IntegrationTriggerTool implements AgentToolInterface {
         // made outside publish. Resolve the channel's VPN dispatcher and enter it
         // for each provider invocation; `undefined` means direct egress, and an
         // already-active ambient dispatcher is preserved when no selection resolves.
-        const vpnDispatcher =
-          await this._orgVpnConfigService.resolveDispatcherForIntegration(
-            organizationId,
-            getIntegration.providerConfigId,
-            getIntegration.providerIdentifier
-          );
+        const vpnDispatcher = await this._channelEgressService.resolve(
+          getIntegration
+        );
 
         for (
           let attempt = 1;

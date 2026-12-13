@@ -19,9 +19,9 @@ const baseInput = {
   dataSchema: [{ key: 'q', value: 'hello' }],
 };
 
-function makeVpnConfig(dispatcher?: any) {
+function makeChannelEgress(dispatcher?: any) {
   return {
-    resolveDispatcherForIntegration: vi.fn().mockResolvedValue(dispatcher),
+    resolve: vi.fn().mockResolvedValue(dispatcher),
   };
 }
 
@@ -52,7 +52,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       integrationManager as any,
       integrationService as any,
       refreshIntegrationService as any,
-      makeVpnConfig() as any
+      makeChannelEgress() as any
     );
 
     const result = await executeTool(tool, {
@@ -92,7 +92,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       integrationManager as any,
       integrationService as any,
       refreshIntegrationService as any,
-      makeVpnConfig() as any
+      makeChannelEgress() as any
     );
 
     const result = await executeTool(tool, {
@@ -116,7 +116,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       integrationManager as any,
       integrationService as any,
       { refresh: vi.fn() } as any,
-      makeVpnConfig() as any
+      makeChannelEgress() as any
     );
 
     await expect(
@@ -152,7 +152,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       integrationManager as any,
       integrationService as any,
       { refresh: vi.fn() } as any,
-      makeVpnConfig() as any
+      makeChannelEgress() as any
     );
 
     const result = await executeTool(tool, {
@@ -195,12 +195,12 @@ describe('IntegrationTriggerTool (9.3)', () => {
         .fn()
         .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
     };
-    const vpnConfig = makeVpnConfig(dispatcher);
+    const channelEgress = makeChannelEgress(dispatcher);
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
       { refresh: vi.fn() } as any,
-      vpnConfig as any
+      channelEgress as any
     );
 
     const result = await executeTool(tool, {
@@ -210,11 +210,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       access: { mode: 'user' },
     });
 
-    expect(vpnConfig.resolveDispatcherForIntegration).toHaveBeenCalledWith(
-      org.id,
-      'cfg-channel',
-      'x'
-    );
+    expect(channelEgress.resolve).toHaveBeenCalledWith(integration);
     // The real AsyncLocalStorage value observed inside the provider call — not
     // just that a wrapper was mocked.
     expect(observed).toEqual([dispatcher]);
@@ -265,7 +261,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       integrationManager as any,
       integrationService as any,
       refreshIntegrationService as any,
-      makeVpnConfig(dispatcher) as any
+      makeChannelEgress(dispatcher) as any
     );
 
     const result = await executeTool(tool, {
@@ -309,7 +305,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       integrationManager as any,
       integrationService as any,
       { refresh: vi.fn() } as any,
-      makeVpnConfig(undefined) as any
+      makeChannelEgress(undefined) as any
     );
 
     await runWithVpnDispatcher(ambient, () =>
@@ -347,12 +343,12 @@ describe('IntegrationTriggerTool (9.3)', () => {
         .fn()
         .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
     };
-    const vpnConfig = makeVpnConfig(undefined);
+    const channelEgress = makeChannelEgress(undefined);
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
       { refresh: vi.fn() } as any,
-      vpnConfig as any
+      channelEgress as any
     );
 
     const result = await executeTool(tool, {
@@ -362,11 +358,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       access: { mode: 'user' },
     });
 
-    expect(vpnConfig.resolveDispatcherForIntegration).toHaveBeenCalledWith(
-      org.id,
-      undefined,
-      'x'
-    );
+    expect(channelEgress.resolve).toHaveBeenCalledWith(integration);
     expect(observed).toBeUndefined();
     expect(result.output).toEqual([]);
   });

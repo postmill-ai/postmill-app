@@ -1,6 +1,5 @@
 import { Inject, Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type { Dispatcher } from 'undici';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { OrgVpnConfigRepository } from '@postmill-ai/nestjs-libraries/database/prisma/vpn/org-vpn-config.repository';
 import { OrgProviderConfigRepository } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.repository';
@@ -231,51 +230,6 @@ export class OrgVpnConfigService {
     return { region, auth, credsFingerprint, version: version ?? config.version ?? 'v1' };
   }
 
-  // Resolve the per-channel VPN dispatcher for an integration, if the channel has
-  // an enabled VPN selection. Mirrors the publish path so every entry point that
-  // lets a provider make API calls outside publish (live analytics, inbox
-  // replies/likes, comment sync, dynamic tool calls, token refresh) can scope
-  // those calls to the channel's VPN exit with runWithVpnDispatcher().
-  // Non-fatal: any resolution failure falls back to direct egress so a VPN
-  // misconfig never blocks the call.
-  async resolveDispatcherForIntegration(
-    orgId: string,
-    providerConfigId: string | null | undefined,
-    providerIdentifier: string,
-  ): Promise<Dispatcher | undefined> {
-    try {
-      const config = providerConfigId
-        ? await this._channelConfigRepository.getById(orgId, providerConfigId)
-        : await this._channelConfigRepository.getByIdentifier(
-            orgId,
-            providerIdentifier,
-          );
-      const selection = this._parseVpnSelection(config?.vpnSelection);
-      if (
-        !selection?.enabled ||
-        !selection.identifier ||
-        !selection.regionId
-      ) {
-        return undefined;
-      }
-
-      const resolved = await this.resolveProxyForChannel(
-        orgId,
-        selection.identifier,
-        selection.regionId,
-        selection.vpnVersion,
-      );
-      if (!resolved) return undefined;
-
-      return this._dispatcher.get(orgId, selection.identifier, resolved);
-    } catch (err) {
-      this._logger.warn(
-        `VPN dispatcher resolution failed for ${providerIdentifier} in org ${orgId}: ${(err as Error)?.message}`,
-      );
-      return undefined;
-    }
-  }
-
   async upsert(
     orgId: string,
     identifier: string,
@@ -408,12 +362,7 @@ export class OrgVpnConfigService {
 
   private _parseVpnSelection(
     raw: string | null | undefined,
-  ): {
-    enabled?: boolean;
-    identifier?: string;
-    regionId?: string;
-    vpnVersion?: string;
-  } | null {
+  ): { enabled?: boolean; identifier?: string } | null {
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw);
