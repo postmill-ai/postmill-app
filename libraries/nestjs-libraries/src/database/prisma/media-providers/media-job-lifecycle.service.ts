@@ -1079,38 +1079,68 @@ export class MediaJobLifecycleService {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const mime = detected?.mime || params.mime;
     const mediaType = classifyStoredMedia(mime, params.operation);
-    const path = await adapter.writeBuffer(params.buffer, mime);
 
-    // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-    // only honour it when the caller's org owns it, else fall through to the
-    // org's standard folder resolution below.
-    const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+    // KAN-1724: saveGeneratedMedia runs the authoritative hosted-storage meter
+    // (assertWithinQuota) while persisting the File row — i.e. AFTER the bytes
+    // are already in the bucket. Run the same admission check before the write
+    // so a refused studio artifact is never stored just to be orphaned by the
+    // 402. The insert-time check still runs: a concurrent write can consume the
+    // headroom between this gate and the save, and that refusal is cleaned up
+    // by the catch below.
+    await this._storageService.assertWithinQuota(
       params.organizationId,
-      params.folderId,
+      params.buffer.length,
     );
 
-    const folderName = OPERATION_FOLDER[mediaType] || 'other';
-    const folderId =
-      ownedFolderId ??
-      (config?.storageRootFolderId
-        ? await this._orgMediaProviderSettings.getStandardFolderId(
-            params.organizationId,
-            config.storageRootFolderId,
-            folderName,
-          )
-        : null);
+    const path = await adapter.writeBuffer(params.buffer, mime);
 
-    const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
-    const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
-      name: `${params.baseName}.${ext}`,
-      path,
-      type: mediaType,
-      folderId,
-      fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
-    });
+    try {
+      // 1.3: the folderId originates from a client (studio/heygen generate DTO);
+      // only honour it when the caller's org owns it, else fall through to the
+      // org's standard folder resolution below.
+      const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+        params.organizationId,
+        params.folderId,
+      );
 
-    return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+      const folderName = OPERATION_FOLDER[mediaType] || 'other';
+      const folderId =
+        ownedFolderId ??
+        (config?.storageRootFolderId
+          ? await this._orgMediaProviderSettings.getStandardFolderId(
+              params.organizationId,
+              config.storageRootFolderId,
+              folderName,
+            )
+          : null);
+
+      const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
+      const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
+        name: `${params.baseName}.${ext}`,
+        path,
+        type: mediaType,
+        folderId,
+        fileSize: params.buffer.length,
+        metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
+      });
+
+      return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+    } catch (err) {
+      // The bytes are already stored but the File row was not persisted (the
+      // quota was consumed in between, the folder lookup failed, or the insert
+      // itself failed). Best-effort remove the object — mirroring the upload
+      // paths — so a refused artifact cannot leak untracked bytes that the
+      // File-based usage meter never sees. Cleanup failure is warn-only: the
+      // original refusal must still reach failJob.
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to clean up stored artifact ${path} (${params.baseName}): ${(cleanupErr as Error).message}`,
+        );
+      }
+      throw err;
+    }
   }
 
   private async _notify(
