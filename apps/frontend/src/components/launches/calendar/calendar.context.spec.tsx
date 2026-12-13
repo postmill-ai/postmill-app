@@ -19,6 +19,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
+  getTimezone: () => 'UTC',
 }));
 
 vi.mock('./day.view', () => ({ DayView: () => <div data-testid="day-view" /> }));

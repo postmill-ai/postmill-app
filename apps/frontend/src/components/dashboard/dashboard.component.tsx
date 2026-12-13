@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
-import { EmptyState } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { ChartIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { DashboardSetup } from './dashboard.setup';
 import { SectionCard } from './kit/section-card';
 import { DashboardHeader } from './dashboard.header';
@@ -130,16 +131,19 @@ export const DashboardComponent = () => {
   const mainKPI = overviewData?.kpis?.[0];
   const series = useMemo(() => {
     if (!overviewData?.series || !mainKPI) return [];
-    const points = overviewData.series[mainKPI.metric] || [];
-    return points.map((p) => ({
-      ...p,
-      date: dayjsForLanguage(p.date, i18next.resolvedLanguage).format(
-        t('chart_date_format', 'MMM D')
-      ),
-    }));
-  }, [overviewData, mainKPI, t]);
+    return overviewData.series[mainKPI.metric] || [];
+  }, [overviewData, mainKPI]);
 
   const hasOverview = !!overviewData && series.length > 0;
+
+  // Keep the series ISO (KAN-396: the year must not be guessed) and localize
+  // only the displayed tick/tooltip text with the catalog's chart format.
+  const chartDateFormat = t('chart_date_format', 'MMM D');
+  const formatChartDate = useCallback(
+    (date: string) =>
+      dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
+    [chartDateFormat]
+  );
 
   return (
     <div className="p-[16px] mobile:p-[24px] overflow-x-hidden">
@@ -232,15 +236,18 @@ export const DashboardComponent = () => {
               <div className="h-[240px] bg-newTableHeader rounded-[12px] animate-pulse" />
             ) : hasOverview ? (
               <div className="h-[240px] relative w-full min-w-0">
-                <LineChart series={series} height={240} format={mainKPI?.format} />
+                <LineChart series={series} height={240} format={mainKPI?.format} formatDate={formatChartDate} />
               </div>
             ) : (
-              <EmptyState
+              <OnboardingEmptyState
+                panel
+                icon={<ChartIcon />}
                 title={t('no_trend_data_title', 'No trend data yet')}
                 description={t(
                   'no_trend_data_description',
                   'Publish posts and connect channels to see engagement over time.'
                 )}
+                topic="analytics"
               />
             )}
           </SectionCard>

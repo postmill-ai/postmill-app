@@ -43,6 +43,20 @@ describe('useDefaultPostDate', () => {
     expect(url).toContain('tz=Asia%2FManila');
   });
 
+  it('requests automatic slots in an explicit calendar client zone', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ date: '2026-06-01T01:20:00' }),
+    });
+
+    const { result } = renderHook(() =>
+      useDefaultPostDate(true, ['int-1'], 'Australia/Sydney')
+    );
+
+    await waitFor(() => expect(result.current.data).toBeDefined());
+    expect(mockFetchFn.mock.calls[0][0]).toContain('tz=Australia%2FSydney');
+  });
+
   it('does not fetch when an explicit date disables automatic resolution', () => {
     renderHook(() => useDefaultPostDate(false, ['int-1']));
     expect(mockFetchFn).not.toHaveBeenCalled();

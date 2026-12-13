@@ -1,11 +1,22 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import dayjs from 'dayjs';
 import { render, screen } from '@testing-library/react';
 import { ChannelsTab } from './channels.tab';
 import { OverviewResponse } from '../utils';
 
 vi.mock('../hooks/useChannelDetail', () => ({
   useChannelDetail: () => ({ data: undefined as any }),
+}));
+
+const mockUseHealth = vi.hoisted(() => vi.fn());
+vi.mock('../hooks/useHealth', () => ({
+  useHealth: () => mockUseHealth(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (value: string) => dayjs(value),
+  getTimezoneAbbr: () => 'UTC',
 }));
 
 const baseProps = {
@@ -56,6 +67,16 @@ const sampleData: OverviewResponse = {
 };
 
 describe('ChannelsTab', () => {
+  beforeEach(() => {
+    mockUseHealth.mockReturnValue({
+      data: [
+        { integrationId: 'i1', lastSyncedAt: dayjs().subtract(5, 'hour').toISOString() },
+        { integrationId: 'i2', lastSyncedAt: null },
+      ],
+      isLoading: false,
+    });
+  });
+
   it('renders loading skeletons', () => {
     const { container } = render(
       <ChannelsTab {...baseProps} loading={true} />
@@ -100,6 +121,18 @@ describe('ChannelsTab', () => {
     expect(screen.getByText('LinkedIn')).toBeTruthy();
     expect(screen.queryByText('x')).toBeNull();
     expect(screen.queryByText('linkedin-page')).toBeNull();
+  });
+
+  it('shows relative update times, exact tooltips, and the delayed-reporting note', () => {
+    render(<ChannelsTab {...baseProps} loading={false} data={sampleData} />);
+
+    const updated = screen.getByText('Updated 5 hours ago');
+    expect(updated.getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(updated.getAttribute('data-tooltip-content')).toMatch(/\d{4}/);
+    expect(screen.getByText('Not collected yet')).toBeTruthy();
+    expect(screen.getByText(
+      'Numbers are collected once a day. Some platforms report results up to 48 hours late.'
+    )).toBeTruthy();
   });
 
   it('renders KPI values for channels that have them', () => {

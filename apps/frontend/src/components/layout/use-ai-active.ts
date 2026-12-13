@@ -38,5 +38,16 @@ export const useAiActive = (): boolean | undefined => {
   );
 };
 
+export const useAiUtilityActive = (): boolean | undefined => {
+  const fetch = useFetch();
+  const { data, isLoading } = useSWR(
+    '/settings/ai/config',
+    (url: string) => fetch(url).then((r) => r.json()),
+    { revalidateOnFocus: false, dedupingInterval: 60_000 }
+  );
+  if (isLoading && !data) return undefined;
+  return data?.active !== null && data?.active !== undefined;
+};
+
 /** Canonical deep-link to the AI provider setup page. */
 export const AI_SETUP_HREF = '/settings/ai/llm-providers';

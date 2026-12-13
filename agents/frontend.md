@@ -142,7 +142,7 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
   (e.g. `apps/frontend/src/components/composer/editor.tsx:18`).
 - Backend re-export shim: `libraries/nestjs-libraries/src/integrations/social/provider-capabilities.ts`.
 - Fields: `analytics`, `comments`, `firstComment`, `poll`, `video`, `carousel`, `altText`, `maxMedia`,
-  `linkPreview`, `refreshToken`, `watchlist`, `richText?` (absent ⇒ supported).
+  `linkPreview`, `refreshToken`, `watchlist`, `deletePost?` (absent ⇒ unavailable), `richText?` (absent ⇒ supported).
 - Scheduled thread comments are separate from the comments inbox: use `SCHEDULED_COMMENT_PROVIDERS`
   from the same module, which contains only adapters implementing `SocialMediaIntegration.comment`.
 - See `agents/providers/social.md` for adding a provider.
@@ -176,6 +176,14 @@ Gate composer/UI features per channel on the shared capability matrix, not on ad
 - Registered in the `Providers` array / `ShowAllProviders` in
   `apps/frontend/src/components/composer/providers/show.all.providers.tsx`.
 - Full walkthrough: `agents/providers/social.md`.
+- The composer Hashtags toolbar stays available without AI: manual entry and the selected brand's
+  saved sets are local/CRUD workflows, and only suggestion generation checks utility-AI availability.
+  Hashtag/mention/URL colour uses `composer/social-text` ProseMirror decorations plus the preview-only
+  `SocialTextContent`; neither may enter the document or published payload. Move to first comment
+  removes only the trailing hashtag run and writes each target provider's real `settings.firstComment`
+  through its form ref. Global moves are all-or-nothing across selected channels without separate
+  caption overrides, so unsupported channels never lose shared caption text; overridden channels keep
+  their own captions and first comments and are edited from their own editors.
 
 ## AI Designer chat attachments
 
@@ -208,6 +216,12 @@ facets, and totals are server-driven across the full result set; never sort or f
 `useSWRInfinite` pages reconcile by id. `DesignerRecentOpen` tracks design opens and successful template
 applies per user/org; template apply passes `sourceTemplateId` through design creation. Card actions appear
 on hover/focus and coarse pointers, and missing/broken thumbnails use the shared preview fallback.
+
+## Designer command primary homes
+
+`designer/actions.ts` is the single menu/command-palette registry. Tools owns generation, Convert Text to Outlines, and Workspace; selected-image operations belong to Inspector AI Tools, focal-point editing, or image replacement rather than duplicate Tools entries. Edit owns layer-wide Select All/Deselect, while Select remains pixel-mask-only. Layer ▸ Arrange owns alignment, distribution, and layer order. File groups document operations separately from its contiguous import/export group; Snap to Guides and Snap to Grid live under View. Layers, Inspector, context menus, and the selection toolbar may provide contextual shortcuts to the same store/provider actions without registering a second menu command. The selection toolbar and image/clip Inspectors activate Crop through `setActiveTool('crop')`.
+
+`designer/tools.ts` separates the eight visual `RAIL_GROUPS` from the 16 legacy shortcut `TOOL_GROUPS`; every tool has one translated action hint and keeps its own legacy letter. `setActiveTool` records both visual and legacy last-used groups for rail/mobile/Inspector/shortcut parity, and pending or AI-unavailable tools cannot be activated accidentally. Crop has contextual Inspector/selection homes instead of a top-level slot and stays in the Select member chooser so mobile keeps parity (the pending Perspective Crop row stays visible but disabled); Gradient lives in its contextual selection/tool-options home. Gradient setup lives in editor-only tool options; canvas dragging captures one supported static target, projects through `previewElements`, and waits for Apply/Cancel. Only a validated accepted Apply pushes one `Apply gradient` history entry; Cancel, tool/page/output changes, target loss, frozen writes, and no-ops do not change document/history.
 
 ## Designer identity, folders, and save status
 
@@ -381,6 +395,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   re-minting template/import ids, preserving relationships for new instances. Add Formats has a
   tri-state Select all over mode-compatible channel presets not already in the document (Custom Size
   and Custom Video stay separate), disabled when no eligible preset remains, with capacity/frozen-source preflight before any output is added.
+  Brand Studio, Add Formats, and Start a design share `designer/format-presets.ts` for media classification,
+  provider groups, stable ID deduplication, and preferred-format priority. `category === 'video'` selects the
+  Video tab; Start a design hides story-category `ig-reel`/`tiktok` from the photo list because their video twins
+  `reel`/`tiktok-video` are the intended outputs. Saved unknown IDs stay ordered and editable in Brand Studio but
+  are not converted into Designer outputs without known geometry.
   Static `seedChildren` performs a post-placement repair only for newly seeded outputs: ordered
   same-column text packs as whole units with their explicit/implicit backdrops, which share the text
   stack frame during initial reflow as well as later repair. Overcrowded stacks shrink within auto-fit
@@ -564,13 +583,15 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   preferences only after the actual viewport is known. The rail Brand action and Tools ▸ Workspace commands
   select those tabs, History/Versions sit beside Undo/Redo, Templates sits beside Save, and View remains
   display-only. History, Versions, and Template Fields keep their persisted floating-panel positions.
-  `mobile-designer-tools.tsx` keeps prominent quick actions and inline, non-modal Tools/Brand sheets;
-  Workspace ▸ Layers toggles its floating panel. The mobile Inspector participates in layout at half or
-  expanded height with collapse, accessible snap buttons, and a pointer/keyboard drag handle. With a sheet
-  open, the canvas keeps a non-shrinking 120 px row and the outer mobile column absorbs overflow, so timeline
-  growth cannot move an active clip drag; without a sheet, the canvas retains its flexible sizing. Long sheet
-  bodies scroll independently and Brand mounts only in its active mobile layout. Mobile keeps design rename
-  and timeline collapse/zoom-to-fit available.
+  `mobile-designer-tools.tsx` keeps prominent quick actions and one shared, non-modal overlay sheet for
+  Inspector, Tools, Brand, and Layers. At 1025px and below an open design automatically uses the CSS
+  fullscreen surface; returning to Start a design exits it. The narrow top bar keeps Back, a flexible
+  design name, all menus behind one menu button, Undo/Redo, fullscreen, and Export. Sheets overlay the
+  bottom of the canvas at 32dvh (Half) or 65dvh (Expand), with collapse, accessible snap buttons, and a
+  pointer/keyboard drag handle; they never resize the canvas. The first canvas gesture dismisses a sheet
+  without committing a tool edit, and Escape closes the sheet before exiting fullscreen. Only one sheet
+  is active at a time, long bodies scroll independently, and Brand mounts only in its active mobile layout.
+  Mobile keeps design rename and timeline collapse/zoom-to-fit available.
   The video timeline also has organization-scoped local preferences for comfortable/compact density,
   per-track/all-track collapse, whole-panel collapse, and height. These are editor-only store fields,
   never document/history data. Compact mode subtracts the reclaimed row height from the panel so the
@@ -580,7 +601,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   The splitter supports pointer drag plus Arrow Up/Down and Home/End; it is hidden on mobile, where the
   wrapping toolbar and selected-clip timing fields remain available beside the Inspector sheet. Desktop
   keeps a 240 px minimum canvas; when that and the minimum timeline cannot both fit, the workspace column
-  scrolls instead of collapsing the canvas. Existing mobile canvas/sheet minimums stay unchanged.
+  scrolls instead of collapsing the canvas. Mobile sheets retain their 32dvh/65dvh snaps and the canvas
+  keeps its flexible sizing underneath them.
 - **Inspector is task-tabbed per element category** (`panels/inspector-tabs.tsx`): image gets
   Layout | Style | AI Tools, text gets Layout | Text | Effects, shape/path/raster/icon/symbol/fill/group/mixed
   get Layout | Style, and adjustment gets Layout | Adjust. `inspector-panel.tsx` owns the sticky
@@ -956,7 +978,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   the loaded page. Brand Studio fetches only referenced file IDs and loads org-scoped template pages
   on demand (`scope=org`), never the whole library on open. Template name/category search uses the
   same bounded server-side pages; loaded pages are reconciled by template id before assignment
-  sections are derived.
+  sections are derived. Brand `assets` with `kind: 'sticker'` are reusable cutouts saved after
+  background removal: the review dialog applies editable styles/masks as one Undo, Save as sticker
+  renders a new transparent File without modifying the original, and the Designer Brand panel loads
+  sticker Files by ID for one-click reuse. Brand Studio edits captions/removals in a separate Stickers
+  section; unkind assets remain reference images.
 - **Custom font batches are sequential and brand-scoped.** Both the Brand panel and shared family picker accept
   multiple TTF/OTF/WOFF2 files through `useUploadCustomFont(brandId).uploadMany`: validate and post each
   file through the existing single-file endpoint, continue after individual failures, expose

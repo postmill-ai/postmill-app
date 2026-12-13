@@ -6,7 +6,9 @@ import {
   useRecommendations,
   RecommendationItem,
 } from '@postmill-ai/frontend/components/analytics/hooks/useRecommendations';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { ChartIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   formatBestTimeSample,
@@ -32,7 +34,20 @@ export const RecommendationsStrip: FC = () => {
 
   const items: RecommendationItem[] = data?.recommendations?.slice(0, 4) ?? [];
 
-  if (!items.length) return null;
+  if (!items.length) {
+    return (
+      <OnboardingEmptyState
+        panel
+        icon={<ChartIcon />}
+        title={t('home_recommendations_empty_title', 'No recommendations yet')}
+        description={t(
+          'home_recommendations_empty_description',
+          'Connect channels and publish posts to get tailored next steps here.'
+        )}
+        topic="recommendations"
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col gap-[10px]">

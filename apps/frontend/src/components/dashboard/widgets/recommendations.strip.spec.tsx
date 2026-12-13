@@ -27,6 +27,9 @@ const mockUseRecommendations = vi.fn();
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
   useRecommendations: () => mockUseRecommendations(),
 }));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title }: { title: string }) => <div data-testid="empty-state">{title}</div>,
+}));
 
 describe('RecommendationsStrip', () => {
   beforeEach(() => {
@@ -94,26 +97,24 @@ describe('RecommendationsStrip', () => {
     expect(screen.getByText('channel gap')).toBeTruthy();
   });
 
-  it('returns null when there are no recommendations', () => {
+  it('renders an empty state when there are no recommendations', () => {
     mockUseRecommendations.mockReturnValue({
       data: { recommendations: [] },
       isLoading: false,
     });
 
-    const { container } = render(<RecommendationsStrip />);
-
-    expect(container.firstChild).toBeNull();
+    render(<RecommendationsStrip />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
-  it('returns null when data is undefined', () => {
+  it('renders an empty state when data is undefined', () => {
     mockUseRecommendations.mockReturnValue({
       data: undefined,
       isLoading: false,
     });
 
-    const { container } = render(<RecommendationsStrip />);
-
-    expect(container.firstChild).toBeNull();
+    render(<RecommendationsStrip />);
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
   });
 
   it('navigates to the recommendation link when the action button is clicked', () => {

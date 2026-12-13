@@ -120,8 +120,8 @@ export const DesignerTitle: FC<{
   const tooltip = designName.length > 32 ? `${designName} — ${renameTooltip}` : renameTooltip;
 
   return (
-    <div className="min-w-[160px] flex-1 overflow-hidden py-0.5">
-      <div className="mb-0.5 flex max-w-full items-center gap-1.5 text-[10px] leading-none text-newTableText">
+    <div className="min-w-[160px] flex-1 overflow-hidden py-0.5 mobile:min-w-0 mobile:py-0">
+      <div className="mb-0.5 flex max-w-full items-center gap-1.5 text-[10px] leading-none text-newTableText mobile:hidden">
         <span className="max-w-[180px] truncate" title={designFolder?.name || t('template_folder_unfiled', 'No folder')}>
           {designFolder?.name || t('template_folder_unfiled', 'No folder')}
         </span>
@@ -157,7 +157,7 @@ export const DesignerTitle: FC<{
           />
         </div>
         {saveStatus && (
-          <span role="status" aria-label={t('designer_save_status', 'Design save status')} className={`min-w-0 truncate text-[11px] mobile:text-[10px] ${saveStatus.className}`}>
+          <span role="status" aria-label={t('designer_save_status', 'Design save status')} className={`min-w-0 truncate text-[11px] mobile:text-[10px] xs:hidden ${saveStatus.className}`}>
             {saveStatus.text}
           </span>
         )}

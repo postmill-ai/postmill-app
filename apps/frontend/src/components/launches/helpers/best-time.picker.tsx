@@ -15,19 +15,21 @@ import {
   hasEnoughBestTimeData,
   nextBestTimeDate,
 } from '@postmill-ai/frontend/components/analytics/best-time.utils';
-import { getTimezoneLabel } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { getTimezoneLabel, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 export const BestTimePicker: FC<{
   integrationIds: string[];
   onSelect: (date: dayjs.Dayjs) => void;
   disabled?: boolean;
-}> = ({ integrationIds, onSelect, disabled }) => {
+  timezone?: string;
+}> = ({ integrationIds, onSelect, disabled, timezone }) => {
   const t = useT();
   const [open, setOpen] = useState(false);
   const { data, error, isLoading, mutate } = useBestTime(
     integrationIds,
     undefined,
     open && integrationIds.length > 0,
+    timezone,
   );
   const ref = useClickOutside<HTMLDivElement>(() => setOpen(false));
   const slots = useMemo(
@@ -56,7 +58,7 @@ export const BestTimePicker: FC<{
   }, [open]);
 
   const select = (slot: BestTimeSlot) => {
-    onSelect(nextBestTimeDate(slot));
+    onSelect(nextBestTimeDate(slot, newDayjs(undefined, timezone)));
     setOpen(false);
   };
 
@@ -115,7 +117,10 @@ export const BestTimePicker: FC<{
                 {formatBestTimeSample(totalPosts, t)}
               </div>
               {slots.map((slot) => {
-                const nextDate = nextBestTimeDate(slot);
+                const nextDate = nextBestTimeDate(
+                  slot,
+                  newDayjs(undefined, timezone)
+                );
                 return (
                   <Button
                     key={`${slot.day}-${slot.hour}`}
@@ -128,7 +133,7 @@ export const BestTimePicker: FC<{
                       {formatBestTimeSlot(slot, t)}
                     </span>
                     <span className="text-[12px] font-[400] text-newTableText">
-                      {nextDate.format('MMM D')} · {getTimezoneLabel(nextDate)}{' '}
+                      {nextDate.format('MMM D')} · {getTimezoneLabel(nextDate, timezone)}{' '}
                       · {formatBestTimeSample(slot.postCount || 0, t)}
                     </span>
                   </Button>

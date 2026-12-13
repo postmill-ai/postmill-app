@@ -601,7 +601,7 @@ describe('OutputTabs safe format actions', () => {
     expect(promptOpen).toHaveBeenCalledWith(expect.objectContaining({
       title: 'Rename format', label: 'Format name', initialValue: 'Custom size',
     }));
-    expect(store.getState().historyLabels.at(-1)).toBe('Rename format');
+    expect(store.getState().historyLabels.at(-1)).toBe('rename_format');
   });
 
   it('does not rename when the prompt is cancelled', async () => {

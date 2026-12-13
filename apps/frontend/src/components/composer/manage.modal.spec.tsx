@@ -371,6 +371,23 @@ describe('ManageModal', () => {
     (h.fetchImpl as any).mock.calls.filter((c: any[]) => c[0] === '/posts')
       .length;
 
+  it('opens collapsed footer options through the More menu', () => {
+    renderModal();
+    const options = [
+      ['Tags', 'Tags'],
+      ['Post color', 'Post color'],
+      ['Repeat: Never', 'Repeat: Never'],
+    ];
+
+    for (const [item, title] of options) {
+      fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
+      fireEvent.click(screen.getByRole('menuitem', { name: item, exact: true }));
+      expect(h.openModal).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title })
+      );
+    }
+  });
+
   const validationCases = [
     {
       kind: 'empty content',
@@ -722,6 +739,32 @@ describe('ManageModal', () => {
       'warning'
     );
     expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('posts an undated existing draft now without selecting a date', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', publishDate: null }],
+    };
+    renderModal();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Choose a date before scheduling this draft',
+      'warning'
+    );
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/posts'
+    );
+    expect(JSON.parse(postCall[1].body).type).toBe('now');
   });
 
   it('attaches __type per post on a draft save (settings validation skipped server-side)', async () => {

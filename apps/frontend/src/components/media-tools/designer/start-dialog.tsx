@@ -3,9 +3,9 @@
 import React, { FC, useCallback, useMemo, useRef, useState } from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { MyDesignsPanel } from './panels/my-designs-panel';
 import { TemplatesPanel } from './panels/templates-panel';
+import { groupFormatPresets, preferredPresetIds, sortFormatPresetsByPreference } from './format-presets';
 import { FormatIcon } from './format-icon';
 import { useBrandKit } from './brand-kit-context';
 import type { BulkCreateSource } from './bulk-create-dialog';
@@ -26,6 +26,13 @@ interface StartDialogProps {
 
 type Step = 'home' | 'formats' | 'custom' | 'bulk';
 
+const FORMAT_GROUPS = groupFormatPresets();
+
+// `ig-reel`/`tiktok` are tagged category:'story' but are video surfaces
+// (they have dedicated category:'video' twins `reel`/`tiktok-video`),
+// so keep them out of the photo list.
+const VIDEO_SURFACE_IDS = new Set(['ig-reel', 'tiktok']);
+
 // Required startup modal over the editor (no dismiss): the user must Open an
 // existing design/template, or create a New one and pick ≥1 format. This
 // replaces the silent "blank → Instagram Post" default.
@@ -43,30 +50,21 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
   const { activeBrand } = useBrandKit();
 
   const presets = useMemo(() => {
-    const isVideoSurface = (p: (typeof CHANNEL_PRESETS)[number]) =>
-      p.category === 'video' || p.id === 'ig-reel' || p.id === 'tiktok';
-    const preferred = activeBrand?.preferredFormats || [];
-    return CHANNEL_PRESETS.filter((p) =>
-      mode === 'video'
-        ? p.category === 'video'
-        : !isVideoSurface(p) && p.category !== 'custom'
-    ).sort((a, b) => {
-      const aIndex = preferred.indexOf(a.id);
-      const bIndex = preferred.indexOf(b.id);
-      return (aIndex < 0 ? preferred.length : aIndex) - (bIndex < 0 ? preferred.length : bIndex);
-    });
+    const modePresets = FORMAT_GROUPS[mode]
+      .flatMap((group) => group.presets)
+      .filter((preset) =>
+        mode === 'video'
+          ? preset.category !== 'custom'
+          : preset.category !== 'custom' && !VIDEO_SURFACE_IDS.has(preset.id),
+      );
+    return sortFormatPresetsByPreference(modePresets, activeBrand?.preferredFormats || []);
   }, [activeBrand?.preferredFormats, mode]);
 
   const startNew = (m: 'image' | 'video') => {
     setMode(m);
-    const preferred = (activeBrand?.preferredFormats || []).filter((id) => {
-      const preset = CHANNEL_PRESETS.find((candidate) => candidate.id === id);
-      if (!preset) return false;
-      return m === 'video'
-        ? preset.category === 'video'
-        : preset.category !== 'video' && preset.category !== 'custom' && id !== 'ig-reel' && id !== 'tiktok';
-    });
-    setSelected(preferred);
+    const preferred = preferredPresetIds(activeBrand?.preferredFormats || [], m)
+      .filter((id) => m === 'video' ? id !== 'custom' : id !== 'custom' && !VIDEO_SURFACE_IDS.has(id));
+    setSelected(m === 'video' ? preferred.slice(0, 1) : preferred);
     setStep('formats');
   };
 
@@ -294,7 +292,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <h2 className="text-[20px] font-bold text-textColor">{translate('designer_bulk_title', 'Bulk Create')}</h2>
               <button
                 onClick={() => setStep('home')}
-                className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
+                className="text-[13px] text-newTableText hover:text-textColor transition-colors"
               >
                 {translate('designer_back_arrow', 'Back')}
               </button>
@@ -340,12 +338,12 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               </h2>
               <button
                 onClick={() => setStep('home')}
-                className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
+                className="text-[13px] text-newTableText hover:text-textColor transition-colors"
               >
                 {translate('designer_back_arrow', 'Back')}
               </button>
             </div>
-            <p className="text-[12px] text-textColor/50 mb-4">
+            <p className="text-[12px] text-newTableText mb-4">
               {mode === 'video'
                 ? translate('designer_pick_one_format_for_video', 'Pick one format for your video.')
                 : translate('designer_pick_one_or_more_formats', 'Pick one or more — each becomes a linked output tab. (min 1)')}
@@ -358,6 +356,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
                   return (
                     <button
                       key={p.id}
+                      data-format-id={p.id}
                       onClick={() => toggle(p.id)}
                       aria-pressed={active}
                       title={`${p.name} · ${p.width} × ${p.height}`}
@@ -411,7 +410,7 @@ export const StartDialog: FC<StartDialogProps> = ({ store, fetchFn, onImportSucc
               <h2 className="text-[18px] font-bold text-textColor">{translate('designer_custom_size_title', 'Custom size')}</h2>
               <button
                 onClick={() => setStep('formats')}
-                className="text-[13px] text-textColor/50 hover:text-textColor transition-colors"
+                className="text-[13px] text-newTableText hover:text-textColor transition-colors"
               >
                 {translate('designer_back_arrow', 'Back')}
               </button>
