@@ -62,12 +62,118 @@ function walk(dir, files) {
 }
 
 /**
+ * Resolve the keys of a `[key, fallback]` label table.
+ *
+ * Screens that render a list from data keep their labels in tables such as
+ * `const ADDON_COPY = { storage: { title: ['extra_storage', 'Extra storage'] } }`
+ * and call `t(copy.title[0], copy.title[1])` or `t(TABLE[id][0], TABLE[id][1])`.
+ * The first argument is not a literal, so the call used to be skipped and the
+ * keys never reached the `en` catalog (and no guard could see them). Walk the
+ * expression back to its table and harvest every first element of a 2-string
+ * tuple. Returns `[{ key, fallback }]`.
+ */
+function tableKeysFromExpression(
+  node,
+  declarations,
+  found = [],
+  seen = new Set(),
+  depth = 0
+) {
+  if (!node || depth > 8) return found;
+  if (
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isNumericLiteral(node)
+  ) {
+    return found;
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    const elements = node.elements;
+    if (
+      elements.length >= 2 &&
+      isStringLiteral(elements[0]) &&
+      isStringLiteral(elements[1])
+    ) {
+      found.push({ key: elements[0].text, fallback: elements[1].text });
+      return found;
+    }
+    for (const element of elements) {
+      tableKeysFromExpression(element, declarations, found, seen, depth + 1);
+    }
+    return found;
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    for (const property of node.properties) {
+      if (ts.isPropertyAssignment(property)) {
+        tableKeysFromExpression(property.initializer, declarations, found, seen, depth + 1);
+      } else if (ts.isShorthandPropertyAssignment(property)) {
+        const initializer = declarations.get(property.name.text);
+        if (initializer) {
+          tableKeysFromExpression(initializer, declarations, found, seen, depth + 1);
+        }
+      }
+    }
+    return found;
+  }
+  // `TABLE[id][0]`, `TABLE[id]?.title[0]`, `copy.title[0]` — drop the accessor
+  // chain and keep resolving the base expression.
+  if (
+    ts.isElementAccessExpression(node) ||
+    ts.isPropertyAccessExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    (ts.isSatisfiesExpression && ts.isSatisfiesExpression(node))
+  ) {
+    return tableKeysFromExpression(node.expression, declarations, found, seen, depth + 1);
+  }
+  if (ts.isConditionalExpression(node)) {
+    tableKeysFromExpression(node.whenTrue, declarations, found, seen, depth + 1);
+    tableKeysFromExpression(node.whenFalse, declarations, found, seen, depth + 1);
+    return found;
+  }
+  // `X ?? 'fallback'`: the right side is not a table, but resolving the left is
+  // worthwhile (and the right side is just a literal).
+  if (ts.isBinaryExpression(node)) {
+    return tableKeysFromExpression(node.left, declarations, found, seen, depth + 1);
+  }
+  if (ts.isIdentifier(node)) {
+    if (seen.has(node.text)) return found;
+    seen.add(node.text);
+    const initializer = declarations.get(node.text);
+    if (initializer) {
+      tableKeysFromExpression(initializer, declarations, found, seen, depth + 1);
+    }
+  }
+  return found;
+}
+
+/** Collect the file's `const name = <initializer>` bindings, first definition wins. */
+function collectDeclarations(source) {
+  const declarations = new Map();
+  const visit = (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      !declarations.has(node.name.text)
+    ) {
+      declarations.set(node.name.text, node.initializer);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return declarations;
+}
+
+/**
  * Collect statically-known translation keys.
  *
  * Recognised call shapes:
  *   t('key', 'Fallback', params?)     (identifier bound to useT/getT)
  *   i18next.t('key', { defaultValue })
  *   <Input translationKey="key" />
+ *   t(TABLE[id][0], TABLE[id][1])     (2-string label tables, see below)
  *
  * Keys passed as variables/template literals with substitutions are skipped —
  * they cannot be enumerated statically.
@@ -98,6 +204,7 @@ export function collectUsedI18nKeys({ root = REPO_ROOT, dirs = DEFAULT_SCAN_DIRS
       true,
       file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
+    const declarations = collectDeclarations(source);
     const visit = (node) => {
       if (ts.isCallExpression(node)) {
         const callee = node.expression;
@@ -110,13 +217,16 @@ export function collectUsedI18nKeys({ root = REPO_ROOT, dirs = DEFAULT_SCAN_DIRS
               (callee.expression.text === 'i18next' || callee.expression.text === 'i18n')));
         if (isTranslationCall) {
           const key = literalText(node.arguments[0]);
+          const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
           if (key) {
-            record(
-              key,
-              literalText(node.arguments[1]) || '',
-              file,
-              source.getLineAndCharacterOfPosition(node.getStart()).line + 1
-            );
+            record(key, literalText(node.arguments[1]) || '', file, line);
+          } else {
+            for (const entry of tableKeysFromExpression(
+              node.arguments[0],
+              declarations
+            )) {
+              record(entry.key, entry.fallback, file, line);
+            }
           }
         }
       }

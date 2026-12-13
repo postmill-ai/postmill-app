@@ -208,6 +208,22 @@ describe('i18n guard', () => {
     );
   });
 
+  it('extracts the keys of [key, fallback] label tables passed to t()', () => {
+    // These keys only exist inside label tables (`t(TABLE[id][0], TABLE[id][1])`
+    // and `const copy = TABLE[id]` + `t(copy.title[0], copy.title[1])`), so a
+    // literal-only extractor cannot see them and their entries drift out of the
+    // catalogs unnoticed.
+    expect(usedKeys).toEqual(
+      expect.arrayContaining([
+        'extra_posts',
+        'extra_posts_description',
+        'comms_code_instructions_slack',
+        'ai_media_category_image_outpaint',
+        'ai_media_category_help_image_outpaint',
+      ])
+    );
+  });
+
   it('translates the AI error display messages in every UI locale', () => {
     const en = load('en');
     for (const locale of UI_LOCALES) {
