@@ -28,6 +28,11 @@ interface CommentComposerProps {
   enableSavedReplies?: boolean;
 }
 
+// Nest's ThrottlerGuard body, with or without the exception class prefix. It is
+// framework internals: interpolating it into the AI rate-limit copy would show
+// the user untranslated exception text instead of the shared notice.
+const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
+
 const humanizeAiError = (
   t: ReturnType<typeof useT>,
   status: number,
@@ -40,6 +45,12 @@ const humanizeAiError = (
   }
   if (status === 429) {
     const message = body?.message || body?.error;
+    if (typeof message === 'string' && THROTTLER_REASON.test(message.trim())) {
+      return t(
+        'rate_limited',
+        'Too many requests. Please slow down and try again in a moment.'
+      );
+    }
     return t('ai_rate_limited', 'Rate limited: {{message}}', {
       message:
         message ||
