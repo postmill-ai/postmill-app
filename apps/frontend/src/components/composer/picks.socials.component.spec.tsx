@@ -267,7 +267,10 @@ describe('PicksSocialsComponent', () => {
 
     fireEvent.mouseDown(screen.getByTestId('composer-submit'));
 
-    expect(screen.queryByRole('listbox')).toBeDefined();
+    // getByRole throws when the picker closed, so deleting the submit
+    // exemption in the component makes this case fail.
+    const listbox = screen.getByRole('listbox');
+    expect(listbox).toBeDefined();
     expect(option.getAttribute('aria-selected')).toBe('true');
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
