@@ -296,4 +296,69 @@ describe('useUppyUploader Transloadit save-media folder', () => {
       },
     ]);
   });
+
+  it('keeps an add-time root upload at the root after the uploader opens a folder', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // The empty metadata folder is the add-time answer (library root). A
+    // folder opened while the assembly runs must not re-file it.
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: '' })
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('still saves a result whose user_meta is missing', async () => {
+    renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [
+          {
+            id: 'file-1',
+            meta: { addedOrder: '0' },
+            response: { body: {} },
+          },
+        ],
+        failed: [],
+        transloadit: [
+          {
+            results: {
+              ':original': [
+                {
+                  url: 'https://cdn.test/a.png',
+                  name: 'a.png',
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
 });
