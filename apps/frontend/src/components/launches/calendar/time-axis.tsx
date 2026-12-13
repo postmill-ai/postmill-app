@@ -15,9 +15,16 @@ const formatTime = (date: dayjs.Dayjs) =>
 export const TimeAxisLabel = ({
   dates,
   minutes,
+  instants,
 }: {
   dates: dayjs.Dayjs[];
   minutes: number;
+  // The exact instant each date column's row represents. A wall time is
+  // ambiguous in the repeated fall-back hour (and missing in a spring-forward
+  // one), so callers pass the row's own instant instead of letting the label
+  // re-resolve `minutes` from the clock. Optional for callers that only have a
+  // date, in which case the wall time is resolved here.
+  instants?: dayjs.ConfigType[];
 }) => {
   const t = useT();
   const { timezone, userTimezone } = useCalendar();
@@ -35,11 +42,12 @@ export const TimeAxisLabel = ({
     return <span>{primary}</span>;
   }
 
-  const secondary = dates.map((date) => {
-    const clientTime = wallTimeDate(date, minutes, timezone);
-    // Convert the exact instant through newDayjs rather than dayjs's tz()
+  const secondary = dates.map((date, index) => {
+    const rowInstant =
+      instants?.[index] ?? wallTimeDate(date, minutes, timezone);
+    // Convert the exact row instant through newDayjs rather than dayjs's tz()
     // plugin, which reads/re-applies the runtime offset in the repeated hour.
-    const userTime = newDayjs(clientTime.valueOf(), userTimezone);
+    const userTime = newDayjs(dayjs(rowInstant).valueOf(), userTimezone);
     return {
       label: formatTime(userTime),
       day: userTime.format('ddd'),

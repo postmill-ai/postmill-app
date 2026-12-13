@@ -93,47 +93,42 @@ export const DayView = () => {
   return (
     <div className="flex flex-col gap-[10px] flex-1 relative">
       <div className="absolute start-0 top-0 w-full h-full flex flex-col overflow-auto scrollbar scrollbar-thumb-fifth scrollbar-track-newBgColor">
-        {options.map((option) => (
-          <Fragment key={option[0].time}>
-            <div className="text-center text-[14px] min-h-[21px]">
-              <TimeAxisLabel
-                dates={[currentDay]}
-                minutes={wallMinutesFrom(
-                  option[0].date ??
-                    currentDay
-                      .startOf('day')
-                      .add(option[0].time, 'minute')
-                      .local(),
-                  currentDay
-                )}
-              />
-            </div>
-            <div
-              key={option[0].time}
-              className="relative min-h-[60px] rounded-[10px] flex justify-center items-center gap-[10px] mb-[20px]"
-            >
-              {isToday && option[0].time === currentHourStart && (
-                <NowLine now={now} />
-              )}
-              <CalendarContext.Provider
-                value={{
-                  ...calendar,
-                  integrations: option.flatMap((entry) => entry.integration),
-                }}
-              >
-                <CalendarColumn
-                  getDate={
-                    option[0].date ??
-                    currentDay
-                      .startOf('day')
-                      .add(option[0].time, 'minute')
-                      .local()
-                  }
+        {options.map((option) => {
+          // Day rows are grouped by elapsed minutes, so the same wall minute can
+          // occur twice on a fall-back day. Keep the row's actual instant for
+          // the secondary "your time" label instead of re-deriving it from the
+          // wall clock (which always resolves to one occurrence).
+          const rowDate =
+            option[0].date ??
+            currentDay.startOf('day').add(option[0].time, 'minute').local();
+          return (
+            <Fragment key={option[0].time}>
+              <div className="text-center text-[14px] min-h-[21px]">
+                <TimeAxisLabel
+                  dates={[currentDay]}
+                  minutes={wallMinutesFrom(rowDate, currentDay)}
+                  instants={[rowDate]}
                 />
-              </CalendarContext.Provider>
-            </div>
-          </Fragment>
-        ))}
+              </div>
+              <div
+                key={option[0].time}
+                className="relative min-h-[60px] rounded-[10px] flex justify-center items-center gap-[10px] mb-[20px]"
+              >
+                {isToday && option[0].time === currentHourStart && (
+                  <NowLine now={now} />
+                )}
+                <CalendarContext.Provider
+                  value={{
+                    ...calendar,
+                    integrations: option.flatMap((entry) => entry.integration),
+                  }}
+                >
+                  <CalendarColumn getDate={rowDate} />
+                </CalendarContext.Provider>
+              </div>
+            </Fragment>
+          );
+        })}
       </div>
     </div>
   );
