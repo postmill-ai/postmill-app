@@ -60,6 +60,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     },
 }));
 
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import LayoutContext, { setClientCookie } from './layout.context';
 
 const makeResponse = (
@@ -161,8 +162,20 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
   });
 });
 
-describe('LayoutContext afterRequest — payment required', () => {
+// A 402 comes from the billing gate. The shared handler shows the payment
+// dialog and then hands the SAME Response back to the caller (return true), so
+// the caller can report why the write was refused. Reading the dialog copy off
+// the original body would lock it and force every caller's readErrorMessage
+// into its generic fallback.
+describe('LayoutContext afterRequest — payment required (402)', () => {
+  const makeBillingResponse = (body: Record<string, unknown>) =>
+    new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
   beforeEach(() => {
+    mockDeleteDialog.mockClear();
     mockDeleteDialog.mockResolvedValue(false);
     render(
       <LayoutContext>
@@ -175,12 +188,13 @@ describe('LayoutContext afterRequest — payment required', () => {
 
   it('leaves the original response body readable after dismissing the payment prompt', async () => {
     const body = { message: 'Your plan has reached its brand kit limit.' };
-    const response = new Response(JSON.stringify(body), {
-      status: 402,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    const response = makeBillingResponse(body);
 
-    const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
+    const result = await capturedAfterRequest(
+      '/brands',
+      { method: 'POST' },
+      response
+    );
 
     expect(result).toBe(true);
     expect(mockDeleteDialog).toHaveBeenCalledWith(
@@ -188,7 +202,49 @@ describe('LayoutContext afterRequest — payment required', () => {
       'Move to billing',
       'Payment Required'
     );
-    await expect(response.json()).resolves.toEqual(body);
+    // The caller still gets the reason instead of its translated generic fallback.
+    await expect(
+      readErrorMessage(response, 'generic warning')
+    ).resolves.toBe(body.message);
+  });
+
+  it('falls back to the translated upgrade notice when the body carries no message', async () => {
+    // The billing exception's own response is { section, action }; a 402 without
+    // a message must not interpolate "undefined" into the payment dialog.
+    const response = makeBillingResponse({
+      section: 'channel',
+      action: 'create',
+    });
+
+    await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'You need to upgrade to use this feature',
+      'Move to billing',
+      'Payment Required'
+    );
+    await expect(
+      readErrorMessage(response, 'generic warning')
+    ).resolves.toBe('generic warning');
+  });
+
+  it('opens billing and withholds the response when the user confirms', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    mockDeleteDialog.mockResolvedValue(true);
+    const response = makeBillingResponse({ message: 'Upgrade required.' });
+
+    const result = await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(result).toBe(false);
+    expect(open).toHaveBeenCalledWith('/billing', '_blank');
   });
 });
 
