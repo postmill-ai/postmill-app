@@ -221,8 +221,20 @@ export const Webhooks: FC = () => {
 
   const deleteHook = useCallback((webhook: any) => async () => {
     if (await deleteDialog(t('are_you_sure_delete_webhook', 'Are you sure you want to delete this webhook?'))) {
-      await fetch(`/webhooks/${webhook.id}`, { method: 'DELETE' });
-      mutate();
+      const res = await fetch(`/webhooks/${webhook.id}`, { method: 'DELETE' });
+      // The shared fetch returns the response instead of throwing on 4xx/5xx.
+      // A refused delete (403 RBAC, 500) used to toast "Webhook deleted" and
+      // refetch while the webhook remained. Only claim success on a 2xx.
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as any));
+        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+        toaster.show(
+          message || t('webhook_delete_failed', 'Could not delete the webhook'),
+          'warning'
+        );
+        return;
+      }
+      await mutate();
       toaster.show(t('webhook_deleted', 'Webhook deleted'), 'success');
     }
   }, [fetch, mutate, toaster, t]);
