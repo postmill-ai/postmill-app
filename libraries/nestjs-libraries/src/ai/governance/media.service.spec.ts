@@ -690,6 +690,7 @@ describe('AiMediaService', () => {
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/voiceover.mp3'),
       }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     });
     const fileService = () => ({
       saveFile: vi.fn().mockResolvedValue({
@@ -1264,6 +1265,84 @@ describe('AiMediaService', () => {
       await expect(
         service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
       ).rejects.toBe(saveError);
+    });
+  });
+
+  describe('textToSpeechAndSave storage accounting', () => {
+    const voiceoverUrl = 'https://cdn.example.com/uploads/voiceover.mp3';
+
+    const setupTts = (bytes: Buffer) => {
+      const service = bareService();
+      vi.spyOn(service, 'textToSpeech').mockResolvedValue(bytes);
+      const writeBuffer = vi.fn().mockResolvedValue(voiceoverUrl);
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const assertWithinQuota = vi.fn().mockResolvedValue(undefined);
+      const saveFile = vi.fn().mockResolvedValue({
+        id: 'audio-file',
+        path: voiceoverUrl,
+        name: 'voiceover.mp3',
+      });
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
+        assertWithinQuota,
+      };
+      (service as any)._fileService = { saveFile };
+      return { service, writeBuffer, removeFile, assertWithinQuota, saveFile };
+    };
+
+    it('checks the hosted quota with the voiceover bytes before writing and records them', async () => {
+      const bytes = Buffer.from('voiceover-bytes');
+      const { service, writeBuffer, removeFile, assertWithinQuota, saveFile } = setupTts(bytes);
+
+      await expect(service.textToSpeechAndSave('hello there', { orgId: 'org-1' })).resolves.toEqual({
+        id: 'audio-file',
+        path: voiceoverUrl,
+        name: 'voiceover.mp3',
+      });
+
+      expect(assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+      expect(assertWithinQuota.mock.invocationCallOrder[0]).toBeLessThan(
+        writeBuffer.mock.invocationCallOrder[0],
+      );
+      expect(writeBuffer).toHaveBeenCalledWith(bytes, 'audio/mpeg');
+      // The byte count is passed so a cloud URL — which cannot be stat()-ed —
+      // still lands with a non-zero fileSize.
+      expect(saveFile).toHaveBeenCalledWith(
+        'org-1',
+        expect.stringMatching(/^voiceover-\d+\.mp3$/),
+        voiceoverUrl,
+        expect.stringMatching(/^voiceover-\d+\.mp3$/),
+        undefined,
+        bytes.length,
+      );
+      expect(removeFile).not.toHaveBeenCalled();
+    });
+
+    it('refuses an over-quota voiceover before writing it', async () => {
+      const { service, writeBuffer, saveFile, assertWithinQuota } = setupTts(Buffer.from('bytes'));
+      assertWithinQuota.mockRejectedValue(new HttpException('Hosted storage limit reached.', 402));
+
+      await expect(service.textToSpeechAndSave('hi', { orgId: 'org-1' })).rejects.toMatchObject({
+        status: 402,
+      });
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the written object when the file row cannot be saved', async () => {
+      const { service, removeFile, saveFile } = setupTts(Buffer.from('bytes'));
+      saveFile.mockRejectedValue(new Error('db down'));
+
+      await expect(service.textToSpeechAndSave('hi', { orgId: 'org-1' })).rejects.toThrow('db down');
+      expect(removeFile).toHaveBeenCalledWith(voiceoverUrl);
+    });
+
+    it('rethrows the save error even when cleanup also fails', async () => {
+      const { service, removeFile, saveFile } = setupTts(Buffer.from('bytes'));
+      saveFile.mockRejectedValue(new Error('db down'));
+      removeFile.mockRejectedValue(new Error('unlink failed'));
+
+      await expect(service.textToSpeechAndSave('hi', { orgId: 'org-1' })).rejects.toThrow('db down');
     });
   });
 
