@@ -62,8 +62,8 @@ export class CampaignsController {
     private _analyticsService: AnalyticsService,
   ) {}
 
-  private _parseGoals(goals?: CampaignGoalDto[]): any {
-    if (!goals) return undefined;
+  private _parseGoals(goals?: CampaignGoalDto[] | null): any {
+    if (goals === undefined || goals === null) return goals;
     return goals.map((g) => ({ metric: g.metric, target: Number(g.target) }));
   }
 
@@ -123,6 +123,7 @@ export class CampaignsController {
       startDate: body.startDate ? new Date(body.startDate) : undefined,
       endDate: body.endDate ? new Date(body.endDate) : undefined,
       utmEnabled: body.utmEnabled,
+      brandId: body.brandId,
       client: body.client,
       project: body.project,
       tags: body.tags,
@@ -143,10 +144,19 @@ export class CampaignsController {
       name: body.name,
       color: body.color,
       description: body.description,
-      startDate: body.startDate ? new Date(body.startDate) : undefined,
-      endDate: body.endDate ? new Date(body.endDate) : undefined,
+      startDate: body.startDate === undefined
+        ? undefined
+        : body.startDate === null
+          ? null
+          : new Date(body.startDate),
+      endDate: body.endDate === undefined
+        ? undefined
+        : body.endDate === null
+          ? null
+          : new Date(body.endDate),
       archived: body.archived,
       utmEnabled: body.utmEnabled,
+      brandId: body.brandId,
       client: body.client,
       project: body.project,
       tags: body.tags,

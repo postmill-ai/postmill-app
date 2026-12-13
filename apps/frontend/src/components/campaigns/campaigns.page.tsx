@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -19,6 +19,10 @@ import {
   type CampaignFilters,
 } from '@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { FilterIcon, TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const PAGE_SIZE = 25;
 
@@ -30,6 +34,10 @@ export const CampaignsPage: FC = () => {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
 
   const [filters, setFilters] = useState<CampaignFilters>(DEFAULT_CAMPAIGN_FILTERS);
   const [page, setPage] = useState(0);
@@ -46,16 +54,18 @@ export const CampaignsPage: FC = () => {
   // Full filtered + sorted result set (pagination is applied after).
   const results = useMemo(() => {
     if (!campaigns) return [];
-    const { search, status, client, tags, sort } = filters;
+    const { search, status, brandId, client, tags, sort } = filters;
     let list = campaigns.filter((c) => {
       if (status === 'active' && c.archived) return false;
       if (status === 'archived' && !c.archived) return false;
+      if (brandId && c.brandId !== brandId) return false;
       if (client && c.client !== client) return false;
       if (tags.length && !tags.every((tag) => c.tags?.includes(tag))) return false;
       if (search) {
         const q = search.toLowerCase();
         const haystack = [
           c.name,
+          c.brand?.name,
           c.description,
           c.client,
           c.project,
@@ -91,33 +101,41 @@ export const CampaignsPage: FC = () => {
   const totalPages = Math.ceil(results.length / PAGE_SIZE);
 
   const openCreateModal = useCallback((campaign?: Campaign) => {
+    if ((campaign && !canUpdate) || (!campaign && !canCreate)) return;
     modal.openModal({
       title: campaign ? t('edit_campaign', 'Edit Campaign') : t('new_campaign', 'New Campaign'),
       withCloseButton: true,
+      size: 1080,
+      height: 'calc(100dvh - 48px)',
+      top: 24,
       children: (
         <CreateEditCampaignModal
           editing={campaign || null}
-          onDone={() => {
-            modal.closeAll();
-            swrMutate('/campaigns');
-          }}
+          onDone={modal.closeAll}
         />
       ),
     });
-  }, [modal, t]);
+  }, [modal, t, canCreate, canUpdate]);
 
   // `/campaigns?new=1` is promised by the dashboard header's New Campaign button
   // and the campaigns widget's empty state; without this the param was ignored
   // and both landed on a plain list. Strip it after opening so a refresh or a
   // back-navigation doesn't reopen the modal.
   const newParam = searchParams.get('new');
+  const openingNewCampaign = useRef(false);
   useEffect(() => {
-    if (newParam !== '1') return;
+    if (newParam !== '1') {
+      openingNewCampaign.current = false;
+      return;
+    }
+    if (openingNewCampaign.current) return;
+    openingNewCampaign.current = true;
     openCreateModal();
     router.replace(pathname);
   }, [newParam, openCreateModal, router, pathname]);
 
   const openCopyModal = useCallback((campaign: Campaign) => {
+    if (!canCreate) return;
     modal.openModal({
       title: t('copy_campaign', 'Copy Campaign'),
       withCloseButton: true,
@@ -132,17 +150,19 @@ export const CampaignsPage: FC = () => {
         />
       ),
     });
-  }, [modal, t]);
+  }, [modal, t, canCreate]);
 
   const remove = useCallback(async (id: string) => {
+    if (!canDelete) return;
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
       await fetch(`/campaigns/${id}`, { method: 'DELETE' });
       toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
       swrMutate('/campaigns');
     }
-  }, [fetch, toast, t]);
+  }, [fetch, toast, t, canDelete]);
 
   const archiveCampaign = useCallback(async (campaign: Campaign) => {
+    if (!canUpdate) return;
     await fetch(`/campaigns/${campaign.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -153,7 +173,7 @@ export const CampaignsPage: FC = () => {
       'success',
     );
     swrMutate('/campaigns');
-  }, [fetch, toast, t]);
+  }, [fetch, toast, t, canUpdate]);
 
   return (
     <div className="flex-1 flex flex-col p-[24px] gap-[24px]">
@@ -164,9 +184,11 @@ export const CampaignsPage: FC = () => {
             'A campaign keeps everything behind one marketing push in a single place — its posts, channels, files, brand assets, and planning notes. Plan it all together, track how it performs as a whole, hit your goals, and share a polished report with your team or clients.'
           )}
         </p>
-        <div className="shrink-0">
-          <Button onClick={() => openCreateModal()}>{t('new', 'New')}</Button>
-        </div>
+        {canCreate && (
+          <div className="shrink-0">
+            <Button onClick={() => openCreateModal()}>{t('new', 'New')}</Button>
+          </div>
+        )}
       </div>
 
       <CampaignFilterBar
@@ -188,28 +210,29 @@ export const CampaignsPage: FC = () => {
       )}
 
       {!isLoading && campaigns && campaigns.length === 0 && (
-        <div className="flex flex-col items-center justify-center py-[60px] gap-[16px]">
-          <div className="text-[16px] text-newTableText">{t('campaigns_empty', 'No campaigns yet')}</div>
-          <p className="text-[13px] text-newTableText max-w-[400px] text-center">
-            {t('campaigns_empty_hint', 'Campaigns let you group related posts together to track their collective performance and measure the impact of your marketing initiatives.')}
-          </p>
-          <Button onClick={() => openCreateModal()}>{t('create_first_campaign', 'Create your first campaign')}</Button>
-        </div>
+        <EmptyState
+          icon={<TagIcon />}
+          title={t('campaigns_empty', 'No campaigns yet')}
+          description={t('campaigns_empty_hint', 'Campaigns let you group related posts together to track their collective performance and measure the impact of your marketing initiatives.')}
+          action={
+            <EmptyStateAction permission={['posts', 'create']} onClick={() => openCreateModal()}>
+              {t('create_first_campaign', 'Create your first campaign')}
+            </EmptyStateAction>
+          }
+        />
       )}
 
       {!isLoading && campaigns && campaigns.length > 0 && results.length === 0 && (
-        <div className="flex flex-col items-center justify-center py-[48px] gap-[12px]">
-          <div className="text-[15px] text-newTableText">
-            {t('campaigns_no_matches', 'No campaigns match your filters')}
-          </div>
-          <button
-            type="button"
-            onClick={() => { setFilters(DEFAULT_CAMPAIGN_FILTERS); setPage(0); }}
-            className="text-[13px] text-btnPrimaryAccent hover:underline"
-          >
-            {t('clear_filters', 'Clear filters')}
-          </button>
-        </div>
+        <EmptyState
+          icon={<FilterIcon />}
+          title={t('campaigns_no_matches', 'No campaigns match your filters')}
+          description={t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')}
+          action={
+            <EmptyStateAction secondary onClick={() => { setFilters(DEFAULT_CAMPAIGN_FILTERS); setPage(0); }}>
+              {t('clear_filters', 'Clear filters')}
+            </EmptyStateAction>
+          }
+        />
       )}
 
       {!isLoading && campaigns && results.length > 0 && (
@@ -222,6 +245,10 @@ export const CampaignsPage: FC = () => {
               onCopy={() => openCopyModal(campaign)}
               onArchive={() => archiveCampaign(campaign)}
               onDelete={() => remove(campaign.id)}
+              canEdit={canUpdate}
+              canCopy={canCreate}
+              canArchive={canUpdate}
+              canDelete={canDelete}
             />
           ))}
         </div>

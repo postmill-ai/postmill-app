@@ -54,7 +54,7 @@ export const DesignerAssistantPanel: FC<{
       state.updateClip(clipTarget.outputIndex, clipTarget.trackId, clipTarget.clipId, { text });
     } else if (selectedElementId) {
       state.updateElement(selectedElementId, { text, richText: undefined });
-      state.pushHistory('Apply AI copy');
+      state.pushHistory('apply_ai_copy');
     }
   };
   const applyStyle = (style: NonNullable<Suggestion['style']>) => {
@@ -64,7 +64,7 @@ export const DesignerAssistantPanel: FC<{
       state.updateClip(clipTarget.outputIndex, clipTarget.trackId, clipTarget.clipId, style);
     } else if (selectedElementId) {
       state.updateElement(selectedElementId, style);
-      state.pushHistory('Apply design suggestion');
+      state.pushHistory('apply_design_suggestion');
     }
   };
   const actionMessage = (status: DesignerSuggestionActionStatus) => {
