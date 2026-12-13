@@ -4164,6 +4164,7 @@
   "file_size_kb": "{{size}} КБ",
   "file_size_mb": "{{size}} МБ",
   "upload_max_size_toast": "Максимальный размер — {{size}} МБ.",
+  "upload_save_failed": "Не удалось сохранить загруженные медиафайлы.",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI-изображение",
   "ai_video": "AI-видео",

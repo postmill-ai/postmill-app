@@ -4162,6 +4162,7 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "İzin verilen maksimum boyut {{size}} MB'dir.",
+  "upload_save_failed": "Yüklenen medya kaydedilemedi.",
   "stock_import_fallback": "stok-içe aktarma",
   "ai_image": "AI Görseli",
   "ai_video": "AI Videosu",

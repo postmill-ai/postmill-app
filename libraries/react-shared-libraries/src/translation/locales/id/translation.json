@@ -4162,6 +4162,7 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Ukuran maksimum yang diizinkan adalah {{size}}MB.",
+  "upload_save_failed": "Tidak dapat menyimpan media yang diunggah.",
   "stock_import_fallback": "impor-stok",
   "ai_image": "Gambar AI",
   "ai_video": "Video AI",

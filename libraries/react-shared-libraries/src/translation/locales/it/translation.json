@@ -4162,6 +4162,7 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "La dimensione massima consentita è {{size}} MB.",
+  "upload_save_failed": "Impossibile salvare i file caricati.",
   "stock_import_fallback": "importazione di stock",
   "ai_image": "Immagine AI",
   "ai_video": "Video AI",

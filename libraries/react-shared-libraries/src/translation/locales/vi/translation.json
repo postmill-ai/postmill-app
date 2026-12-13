@@ -4162,6 +4162,7 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Kích thước tối đa cho phép là {{size}} MB.",
+  "upload_save_failed": "Không thể lưu tệp đã tải lên.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Hình ảnh AI",
   "ai_video": "Video AI",
