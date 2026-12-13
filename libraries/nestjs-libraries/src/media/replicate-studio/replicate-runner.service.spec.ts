@@ -16,6 +16,7 @@ vi.mock('./video-merge', () => ({
 
 import { ReplicateRunnerService } from './replicate-runner.service';
 import { ReplicateCatalogService } from './replicate-catalog.service';
+import { estimate } from './replicate-cost';
 
 function jsonResponse(body: unknown, status = 200) {
   return {
@@ -265,7 +266,7 @@ describe('ReplicateRunnerService', () => {
   });
 
   describe('runAsync', () => {
-    it('calls the community predictions URL with a version', async () => {
+    it('calls the community predictions URL with the model-resolved version', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({ id: 'pred-2', status: 'starting' }),
       );
@@ -275,7 +276,6 @@ describe('ReplicateRunnerService', () => {
         '',
         {
           modelId: 'arielreplicate/robust_video_matting',
-          versionId: 'v-community',
           input: { prompt: 'cat' },
           operation: 'video',
           folderId: 'folder-1',
@@ -288,7 +288,35 @@ describe('ReplicateRunnerService', () => {
       expect(url).toBe('https://api.replicate.com/v1/predictions');
       const init = mockSafeFetch.mock.calls[0][1] as RequestInit;
       const body = JSON.parse(init.body as string);
-      expect(body.version).toBe('v-community');
+      expect(body.version).toBe('community-version');
+    });
+
+    it('KAN-1622: resolves the version from the allowlisted model instead of a caller-supplied hash', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-foreign', status: 'starting' }),
+      );
+      mockCatalog.getModel.mockResolvedValue({ versionId: 'musicgen-latest-version' });
+
+      // `as any` on purpose: the runner signature no longer accepts a versionId.
+      // This pins the runtime guard for legacy/untyped callers that still send one.
+      await runner.runAsync('org1', '', {
+        modelId: 'meta/musicgen',
+        versionId: 'foreign-expensive-model-hash',
+        input: { prompt: 'lofi' },
+        operation: 'audio',
+      } as any);
+
+      // The version that reaches Replicate must be the one the allowlisted
+      // model resolves to — never the caller's.
+      expect(mockCatalog.getModel).toHaveBeenCalledWith('meta', 'musicgen', 'org1');
+      const body = JSON.parse(mockSafeFetch.mock.calls[0][1].body as string);
+      expect(body.version).toBe('musicgen-latest-version');
+      expect(body.version).not.toBe('foreign-expensive-model-hash');
+
+      // …and the recorded job (model + estimate) must describe what ran.
+      const jobArg = mockLifecycle.createPendingJob.mock.calls[0][0];
+      expect(jobArg.model).toBe('meta/musicgen');
+      expect(jobArg.costUsd).toBe(estimate('meta/musicgen', { prompt: 'lofi' }).usd);
     });
 
     it('truncates over-long riffusion prompts (77-token CLIP cap) before posting', async () => {
@@ -299,7 +327,6 @@ describe('ReplicateRunnerService', () => {
       const longPrompt = 'x'.repeat(400);
       await runner.runAsync('org1', '', {
         modelId: 'riffusion/riffusion',
-        versionId: 'v-riffusion',
         input: { prompt_a: longPrompt, prompt_b: 'short', denoising: 0.75 },
         operation: 'audio',
       });
@@ -375,7 +402,6 @@ describe('ReplicateRunnerService', () => {
           '',
           {
             modelId: 'attacker/expensive-model',
-            versionId: 'v-x',
             input: { prompt: 'cat' },
             operation: 'video',
           },
@@ -400,7 +426,6 @@ describe('ReplicateRunnerService', () => {
           '',
           {
             modelId: 'bytedance/seedance-1-pro',
-            versionId: 'v-1',
             input: { prompt: 'cat' },
             operation: 'video',
           },
@@ -453,7 +478,6 @@ describe('ReplicateRunnerService', () => {
         '',
         {
           modelId: 'arielreplicate/robust_video_matting',
-          versionId: '8cf61ea-model-hash',
           input: { prompt: 'cat' },
           operation: 'video',
         },
@@ -465,11 +489,11 @@ describe('ReplicateRunnerService', () => {
       // so a model hash here made community-model jobs unresolvable.
       const arg = mockLifecycle.createPendingJob.mock.calls[0][0];
       expect(arg.version ?? 'v1').toBe('v1');
-      expect(arg.version).not.toBe('8cf61ea-model-hash');
 
-      // …while the model hash still reaches Replicate as the dispatch version.
+      // …while the model's own (server-resolved) version reaches Replicate as
+      // the dispatch version — never a version supplied with the request.
       const init = mockSafeFetch.mock.calls[0][1] as RequestInit;
-      expect(JSON.parse(init.body as string).version).toBe('8cf61ea-model-hash');
+      expect(JSON.parse(init.body as string).version).toBe('community-version');
     });
   });
 
