@@ -48,7 +48,7 @@ export const ApprovedAppsComponent: FC = () => {
           t(
             'are_you_sure_revoke_access',
             'Are you sure you want to revoke access for {{name}}?',
-            { name: grant.client?.name }
+            { name: grant.client?.name, interpolation: { escapeValue: false } }
           )
         )
       ) {
@@ -76,7 +76,7 @@ export const ApprovedAppsComponent: FC = () => {
           t(
             'are_you_sure_revoke_access',
             'Are you sure you want to revoke access for {{name}}?',
-            { name: app.oauthApp?.name }
+            { name: app.oauthApp?.name, interpolation: { escapeValue: false } }
           )
         )
       ) {
@@ -174,6 +174,7 @@ export const ApprovedAppsComponent: FC = () => {
                     <div className="text-newTableText text-[12px]">
                       {t('signed_in_with_org', 'Organization: {{name}}', {
                         name: grant.organization?.name,
+                        interpolation: { escapeValue: false },
                       })}
                     </div>
                     <div className="text-newTableText text-[12px]">
