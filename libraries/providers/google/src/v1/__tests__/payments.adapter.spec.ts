@@ -315,4 +315,22 @@ describe('hooks', () => {
     expect(state?.isTrialing).toBe(false);
     expect(state?.trialEndsAt).toBeNull();
   });
+
+  it('does not report trialing when the deployment has no trial offer phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(false);
+    expect(state?.trialEndsAt).toBeNull();
+  });
 });
