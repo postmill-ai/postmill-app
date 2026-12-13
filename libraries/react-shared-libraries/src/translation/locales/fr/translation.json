@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
   "designer_submenu_video": "Vidéo",
-"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
+"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai.",
+  "autopost_save_failed": "Impossible d'enregistrer la règle de publication automatique",
+  "invite_link_unavailable": "Invitation créée, mais le lien n'a pas pu être copié",
+  "webhook_save_failed": "Impossible d'enregistrer le webhook"
 }

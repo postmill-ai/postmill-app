@@ -9122,5 +9122,8 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "autopost_save_failed": "Nie udało się zapisać reguły autopost",
+  "invite_link_unavailable": "Zaproszenie utworzone, ale nie udało się skopiować linku",
+  "webhook_save_failed": "Nie udało się zapisać webhooka"
 }

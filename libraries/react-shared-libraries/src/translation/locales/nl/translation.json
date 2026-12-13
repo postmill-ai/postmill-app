@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "autopost_save_failed": "Autopost-regel opslaan mislukt",
+  "invite_link_unavailable": "Uitnodiging aangemaakt, maar de link kon niet worden gekopieerd",
+  "webhook_save_failed": "Webhook opslaan mislukt"
 }

@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "선명하게",
   "designer_submenu_stylize": "스타일화",
   "designer_submenu_video": "비디오",
-"billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다."
+"billing_finish_trial_manager_required": "체험을 종료할 수 있는 사람은 소유자 또는 결제 관리자뿐입니다.",
+  "autopost_save_failed": "자동 게시 규칙을 저장하지 못했습니다",
+  "invite_link_unavailable": "초대는 생성되었지만 링크를 복사하지 못했습니다",
+  "webhook_save_failed": "웹훅을 저장하지 못했습니다"
 }

@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "autopost_save_failed": "Impossibile salvare la regola di autopost",
+  "invite_link_unavailable": "Invito creato, ma non è stato possibile copiare il link",
+  "webhook_save_failed": "Impossibile salvare il webhook"
 }

@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir.",
+  "autopost_save_failed": "Otomatik gönderi kuralı kaydedilemedi",
+  "invite_link_unavailable": "Davet oluşturuldu ancak bağlantı kopyalanamadı",
+  "webhook_save_failed": "Webhook kaydedilemedi"
 }

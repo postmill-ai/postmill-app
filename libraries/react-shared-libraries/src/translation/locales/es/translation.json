@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
+"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "autopost_save_failed": "No se pudo guardar la regla de autopublicación",
+  "invite_link_unavailable": "Invitación creada, pero no se pudo copiar el enlace",
+  "webhook_save_failed": "No se pudo guardar el webhook"
 }

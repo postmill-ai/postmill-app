@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
+"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "autopost_save_failed": "Không lưu được quy tắc đăng tự động",
+  "invite_link_unavailable": "Đã tạo lời mời nhưng không thể sao chép liên kết",
+  "webhook_save_failed": "Không lưu được webhook"
 }

@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "autopost_save_failed": "Could not save the autopost rule",
+  "invite_link_unavailable": "Invitation created, but the link could not be copied",
+  "webhook_save_failed": "Could not save the webhook"
 }
