@@ -14,6 +14,7 @@ import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboar
 import { FilterIcon, InboxIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { RepliesFilterBar } from './filters/replies.filter.bar';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
+import { useCampaigns } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import {
   useTeamMembers,
@@ -21,7 +22,6 @@ import {
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { groupCommentsByPost } from './comment.grouping';
-import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 interface InboxResponse {
   comments: InboxComment[];
@@ -170,12 +170,10 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
-  const { data: campaignData } = useSWR('/campaigns', () =>
-    loadCampaignCatalog(fetch, (r) => r.json())
-  );
+  const { data: campaignData } = useCampaigns();
   const campaigns = useMemo(
     () =>
-      ((campaignData as Array<{ id: string; name: string }>) || []).map((c) => ({
+      (Array.isArray(campaignData) ? campaignData : []).map((c) => ({
         id: c.id,
         name: c.name,
       })),
