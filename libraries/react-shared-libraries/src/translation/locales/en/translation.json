@@ -4944,6 +4944,8 @@
   "failed_to_load_templates": "Failed to load templates",
   "upload_in_progress": "Upload current in progress, please wait and then try again.",
   "media_upload_not_available": "Media can't be added to this field. Add it to your post instead.",
+  "media_saved_after_leaving_composer": "{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.",
+  "open_files": "Open Files",
   "invalid_value": "Invalid value",
   "failed_to_update_plug": "Failed to update plug",
   "plug_updated": "Plug updated",

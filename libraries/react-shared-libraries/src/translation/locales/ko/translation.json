@@ -4927,6 +4927,8 @@
   "failed_to_load_templates": "템플릿을 불러오지 못했습니다",
   "upload_in_progress": "업로드가 진행 중입니다. 잠시 후 다시 시도해 주세요.",
   "media_upload_not_available": "이 필드에는 미디어를 추가할 수 없습니다. 대신 게시물에 추가하세요.",
+  "media_saved_after_leaving_composer": "작성기를 떠난 후 {{count}}개의 파일 업로드가 완료되어 파일에 저장되었습니다. 파일을 열어 확인하세요.",
+  "open_files": "파일 열기",
   "invalid_value": "잘못된 값",
   "failed_to_update_plug": "플러그 업데이트 실패",
   "plug_updated": "플러그 업데이트됨",

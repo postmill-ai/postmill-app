@@ -2,6 +2,7 @@ import { BadRequestException, HttpException, Injectable, Logger, Optional } from
 import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
@@ -143,7 +144,11 @@ export class FileService {
   constructor(
     private _fileRepository: FileRepository,
     private _storageService: StorageService,
-    @Optional() private _fileUsageRepository?: FileUsageRepository
+    @Optional() private _fileUsageRepository?: FileUsageRepository,
+    // Optional so direct `new FileService(repo, storage)` in tests stays valid;
+    // Nest still injects the provider because it is registered in DatabaseModule.
+    @Optional()
+    private _notificationService?: NotificationService
   ) {}
 
   async recordUsage(
@@ -157,6 +162,66 @@ export class FileService {
     if (result === 'missing') throw new HttpException('File not found', 404);
     if (result === 'conflict') throw new HttpException('Action ID was already used for another action', 409);
     return { success: true, recorded: result === 'recorded' };
+  }
+
+  /**
+   * A completed composer upload can arrive after the editor that owned it is
+   * gone. The File rows already exist (and consumed quota), so record a
+   * persistent in-app notice for the uploader pointing at Files instead of
+   * leaving the media discoverable only by browsing the library.
+   *
+   * Only ids owned by the organization are announced — an unknown or
+   * cross-tenant id is ignored rather than leaking another org's file name.
+   */
+  async notifySavedMedia(
+    orgId: string,
+    userId: string,
+    fileIds: string[]
+  ): Promise<{ notified: boolean }> {
+    const uniqueIds = [...new Set(fileIds)].slice(0, 50);
+    if (!uniqueIds.length || !this._notificationService) {
+      return { notified: false };
+    }
+
+    const rows = await this._fileRepository.getByIds(orgId, uniqueIds);
+    if (!rows.length) {
+      return { notified: false };
+    }
+
+    const names = rows
+      .slice(0, 3)
+      .map((row) => row.originalName || row.name);
+    const label = names.join(', ');
+    const remaining = rows.length - names.length;
+    const subject =
+      rows.length === 1
+        ? `${label} finished uploading to Files after you left the composer`
+        : `${label}${remaining > 0 ? ` and ${remaining} more` : ''} finished uploading to Files after you left the composer`;
+
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'Upload saved to Files',
+        message: `${subject}. Open Files to find ${rows.length === 1 ? 'it' : 'them'}.`,
+        link: '/files',
+        metadata: {
+          reason: 'composer-left',
+          fileIds: rows.map((row) => row.id),
+        },
+        // Only the member who performed the upload, in-app only: this is a
+        // recovery notice for a just-completed action, not an email/push alert.
+        targetUserIds: [userId],
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Saved-media notice for org=${orgId} failed: ${(err as Error)?.message}`
+      );
+      return { notified: false };
+    }
+
+    return { notified: true };
   }
 
   /**

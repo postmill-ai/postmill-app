@@ -4932,6 +4932,8 @@
   "failed_to_load_templates": "Error al cargar plantillas",
   "upload_in_progress": "La subida está en curso, espera e inténtalo de nuevo.",
   "media_upload_not_available": "No se pueden añadir medios a este campo. Añádelos a tu publicación en su lugar.",
+  "media_saved_after_leaving_composer": "{{count}} archivo(s) terminaron de subirse a Archivos después de que salieras del compositor. Abre Archivos para encontrarlos.",
+  "open_files": "Abrir Archivos",
   "invalid_value": "Valor no válido",
   "failed_to_update_plug": "Error al actualizar el plug",
   "plug_updated": "Plug actualizado",

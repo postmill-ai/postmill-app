@@ -738,6 +738,7 @@ export const Editor: FC<{
   }, [emojiPickerOpen]);
   const t = useT();
   const toaster = useToaster();
+  const fetch = useFetch();
   const [editorInstance, setEditorInstance] = useState<any>(null);
   const editorRef = useCallback(
     (instance: { editor: any } | null) => {
@@ -760,6 +761,48 @@ export const Editor: FC<{
     );
   }, [toaster, t]);
 
+  // The Uppy instance outlives this editor: a batch can finish after the
+  // composer was closed or the user navigated away. Completing then must not
+  // append to a dead draft and vanish into the passive Files list.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const notifyLateUpload = useCallback(
+    async (saved: any[]) => {
+      const files = saved.filter((file) => file?.id);
+      if (!files.length) return;
+
+      toaster.show(
+        t(
+          'media_saved_after_leaving_composer',
+          '{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.',
+          { count: files.length }
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+
+      // The toast is immediate; the notification row keeps the completed upload
+      // discoverable after it fades (or after a reload) in the header bell.
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: files.map((file) => file.id) }),
+        });
+      } catch {
+        // Best-effort: the upload already succeeded and the toast still points
+        // at Files, so a failed notice must not surface an upload error.
+      }
+    },
+    [t, toaster, fetch]
+  );
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
@@ -767,10 +810,15 @@ export const Editor: FC<{
         uppy.clear();
         return;
       }
+      const files = Array.isArray(result) ? result : [];
+      if (!mountedRef.current) {
+        void notifyLateUpload(files);
+        return;
+      }
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
-      const attached = appendImages?.(result) !== false;
+      const attached = appendImages?.(files) !== false;
       if (!attached) {
         toaster.show(
           t(

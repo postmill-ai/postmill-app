@@ -4932,6 +4932,8 @@
   "failed_to_load_templates": "Falha ao carregar modelos",
   "upload_in_progress": "O upload está em andamento, aguarde e tente novamente.",
   "media_upload_not_available": "Não é possível adicionar mídia a este campo. Adicione-a à sua publicação.",
+  "media_saved_after_leaving_composer": "{{count}} arquivo(s) terminaram de ser enviados para Arquivos depois que você saiu do compositor. Abra Arquivos para encontrá-los.",
+  "open_files": "Abrir Arquivos",
   "invalid_value": "Valor inválido",
   "failed_to_update_plug": "Falha ao atualizar plug",
   "plug_updated": "Plug atualizado",

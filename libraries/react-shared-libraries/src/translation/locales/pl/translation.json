@@ -4945,6 +4945,8 @@
   "failed_to_load_templates": "Nie udało się wczytać szablonów",
   "upload_in_progress": "Trwa przesyłanie. Poczekaj i spróbuj ponownie.",
   "media_upload_not_available": "Nie można dodać multimediów do tego pola. Dodaj je do posta.",
+  "media_saved_after_leaving_composer": "{{count}} plików zostało przesłanych do Plików po opuszczeniu kompozytora. Otwórz Pliki, aby je znaleźć.",
+  "open_files": "Otwórz Pliki",
   "invalid_value": "Nieprawidłowa wartość",
   "failed_to_update_plug": "Nie udało się zaktualizować wtyczki",
   "plug_updated": "Zaktualizowano wtyczkę",
