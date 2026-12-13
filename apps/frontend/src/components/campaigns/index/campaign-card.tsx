@@ -5,9 +5,13 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import useSWR from 'swr';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import Link from 'next/link';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+
+dayjs.extend(utc);
 
 interface CampaignEngagement {
   totalViews: number;
@@ -32,6 +36,10 @@ interface CampaignCardProps {
   onCopy: () => void;
   onArchive: () => void;
   onDelete: () => void;
+  canEdit: boolean;
+  canCopy: boolean;
+  canArchive: boolean;
+  canDelete: boolean;
 }
 
 export const CampaignCard: FC<CampaignCardProps> = ({
@@ -40,6 +48,10 @@ export const CampaignCard: FC<CampaignCardProps> = ({
   onCopy,
   onArchive,
   onDelete,
+  canEdit,
+  canCopy,
+  canArchive,
+  canDelete,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -70,22 +82,26 @@ export const CampaignCard: FC<CampaignCardProps> = ({
               </span>
             )}
           </div>
-          <KebabMenu
-            ariaLabel={t('campaign_actions', 'Campaign actions')}
-            insideLink
-            items={[
-              { label: t('edit', 'Edit'), onClick: onEdit },
-              { label: t('copy', 'Copy'), onClick: onCopy },
-              {
-                label: campaign.archived
-                  ? t('unarchive', 'Unarchive')
-                  : t('archive', 'Archive'),
-                onClick: onArchive,
-              },
-              { divider: true },
-              { label: t('delete', 'Delete'), onClick: onDelete, danger: true },
-            ]}
-          />
+          {(canEdit || canCopy || canArchive || canDelete) && (
+            <KebabMenu
+              ariaLabel={t('campaign_actions', 'Campaign actions')}
+              insideLink
+              items={[
+                ...(canEdit ? [{ label: t('edit', 'Edit'), onClick: onEdit }] : []),
+                ...(canCopy ? [{ label: t('copy', 'Copy'), onClick: onCopy }] : []),
+                ...(canArchive ? [{
+                  label: campaign.archived
+                    ? t('unarchive', 'Unarchive')
+                    : t('archive', 'Archive'),
+                  onClick: onArchive,
+                }] : []),
+                ...(canDelete ? [
+                  ...((canEdit || canCopy || canArchive) ? [{ divider: true as const }] : []),
+                  { label: t('delete', 'Delete'), onClick: onDelete, danger: true },
+                ] : []),
+              ]}
+            />
+          )}
         </div>
         {campaign.description && (
           <p className="text-[12px] text-newTableText">{campaign.description}</p>
@@ -93,7 +109,10 @@ export const CampaignCard: FC<CampaignCardProps> = ({
         <div className="flex gap-[16px] text-[12px] text-newTableText flex-wrap">
           <span>{campaign._count.posts} {t('posts', 'Posts')}</span>
           {campaign.startDate && (
-            <span>{dayjs(campaign.startDate).format(t('campaign_card_start_date_format', 'MMM D'))} - {campaign.endDate ? dayjs(campaign.endDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('ongoing', 'Ongoing')}</span>
+            <span>{formatDisplayDate(dayjs.utc(campaign.startDate))} - {campaign.endDate ? formatDisplayDate(dayjs.utc(campaign.endDate)) : t('ongoing', 'Ongoing')}</span>
+          )}
+          {campaign.brand && (
+            <span>{t('brand', 'Brand')}: {campaign.brand.name}</span>
           )}
           {campaign.client && (
             <span>{t('client', 'Client')}: {campaign.client}</span>

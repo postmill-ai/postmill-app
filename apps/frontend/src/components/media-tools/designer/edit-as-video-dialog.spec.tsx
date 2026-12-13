@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { EditAsVideoDialog } from './edit-as-video-dialog';
+import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { createDesignerStore } from './designer.store';
 import type { DesignAutosave } from './designer-autosave';
 
@@ -65,6 +65,21 @@ const makeAutosave = () => ({
 describe('EditAsVideoDialog', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => cleanup());
+
+  it('loads the converted design with its server metadata', () => {
+    const store = makeStore();
+    loadConvertedDesign(store, {
+      ...conversionResult.design,
+      folder: { id: 'folder-1', name: 'Campaigns' },
+      updatedAt: '2026-02-03T04:05:06.000Z',
+      isUserNamed: true,
+    });
+
+    expect(store.getState().designId).toBe('video-1');
+    expect(store.getState().designFolder).toEqual({ id: 'folder-1', name: 'Campaigns' });
+    expect(store.getState().lastSaved).toEqual(new Date('2026-02-03T04:05:06.000Z'));
+    expect(store.getState().isUserNamed).toBe(true);
+  });
 
   it('cancel performs no save or conversion request', () => {
     const store = makeStore();

@@ -32,7 +32,10 @@ export const DribbbleTeams: FC<{
     onChange(event);
   };
   useEffect(() => {
-    customFunc.get('teams').then((data) => setOrgs(data));
+    customFunc
+      .get('teams')
+      .then((data) => setOrgs(data))
+      .catch(() => setOrgs([]));
   }, []);
   if (!orgs) {
     return null;

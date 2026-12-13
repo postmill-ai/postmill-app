@@ -5,7 +5,9 @@ import Link from 'next/link';
 import clsx from 'clsx';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { FilterIcon, MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { RenderQueue } from '@postmill-ai/frontend/components/media-tools/studio-kit/render-queue';
 import type { StudioJob } from '@postmill-ai/frontend/components/media-tools/studio-kit/types';
 import {
@@ -165,7 +167,8 @@ export const MediaQueue: React.FC = () => {
           )}
         />
       ) : isEmpty ? (
-        <EmptyState
+        <OnboardingEmptyState
+          icon={status ? <FilterIcon /> : <MediaIcon />}
           title={
             status
               ? t('media_queue_empty_filtered_title', 'Nothing with that status')
@@ -182,16 +185,9 @@ export const MediaQueue: React.FC = () => {
                   'Generate an image, video or audio clip in any studio and it shows up here.'
                 )
           }
-          action={
-            status ? undefined : (
-              <Link
-                href="/media"
-                className="inline-flex items-center px-[16px] py-[9px] rounded-[8px] bg-[#2B5CD3] text-white text-[13px] font-[600] hover:bg-[#2B5CD3]/85 transition-colors"
-              >
-                {t('media_queue_empty_cta', 'Open a studio')}
-              </Link>
-            )
-          }
+          topic="media"
+          filtered={!!status}
+          onClearFilters={() => setStatus(null)}
         />
       ) : (
         <>
@@ -244,7 +240,7 @@ export const MediaQueuePanel: React.FC = () => {
   return (
     <section className="flex flex-col gap-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-[10px]">
-        <h2 className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText">
+        <h2 className="eyebrow-label">
           {t('media_queue_title', 'Render queue')}
           {active > 0 && (
             <span className="ms-[8px] inline-flex items-center gap-[5px] rounded-full bg-amber-500/10 px-[8px] py-[2px] text-[10px] font-[600] normal-case tracking-normal text-amber-600">

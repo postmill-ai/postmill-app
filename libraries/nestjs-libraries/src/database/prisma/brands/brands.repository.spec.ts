@@ -13,12 +13,20 @@ function makeModel() {
       delete: vi.fn(),
       count: vi.fn(),
     },
+    brandHashtagSet: {
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      count: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+    },
   };
 }
 
 function makeRepo(model = makeModel()) {
   return {
-    repo: new BrandsRepository({ model } as any),
+    repo: new BrandsRepository({ model } as any, { model } as any),
     model,
   };
 }
@@ -28,6 +36,25 @@ beforeEach(() => {
 });
 
 describe('BrandsRepository — tenant isolation', () => {
+  describe('getBrandSummaries', () => {
+    it('keeps the org ordering and counts only live templates', async () => {
+      const { repo, model } = makeRepo();
+      await repo.getBrandSummaries('org-1');
+
+      expect(model.aIBrandProfile.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1' },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        include: {
+          _count: {
+            select: {
+              designTemplates: { where: { deletedAt: null } },
+            },
+          },
+        },
+      });
+    });
+  });
+
   describe('setBrandAsDefault', () => {
     it('returns null and does not update when the brand belongs to another org', async () => {
       const { repo, model } = makeRepo();
@@ -151,6 +178,53 @@ describe('BrandsRepository — tenant isolation', () => {
       expect(model.aIBrandProfile.delete).toHaveBeenCalledWith({
         where: { id: 'brand-1', organizationId: 'org-1' },
       });
+    });
+  });
+
+  describe('hashtag sets', () => {
+    it('lists and creates within the org and brand', async () => {
+      const { repo, model } = makeRepo();
+      const data = { name: 'Launch', hashtags: ['one'] };
+      await repo.listHashtagSets('org-1', 'brand-1');
+      await repo.countHashtagSets('org-1', 'brand-1');
+      await repo.createHashtagSet('org-1', 'brand-1', data);
+
+      expect(model.brandHashtagSet.count).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', brandProfileId: 'brand-1' },
+      });
+      expect(model.brandHashtagSet.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', brandProfileId: 'brand-1' },
+        orderBy: [{ name: 'asc' }, { createdAt: 'asc' }],
+      });
+      expect(model.brandHashtagSet.create).toHaveBeenCalledWith({
+        data: { organizationId: 'org-1', brandProfileId: 'brand-1', ...data },
+      });
+    });
+
+    it('does not update or delete a set outside the org and brand', async () => {
+      const { repo, model } = makeRepo();
+      model.brandHashtagSet.findFirst.mockResolvedValue(null);
+
+      await expect(repo.updateHashtagSet('org-1', 'brand-1', 'foreign', { name: 'Set', hashtags: ['one'] }))
+        .resolves.toBeNull();
+      await expect(repo.deleteHashtagSet('org-1', 'brand-1', 'foreign')).resolves.toBeNull();
+      expect(model.brandHashtagSet.findFirst).toHaveBeenCalledWith({
+        where: { id: 'foreign', organizationId: 'org-1', brandProfileId: 'brand-1' },
+      });
+      expect(model.brandHashtagSet.update).not.toHaveBeenCalled();
+      expect(model.brandHashtagSet.delete).not.toHaveBeenCalled();
+    });
+
+    it('updates and deletes only after an org-and-brand-scoped read', async () => {
+      const { repo, model } = makeRepo();
+      model.brandHashtagSet.findFirst.mockResolvedValue({ id: 'set-1' });
+      const data = { name: 'Updated', hashtags: ['two'] };
+
+      await repo.updateHashtagSet('org-1', 'brand-1', 'set-1', data);
+      await repo.deleteHashtagSet('org-1', 'brand-1', 'set-1');
+
+      expect(model.brandHashtagSet.update).toHaveBeenCalledWith({ where: { id: 'set-1' }, data });
+      expect(model.brandHashtagSet.delete).toHaveBeenCalledWith({ where: { id: 'set-1' } });
     });
   });
 
