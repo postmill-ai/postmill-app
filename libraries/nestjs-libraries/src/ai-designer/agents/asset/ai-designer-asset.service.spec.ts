@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
@@ -28,10 +29,13 @@ const makeService = () => {
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1', path: '/file-1.png' }),
     saveGeneratedMedia: vi.fn().mockResolvedValue({ id: 'file-1', path: '/file-1.png' }),
   };
+  const adapter = {
+    writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  };
   const storageService = {
-    getLocalAdapterForOrg: vi.fn().mockResolvedValue({
-      writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
-    }),
+    getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   };
   const stockMedia = {
     searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
@@ -46,6 +50,8 @@ const makeService = () => {
     ),
     aiDefaults,
     fileService,
+    storageService,
+    adapter,
     stockMedia,
   };
 };
@@ -832,6 +838,7 @@ describe('AiDesignerAssetService intrinsic size analysis (round 7 workstream D)'
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
       }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     };
     const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
     return {
@@ -1001,6 +1008,7 @@ describe('AiDesignerAssetService gradient fallback aspect (round 7 C4)', () => {
           return '/fallback.png';
         }),
       }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     };
     const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
     const service = new AiDesignerAssetService(
@@ -1451,5 +1459,78 @@ describe('AiDesignerAssetService intermediate stamping', () => {
         metadata: { aiDesigner: 'asset', sessionId: SESSION_ID },
       })
     );
+  });
+});
+
+describe('AiDesignerAssetService storage accounting', () => {
+  const dataUrl = (bytes: Buffer) =>
+    `data:image/png;base64,${bytes.toString('base64')}`;
+
+  it('checks the hosted quota with the decoded bytes before writing a data-URL asset', async () => {
+    const { service, aiDefaults, storageService, adapter, fileService } =
+      makeService();
+    const bytes = Buffer.from('generated-asset-bytes');
+    aiDefaults.textToImage.mockResolvedValue(dataUrl(bytes));
+
+    await (service as any)._handler(makeContext());
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(
+      ORG_ID,
+      bytes.length
+    );
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[0]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({ fileSize: bytes.length })
+    );
+  });
+
+  it('refuses an over-quota data-URL asset before writing it', async () => {
+    const { service, aiDefaults, storageService, adapter, fileService } =
+      makeService();
+    aiDefaults.textToImage.mockResolvedValue(dataUrl(Buffer.from('asset')));
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException('Hosted storage limit reached.', 402)
+    );
+
+    await (service as any)._handler(makeContext());
+
+    expect(adapter.writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('removes the written asset object when its File row cannot be saved', async () => {
+    const { service, aiDefaults, adapter, fileService } = makeService();
+    aiDefaults.textToImage.mockResolvedValue(dataUrl(Buffer.from('asset')));
+    fileService.saveGeneratedMedia.mockRejectedValueOnce(new Error('db down'));
+
+    await (service as any)._handler(makeContext());
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/fallback.png');
+  });
+
+  it('checks the quota with the gradient bytes before writing the last-resort fallback', async () => {
+    const { service, aiDefaults, storageService, adapter } = makeService();
+    aiDefaults.textToImage.mockRejectedValue(new Error('provider down'));
+
+    await (service as any)._handler(makeContext());
+
+    const gradientBytes = storageService.assertWithinQuota.mock.calls[0]?.[1];
+    expect(gradientBytes).toBeGreaterThan(0);
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[0]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+  });
+
+  it('removes the gradient object when its File row cannot be saved', async () => {
+    const { service, aiDefaults, adapter, fileService } = makeService();
+    aiDefaults.textToImage.mockRejectedValue(new Error('provider down'));
+    fileService.saveGeneratedMedia.mockRejectedValue(new Error('db down'));
+
+    await (service as any)._handler(makeContext());
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/fallback.png');
   });
 });

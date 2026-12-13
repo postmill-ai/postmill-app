@@ -736,15 +736,27 @@ export class AiDesignerAssetService implements OnModuleInit {
       const buffer = Buffer.from(match[2], 'base64');
       if (buffer.length > MAX_DATA_URL_MEDIA_BYTES) return null;
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+      // Quota-check the real bytes BEFORE writing, like every other buffer
+      // path: the row save below re-checks with the same count, so an
+      // over-quota asset is never written and cannot leave an untracked
+      // object behind when the check would have refused it.
+      await this._storageService.assertWithinQuota(orgId, buffer.length);
       const path = await adapter.writeBuffer(buffer, mime);
-      const file = await this._fileService.saveGeneratedMedia(orgId, {
-        name: brief.slice(0, 40) || 'ai-asset',
-        path,
-        type: mime,
-        folderId: null,
-        fileSize: buffer.length,
-        metadata: this._assetStamp(sessionId),
-      });
+      let file;
+      try {
+        file = await this._fileService.saveGeneratedMedia(orgId, {
+          name: brief.slice(0, 40) || 'ai-asset',
+          path,
+          type: mime,
+          folderId: null,
+          fileSize: buffer.length,
+          metadata: this._assetStamp(sessionId),
+        });
+      } catch (err) {
+        // The object already exists; a failed row save must not orphan it.
+        await adapter.removeFile(path).catch(() => undefined);
+        throw err;
+      }
       return { id: file.id, path: file.path };
     } catch {
       return null;
@@ -765,15 +777,26 @@ export class AiDesignerAssetService implements OnModuleInit {
         .toBuffer();
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+      // Same pre-write quota gate as the data-URL import: check the gradient
+      // bytes before they reach storage, so an over-quota fallback is refused
+      // instead of written and orphaned.
+      await this._storageService.assertWithinQuota(orgId, buffer.length);
       const path = await adapter.writeBuffer(buffer, 'image/png');
-      const file = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${need.brief.slice(0, 40)}-fallback`,
-        path,
-        type: 'image/png',
-        folderId: null,
-        fileSize: buffer.length,
-        metadata: this._assetStamp(sessionId),
-      });
+      let file;
+      try {
+        file = await this._fileService.saveGeneratedMedia(orgId, {
+          name: `${need.brief.slice(0, 40)}-fallback`,
+          path,
+          type: 'image/png',
+          folderId: null,
+          fileSize: buffer.length,
+          metadata: this._assetStamp(sessionId),
+        });
+      } catch (err) {
+        // The object already exists; a failed row save must not orphan it.
+        await adapter.removeFile(path).catch(() => undefined);
+        throw err;
+      }
 
       return await this._toResult(need, file, 'gradient');
     } catch (err) {
