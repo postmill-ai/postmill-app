@@ -142,6 +142,23 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
     expect(mockShow).not.toHaveBeenCalled();
     expect(result).toBe(true);
   });
+
+  it('does not toast a budget refusal as rate limiting', async () => {
+    const body = {
+      statusCode: 429,
+      error: 'BudgetExceeded',
+      message: 'org_budget_exceeded',
+    };
+
+    const result = await capturedAfterRequest(
+      '/media/replicate/run/sync',
+      {},
+      makeResponse(429, {}, body)
+    );
+
+    expect(mockShow).not.toHaveBeenCalled();
+    expect(result).toBe(true);
+  });
 });
 
 describe('LayoutContext afterRequest — payment required', () => {

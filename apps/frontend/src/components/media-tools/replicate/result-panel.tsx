@@ -13,6 +13,7 @@ import { ElapsedTimer } from './elapsed-timer';
 import { useGenerate } from './use-generate';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import type { GeneratedMediaMetadata } from '../studio-kit/types';
 
 type Medium = 'image' | 'video' | 'audio';
@@ -168,12 +169,14 @@ export function ResultPanel({ medium }: { medium: Medium }) {
   const runState = useReplicateStore((s) => s.runState);
   const result = useReplicateStore((s) => s.result);
   const error = useReplicateStore((s) => s.error);
+  const budgetExceeded = useReplicateStore((s) => s.budgetExceeded);
   const selectedModel = useReplicateStore((s) => s.selectedModel);
   const selectedCategory = useReplicateStore((s) => s.selectedCategory);
   const saveFolderId = useReplicateStore((s) => s.saveFolderId);
   const setResult = useReplicateStore((s) => s.setResult);
   const setRunState = useReplicateStore((s) => s.setRunState);
   const setError = useReplicateStore((s) => s.setError);
+  const setBudgetExceeded = useReplicateStore((s) => s.setBudgetExceeded);
   const resultJobId = useReplicateStore((s) => s.result?.jobId);
 
   const fetch = useFetch();
@@ -200,15 +203,17 @@ export function ResultPanel({ medium }: { medium: Medium }) {
     }
     if (jobData?.status === 'failed') {
       setError(presentJobError(t, jobData.error).message);
+      setBudgetExceeded(false);
       setRunState('error');
     }
-  }, [jobData, setResult, setRunState, setError, resultJobId, t]);
+  }, [jobData, setResult, setRunState, setError, setBudgetExceeded, resultJobId, t]);
 
   const handleNew = useCallback(() => {
     setResult(null);
     setError(null);
+    setBudgetExceeded(false);
     setRunState('idle');
-  }, [setResult, setError, setRunState]);
+  }, [setResult, setError, setBudgetExceeded, setRunState]);
 
   const handleSaveToFiles = useCallback(
     async (url: string) => {
@@ -332,7 +337,14 @@ export function ResultPanel({ medium }: { medium: Medium }) {
       <Frame>
         <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-red-900/50 bg-red-950/20 py-16 px-6">
           <p className="text-dangerText text-center">{error || t('generation_failed', 'Generation failed')}</p>
-          {!isInputError && (
+          {budgetExceeded && (
+            <p className="text-xs text-newTextColor/65 text-center max-w-sm">
+              <a href={AI_SETUP_HREF} className="text-btnPrimaryAccent underline">
+                {t('provider_error_open_settings', 'Open settings')}
+              </a>
+            </p>
+          )}
+          {!isInputError && !budgetExceeded && (
             <p className="text-xs text-newTextColor/65 text-center max-w-sm">
               {t('check_replicate_balance_prefix', 'If a generation fails for no clear reason, check your')}{' '}
               <a

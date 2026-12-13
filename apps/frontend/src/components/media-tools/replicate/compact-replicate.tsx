@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { MEDIA_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { useReplicateStore, type CategoryDefinition } from './replicate.store';
@@ -16,6 +17,11 @@ import { missingRequiredFields } from './use-generate';
 import { sanitizeModelInput } from './sanitize-input';
 import { hasVeoReferenceImages, validateModelInput } from './model-policy';
 import { replicateCharacterReferences, type CharacterReference } from '../designer/character-references';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededBody,
+} from './budget-error';
 import type { CompactOperation, CompactStudioResult } from '../studio-kit/compact-registry';
 import type { GeneratedMediaMetadata } from '../studio-kit/types';
 
@@ -110,8 +116,10 @@ export const CompactReplicate: FC<{
   const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [budgetExceeded, setBudgetExceeded] = useState(false);
   const fail = useCallback(
-    (message: string) => {
+    (message: string, budget = false) => {
+      setBudgetExceeded(budget);
       setError(message);
       onError?.(message);
     },
@@ -251,6 +259,7 @@ export const CompactReplicate: FC<{
     const input = sanitizeModelInput(raw, schema);
     setStarting(true);
     setError(null);
+    setBudgetExceeded(false);
     try {
       const endpoint = categoryDef.execution === 'sync' ? '/run/sync' : '/run/async';
       const res = await fetch(`/media/replicate${endpoint}`, {
@@ -265,6 +274,13 @@ export const CompactReplicate: FC<{
         }),
       });
       if (!res.ok) {
+        // Budget refusals reuse the 429 status: show the translated budget copy
+        // and a Settings → AI link instead of the raw error code.
+        const body = await res.clone().json().catch(() => null);
+        if (res.status === 429 && isBudgetExceededBody(body)) {
+          fail(t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK), true);
+          return;
+        }
         throw new Error(await readErrorMessage(res, t('generation_failed', 'Generation failed')));
       }
       const data = await res.json();
@@ -398,6 +414,14 @@ export const CompactReplicate: FC<{
       {error && (
         <div role="alert" className="text-[12px] text-dangerText">
           {error}
+          {budgetExceeded && (
+            <>
+              {' '}
+              <a href={AI_SETUP_HREF} className="underline">
+                {t('provider_error_open_settings', 'Open settings')}
+              </a>
+            </>
+          )}
         </div>
       )}
     </div>

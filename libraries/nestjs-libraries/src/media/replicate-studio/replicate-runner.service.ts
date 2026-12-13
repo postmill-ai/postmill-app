@@ -14,7 +14,7 @@ import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/d
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { estimate } from './replicate-cost';
+import { estimateBillableCost } from './replicate-cost';
 import { isWarm, MODEL_ALLOWLIST } from './replicate-catalog.allowlist';
 import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
 import { renderWorkDir } from '@postmill-ai/nestjs-libraries/media/design-render/render-job-spec';
@@ -473,7 +473,11 @@ export class ReplicateRunnerService {
         params.modelId,
         await this._resolveInputUrls(params.input, orgId),
       );
-      const costUsd = estimate(params.modelId, resolvedInput).usd;
+      const costUsd = estimateBillableCost(
+        params.modelId,
+        resolvedInput,
+        params.operation,
+      );
       const reservationId = await this._admitBudget(orgId, costUsd);
 
       try {
@@ -567,7 +571,11 @@ export class ReplicateRunnerService {
         params.modelId,
         await this._resolveInputUrls(params.input, orgId),
       );
-      const costUsd = estimate(params.modelId, resolvedInput).usd;
+      const costUsd = estimateBillableCost(
+        params.modelId,
+        resolvedInput,
+        params.operation,
+      );
       const reservationId = await this._admitBudget(orgId, costUsd);
 
       try {

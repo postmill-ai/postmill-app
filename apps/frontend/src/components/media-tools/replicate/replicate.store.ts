@@ -66,6 +66,8 @@ interface ReplicateState {
   // Settings snapshot captured at generate time, shown in the result details card.
   resultMeta: { modelName: string; input: Record<string, unknown> } | null;
   error: string | null;
+  /** The last failure was an org/provider AI budget refusal (HTTP 429 BudgetExceeded). */
+  budgetExceeded: boolean;
   // null is the Files root; undefined means no destination has been selected.
   saveFolderId: string | null | undefined;
   /**
@@ -87,6 +89,7 @@ interface ReplicateState {
   setResult: (result: RunResult | null) => void;
   setResultMeta: (meta: { modelName: string; input: Record<string, unknown> } | null) => void;
   setError: (error: string | null) => void;
+  setBudgetExceeded: (exceeded: boolean) => void;
   setSaveFolderId: (id: string | null) => void;
   setCanvasAspectRatio: (ratio: string | null) => void;
   addToHistory: (entry: { jobId: string; modelId: string }) => void;
@@ -139,6 +142,7 @@ const initialState: Pick<
   | 'result'
   | 'resultMeta'
   | 'error'
+  | 'budgetExceeded'
   | 'saveFolderId'
   | 'canvasAspectRatio'
   | 'history'
@@ -154,6 +158,7 @@ const initialState: Pick<
   result: null,
   resultMeta: null,
   error: null,
+  budgetExceeded: false,
   saveFolderId: null,
   canvasAspectRatio: null,
   history: [],
@@ -174,6 +179,7 @@ export const useReplicateStore = create<ReplicateState>((set, get) => ({
       result: null,
       resultMeta: null,
       error: null,
+      budgetExceeded: false,
     });
   },
 
@@ -209,6 +215,8 @@ export const useReplicateStore = create<ReplicateState>((set, get) => ({
   setResultMeta: (meta) => set({ resultMeta: meta }),
 
   setError: (error) => set({ error }),
+
+  setBudgetExceeded: (exceeded) => set({ budgetExceeded: exceeded }),
 
   setSaveFolderId: (id) => set({ saveFolderId: id }),
 

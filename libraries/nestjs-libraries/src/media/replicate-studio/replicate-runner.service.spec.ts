@@ -175,6 +175,34 @@ describe('ReplicateRunnerService', () => {
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
     });
 
+    it('reserves and records the media facade image default for an unpriced model', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'succeeded',
+          output: 'https://rep/out.png',
+        }),
+      );
+
+      await runner.runSync('org1', 'user-1', {
+        modelId: 'nightmareai/real-esrgan',
+        input: { image: 'https://rep/in.png' },
+        operation: 'image',
+      });
+
+      // Not in PRICE_MAP: admission falls back to the facade's image default so
+      // the run still consumes headroom instead of reserving zero.
+      expect(mockBudget.checkBudget).toHaveBeenCalledWith(
+        'media',
+        'org1',
+        'replicate',
+        { reservationUsd: 0.04 },
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ costUsd: 0.04 }),
+      );
+    });
+
     it('refuses a sync run before calling the provider when the budget is exhausted', async () => {
       mockBudget.checkBudget.mockResolvedValue({
         allowed: false,
@@ -353,6 +381,31 @@ describe('ReplicateRunnerService', () => {
         costUsd: 0.025,
       });
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('reserves and records the media facade audio default for an unpriced model', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+
+      await runner.runAsync('org1', 'user-1', {
+        modelId: 'meta/musicgen',
+        input: { prompt: 'ambient' },
+        operation: 'audio',
+      });
+
+      expect(mockBudget.checkBudget).toHaveBeenCalledWith(
+        'media',
+        'org1',
+        'replicate',
+        { reservationUsd: 0.1 },
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ costUsd: 0.1 }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.1,
+      });
     });
 
     it('refuses an async run before creating a job when the budget is exhausted', async () => {
