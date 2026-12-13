@@ -1,0 +1,216 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  instances: [] as any[],
+  fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
+  setLocked: vi.fn(),
+  toast: vi.fn(),
+}));
+
+vi.mock('@uppy/core', () => {
+  class BasePlugin {}
+
+  class Uppy {
+    files: Record<string, any> = {};
+    handlers: Record<string, ((...args: any[]) => any)[]> = {};
+    preprocessors: ((fileIDs: string[]) => Promise<void>)[] = [];
+
+    constructor() {
+      h.instances.push(this);
+    }
+
+    addPreProcessor(callback: (fileIDs: string[]) => Promise<void>) {
+      this.preprocessors.push(callback);
+    }
+
+    use() {}
+
+    on(event: string, callback: (...args: any[]) => any) {
+      (this.handlers[event] ||= []).push(callback);
+    }
+
+    once() {}
+
+    iteratePlugins() {}
+
+    removeFile(id: string) {
+      delete this.files[id];
+    }
+
+    setFileMeta() {}
+
+    setFileState() {}
+
+    setOptions() {}
+
+    getFiles() {
+      return Object.values(this.files);
+    }
+
+    getState() {
+      return { files: this.files, info: [] };
+    }
+
+    clear() {}
+
+    log() {}
+
+    info() {}
+
+    runPreProcessors(fileIDs: string[]) {
+      return Promise.all(this.preprocessors.map((callback) => callback(fileIDs)));
+    }
+  }
+
+  return { default: Uppy, Uppy, BasePlugin };
+});
+
+vi.mock('@uppy/compressor', () => ({
+  default: class Compressor {},
+}));
+
+vi.mock('@uppy/react', () => ({
+  Dashboard: () => null,
+}));
+
+vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
+  getUppyUploadPlugin: () => ({ plugin: class Plugin {}, options: {} }),
+}));
+
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => ({
+    backendUrl: 'http://backend.test',
+    disableImageCompression: true,
+    transloadit: [],
+  }),
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => h.fetch,
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: h.toast }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: (selector: (state: any) => any) =>
+    selector({ setLocked: h.setLocked }),
+}));
+
+const messages: Record<string, string> = {
+  file_upload_limit_exceeded_detailed:
+    '{{fileName}} is {{fileSize}}; the {{category}} limit is {{maxSize}}.',
+};
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback: string, vars?: Record<string, unknown>) => {
+    let text = messages[key] ?? fallback;
+    for (const [name, value] of Object.entries(vars ?? {})) {
+      text = text.split(`{{${name}}}`).join(String(value));
+    }
+    return text;
+  },
+}));
+
+vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
+  useUppyDashboardA11y: () => undefined,
+}));
+
+import { useUppyUploader } from './new.uploader';
+
+const MB = 1024 * 1024;
+
+const limits = (imageMaxBytes: number) => ({
+  maxBytes: 1024 * MB,
+  image: { maxBytes: imageMaxBytes },
+  video: { maxBytes: 1024 * MB },
+  audio: { maxBytes: 50 * MB },
+  document: { maxBytes: 50 * MB },
+});
+
+const okResponse = (body: unknown) => ({
+  ok: true,
+  status: 200,
+  json: async () => body,
+});
+
+const refusedResponse = (status: number, body: unknown) => ({
+  ok: false,
+  status,
+  json: async () => body,
+});
+
+const imageFile = (name: string, size = 512 * 1024) => ({
+  id: `file-${name}`,
+  name,
+  type: 'image/png',
+  size,
+});
+
+const renderUploader = () => {
+  renderHook(() =>
+    useUppyUploader({
+      onUploadSuccess: vi.fn(),
+      onStart: vi.fn(),
+      onEnd: vi.fn(),
+      allowedFileTypes: 'image/*',
+    })
+  );
+  return h.instances[0];
+};
+
+const flushLimits = async () => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+};
+
+beforeEach(() => {
+  h.instances = [];
+  h.setLocked.mockReset();
+  h.toast.mockReset();
+  h.fetch = vi.fn(async () => okResponse(limits(50 * MB))) as any;
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('useUppyUploader /files/limits handling', () => {
+  it('keeps the safe defaults when the limits response is refused', async () => {
+    h.fetch = vi.fn(async () =>
+      refusedResponse(500, {
+        statusCode: 500,
+        message: 'Could not read upload limits',
+        error: 'Internal Server Error',
+      })
+    ) as any;
+
+    const uppy = renderUploader();
+    await flushLimits();
+
+    const file = imageFile('a.png');
+    uppy.files[file.id] = file;
+
+    await expect(uppy.runPreProcessors([file.id])).resolves.toBeDefined();
+    expect(uppy.files[file.id]).toBeDefined();
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('still applies the server limits when the response is OK', async () => {
+    h.fetch = vi.fn(async () => okResponse(limits(MB))) as any;
+
+    const uppy = renderUploader();
+    await flushLimits();
+
+    const file = imageFile('big.png', 2 * MB);
+    uppy.files[file.id] = file;
+
+    await expect(uppy.runPreProcessors([file.id])).rejects.toThrow(
+      'big.png is 2 MB; the image limit is 1 MB.'
+    );
+    expect(uppy.files[file.id]).toBeUndefined();
+  });
+});
