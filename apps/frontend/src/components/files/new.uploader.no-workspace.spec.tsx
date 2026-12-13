@@ -24,6 +24,8 @@ vi.mock('@uppy/core', () => {
 
     addPreProcessor() {}
 
+    iteratePlugins() {}
+
     use() {}
 
     on(event: string, callback: (...args: any[]) => any) {
