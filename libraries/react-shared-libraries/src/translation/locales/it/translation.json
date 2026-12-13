@@ -7925,7 +7925,7 @@
   "not_configured": "Non configurato",
   "not_configured_add_another": "Non configurato — aggiungi un bucket",
   "not_run_yet": "Non ancora eseguita",
-  "notifications_page_description": "Ogni notifica per questo spazio di lavoro — leggile, ignorale o gestisci le preferenze di consegna.",
+  "notifications_page_description": "Le tue notifiche per questo spazio di lavoro — leggile, ignorale o gestisci le preferenze di consegna.",
   "number_of_variants": "Numero di varianti",
   "oauth_app_note_line1": "Crea un'app OAuth per consentire ad altri utenti Postmill di autorizzare il tuo prodotto a pubblicare per loro conto.",
   "oauth_app_note_line2": "Dopo che un utente completa il flusso OAuth2, ricevi un token con prefisso pos_ che funziona ovunque funzioni una chiave API — API, MCP e CLI.",

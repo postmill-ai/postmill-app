@@ -7920,7 +7920,7 @@
   "not_configured": "Not Configured",
   "not_configured_add_another": "Not configured — add a bucket",
   "not_run_yet": "Not run yet",
-  "notifications_page_description": "Every notification for this workspace — read, dismiss, or manage delivery preferences.",
+  "notifications_page_description": "Your notifications for this workspace — read, dismiss, or manage delivery preferences.",
   "number_of_variants": "Number of Variants",
   "oauth_app_note_line1": "Create an OAuth App to let other Postmill users authorize your product to post on their behalf.",
   "oauth_app_note_line2": "After a user completes the OAuth2 flow, you receive a pos_ prefixed token that works everywhere an API Key does — API, MCP, and CLI.",

@@ -938,12 +938,39 @@ export class OrgImportService {
     for (let offset = 0; offset < commentReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'postCommentRead', commentReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }
-    const notificationReads = (await readOrgDomainRows(extraction, 'notificationRead')).map((source) => ({
-      id: randomUUID(),
-      notificationId: maps.ids.Notifications.get(source.notificationId),
-      userId: maps.users.get(source.userId) || maps.ownerId,
-      readAt: source.readAt ? new Date(source.readAt) : undefined,
-    }));
+    // Every archive member maps to the destination owner, so several members'
+    // delivery rows for one notification collapse onto the same
+    // (notificationId, userId) unique key. Keep the first one.
+    const seenNotificationReads = new Set<string>();
+    const notificationReads = (await readOrgDomainRows(extraction, 'notificationRead'))
+      .map((source) => ({
+        id: randomUUID(),
+        notificationId: maps.ids.Notifications.get(source.notificationId),
+        userId: maps.users.get(source.userId) || maps.ownerId,
+        readAt: source.readAt ? new Date(source.readAt) : undefined,
+        deletedAt: source.deletedAt ? new Date(source.deletedAt) : undefined,
+      }))
+      .filter((row) => {
+        const key = `${row.notificationId}:${row.userId}`;
+        if (seenNotificationReads.has(key)) return false;
+        seenNotificationReads.add(key);
+        return true;
+      });
+    // Archives exported before recipient-scoped delivery only carry rows for
+    // members who had read a notification. Deliver every remaining imported
+    // notification to the destination owner, unread, as the migration does
+    // for existing members.
+    for (const notificationId of maps.ids.Notifications.values()) {
+      if (seenNotificationReads.has(`${notificationId}:${maps.ownerId}`)) continue;
+      seenNotificationReads.add(`${notificationId}:${maps.ownerId}`);
+      notificationReads.push({
+        id: randomUUID(),
+        notificationId,
+        userId: maps.ownerId,
+        readAt: undefined,
+        deletedAt: undefined,
+      });
+    }
     for (let offset = 0; offset < notificationReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'notificationRead', notificationReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }

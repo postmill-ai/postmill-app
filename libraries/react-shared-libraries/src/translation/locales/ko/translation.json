@@ -7920,7 +7920,7 @@
   "not_configured": "구성되지 않음",
   "not_configured_add_another": "구성되지 않음 — 버킷 추가",
   "not_run_yet": "아직 실행되지 않음",
-  "notifications_page_description": "이 워크스페이스의 모든 알림입니다. 읽거나, 닫거나, 전달 환경설정을 관리하세요.",
+  "notifications_page_description": "이 워크스페이스의 내 알림입니다. 읽거나, 닫거나, 전달 환경설정을 관리하세요.",
   "number_of_variants": "변형 수",
   "oauth_app_note_line1": "OAuth 앱을 만들어 다른 Postmill 사용자가 귀하의 제품이 대신 게시하도록 승인할 수 있게 하세요.",
   "oauth_app_note_line2": "사용자가 OAuth2 흐름을 완료하면 pos_ 접두사가 붙은 토큰을 받으며, API, MCP, CLI 등 API 키가 작동하는 모든 곳에서 작동합니다.",

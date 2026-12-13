@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockCreateNotification = vi.fn().mockResolvedValue({ id: 'notif-1' });
-const mockCreateReadRecords = vi.fn().mockResolvedValue(undefined);
 const mockGetTeam = vi.fn().mockResolvedValue({ users: [] });
 const defaultPreferenceData = {
   masters: { email: true, push: true, inApp: true },
@@ -21,10 +20,13 @@ vi.mock(
   () => ({
     NotificationsRepository: class {
       createNotification = mockCreateNotification;
-      createReadRecords = mockCreateReadRecords;
       getMainPageCount = vi.fn();
       getNotificationsPaginated = vi.fn();
+      getNotificationsPaginatedForOrg = vi.fn();
       getNotifications = vi.fn();
+      markAsRead = vi.fn();
+      markAllAsRead = vi.fn();
+      deleteNotification = vi.fn();
     },
   })
 );
@@ -131,7 +133,38 @@ describe('NotificationService', () => {
         type: 'announcements',
         title: 'Subject',
         content: 'Message',
+        recipientUserIds: ['user-1'],
       })
+    );
+  });
+
+  it('delivers in-app rows only to the targeted, preference-enabled members', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'owner-1', email: 'owner@b.com' }, roleRef: { key: 'owner' } },
+        { user: { id: 'member-1', email: 'member@b.com' }, roleRef: { key: 'member' } },
+      ],
+    });
+    mockEnsureDefaultsForUsers.mockResolvedValue({
+      'owner-1': defaultPreferenceData,
+      'member-1': {
+        masters: { email: true, push: true, inApp: false },
+        categories: {
+          announcements: { email: true, push: true, inApp: false },
+        },
+      },
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      targetUserIds: ['owner-1', 'member-1'],
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: ['owner-1'] })
     );
   });
 
