@@ -71,6 +71,12 @@ optional `targetUserIds`/`targetRoles` filters.
 `notify: false`. Redis and notification errors are best-effort and must not change job completion
 or failure behavior.
 
+Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
+generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
+`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
+`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
+`completeJob` returned true; a fan-out that stores nothing sends no notice.
+
 ## The 10 categories — three lockstep places
 
 Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget`,
