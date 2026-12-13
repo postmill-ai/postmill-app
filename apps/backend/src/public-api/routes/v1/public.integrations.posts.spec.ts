@@ -193,6 +193,7 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
 
 describe('PublicIntegrationsController.generate-video — media-job-native public contract', () => {
   const org = { id: 'org-1' } as any;
+  const user = { id: 'user-1' } as any;
 
   const make = (overrides: {
     textToVideo?: string;
@@ -218,9 +219,21 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
   // status === 'completed'; when 'pending' the client polls
   // GET /public/v1/generate-video/:id until a terminal state.
 
+  it('threads the authenticated API-key owner into the async job', async () => {
+    const { ctrl, aiDefaults } = make({ textToVideo: 'job-123' });
+    await ctrl.generateVideo(org, user, {
+      type: 'text-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat' },
+    });
+    // The job ledger stores this id so the completed/failed job's notice can be
+    // targeted at the member who initiated the paid render.
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat', 'user-1');
+  });
+
   it('PENDING: queued async job returns the job id with a pending status', async () => {
     const { ctrl, aiDefaults } = make({ textToVideo: 'job-123' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'text-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat' },
@@ -232,12 +245,12 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       provider: null,
       error: null,
     });
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat');
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat', 'user-1');
   });
 
   it('COMPLETED: synchronous URL fallback returns artifactUrl=URL, status=completed, null id', async () => {
     const { ctrl } = make({ textToVideo: 'https://cdn/fallback.png' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'text-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat' },
@@ -253,7 +266,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
 
   it('routes imageUrl to image-to-video (pending contract)', async () => {
     const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'text-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
@@ -269,12 +282,13 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'a cat',
       'https://cdn/frame.png',
+      'user-1',
     );
   });
 
   it('routes videoUrl to video-to-video (pending contract)', async () => {
     const { ctrl, aiDefaults } = make({ videoToVideo: 'job-v2v' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'video-to-video',
       output: 'horizontal',
       customParams: { prompt: 'make it cinematic', videoUrl: 'https://cdn/src.mp4' },
@@ -290,6 +304,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'make it cinematic',
       'https://cdn/src.mp4',
+      'user-1',
     );
   });
 
@@ -387,7 +402,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       new DefaultNotConfiguredError('text-to-video'),
     );
     await expect(
-      ctrl.generateVideo(org, { type: 'text-to-video', output: 'vertical' }),
+      ctrl.generateVideo(org, user, { type: 'text-to-video', output: 'vertical' }),
     ).rejects.toThrow(
       expect.objectContaining({
         status: 409,
