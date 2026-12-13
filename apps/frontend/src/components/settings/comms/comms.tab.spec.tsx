@@ -184,13 +184,16 @@ describe('CommsTab', () => {
       const { CommsTab } = await import('./comms.tab');
       render(<CommsTab />, { wrapper });
 
-      // The handshake signal is written immediately, before any fallback.
-      await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.provider).toBe('slack');
-      expect(signal.ts).toBeGreaterThan(0);
+      // The handshake signal is written before the close attempt; await both so a
+      // storage write that lands on a later tick cannot be read early.
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        const signal = JSON.parse(
+          window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
+        );
+        expect(signal.provider).toBe('slack');
+        expect(signal.ts).toBeGreaterThan(0);
+      });
 
       await waitFor(() =>
         expect(mockToasterShow).toHaveBeenCalledWith('Provider connected', 'success'),
@@ -218,10 +221,13 @@ describe('CommsTab', () => {
         window.location.origin,
       );
       // The localStorage signal is written too — it is the COOP-proof path.
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.provider).toBe('slack');
+      await waitFor(() => {
+        const signal = JSON.parse(
+          window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
+        );
+        expect(signal.provider).toBe('slack');
+        expect(signal.ts).toBeGreaterThan(0);
+      });
       expect(closeSpy).toHaveBeenCalled();
     } finally {
       Object.defineProperty(window, 'opener', { value: null, writable: true });
@@ -268,12 +274,14 @@ describe('CommsTab', () => {
       const { CommsTab } = await import('./comms.tab');
       render(<CommsTab />, { wrapper });
 
-      await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.provider).toBe('matrix');
-      expect(signal.ts).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        const signal = JSON.parse(
+          window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
+        );
+        expect(signal.provider).toBe('matrix');
+        expect(signal.ts).toBeGreaterThan(0);
+      });
     } finally {
       window.localStorage.removeItem(COMMS_CONNECTED_STORAGE_KEY);
       window.history.replaceState({}, '', '/');
@@ -288,11 +296,13 @@ describe('CommsTab', () => {
       const { CommsTab } = await import('./comms.tab');
       render(<CommsTab />, { wrapper });
 
-      await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.error).toBe('access_denied');
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        const signal = JSON.parse(
+          window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
+        );
+        expect(signal.error).toBe('access_denied');
+      });
 
       await waitFor(() =>
         expect(mockToasterShow).toHaveBeenCalledWith('access_denied', 'warning'),
