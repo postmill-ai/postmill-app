@@ -586,7 +586,7 @@ describe('HeyGenService', () => {
     });
 
     it('keeps translations accepted before the cap is reached and reports the refused language', async () => {
-      const { service, lifecycle, budget } = makeService();
+      const { service, lifecycle, aiSettings, budget } = makeService();
       budget.checkBudget
         .mockResolvedValueOnce({ allowed: true, reservationId: 'res-es' })
         .mockResolvedValueOnce({ allowed: false, reason: 'org_budget_exceeded' });
@@ -602,9 +602,15 @@ describe('HeyGenService', () => {
 
       expect(budget.checkBudget).toHaveBeenCalledTimes(2);
       expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+      // Only the language HeyGen accepted is charged and priced on its job.
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
       expect(budget.recordSpend).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'media-charge-job-1', costUsd: 0.5, reservationId: 'res-es' }),
       );
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledTimes(1);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.5,
+      });
       expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'translate:tr-es', 'org-1');
       expect(budget.releaseReservation).toHaveBeenCalledTimes(1);
       expect(budget.releaseReservation).toHaveBeenCalledWith('res-es');
