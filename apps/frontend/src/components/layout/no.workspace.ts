@@ -24,8 +24,9 @@
  * keeps making progress can extend the deadline as it goes.
  *
  * A batch that outlives its bound can still have written files. It registers a
- * notice flusher, which the layout runs just before a cap-triggered redirect
- * (`flushExpiredNoWorkspaceBatchNotices`), so those files are reported even
+ * notice flusher, which runs just before the tab redirects — from the layout's
+ * cap-triggered redirect and from the last batch out
+ * (`consumeNoWorkspaceRedirectPending`) — so those files are reported even
  * though the batch never settled and therefore never stashed its own count.
  */
 
@@ -142,8 +143,8 @@ function releaseExpiredBatches(): void {
 
 /**
  * Report the files persisted by every batch that overran its deferral, just
- * before the layout redirects to /no-workspace. A cap-triggered redirect means
- * the batch never settled, so this is its only chance to record what already
+ * before the tab redirects to /no-workspace. A cap-triggered redirect means the
+ * batch never settled, so this is its only chance to record what already
  * reached the Files library. Safe to call when nothing expired.
  */
 export function flushExpiredNoWorkspaceBatchNotices(): void {
@@ -241,7 +242,33 @@ export function isNoWorkspaceRedirectPending(): boolean {
   return pendingRedirect;
 }
 
-/** Read and clear the deferred redirect flag, once every batch has settled. */
+/**
+ * Run the expired-batch notice flushers on the way to /no-workspace, unless the
+ * tab is already there. A suppressed redirect has no screen left to render the
+ * notice, so it must not write one.
+ */
+function flushExpiredNoticesBeforeRedirect(): void {
+  if (
+    typeof window !== 'undefined' &&
+    window.location.pathname === '/no-workspace'
+  ) {
+    // Already on the screen: nothing will render a notice stashed now, and a
+    // later redirect must not resurrect this batch's stale count.
+    expiredBatchNoticeFlushers.clear();
+    return;
+  }
+  flushExpiredNoWorkspaceBatchNotices();
+}
+
+/**
+ * Read and clear the deferred redirect flag, once every batch has settled.
+ *
+ * `true` means the caller must route: it is the last batch out and owns the
+ * redirect. Any batch that overran its own bound is still in flight, so its
+ * notice flusher runs here as well — the owner performing the redirect is not
+ * necessarily the expired batch (an overlapping save can settle last), and
+ * only this consumer knows the tab is about to leave.
+ */
 export function consumeNoWorkspaceRedirectPending(): boolean {
   releaseExpiredBatches();
   // Overlapping batches: the first to settle must not unload the tab before
@@ -251,7 +278,11 @@ export function consumeNoWorkspaceRedirectPending(): boolean {
   }
   const pending = pendingRedirect;
   pendingRedirect = false;
-  return pending;
+  if (!pending) {
+    return false;
+  }
+  flushExpiredNoticesBeforeRedirect();
+  return true;
 }
 
 /** Send the tab to the no-workspace screen, unless it is already there. */
@@ -262,6 +293,10 @@ export function navigateToNoWorkspace(): void {
   if (window.location.pathname === '/no-workspace') {
     return;
   }
+  // Every route out reports overrun batches, so a caller that navigates
+  // without consuming a pending redirect (the layout's cap-triggered redirect)
+  // cannot drop their files either.
+  flushExpiredNoWorkspaceBatchNotices();
   window.location.href = '/no-workspace';
 }
 

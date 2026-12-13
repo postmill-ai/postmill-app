@@ -213,6 +213,96 @@ describe('NO_WORKSPACE batch deferral deadline', () => {
     flushExpiredNoWorkspaceBatchNotices();
     expect(flushNotice).not.toHaveBeenCalled();
   });
+
+  it('flushes an expired notice when an overlapping batch owns the redirect', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/files');
+    try {
+      const flushNotice = vi.fn();
+      // The export is still uploading when its bound lapses; a media-save batch
+      // that is also in flight settles last and therefore performs the
+      // redirect. Its consume path must report the export's files.
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        flushNotice
+      );
+      beginNoWorkspaceBatch();
+      markNoWorkspaceRedirectPending();
+
+      vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+      // The save batch is the last one out (the export never settled).
+      endNoWorkspaceBatch();
+
+      expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+      // Cleared behind the redirect: a second consumer has nothing to report.
+      expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+
+      // The export eventually settles after the redirect; it must not revive
+      // the notice or leave its flusher behind.
+      endNoWorkspaceBatch(flushNotice);
+      flushExpiredNoWorkspaceBatchNotices();
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('does not flush an expired notice while another batch is still in flight', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/files');
+    try {
+      const flushNotice = vi.fn();
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        flushNotice
+      );
+      vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+      expect(isNoWorkspaceBatchActive()).toBe(false);
+
+      // A later batch is saving again; the redirect waits for it, and the
+      // expired notice waits with it.
+      beginNoWorkspaceBatch();
+      markNoWorkspaceRedirectPending();
+      expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+      expect(flushNotice).not.toHaveBeenCalled();
+
+      endNoWorkspaceBatch();
+      expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+      endNoWorkspaceBatch(flushNotice);
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('does not record a notice when the redirect is suppressed on /no-workspace', () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/no-workspace');
+    try {
+      const flushNotice = vi.fn();
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        flushNotice
+      );
+      markNoWorkspaceRedirectPending();
+      vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+
+      // Already on the screen: the notice could never render, so writing it
+      // would only leave stale session state for a later visit.
+      expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+      expect(flushNotice).not.toHaveBeenCalled();
+
+      // Nor may the flusher survive to fire on a later redirect.
+      window.history.pushState({}, '', '/files');
+      flushExpiredNoWorkspaceBatchNotices();
+      expect(flushNotice).not.toHaveBeenCalled();
+      endNoWorkspaceBatch(flushNotice);
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
 });
 
 describe('NO_WORKSPACE saved-media notice', () => {

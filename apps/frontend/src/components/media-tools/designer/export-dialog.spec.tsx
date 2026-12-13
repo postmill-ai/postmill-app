@@ -8,7 +8,9 @@ import { DesignerExportError } from './export-format';
 import {
   NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
   NO_WORKSPACE_SAVED_MEDIA_KEY,
+  beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceBatch,
   flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
   markNoWorkspaceRedirectPending,
@@ -609,6 +611,45 @@ describe('ExportDialog static export recovery', () => {
     expect(
       JSON.parse(window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY)!),
     ).toMatchObject({ count: 1 });
+  });
+
+  it('reports uploaded exports when a slow upload outlives the export deferral cap and another batch routes', async () => {
+    // The same overrun as above, but the redirect is performed by an
+    // overlapping media-save batch that settles last. That batch's consume path
+    // must report the export's files before the tab leaves.
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
+
+    // An overlapping save batch is in flight and the workspace is lost.
+    beginNoWorkspaceBatch();
+    try {
+      markNoWorkspaceRedirectPending();
+      vi.spyOn(Date, 'now').mockReturnValue(
+        Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+      );
+      expect(isNoWorkspaceBatchActive()).toBe(false);
+    } finally {
+      // The save batch settles last on disk; the export is still hung.
+      endNoWorkspaceBatch();
+    }
+
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it('reports uploaded exports when a slow render outlives the export deferral cap', async () => {
