@@ -14,6 +14,13 @@
  * notice that /no-workspace renders so the saved rows are not left for the user
  * to discover manually.
  *
+ * The count is recorded per settled call (`recordNoWorkspaceSavedRows`), not
+ * after the batch's `Promise.allSettled`: one `/files/save-media` call can
+ * never settle, and the batch continuation that would stash the count never
+ * runs. The deferral cap below still lets an unmarked poll route the tab away,
+ * so `navigateToNoWorkspace` flushes every unfinished batch's recorded rows
+ * before it navigates.
+ *
  * The uploader also marks the whole batch with `beginNoWorkspaceSaveBatch`, so
  * every other in-flight request (app-wide polls included) defers too. Without
  * that, an unmarked 403 could still unload the tab mid-batch. Each batch's own
@@ -63,6 +70,13 @@ export function shouldDeferNoWorkspaceRedirect(
  */
 export type NoWorkspaceSaveBatch = {
   readonly startedAt: number;
+  /**
+   * Rows this batch persisted but has not moved into the notice yet.
+   *
+   * Filled as each save call settles so a call that never settles cannot hide
+   * the rows that already landed.
+   */
+  pendingSavedRows: number;
 };
 
 const activeSaveBatches = new Set<NoWorkspaceSaveBatch>();
@@ -98,7 +112,7 @@ function hasUnexpiredSaveBatch(now: number): boolean {
  * (and so it never releases a different batch's window).
  */
 export function beginNoWorkspaceSaveBatch(): NoWorkspaceSaveBatch {
-  const batch = { startedAt: Date.now() };
+  const batch = { startedAt: Date.now(), pendingSavedRows: 0 };
   activeSaveBatches.add(batch);
   return batch;
 }
@@ -175,10 +189,56 @@ export function navigateToNoWorkspace(): void {
   if (typeof window === 'undefined') {
     return;
   }
+  // The batch continuation is not guaranteed to run: a save call that never
+  // settles holds it open while the deferral cap lets another request's
+  // NO_WORKSPACE route the tab away. Flushing here is what carries the rows
+  // that already persisted onto the screen.
+  flushNoWorkspaceSavedMedia();
   if (window.location.pathname === '/no-workspace') {
     return;
   }
   window.location.href = '/no-workspace';
+}
+
+/**
+ * Count rows this batch persisted.
+ *
+ * Call it as each `/files/save-media` call resolves instead of after
+ * `Promise.allSettled`: the batch continuation never runs while one call is
+ * stalled, so anything counted only there would be lost.
+ */
+export function recordNoWorkspaceSavedRows(
+  batch: NoWorkspaceSaveBatch | undefined,
+  count = 1,
+): void {
+  if (!batch || !Number.isFinite(count) || count <= 0) {
+    return;
+  }
+  batch.pendingSavedRows += count;
+}
+
+/** Move one settled batch's recorded rows into the pending notice. */
+export function stashNoWorkspaceSavedRows(
+  batch?: NoWorkspaceSaveBatch,
+): void {
+  if (!batch || batch.pendingSavedRows <= 0) {
+    return;
+  }
+  const count = batch.pendingSavedRows;
+  batch.pendingSavedRows = 0;
+  stashNoWorkspaceSavedMedia(count);
+}
+
+/**
+ * Move every unfinished batch's recorded rows into the pending notice.
+ *
+ * Expired and stalled batches are still tracked until they settle, so their
+ * rows are included when the redirect leaves without their continuation.
+ */
+export function flushNoWorkspaceSavedMedia(): void {
+  for (const batch of activeSaveBatches) {
+    stashNoWorkspaceSavedRows(batch);
+  }
 }
 
 /**

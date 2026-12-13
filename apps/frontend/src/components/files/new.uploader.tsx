@@ -24,7 +24,8 @@ import {
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
-  stashNoWorkspaceSavedMedia,
+  recordNoWorkspaceSavedRows,
+  stashNoWorkspaceSavedRows,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
 
@@ -328,38 +329,44 @@ export function useUppyUploader(props: {
         // flag also holds off an app-wide poll that loses the workspace at the
         // same moment, which would otherwise unload the tab before the notice
         // below is stashed.
-        const settled = await (async () => {
-          const saveBatch = beginNoWorkspaceSaveBatch();
-          try {
-            return await Promise.allSettled(
-              toSave.map(async ({ name, path, originalName, order }) => {
-                const init: DeferredNoWorkspaceRedirectInit = {
-                  method: 'POST',
-                  deferNoWorkspaceRedirect: true,
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                };
-                const response = await fetchRef.current(
-                  '/files/save-media',
-                  init
-                );
-                const body = await response.json().catch(() => null);
-                if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
-                  return { noWorkspace: true as const, order };
-                }
-                if (body == null) {
-                  throw new Error('save-media returned an unreadable response');
-                }
-                return { file: body, order };
-              })
-            );
-          } finally {
-            endNoWorkspaceSaveBatch(saveBatch);
-          }
-        })();
+        const saveBatch = beginNoWorkspaceSaveBatch();
+        let settled: PromiseSettledResult<
+          { file: any; order: number } | { noWorkspace: true; order: number }
+        >[];
+        try {
+          settled = await Promise.allSettled(
+            toSave.map(async ({ name, path, originalName, order }) => {
+              const init: DeferredNoWorkspaceRedirectInit = {
+                method: 'POST',
+                deferNoWorkspaceRedirect: true,
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              };
+              const response = await fetchRef.current(
+                '/files/save-media',
+                init
+              );
+              const body = await response.json().catch(() => null);
+              if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
+                return { noWorkspace: true as const, order };
+              }
+              if (body == null) {
+                throw new Error('save-media returned an unreadable response');
+              }
+              // Count the row as soon as this call settles. A sibling call can
+              // never settle, and then this batch's continuation never runs;
+              // the deferred redirect cap still sends the tab to
+              // /no-workspace, which flushes this count into the notice.
+              recordNoWorkspaceSavedRows(saveBatch);
+              return { file: body, order };
+            })
+          );
+        } finally {
+          endNoWorkspaceSaveBatch(saveBatch);
+        }
 
         const outcomes = settled.flatMap((result) =>
           result.status === 'fulfilled' ? [result.value] : []
@@ -381,8 +388,10 @@ export function useUppyUploader(props: {
 
         if (lostWorkspace && savedFiles.length > 0) {
           // Record the notice before any callback runs, so a host that
-          // navigates in `onUploadSuccess` cannot lose it.
-          stashNoWorkspaceSavedMedia(savedFiles.length);
+          // navigates in `onUploadSuccess` cannot lose it. The count was
+          // recorded per settled call, so it also survives a sibling call that
+          // never settles (that path flushes when the redirect fires).
+          stashNoWorkspaceSavedRows(saveBatch);
         }
 
         if (
