@@ -160,6 +160,9 @@ describe('ApiKeysSection list load', () => {
     expect(
       screen.getByRole('button', { name: 'Try again' }).getAttribute('aria-busy')
     ).toBe('true');
+    expect(
+      screen.getByRole('button', { name: 'Try again' }).hasAttribute('disabled')
+    ).toBe(true);
 
     pendingList.resolve({
       ok: true,
@@ -214,6 +217,9 @@ describe('ApiKeysSection list load', () => {
     expect(
       screen.getByRole('button', { name: 'Try again' }).getAttribute('aria-busy')
     ).toBe('true');
+    expect(
+      screen.getByRole('button', { name: 'Try again' }).hasAttribute('disabled')
+    ).toBe(true);
 
     pendingRetry.resolve({
       ok: true,

@@ -254,7 +254,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
               {t('failed_to_load_api_keys_description', 'Check your connection and try again.')}
             </div>
           </div>
-          <Button secondary loading={isValidating} onClick={() => reloadKeys()}>
+          <Button secondary loading={isValidating} disabled={isValidating} onClick={() => reloadKeys()}>
             {t('try_again', 'Try again')}
           </Button>
         </div>
