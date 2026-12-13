@@ -209,7 +209,7 @@ openModal({
 
 ## Feedback
 
-- **Toasts**: `useToaster().show(text, 'success' | 'warning')` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. The message is exposed through a persistent `role="status"` / `aria-live="polite"` region, so screen-reader users hear every toast.
+- **Toasts**: `useToaster().show(text, 'success' | 'warning', href?, hrefLabel?, sticky?)` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. The message is exposed through a persistent `role="status"` / `aria-live="polite"` region, so screen-reader users hear every toast. Pass `true` as the fifth (`sticky`) argument for a background result the user must still act on later (e.g. media saved to Files after the composer closed): it stays up until dismissed and renders a close button. Prefer the existing `uploaded_n_files` / `saved_to_files` / `open_in_files` keys over new locale strings.
 - **Tooltips**: one global `react-tooltip` instance (`components/layout/top.tip.tsx`, `<Tooltip id="tooltip"/>`). Attach with attributes on the element: `data-tooltip-id="tooltip"` + `data-tooltip-content="..."`. Do not mount additional `Tooltip` instances.
 
 ## State conventions per context

@@ -275,8 +275,22 @@ export function useUppyUploader(props: {
     disposedRef.current = false;
     return () => {
       disposedRef.current = true;
-      uppyRef.current?.cancelAll();
+      const uppy = uppyRef.current;
+      uppy?.cancelAll();
       setLockedRef.current(false);
+      if (!uppy) {
+        return;
+      }
+      // Cancelling clears the queued files, so the instance is idle now: tear
+      // it down instead of leaking Uppy and its listeners after unmount.
+      try {
+        uppy.destroy();
+      } catch {
+        // A plugin may already have torn the instance down; nothing to do.
+      }
+      if (uppyRef.current === uppy) {
+        uppyRef.current = null;
+      }
     };
   }, []);
 

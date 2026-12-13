@@ -760,8 +760,46 @@ export const Editor: FC<{
     );
   }, [toaster, t]);
 
+  // The Uppy instance outlives this editor, so a batch can complete after the
+  // composer was closed or the user navigated away. Remember whether this
+  // editor can still take the media before the uploader's callback fires.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const notifyUnattachedUpload = useCallback(
+    (files: any[]) => {
+      const saved = files.filter(
+        (file) => file && typeof file === 'object' && file.id
+      );
+      if (!saved.length) {
+        return;
+      }
+
+      // The rows are already durable in Files (the uploader saved them), but
+      // they could not be attached to the post. A transient toast would be
+      // gone before the user returns, so keep it up until dismissed and point
+      // straight at Files.
+      toaster.show(
+        `${t('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: saved.length,
+        })} — ${t('saved_to_files', 'Saved to Files')}`,
+        'warning',
+        '/files',
+        t('open_in_files', 'Open in Files'),
+        true
+      );
+    },
+    [t, toaster]
+  );
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
+      const files = Array.isArray(result) ? result : [];
       if (mediaDisabled) {
         notifyMediaUnavailable();
         uppy.clear();
@@ -769,16 +807,16 @@ export const Editor: FC<{
       }
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
-      // a slow upload finishes.
-      const attached = appendImages?.(result) !== false;
+      // a slow upload finishes. A reset composer maps over an empty list, which
+      // used to look like a successful hand-off; treat "not mounted" and
+      // "nothing was attached" as a failed delivery so the completed media
+      // cannot disappear silently.
+      const attached =
+        mountedRef.current &&
+        !!appendImages &&
+        appendImages(files) !== false;
       if (!attached) {
-        toaster.show(
-          t(
-            'upload_target_removed',
-            'The post this upload belonged to was removed, so the attachment was not added to another post.'
-          ),
-          'warning'
-        );
+        notifyUnattachedUpload(files);
       }
       // The uploader removes only the completed batch's successful files.
       // Clearing the whole queue here would delete a second batch that is
