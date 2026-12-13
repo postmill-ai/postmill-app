@@ -4,6 +4,7 @@ import {
   beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
+  flushNoWorkspaceSavedMedia,
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
@@ -361,6 +362,54 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'a.png' }),
     ]);
+  });
+
+  it('records a row that persisted while a sibling save never settles', async () => {
+    let releaseHungSave!: () => void;
+    const hungSave = new Promise<undefined>((resolve) => {
+      releaseHungSave = () => resolve(undefined);
+    });
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      const { name } = JSON.parse(String(init?.body));
+      if (name === 'b.png') {
+        // This call never settles, so the batch continuation never runs.
+        return hungSave;
+      }
+      return saveMediaResponse(200, savedMedia(`media-${name}`, name));
+    });
+
+    h.fetch = fetch;
+    renderUploader();
+    await act(async () => {});
+    const uppy = h.instances[0];
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit('complete', transloaditBatch([
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+      ]));
+      // Let a.png save and settle while b.png stays pending.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // Nothing is written while the tab is still on the workspace.
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+
+    // The deferral cap releases an unmarked poll's redirect; the flush at
+    // navigation must carry the row that already persisted.
+    flushNoWorkspaceSavedMedia();
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+
+    releaseHungSave();
+    await act(async () => {
+      await completion;
+    });
+
+    // Settling afterwards must not double-count the flushed row.
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
   });
 
   it('routes when only another request saw the lost workspace', async () => {

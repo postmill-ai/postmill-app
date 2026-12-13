@@ -81,7 +81,11 @@ What the fetch wrapper does automatically:
   its own start time, and `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` bounds **that batch's** window:
   an older hung batch losing its cap must never release a younger batch that is still saving. A save
   that never settles therefore cannot suppress the redirect forever, and the tab still reaches
-  `/no-workspace`. Without this, an unmarked poll could unload the tab before the saved rows were
+  `/no-workspace`. Count each row as its save call resolves (`recordNoWorkspaceSavedRows`), not after
+  the batch's `Promise.allSettled`: a stalled sibling means the continuation that would stash the
+  count never runs, while the cap lets an unmarked poll route away. `navigateToNoWorkspace` flushes
+  every unfinished batch's recorded rows into the notice before it navigates, so those rows still
+  appear on the screen. Without this, an unmarked poll could unload the tab before the saved rows were
   reported, or a hung save could leave the composer locked on a workspace the user no longer belongs
   to.
 

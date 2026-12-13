@@ -6,12 +6,16 @@ import {
   clearNoWorkspaceSavedMedia,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
+  flushNoWorkspaceSavedMedia,
   isNoWorkspaceRedirectPending,
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
+  navigateToNoWorkspace,
   readNoWorkspaceSavedMedia,
+  recordNoWorkspaceSavedRows,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
+  stashNoWorkspaceSavedRows,
 } from './no.workspace';
 
 describe('NO_WORKSPACE redirect opt-out', () => {
@@ -201,7 +205,66 @@ describe('NO_WORKSPACE saved-media notice', () => {
   });
 
   afterEach(() => {
+    while (isNoWorkspaceSaveBatchActive()) {
+      endNoWorkspaceSaveBatch();
+    }
+    consumeNoWorkspaceRedirectPending();
     window.sessionStorage.clear();
+  });
+
+  it('flushes recorded rows before leaving for the no-workspace screen', () => {
+    const stalled = beginNoWorkspaceSaveBatch();
+    recordNoWorkspaceSavedRows(stalled, 1);
+
+    // Already on the screen: `navigate` skips the location change but still
+    // makes every unfinished batch's rows available to the page.
+    window.history.pushState({}, '', '/no-workspace');
+    try {
+      navigateToNoWorkspace();
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+  });
+
+  it('carries rows recorded by a batch that never settles into the notice', () => {
+    const stalled = beginNoWorkspaceSaveBatch();
+    // The first save calls settled; one more is still hanging and the batch
+    // continuation (which would stash them) never runs.
+    recordNoWorkspaceSavedRows(stalled, 2);
+
+    // Rows stay in memory while the tab is still on the workspace.
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+
+    // The deferral cap lets an unmarked poll route to /no-workspace; the
+    // redirect flushes what already persisted.
+    flushNoWorkspaceSavedMedia();
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(2);
+
+    // A later settle or redirect must not count the same rows twice.
+    flushNoWorkspaceSavedMedia();
+    stashNoWorkspaceSavedRows(stalled);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(2);
+  });
+
+  it('discards rows from a batch that finished without losing the workspace', () => {
+    const batch = beginNoWorkspaceSaveBatch();
+    recordNoWorkspaceSavedRows(batch, 2);
+    endNoWorkspaceSaveBatch(batch);
+
+    flushNoWorkspaceSavedMedia();
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+  });
+
+  it('does not record a zero or negative row count', () => {
+    const batch = beginNoWorkspaceSaveBatch();
+    recordNoWorkspaceSavedRows(batch, 0);
+    recordNoWorkspaceSavedRows(batch, -1);
+    recordNoWorkspaceSavedRows(undefined, 1);
+
+    flushNoWorkspaceSavedMedia();
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
   });
 
   it('stores how many rows were saved', () => {
