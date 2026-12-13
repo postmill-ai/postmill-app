@@ -454,6 +454,19 @@ describe('FileDetailsPanel — refused mutations', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
+  it('returns a rate-limited tag add to the input without its own toast', async () => {
+    mockFetch.mockResolvedValue(refused(429, 'ThrottlerException: Too Many Requests'));
+    const { onRefresh } = renderWithSpies();
+
+    addTag('newtag');
+
+    await waitFor(() => expect(screen.getByDisplayValue('newtag')).toBeTruthy());
+    expect(screen.queryByText('newtag')).toBeNull();
+    // The shared handler owns the (deduplicated) rate-limit notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
   it('restores a rejected tag removal instead of dropping it from the panel', async () => {
     mockFetch.mockResolvedValue(refused(403, 'You do not have permission'));
     const { onRefresh } = renderWithSpies();

@@ -275,9 +275,14 @@ export const FileDetailsPanel: FC<{
         if (res?.ok) {
           confirmedTags.current = nextTags;
           onRefresh();
-        } else if (!res || res.status !== 429) {
-          // A 429 already gets the shared localized rate-limit notice.
-          toaster.show(res ? await readErrorMessage(res, fallback) : fallback, 'warning');
+        } else {
+          if (!res || res.status !== 429) {
+            // A 429 already gets the shared localized rate-limit notice.
+            toaster.show(res ? await readErrorMessage(res, fallback) : fallback, 'warning');
+          }
+          // Return a refused add to the input for retry on every non-OK
+          // response, including 429: the visible tag is gone, so the typed
+          // value must not be lost, even when the shared notice is deduplicated.
           const refusedAdd = [...batch].reverse().find((change) => change.kind === 'add');
           if (refusedAdd) {
             setTagsInput((current) => current || refusedAdd.tag);
