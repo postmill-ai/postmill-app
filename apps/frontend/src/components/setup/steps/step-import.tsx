@@ -153,7 +153,11 @@ export function StepImport() {
 
   const busy = ['uploading', 'validating', 'starting', 'processing', 'completed'].includes(phase);
   const retryValidation = Boolean(file && job?.status === 'uploading' && job.progress?.uploadedBytes === file.size);
-  const isOwner = !permissions.isResolved || permissions.isOwner || permissions.isSuperAdmin;
+  // Import is for actual organization owners and admins. Do not use
+  // `permissions.isOwner` (it includes platform super admins) or gate on the
+  // loading state, which would briefly show controls to members and super admins.
+  const canImport = permissions.isResolved
+    && (permissions.role === 'owner' || permissions.role === 'admin');
 
   return (
     <StepFrame
@@ -164,9 +168,9 @@ export function StepImport() {
       )}
     >
       <div className="max-w-[680px] flex flex-col gap-[18px] bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]">
-        {!isOwner && (
+        {permissions.isResolved && !canImport && (
           <p className="text-[13px] text-newTableText">
-            {t('setup_import_owner_only', 'Only an organization owner can import an organization. Ask the owner to complete this step.')}
+            {t('setup_import_owner_only', 'Only an organization owner or admin can import an organization. Ask an owner or admin to complete this step.')}
           </p>
         )}
         <div className="flex flex-col gap-[8px]">
@@ -178,7 +182,7 @@ export function StepImport() {
             id="organization-archive"
             type="file"
             accept=".zip,application/zip"
-            disabled={!isOwner || busy}
+            disabled={!canImport || busy}
             onChange={(event) => {
               setFile(event.target.files?.[0] || null);
               setJob(null);
@@ -202,7 +206,7 @@ export function StepImport() {
           type="password"
           autoComplete="off"
           value={passphrase}
-          disabled={!isOwner || busy}
+          disabled={!canImport || busy}
           onChange={(event) => setPassphrase(event.target.value)}
           placeholder={t('setup_import_passphrase_placeholder', 'At least 12 characters')}
         />
@@ -243,7 +247,7 @@ export function StepImport() {
           {phase !== 'ready' && !busy && (
             <Button
               onClick={uploadAndValidate}
-              disabled={!isOwner || !file || passphrase.length < 12}
+              disabled={!canImport || !file || passphrase.length < 12}
               loading={phase === 'uploading'}
               className="bg-btnPrimary text-white"
             >
