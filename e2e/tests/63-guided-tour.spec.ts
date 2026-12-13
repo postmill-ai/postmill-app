@@ -19,20 +19,18 @@ test('Create Post tour persists Skip, suppresses every tour, and replays from He
   await expect(tour).toBeVisible({ timeout: 15000 });
 
   const channels = page.locator('[data-tour="create-post-channels"]');
-  if (await channels.isVisible()) {
-    await expect(tour.getByText('Step 1 of 4')).toBeVisible();
-    const channelAvatar = channels.locator('img[alt]').first();
-    if (await channelAvatar.count()) {
-      await channelAvatar.click();
-    } else {
-      await channels.getByRole('button').first().click();
-    }
-    await tour.getByRole('button', { name: 'Next' }).click();
-    await expect(page.getByRole('dialog', { name: 'Write your post' })).toBeVisible();
+  await expect(channels).toBeVisible();
+  await expect(tour.getByText('Step 1 of 4')).toBeVisible();
+  const channelAvatar = channels.locator('img[alt]').first();
+  if (await channelAvatar.count()) {
+    await channelAvatar.click();
   } else {
-    await expect(page.getByRole('dialog', { name: 'Write your post' })).toBeVisible();
-    await expect(tour.getByText('Step 1 of 3')).toBeVisible();
+    await channels.getByRole('button').first().click();
   }
+  await tour.getByRole('button', { name: 'Next' }).click();
+  await expect(
+    page.getByRole('dialog', { name: 'Write your post' })
+  ).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(tour).toHaveCount(0);
 
