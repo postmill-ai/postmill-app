@@ -182,7 +182,7 @@ export const ChannelFilterSelect: FC<{
             <div className="p-[12px] border-b border-newBorder">
               <div className="relative">
                 <svg
-                  className="absolute left-[12px] top-1/2 -translate-y-1/2 w-[16px] h-[16px] text-newTextColor/60"
+                  className="absolute start-[12px] top-1/2 -translate-y-1/2 w-[16px] h-[16px] text-newTextColor/60"
                   fill="none"
                   viewBox="0 0 24 24"
                   stroke="currentColor"
@@ -199,7 +199,7 @@ export const ChannelFilterSelect: FC<{
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={t('search_channels', 'Search channels...')}
-                  className="w-full h-[40px] pl-[38px] pr-[12px] rounded-[8px] bg-newBgColorInner border border-newColColor text-[14px] text-textColor outline-hidden focus:border-[#2B5CD3]"
+                  className="w-full h-[40px] ps-[38px] pe-[12px] rounded-[8px] bg-newBgColorInner border border-newColColor text-[14px] text-textColor outline-hidden focus:border-[#2B5CD3]"
                 />
               </div>
             </div>
