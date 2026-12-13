@@ -102,18 +102,22 @@ export class NotificationsController {
     await this._notificationsService.notifyDesignerExportCompleted(
       organization.id,
       user.id,
-      body.count,
-      body.folderId
+      body.count
     );
     return { success: true };
   }
 
   @Delete('/:id')
   async deleteNotification(
+    @GetUserFromRequest() user: User,
     @GetOrgFromRequest() organization: Organization,
     @Param('id') id: string
   ) {
-    await this._notificationsService.deleteNotification(id, organization.id);
+    await this._notificationsService.deleteNotification(
+      id,
+      organization.id,
+      user.id
+    );
     return { success: true };
   }
 

@@ -35,6 +35,7 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
 | `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
+| `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | HTML body for digest-queue items. |
 
 Fan-out mechanics (`notify`, :105-194):
@@ -67,14 +68,15 @@ optional `targetUserIds`/`targetRoles` filters.
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
-(no `override`). `notifyDesignerExportCompleted(orgId, userId, count, folderId?)` targets only the
-user who closed the export dialog, uses `media`, links to `/files` (or the selected folder), and
+(no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
+the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
-backs the Designer's late-completion notice. The media-job lifecycle claims a Redis `SET NX EX`
-marker per org + provider for 24 hours before calling it, including when the ordinary failure
-notification is suppressed with
-`notify: false`. Redis and notification errors are best-effort and must not change job completion
-or failure behavior.
+backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
+only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
+media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
+calling it, including when the ordinary failure notification is suppressed with `notify: false`.
+Redis and notification errors are best-effort and must not change job completion or failure
+behavior.
 
 ## The 10 categories — three lockstep places
 

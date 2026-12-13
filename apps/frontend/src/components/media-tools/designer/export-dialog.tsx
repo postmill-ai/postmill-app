@@ -1382,24 +1382,22 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   const reportExportAfterClose = useCallback(async (completed: StaticExportCompleted[]) => {
     if (!completed.length) return;
     const count = completed.length;
-    const link = selectedFolderId ? `/files?folderId=${encodeURIComponent(selectedFolderId)}` : '/files';
+    // The standalone Files screen opens folders from path segments, not a
+    // folderId query param, so link to the root rather than a misleading URL.
     toaster.show(
       t('designer_exported_n_files', 'Exported {{count}} file', { count }),
       'success',
-      link,
+      '/files',
       t('open_in_files', 'Open in Files')
     );
     try {
       await fetch('/notifications/designer-export-complete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          count,
-          ...(selectedFolderId ? { folderId: selectedFolderId } : {}),
-        }),
+        body: JSON.stringify({ count }),
       });
     } catch {}
-  }, [fetch, selectedFolderId, t, toaster]);
+  }, [fetch, t, toaster]);
 
   const localizeStaticExportFailure = useCallback((failure: StaticExportFailure) => {
     const diagnostic = failure.diagnostic;

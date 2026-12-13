@@ -1048,7 +1048,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   cancellation is AbortController-backed, but uploads are never aborted by dialog close. Once the
   current upload settles, the remaining queue stops. If files had already been uploaded, a cancelled
   batch reports them with a global toast (linking to Files) plus a persistent in-app notification
-  from `POST /notifications/designer-export-complete`; it does not update the closed dialog's partial
+  from `POST /notifications/designer-export-complete`, addressed only to the initiator; it does not
+  update the closed dialog's partial
   state or create drafts. Partial exports in an open dialog stay visible with per-output retry and an
   explicit Use completed exports action; draft creation still requires that explicit action when any
   output failed. Every user-facing reliability

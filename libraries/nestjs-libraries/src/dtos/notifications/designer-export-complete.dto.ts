@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsInt, Max, Min } from 'class-validator';
 
 /**
  * Sent by the Designer after a static-export batch settles once the dialog has
@@ -12,9 +12,4 @@ export class DesignerExportCompleteDto {
   @Min(1)
   @Max(1000)
   count!: number;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(64)
-  folderId?: string;
 }
