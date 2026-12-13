@@ -54,6 +54,9 @@ function makeActivity(opts: {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
   };
+  const designBulkCreate = {
+    failStuckBulkCreate: vi.fn(async () => undefined),
+  };
   const activity = new MediaJobsActivity(
     lifecycle as any,
     aiSettings as any,
@@ -61,9 +64,10 @@ function makeActivity(opts: {
     subscriptionService as any,
     organizationService as any,
     designExport as any,
+    designBulkCreate as any,
     { generateForFile: vi.fn() } as any,
   );
-  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExport };
+  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExport, designBulkCreate };
 }
 
 describe('MediaJobsActivity', () => {
@@ -247,6 +251,34 @@ describe('MediaJobsActivity', () => {
       status: 'failed',
       error: 'Export exceeded its wall-clock budget with no live runner',
     });
+    expect(result.failed).toBe(1);
+  });
+
+  it('fails a stuck Bulk Create export through its recovery path so the initiator is notified', async () => {
+    const { activity, aiSettings, designBulkCreate } = makeActivity({
+      pending: [
+        {
+          id: 'b1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          operation: 'design-bulk-create',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    // The bulk path must fail the row and surface the partial artifacts through
+    // its own recovery method (which notifies the initiator), not the bare update.
+    expect(designBulkCreate.failStuckBulkCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'b1', organizationId: 'org-1' }),
+      'Export exceeded its wall-clock budget with no live runner',
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(result.failed).toBe(1);
   });
 

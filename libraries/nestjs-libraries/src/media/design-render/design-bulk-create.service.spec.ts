@@ -102,6 +102,7 @@ const makeService = () => {
     getTemplate: vi.fn(async () => null),
     createBatch: vi.fn(async (_org: string, _user: string, data: any) => ({ id: 'batch-1', ...data })),
     getBatchByJobId: vi.fn(async () => ({ id: 'batch-1', name: 'Launch' })),
+    getBatch: vi.fn(async () => ({ id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }] })),
     deleteBatch: vi.fn(async () => undefined),
   };
   const designerDocService = new DesignerDocService();
@@ -1206,5 +1207,84 @@ describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
       'job-1',
       expect.objectContaining({ status: 'failed' }),
     );
+  });
+});
+
+describe('DesignBulkCreateService dead-runner recovery', () => {
+  const error = 'Export exceeded its wall-clock budget with no live runner';
+
+  it('fails the job and tells the initiator which designs the dead runner left in Files', async () => {
+    const { service, aiSettings, designService, notificationService } = makeService();
+    seedPayload();
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }, { id: 'design-2' }],
+    });
+
+    await service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    );
+
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error,
+    });
+    const options = notificationService.notify.mock.calls[0][0];
+    expect(options).toMatchObject({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Bulk Create failed',
+      targetUserIds: ['user-1'],
+      link: '/files?folderId=batch-folder',
+      channels: { email: false, push: false, inApp: true },
+      metadata: { mediaJobId: 'job-1', exportOutcome: 'failed', partialDesigns: 2 },
+    });
+    expect(options.message).toContain('Bulk Create "Launch" stopped before it finished');
+    expect(options.message).toContain('2 designs created before the crash are still in Files — review or delete them.');
+  });
+
+  it('still notifies the initiator when the Redis payload is already gone', async () => {
+    const { service, designService, notificationService } = makeService();
+    designService.getBatchByJobId.mockResolvedValue(null);
+
+    await service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-9' },
+      error,
+    );
+
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      targetUserIds: ['user-9'],
+      link: '/files',
+    }));
+    expect(notificationService.notify.mock.calls[0][0].message).toContain(
+      'No completed designs were left behind.',
+    );
+  });
+
+  it('keeps the recorded failure when notification delivery fails', async () => {
+    const { service, aiSettings, notificationService } = makeService();
+    seedPayload();
+    notificationService.notify.mockRejectedValueOnce(new Error('notification down'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBeUndefined();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error,
+    });
+  });
+
+  it('does not fan a failure out to the whole org when no initiator is known', async () => {
+    const { service, notificationService } = makeService();
+
+    await service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1' },
+      error,
+    );
+
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 });

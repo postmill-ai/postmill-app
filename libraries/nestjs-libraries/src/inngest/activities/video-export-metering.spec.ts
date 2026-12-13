@@ -74,6 +74,7 @@ describe('MediaJobsActivity — video export metering', () => {
       creditTracker.subscriptionService as any,
       organizationService as any,
       { processExport: vi.fn().mockResolvedValue(undefined) } as any,
+      { failStuckBulkCreate: vi.fn().mockResolvedValue(undefined) } as any,
       { generateForFile: vi.fn() } as any
     );
 
