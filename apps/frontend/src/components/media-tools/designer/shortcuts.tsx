@@ -57,7 +57,7 @@ export const ShortcutsOverlay: FC<{ onClose: () => void; videoMode?: boolean; to
     <div className="p-5 w-[420px] max-w-full">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-[15px] font-semibold text-textColor">{t('designer_keyboard_shortcuts_title', 'Keyboard shortcuts')}</h3>
-        <button onClick={onClose} className="text-textColor/50 hover:text-textColor text-[16px]" aria-label={t('close', 'Close')}>
+        <button onClick={onClose} className="text-newTableText hover:text-textColor text-[16px]" aria-label={t('close', 'Close')}>
           ×
         </button>
       </div>

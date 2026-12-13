@@ -124,7 +124,7 @@ export class UpsertBrandProfileDto {
   enforcement?: Record<string, unknown>;
 
   @IsOptional()
-  assets?: Array<{ fileId: string; url?: string; caption?: string }>;
+  assets?: Array<{ fileId: string; url?: string; caption?: string; kind?: 'sticker' }>;
 }
 
 class ComplianceCheckDto {

@@ -262,3 +262,46 @@ describe('BrandAssets', () => {
     expect(body.preferredFormats).toEqual(preferredFormats);
   });
 });
+
+
+describe('BrandAssets stickers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.history.replaceState(null, '', '/brands/brand-1/kit#stickers');
+    Element.prototype.scrollIntoView = scrollIntoView;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    fetchMock.mockImplementation((url: string, options?: { method?: string }) => {
+      if (options?.method === 'PUT') return Promise.resolve(response({}));
+      if (url.startsWith('/files/by-ids')) return Promise.resolve(response({ results: [] }));
+      if (url.startsWith('/media/design-templates')) return Promise.resolve(response({ templates: [], total: 0 }));
+      return Promise.resolve(response({}));
+    });
+  });
+
+  it('edits sticker captions without moving stickers into reference images', async () => {
+    renderAssets({
+      ...initial,
+      assets: [
+        { fileId: 'reference-file', url: '/reference.png', caption: 'Product reference' },
+        { fileId: 'sticker-file', url: '/sunny.png', caption: 'Sunny Bakery', kind: 'sticker' },
+      ],
+    });
+
+    expect(document.getElementById('stickers')).not.toBeNull();
+    const caption = screen.getByDisplayValue('Sunny Bakery');
+    expect(caption).toBeTruthy();
+    expect(screen.getByDisplayValue('Product reference')).toBeTruthy();
+    fireEvent.change(caption, { target: { value: 'Sunny sticker' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
+    const body = JSON.parse(fetchMock.mock.calls.find(([url, options]) => url === '/brands/brand-1' && options?.method === 'PUT')![1].body);
+    expect(body.assets).toEqual([
+      { fileId: 'reference-file', url: '/reference.png', caption: 'Product reference' },
+      { fileId: 'sticker-file', url: '/sunny.png', caption: 'Sunny sticker', kind: 'sticker' },
+    ]);
+  });
+});

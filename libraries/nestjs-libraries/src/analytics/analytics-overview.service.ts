@@ -608,7 +608,7 @@ export class AnalyticsOverviewService {
   // Campaign-scoped overview (1.3): sources rows from PostAnalyticsSnapshot via
   // Post.campaignId (no channel AnalyticsSnapshot merge, no live fallback). The
   // channel set for byChannel/breakdown is derived from the campaign's own post
-  // snapshots when no explicit integration filter is passed.
+  // snapshots and published-post activity when no explicit integration filter is passed.
   private async computeCampaignOverview(
     org: Organization,
     from: string,
@@ -638,13 +638,6 @@ export class AnalyticsOverviewService {
       fromDate,
       filterIds
     );
-
-    const derivedIds = filterIds ?? [
-      ...new Set(snapshots.map((s) => s.integrationId)),
-    ];
-    const dbIntegrations = derivedIds.length
-      ? await this.getIntegrations(org.id, derivedIds)
-      : [];
 
     let previousSnapshots: SnapshotLike[] = [];
     let prevBaselines = new Map<string, Map<string, number>>();
@@ -690,6 +683,17 @@ export class AnalyticsOverviewService {
           )
         : Promise.resolve([]),
     ]);
+
+    const derivedIds = filterIds ?? [
+      ...new Set(
+        [...snapshots, ...publishedPosts, ...previousPublishedPosts].map(
+          (row) => row.integrationId
+        )
+      ),
+    ];
+    const dbIntegrations = derivedIds.length
+      ? await this.getIntegrations(org.id, derivedIds)
+      : [];
 
     return this.assembleOverview(
       from,

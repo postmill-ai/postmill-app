@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BadRequestException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { PostsRepository } from './posts.repository';
@@ -111,6 +113,22 @@ describe('PostsRepository', () => {
       const result = await repository.deletePost('org-1', 'missing-group');
 
       expect(result).toEqual({ count: 0, post: null, posts: [] });
+    });
+  });
+
+  describe('getPostsByGroupIncludingDeleted', () => {
+    it('scopes to the org and includes deleted rows for idempotent retries', async () => {
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1', integration: null }]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getPostsByGroupIncludingDeleted('org-1', 'group-1');
+
+      expect(findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1' },
+        include: { integration: true },
+        orderBy: { createdAt: 'asc' },
+      });
     });
   });
 
@@ -743,6 +761,37 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     });
   });
 
+  describe('updateReleaseId', () => {
+    it('returns a 400 when the release id is already linked to another post', async () => {
+      const duplicateError = new Prisma.PrismaClientKnownRequestError(
+        'Unique constraint failed on the fields: (`integrationId`,`releaseId`)',
+        { code: 'P2002', clientVersion: 'x' }
+      );
+      const update = vi.fn().mockRejectedValue(duplicateError);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await expect(repository.updateReleaseId('post-1', 'org-1', 'release-taken')).rejects.toThrow(
+        new BadRequestException('This platform post is already linked to another post'),
+      );
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1', releaseId: 'missing' },
+        data: { releaseId: 'release-taken' },
+      });
+    });
+
+    it('re-throws non-unique errors unchanged', async () => {
+      const otherError = new Error('database exploded');
+      const update = vi.fn().mockRejectedValue(otherError);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await expect(repository.updateReleaseId('post-1', 'org-1', 'release-2')).rejects.toThrow(
+        otherError,
+      );
+    });
+  });
+
   describe('date string parsing (KAN-272)', () => {
     it('createOrUpdatePost treats zone-less strings as UTC wall time', async () => {
       const upsert = vi.fn().mockResolvedValue({ id: 'post-1', state: 'QUEUE', integration: { id: 'int-1' } });
@@ -791,5 +840,110 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       const where = findMany.mock.calls[0][0].where;
       expect(where.publishDate.lte.toISOString()).toBe('2026-08-28T16:00:00.000Z');
     });
+  });
+});
+
+describe('group date changes', () => {
+  it('loads only org-scoped, live thread roots without credentials', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany } } };
+
+    await repository.getPostRootsByGroup('org-1', 'group-1');
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        group: 'group-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        state: true,
+        publishDate: true,
+        integrationId: true,
+        integration: {
+          select: { providerIdentifier: true, providerVersion: true },
+        },
+      },
+    });
+  });
+
+  it('updates every root in one transaction with per-row draft semantics', async () => {
+    const update = vi.fn().mockImplementation(async ({ where }) => ({ id: where.id }));
+    const $transaction = vi.fn(async (callback) => callback({ post: { update } }));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+
+    const result = await repository.changeGroupDate(
+      'org-1',
+      [
+        { id: 'p1', state: 'QUEUE' },
+        { id: 'p2', state: 'DRAFT' },
+      ],
+      '2030-01-01T10:00:00.000Z',
+      'schedule'
+    );
+
+    expect($transaction).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update.mock.calls[0][0].data.state).toBe('QUEUE');
+    expect(update.mock.calls[1][0].data.state).toBe('DRAFT');
+    expect(update.mock.calls[0][0].data.releaseId).toBeNull();
+    expect(update.mock.calls[0][0].data.releaseURL).toBeNull();
+    expect(update.mock.calls[0][0].data.pausedAt).toBeNull();
+    // Atomic write-time guard: a root claimed by a publish run after the
+    // service read must not be re-queued (P2025 rolls back the transaction).
+    expect(update.mock.calls[0][0].where.state).toEqual({
+      notIn: ['PUBLISHED', 'PUBLISHING'],
+    });
+    expect(result.map((post) => post.id)).toEqual(['p1', 'p2']);
+  });
+
+  it('parses the client UTC timestamp as UTC regardless of server timezone', async () => {
+    const update = vi.fn().mockResolvedValue({ id: 'p1' });
+    const $transaction = vi.fn(async (callback) => callback({ post: { update } }));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      // The calendar sends `targetDate.utc().format(...)` without a zone
+      // suffix; it must not be reinterpreted as server-local time.
+      await repository.changeGroupDate(
+        'org-1',
+        [{ id: 'p1', state: 'QUEUE' }],
+        '2030-01-01T10:00:00',
+        'schedule'
+      );
+    } finally {
+      process.env.TZ = previousTz;
+    }
+
+    expect(update.mock.calls[0][0].data.publishDate.toISOString()).toBe(
+      '2030-01-01T10:00:00.000Z'
+    );
+  });
+
+  it('changes only the date for update actions', async () => {
+    const update = vi.fn().mockResolvedValue({ id: 'p1' });
+    const $transaction = vi.fn(async (callback) => callback({ post: { update } }));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+
+    await repository.changeGroupDate(
+      'org-1',
+      [{ id: 'p1', state: 'PUBLISHED' }],
+      '2030-01-01T10:00:00.000Z',
+      'update'
+    );
+
+    expect(update.mock.calls[0][0].data).toEqual({
+      publishDate: new Date('2030-01-01T10:00:00.000Z'),
+      pausedAt: null,
+    });
+    expect(update.mock.calls[0][0].where.state).toBeUndefined();
   });
 });

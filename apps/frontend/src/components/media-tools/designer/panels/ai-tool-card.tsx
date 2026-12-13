@@ -35,7 +35,7 @@ export const AiToolCard: FC<AiToolCardProps> = ({
     </h4>
     {expanded && (
       <div id={`ai-tool-${id}`} role="region" aria-label={title} className="px-3 pb-3 space-y-3 border-t border-studioBorder">
-        <p className="pt-2 text-[11px] leading-relaxed text-textColor/50">{description}</p>
+        <p className="pt-2 text-[11px] leading-relaxed text-newTableText">{description}</p>
         {children}
       </div>
     )}

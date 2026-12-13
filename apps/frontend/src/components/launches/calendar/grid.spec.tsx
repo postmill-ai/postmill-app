@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 
@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   editPost: vi.fn(),
   runEditPost: vi.fn(),
   show: vi.fn(),
+  retryPost: vi.fn(),
+  reconnectChannel: vi.fn(),
+  cardProps: undefined as any,
 }));
 
 vi.mock('react-dnd', () => ({
@@ -60,6 +63,13 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ isSuperAdmin: false }),
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => true,
+  }),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
@@ -75,6 +85,8 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
 vi.mock('./context', () => ({
   useCalendar: () => ({
     integrations: [],
+    platformNames: {},
+    campaigns: [],
     posts: mocks.posts,
     changeDate: mocks.changeDate,
     clearDateOverride: mocks.clearDateOverride,
@@ -89,18 +101,25 @@ vi.mock('./context', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: mocks.editPost,
+    editTags: () => vi.fn(),
     deletePost: () => vi.fn(),
+    deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
     openStatistics: () => vi.fn(),
     openMissingRelease: () => vi.fn(),
     openPostDetail: () => vi.fn(),
     changeColor: () => vi.fn(),
+    retryPost: mocks.retryPost,
+    reconnectChannel: mocks.reconnectChannel,
     postAnalyticsDrawer: null,
   }),
 }));
 
 vi.mock('./card', () => ({
-  CalendarItem: () => null,
+  CalendarItem: (props: any) => {
+    mocks.cardProps = props;
+    return null;
+  },
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -204,6 +223,126 @@ describe('CalendarColumn published-post drops', () => {
         action: 'schedule',
       }),
     });
+  });
+});
+
+const first = {
+  id: 'post-1',
+  group: 'group-1',
+  state: 'QUEUE',
+  publishDate: '2030-01-02T10:15:00.000Z',
+  intervalInDays: null,
+  integration: { id: 'integration-1', providerIdentifier: 'instagram' },
+  tags: [],
+};
+const second = {
+  ...first,
+  id: 'post-2',
+  integration: { id: 'integration-2', providerIdentifier: 'facebook' },
+};
+
+const groupItem = {
+  id: first.id,
+  group: first.group,
+  interval: false,
+  states: [first, second].map(({ id, state, publishDate }) => ({
+    id,
+    state,
+    publishDate,
+  })),
+};
+
+describe('CalendarColumn grouped drag', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.dropOptions = undefined;
+    mocks.posts = [first, second];
+    mocks.display = 'week';
+    mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+  });
+
+  it('uses one group request and no optimistic single-post override', async () => {
+    renderColumn();
+
+    await mocks.dropOptions.drop(groupItem);
+
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch.mock.calls[0][0]).toBe('/posts/group/group-1/date');
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({
+      date: '2030-01-02T10:00:00',
+      action: 'schedule',
+    });
+    expect(mocks.changeDate).not.toHaveBeenCalled();
+    expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the representative time of day in month view', async () => {
+    mocks.display = 'month';
+    render(
+      <CalendarColumn getDate={dayjs('2030-01-03T23:59:59.000Z')} />
+    );
+
+    await mocks.dropOptions.drop(groupItem);
+
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).date).toBe(
+      '2030-01-03T10:15:00'
+    );
+  });
+
+  it('does not create an optimistic move when the group request fails', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ message: 'Rejected' }),
+    });
+    renderColumn();
+
+    await mocks.dropOptions.drop(groupItem);
+
+    expect(mocks.changeDate).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith('Rejected', 'warning');
+    expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses every channel state when deciding whether to prompt', async () => {
+    let modalChildren: React.ReactNode = null;
+    mocks.openModal.mockImplementation((options) => {
+      modalChildren = options.children;
+    });
+    renderColumn();
+
+    const dropping = mocks.dropOptions.drop({
+      ...groupItem,
+      states: [groupItem.states[0], { ...groupItem.states[1], state: 'PUBLISHED' }],
+    });
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
+    render(<>{modalChildren}</>);
+    fireEvent.click(screen.getByText('Just update the post details'));
+    await dropping;
+
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).action).toBe('update');
+  });
+});
+
+describe('CalendarColumn grouped recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.cardProps = undefined;
+    mocks.display = 'week';
+    mocks.posts = [
+      { ...first, state: 'PUBLISHED' },
+      { ...second, state: 'ERROR' },
+    ];
+    renderColumn();
+  });
+
+  it('binds retry and reconnect to the failed channel instead of the first post', async () => {
+    await mocks.cardProps.retryPost();
+    await mocks.cardProps.reconnectChannel();
+
+    expect(mocks.retryPost).toHaveBeenCalledWith('post-2');
+    expect(mocks.reconnectChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-2' })
+    );
   });
 });
 

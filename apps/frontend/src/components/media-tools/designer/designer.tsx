@@ -69,12 +69,13 @@ import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject
 import { OutpaintDialog } from './outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from './outpaint';
 import { BackgroundRemovalDialog } from './background-removal-dialog';
+import { saveStickerToBrand } from './sticker-export';
 import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
-import { EditAsVideoDialog } from './edit-as-video-dialog';
+import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
 import { addMediaToTimeline } from './add-media-to-timeline';
 import { writeDesignerMediaDrag } from './stock-media-drag';
@@ -89,7 +90,7 @@ import { useBrandFonts } from './panels/use-brand-fonts';
 import { captureStageThumbnail } from './stage-thumbnail';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
-import { DropdownArrowIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { DropdownArrowIcon, PanelRightOpenIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -1250,10 +1251,12 @@ const DesignerContent: FC<
       return;
     }
 
-    for (const outline of data.elements) {
-      store.getState().addElement({ id: '', ...outline } as DesignerElement, undefined, { notify: false, scope: 'current' });
-    }
-    store.getState().removeElements([el.id], { includeLocked: true, notify: false, scope: 'current' });
+    store.getState().replaceElements(
+      [el.id],
+      data.elements.map((outline) => ({ id: '', ...outline }) as DesignerElement),
+      'convert_to_outlines',
+      { scope: 'current' }
+    );
   }, [store, fetch, toaster, translate]);
 
   // Placement is instant even when the intrinsic size is unknown — the helper
@@ -1508,7 +1511,7 @@ const DesignerContent: FC<
                 designAutosave={designAutosave}
                 fetchFn={fetch}
                 onConverted={(design) => {
-                  store.getState().loadDesign(design.doc, design.id, design.name, null);
+                  loadConvertedDesign(store, design);
                   syncDesignLocation(design.id);
                 }}
                 onClose={close}
@@ -1546,18 +1549,29 @@ const DesignerContent: FC<
             title: translate('designer_review_background_removal', 'Review background removal'),
             size: 720,
             children: (close: () => void) => (
-              <BackgroundRemovalDialog
-                originalUrl={candidate.before.src!}
-                asset={candidate.asset}
-                onCancel={close}
-                onApply={async (fit) => {
-                  const state = store.getState();
-                  const output = state.doc.outputs[state.currentOutput];
-                  const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch });
-                  if (applied) close();
-                  else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-                }}
-              />
+              <BrandKitModalProvider store={store}>
+                <BackgroundRemovalDialog
+                  originalUrl={candidate.before.src!}
+                  asset={candidate.asset}
+                  onCancel={close}
+                  onApply={async (fit, sticker) => {
+                    const state = store.getState();
+                    const output = state.doc.outputs[state.currentOutput];
+                    const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker });
+                    if (applied) close();
+                    else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+                  }}
+                  onSaveSticker={async (settings, brand) => {
+                    await saveStickerToBrand({
+                      fetch,
+                      doc: store.getState().doc,
+                      asset: candidate.asset,
+                      settings,
+                      brand,
+                    });
+                  }}
+                />
+              </BrandKitModalProvider>
             ),
           });
         }, translate('background_removal_failed', 'Background removal failed')),
@@ -1689,8 +1703,8 @@ const DesignerContent: FC<
   }, [closeMobileSheets, mobileWorkspaceSheetOpen]);
 
   return (
-    <div data-designer-surface className={`flex flex-col h-full w-full overflow-hidden bg-newBgColorInner ${surface}`}>
-      <div className="flex items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0 mobile:gap-1 mobile:px-2">
+    <div data-designer-surface className={`flex flex-col h-full w-full overflow-clip bg-newBgColorInner ${surface}`}>
+      <div className="flex flex-wrap items-center gap-3 px-3 py-1.5 border-b border-studioBorder bg-newBgColorInner shrink-0 mobile:gap-1 mobile:px-2">
         <div className="flex min-w-[190px] flex-1 items-center gap-2 mobile:min-w-0">
           {setMedia || closeModal ? (
             <Logo size={26} className="" />
@@ -1718,7 +1732,11 @@ const DesignerContent: FC<
           <DesignerTitle store={store} applyingFilters={!!pixelOps.baking} onMoveFolder={handleMoveFolder} />
         </div>
 
-        <MenuBar actions={actions} visibleOnMobile={0} />
+        <MenuBar
+          actions={actions}
+          visibleOnMobile={0}
+          className="min-[1026px]:max-[1560px]:order-3 min-[1026px]:max-[1560px]:w-full"
+        />
 
         <div className="flex-1 mobile:hidden" />
 
@@ -1787,21 +1805,24 @@ const DesignerContent: FC<
             disabled={isSaving}
             className="px-3 py-1.5 rounded-md text-[12px] border border-studioBorder text-textColor hover:bg-boxHover disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             aria-label={translate('save_ctrl_s', 'Save (Ctrl+S)')}
+            data-tooltip-id="tooltip"
+            data-tooltip-content={translate('designer_save_description', 'Save changes to this design')}
           >
             {translate('save', 'Save')}
           </button>
           </div>
-          <FullscreenButton className="w-8 h-8 flex items-center justify-center rounded-sm text-textColor hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent shrink-0" />
+          <FullscreenButton className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border border-studioBorder text-textColor hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent" />
           <KebabMenu
             ariaLabel={translate('export', 'Export')}
             align="right"
-            triggerClassName={`px-4 py-1.5 rounded-md text-[12px] bg-designerAccent text-white hover:bg-designerAccent/80 font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white gap-1 ${
+            width={280}
+            triggerClassName={`px-3 py-1.5 rounded-md text-[12px] bg-designerAccent text-white hover:bg-designerAccent/80 font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white gap-2 ${
               isSaving ? 'opacity-50 pointer-events-none' : ''
             }`}
             trigger={
               <>
                 {translate('export', 'Export')}
-                <DropdownArrowIcon size={12} className="text-white" />
+                <DropdownArrowIcon size={16} className="text-white" />
               </>
             }
             items={[
@@ -1810,11 +1831,25 @@ const DesignerContent: FC<
                 onClick: () => openBulkCreate(),
               }] : []),
               {
-                label: translate('designer_save_to_files', 'Save to Files'),
+                label: (
+                  <span className="block">
+                    <span className="block">{translate('designer_save_to_files', 'Save to Files')}</span>
+                    <span className="mt-0.5 block text-[11px] leading-4 text-newTableText">
+                      {translate('designer_save_to_files_description', 'Export images or videos to your Files library')}
+                    </span>
+                  </span>
+                ),
                 onClick: handleSaveToFiles,
               },
               {
-                label: translate('designer_create_post', 'Create Post'),
+                label: (
+                  <span className="block">
+                    <span className="block">{translate('designer_create_post', 'Create Post')}</span>
+                    <span className="mt-0.5 block text-[11px] leading-4 text-newTableText">
+                      {translate('designer_create_post_description', 'Export this design and start a new post')}
+                    </span>
+                  </span>
+                ),
                 onClick: handleCreatePost,
               },
               ...((!permissions.isResolved || permissions.hasPermission('media', 'create')) ? [
@@ -2019,11 +2054,14 @@ const DesignerContent: FC<
             {inspectorCollapsed && (
               <button
                 onClick={() => openWorkspaceTab(workspaceTab)}
-                className="absolute end-0 top-2 z-20 px-1.5 py-3 rounded-s-md border border-e-0 border-studioBorder bg-newBgColorInner text-textColor/60 hover:text-textColor shadow-xl text-[14px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent focus-visible:ring-inset mobile:hidden"
+                className="absolute end-0 top-3 z-20 flex min-h-11 items-center gap-2 rounded-s-md border border-e-0 border-studioBorder bg-newBgColorInner px-3 py-2.5 text-[12px] font-medium text-textColor shadow-xl hover:bg-boxHover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent focus-visible:ring-inset mobile:hidden"
                 title={translate('show_properties', 'Show properties')}
                 aria-label={translate('expand_properties_panel', 'Expand properties panel')}
+                data-tooltip-id="tooltip"
+                data-tooltip-content={translate('show_properties', 'Show properties')}
               >
-                <span className="inline-block rtl:rotate-180">‹</span>
+                <PanelRightOpenIcon size={18} aria-hidden="true" className="rtl:rotate-180" />
+                <span>{translate('properties', 'Properties')}</span>
               </button>
             )}
           </div>

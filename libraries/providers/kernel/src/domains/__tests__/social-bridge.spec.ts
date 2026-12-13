@@ -46,6 +46,7 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       expect(adapter.replyToComment).toBeUndefined();
       expect(adapter.likeComment).toBeUndefined();
       expect(adapter.postAnalytics).toBeUndefined();
+      expect(adapter.listPublishedPosts).toBeUndefined();
       expect(adapter.reConnect).toBeUndefined();
       expect(adapter.mention).toBeUndefined();
       expect(adapter.externalUrl).toBeUndefined();
@@ -59,6 +60,37 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       expect(typeof adapter.fetchComments).toBe('function');
       await adapter.fetchComments!('id', 'tok', 'post', undefined, {} as any);
       expect(fetchComments).toHaveBeenCalledTimes(1);
+    });
+
+    it('delegates published-post listing with resolved credentials', async () => {
+      const listPublishedPosts = vi.fn(async () => []);
+      const provider = baseProvider({ listPublishedPosts });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+      const since = new Date('2026-01-01T00:00:00.000Z');
+      const integration = { id: 'integration-1' };
+      const clientInformation = {
+        client_id: 'explicit-id',
+        client_secret: 'explicit-secret',
+        instanceUrl: '',
+      };
+
+      expect(typeof adapter.listPublishedPosts).toBe('function');
+      await adapter.listPublishedPosts!(
+        'account-1',
+        'token',
+        since,
+        50,
+        integration,
+        clientInformation
+      );
+      expect(listPublishedPosts).toHaveBeenCalledWith(
+        'account-1',
+        'token',
+        since,
+        50,
+        integration,
+        clientInformation
+      );
     });
   });
 

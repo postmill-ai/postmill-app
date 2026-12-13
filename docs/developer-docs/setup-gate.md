@@ -61,7 +61,7 @@ The panel is a non-modal, independently scrolling `<aside>` beside the step on d
 - `apps/frontend/src/components/setup/steps/step-brand.tsx`
 - `apps/frontend/src/components/setup/steps/step-llm.tsx`
 - `apps/frontend/src/components/setup/steps/step-extras.tsx`
-- `apps/frontend/src/components/setup/steps/step-import.tsx` — chunked upload and validation/import polling for the owner-only modal.
+- `apps/frontend/src/components/setup/steps/step-import.tsx` — chunked upload and validation/import polling for the owner/admin-only modal.
 
 ## Completion flow
 
@@ -69,4 +69,4 @@ The panel is a non-modal, independently scrolling `<aside>` beside the step on d
 
 After completion, the org can still change every configured provider from the corresponding Settings tab.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

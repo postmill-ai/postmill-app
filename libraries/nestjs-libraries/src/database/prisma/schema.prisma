@@ -1656,6 +1656,7 @@ model AIBrandProfile {
   organizationId    String
   instructions      String?
   language          String?
+  timezone          String?
   platformInstructions Json?    @default("{}")
   // Per-language datasets: { [lang]: { instructions, overrides: { [channelId]: string } } }.
   // `language` is the active language; instructions/platformInstructions mirror its profile.
@@ -1672,7 +1673,7 @@ model AIBrandProfile {
   introFileId       String?
   outroFileId       String?
   enforcement       Json?        @default("{}")
-  // Attached brand assets — [{ fileId, url, caption }] (logos, reference imagery, etc.).
+  // Attached brand assets — [{ fileId, url, caption, kind? }] (reference imagery or kind: 'sticker').
   assets            Json?        @default("[]")
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
@@ -1857,6 +1858,7 @@ enum CreationMethod {
   API
   AUTOPOST
   CLI
+  IMPORT
 }
 
 enum ShortLinkPreference {

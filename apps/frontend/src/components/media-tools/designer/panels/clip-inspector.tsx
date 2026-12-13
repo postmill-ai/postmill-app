@@ -55,6 +55,7 @@ import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
+import { BrandKitModalProvider } from '../brand-kit-context';
 import { QrCodeControls } from './qr-code-controls';
 import { centeredMediaFrame, fitMediaToCanvas } from '../background-removal';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -317,7 +318,7 @@ const KeyframePropRow: FC<{
   return (
     <div className="space-y-1" id={`clip-kf-row-${prop}`}>
       <div className="flex items-center justify-between">
-        <span className="text-[10px] text-textColor/50 capitalize">{prop}</span>
+        <span className="text-[10px] text-newTableText capitalize">{prop}</span>
         <span className="text-[10px] text-textColor/30">
           {prop === 'opacity' || prop === 'volume' ? `${Math.round(currentVal * 100)}%` : Math.round(currentVal)}
         </span>
@@ -852,24 +853,26 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         title: translate('designer_review_background_removal', 'Review background removal'),
         size: 720,
         children: (close: () => void) => (
-          <BackgroundRemovalDialog
-            originalUrl={candidate.before.src!}
-            asset={candidate.asset}
-            onCancel={close}
-            onApply={async (fit) => {
-              const output = store.getState().doc.outputs[outputIndex];
-              const applied = await applyClipImageBackground({
-                store,
-                target: { outputIndex, trackId, clipId },
-                candidate,
-                output,
-                fit,
-                fetch,
-              });
-              if (applied) close();
-              else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-            }}
-          />
+          <BrandKitModalProvider store={store}>
+            <BackgroundRemovalDialog
+              originalUrl={candidate.before.src!}
+              asset={candidate.asset}
+              onCancel={close}
+              onApply={async (fit) => {
+                const output = store.getState().doc.outputs[outputIndex];
+                const applied = await applyClipImageBackground({
+                  store,
+                  target: { outputIndex, trackId, clipId },
+                  candidate,
+                  output,
+                  fit,
+                  fetch,
+                });
+                if (applied) close();
+                else throw new Error(translate('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+              }}
+            />
+          </BrandKitModalProvider>
         ),
       });
     } catch (error) {
@@ -1046,7 +1049,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
       )}
 
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">
+        <div className="text-[11px] text-newTableText mb-1">
           {translate('designer_label_layer_order', 'Layer order')}
         </div>
         <div className="flex gap-1">
@@ -1077,7 +1080,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
       {(clipTrackType === 'video' || clipTrackType === 'audio') && !!clip.src && (
         <div className="pt-1 border-t border-studioBorder space-y-2">
-          <div className="text-[11px] text-textColor/50">{translate('designer_playback', 'Playback')}</div>
+          <div className="text-[11px] text-newTableText">{translate('designer_playback', 'Playback')}</div>
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-textColor/70">{translate('designer_label_reverse', 'Reverse')}</span>
             <button
@@ -1153,6 +1156,16 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           onChange={(n) => updateClip({ height: n })}
         />
       </div>
+      {['image', 'sticker', 'video'].includes(clipTrackType) && clip.src && (
+        <button
+          type="button"
+          onClick={() => store.getState().setActiveTool('crop')}
+          disabled={parentTrack?.locked || vo.frozen}
+          className="w-full min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover disabled:opacity-40"
+        >
+          {translate('designer_crop_on_canvas', 'Crop on canvas')}
+        </button>
+      )}
       {clipTrackType === 'image' && (
         <div className="grid grid-cols-3 gap-1">
           <button type="button" onClick={fitClipToFrame} className="px-2 py-1.5 rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover">
@@ -1220,7 +1233,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           defers to the org default. */}
       {clipTrackType === 'video' && !!clip.src && (
         <div className="pt-1 border-t border-studioBorder space-y-2">
-          <div className="text-[11px] text-textColor/50">
+          <div className="text-[11px] text-newTableText">
             {translate('designer_background_removal', 'Background removal')}
           </div>
           <div className="flex gap-1">
@@ -1262,7 +1275,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
       {/* Audio */}
       <div className="pt-1 border-t border-studioBorder">
-        <div className="text-[11px] text-textColor/50 mb-1">{translate('audio', 'Audio')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{translate('audio', 'Audio')}</div>
         <Slider
           label={translate('designer_label_volume', 'Volume')}
           suffix="%"
@@ -1331,7 +1344,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
       {/* Speed / Reverse / Freeze */}
       <div className="pt-1 border-t border-studioBorder space-y-2">
-        <div className="text-[11px] text-textColor/50">{translate('designer_label_speed', 'Speed')}</div>
+        <div className="text-[11px] text-newTableText">{translate('designer_label_speed', 'Speed')}</div>
         <div className="flex gap-1">
           {PRESET_STEPS.map((s) => (
             <button
@@ -1456,7 +1469,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
       {clipTrackType === 'shape' && (
         <div className="pt-1 border-t border-studioBorder space-y-2">
-          <div className="text-[11px] text-textColor/50">{translate('fill_button', 'Fill')}</div>
+          <div className="text-[11px] text-newTableText">{translate('fill_button', 'Fill')}</div>
           <FillSection
             element={clip}
             set={updateClipGradient}
@@ -1470,7 +1483,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
               aria-label={translate('designer_label_stroke', 'Stroke')}
               className="space-y-2"
             >
-              <div className="text-[11px] text-textColor/50">{translate('designer_label_stroke', 'Stroke')}</div>
+              <div className="text-[11px] text-newTableText">{translate('designer_label_stroke', 'Stroke')}</div>
               <ColorSwatch
                 label={translate('color', 'Color')}
                 value={clip.stroke || clip.fill || '#2B5CD3'}
@@ -1510,7 +1523,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           match it exactly — slider edits after are just manual edits. */}
       <div className="pt-1 border-t border-studioBorder space-y-2">
         <div className="flex items-center justify-between">
-          <div className="text-[11px] text-textColor/50">{translate('designer_label_looks', 'Looks')}</div>
+          <div className="text-[11px] text-newTableText">{translate('designer_label_looks', 'Looks')}</div>
           {activeLook && (
             <span className="text-[10px] text-designerAccent">
               {translate(activeLook.nameKey, activeLook.name)}
@@ -1556,7 +1569,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
       {/* Filters */}
       <div className="pt-1 border-t border-studioBorder space-y-2">
-        <div className="text-[11px] text-textColor/50">{translate('designer_label_filters', 'Filters')}</div>
+        <div className="text-[11px] text-newTableText">{translate('designer_label_filters', 'Filters')}</div>
         <div className="text-[9px] text-amber-400/70 mb-1">
           {translate('designer_filters_export_note', 'Filters will be applied during export.')}
         </div>
@@ -1643,7 +1656,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           family picker is the shared one (custom org fonts included). */}
       {clipTrackType === 'text' && (
         <div className="pt-1 border-t border-studioBorder space-y-2">
-          <div className="text-[11px] text-textColor/50">{translate('designer_label_text', 'Text')}</div>
+          <div className="text-[11px] text-newTableText">{translate('designer_label_text', 'Text')}</div>
           <textarea
             value={clip.text || ''}
             onChange={(e) => updateClip({ text: e.target.value })}
@@ -1766,7 +1779,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           (captionClipDefaults); same shared picker as text clips. */}
       {clipTrackType === 'caption' && (
         <div className="pt-1 border-t border-studioBorder space-y-2">
-          <div className="text-[11px] text-textColor/50">{translate('designer_label_font_family', 'Font family')}</div>
+          <div className="text-[11px] text-newTableText">{translate('designer_label_font_family', 'Font family')}</div>
           <FontFamilyPicker
             value={clip.fontFamily || 'Arial'}
             brandEnforcement={brandEnforcement}
@@ -1793,7 +1806,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           stay text-only, and the section keeps its original label for text. */}
       {clipTrackType && ANIMATION_TRACK_TYPES.has(clipTrackType) && (
         <div className="pt-1 border-t border-studioBorder space-y-2">
-          <div className="text-[11px] text-textColor/50">
+          <div className="text-[11px] text-newTableText">
             {clipTrackType === 'text'
               ? translate('designer_text_animations', 'Text Animations')
               : translate('designer_animations', 'Animations')}
@@ -1857,7 +1870,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
       {/* Keyframes */}
       <div className="pt-1 border-t border-studioBorder space-y-2">
         <div className="flex items-center justify-between">
-          <div className="text-[11px] text-textColor/50">{translate('designer_label_keyframes', 'Keyframes')}</div>
+          <div className="text-[11px] text-newTableText">{translate('designer_label_keyframes', 'Keyframes')}</div>
           <div className="flex items-center gap-1">
             {parentTrack?.type === 'audio' ? (
               <>
@@ -1928,7 +1941,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             video runs on; the per-word timings they need already exist. */}
         {clipTrackType === 'caption' && !!clip.words?.length && (
           <div className="space-y-2">
-            <div className="text-[11px] text-textColor/50">
+            <div className="text-[11px] text-newTableText">
               {translate('designer_caption_style', 'Caption style')}
             </div>
             <select

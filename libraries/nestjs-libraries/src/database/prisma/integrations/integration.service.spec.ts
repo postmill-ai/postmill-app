@@ -488,3 +488,78 @@ describe('IntegrationService.deleteChannel', () => {
     expect(inngest.send).not.toHaveBeenCalled();
   });
 });
+
+describe('IntegrationService published-post import enqueue', () => {
+  const build = (existing: boolean) => {
+    const repository = {
+      existsByInternalId: vi.fn().mockResolvedValue(existing),
+      createOrUpdateIntegration: vi.fn().mockResolvedValue({ id: 'int-1' }),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { create: vi.fn().mockResolvedValue(undefined) } as any,
+    );
+    return { service, repository };
+  };
+  const connect = (service: IntegrationService) =>
+    service.createOrUpdateIntegration(
+      undefined,
+      false,
+      'org-1',
+      'Channel',
+      undefined,
+      'social',
+      'account-1',
+      'x',
+      'token',
+      'refresh',
+      3600,
+      'user',
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+  });
+
+  it('enqueues a fresh event id on every explicit reconnect', async () => {
+    const { service } = build(true);
+
+    await connect(service);
+    await connect(service);
+
+    const events = vi.mocked(inngest.send).mock.calls.map(([event]) => event as any);
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => event.name)).toEqual([
+      'post/import-published',
+      'post/import-published',
+    ]);
+    expect(events[0].id).toMatch(/^post_import_org-1_int-1_[0-9a-f-]{36}$/);
+    expect(events[1].id).not.toBe(events[0].id);
+  });
+
+  it('keeps connection successful and sends the import when analytics enqueue fails', async () => {
+    const { service } = build(false);
+    vi.mocked(inngest.send)
+      .mockRejectedValueOnce(new Error('analytics unavailable'))
+      .mockResolvedValueOnce(undefined as any);
+
+    await expect(connect(service)).resolves.toEqual({ id: 'int-1' });
+    expect(vi.mocked(inngest.send).mock.calls.map(([event]) => (event as any).name)).toEqual([
+      'analytics/backfill',
+      'post/import-published',
+    ]);
+  });
+
+  it('does not fail a reconnect when import enqueue fails', async () => {
+    const { service } = build(true);
+    vi.mocked(inngest.send).mockRejectedValue(new Error('queue unavailable'));
+
+    await expect(connect(service)).resolves.toEqual({ id: 'int-1' });
+  });
+});
