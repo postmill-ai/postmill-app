@@ -11,15 +11,20 @@
  * `fileId` — so the export silently renders a hole.
  *
  * The enqueue path is the last place that holds the organization id, so it
- * resolves those references through the owning File row (`File.path` is a
- * renderable storage URL, the same value the server preview uses as an image
- * `src`). Unresolvable references are returned for the caller to report —
- * never silently dropped.
+ * resolves those references through the owning File row (`File.path`, the same
+ * value the server preview uses as an image `src`). Only loadable paths are
+ * accepted — `isRenderableSrc` is the document's own `SrcSchema` URL contract.
+ * A storage adapter with no public URL can persist a bare key or a root-relative
+ * `/<key>` that the headless page cannot fetch; treating that as a resolve
+ * would fail the render minutes later, so it is reported instead. Unresolvable
+ * references are returned for the caller to report — never silently dropped.
  *
  * Kept structural/pure so it can be reused by other render entries. Audio
  * tracks, hidden tracks and sticker clips with animation frames are left
  * alone: the renderer draws none of them from `src`.
  */
+
+import { isRenderableSrc } from '../designer-doc/renderable-src';
 
 const VISUAL_TRACK_TYPES = new Set(['video', 'image', 'sticker', 'raster']);
 
@@ -58,7 +63,10 @@ function mediaTypeHint(type: string | null | undefined): 'video' | 'image' | und
 }
 
 /** A media clip needs resolution when it is drawable but carries no `src`. */
-function needsFileSource(trackType: string, clip: any): clip is { fileId: string; id?: string } {
+function needsFileSource(
+  trackType: string,
+  clip: any
+): clip is { fileId: string; id?: string; mediaType?: 'video' | 'image' } {
   if (!VISUAL_TRACK_TYPES.has(trackType)) return false;
   if (!clip || typeof clip !== 'object') return false;
   if (typeof clip.src === 'string' && clip.src.length > 0) return false;
@@ -82,7 +90,7 @@ export async function resolveCompositionFileSources(
 
   const lookup = async (fileId: string): Promise<CompositionFileSource | null> => {
     const file = await resolveFile(fileId);
-    if (!file || typeof file.path !== 'string' || file.path.length === 0) return null;
+    if (!file || typeof file.path !== 'string' || !isRenderableSrc(file.path)) return null;
     return file;
   };
 

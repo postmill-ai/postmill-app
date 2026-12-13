@@ -258,6 +258,25 @@ describe('VideoRenderService', () => {
     expect(inngestClient.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a bare storage key', 'org-1/2026/clip.png'],
+    ['a root-relative non-uploads path', '/bucket/2026/clip.png'],
+  ])(
+    'refuses to enqueue when a fileId-only clip resolves to %s',
+    async (_label, path) => {
+      fileService.getFileById.mockResolvedValue({ id: 'file-clip', path });
+      const composition = videoOutput(5000);
+      (composition.tracks[0].clips[0] as any).src = undefined;
+      (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
+
+      await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+        'Media for clip c1 (file file-clip) could not be resolved',
+      );
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(inngestClient.send).not.toHaveBeenCalled();
+    },
+  );
+
   it('resolves fileId-only clips for template previews too', async () => {
     fileService.getFileById.mockResolvedValue({ id: 'file-clip', path: '/uploads/org/clip.png' });
     const composition = videoOutput(5000);

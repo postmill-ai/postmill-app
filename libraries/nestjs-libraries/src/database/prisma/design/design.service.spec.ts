@@ -2029,6 +2029,25 @@ describe('DesignService', () => {
       expect(created.doc.outputs[0].tracks[0].clips[0].src).toBeUndefined();
     });
 
+    it.each([
+      ['a bare storage key', 'org-1/2026/clip.png'],
+      ['a root-relative non-uploads path', '/bucket/2026/clip.png'],
+    ])(
+      'keeps a fileId-only imported clip verbatim when the File path is %s',
+      async (_label, path) => {
+        fileService.getFileById.mockResolvedValue({ id: 'file-clip', path });
+        repository.create.mockImplementation((payload: any) => payload);
+
+        const created = await service.importDesign('org-1', 'user-1', {
+          buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyClip())),
+          originalname: 'fileid-only.json',
+        });
+
+        expect(created.doc.outputs[0].tracks[0].clips[0].fileId).toBe('file-clip');
+        expect(created.doc.outputs[0].tracks[0].clips[0].src).toBeUndefined();
+      },
+    );
+
     it('falls back to "Imported design" when there is no usable name', async () => {
       repository.create.mockImplementation((payload: any) => payload);
 

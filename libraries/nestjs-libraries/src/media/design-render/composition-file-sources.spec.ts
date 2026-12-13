@@ -87,6 +87,52 @@ describe('resolveCompositionFileSources', () => {
     expect(result.composition.tracks[0].clips[0]).not.toHaveProperty('mediaType');
   });
 
+  it('resolves an absolute http(s) File path', async () => {
+    const composition = video([clip({ fileId: 'file-1' })]);
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: 'https://cdn.example.com/org/clip.png',
+      type: 'image/png',
+    }));
+
+    expect(result.composition.tracks[0].clips[0].src).toBe(
+      'https://cdn.example.com/org/clip.png',
+    );
+  });
+
+  it.each([
+    ['a bare storage key', 'org-1/2026/clip.mp4'],
+    ['a root-relative non-uploads path', '/bucket/2026/clip.mp4'],
+  ])('treats %s as unresolved instead of injecting it as a src', async (_label, path) => {
+    const composition = video([clip({ id: 'clip-key', fileId: 'file-1' })]);
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path,
+      type: 'video/mp4',
+    }));
+
+    expect(result.composition).toBe(composition);
+    expect(result.resolved).toBe(0);
+    expect(result.unresolved).toEqual([
+      { fileId: 'file-1', clipId: 'clip-key', trackId: 'track-1' },
+    ]);
+  });
+
+  it('reports a non-renderable image background path as unresolved', async () => {
+    const composition = {
+      ...video([]),
+      bg: { type: 'image', fileId: 'bg-file' },
+    };
+
+    const result = await resolveCompositionFileSources(composition, async () => ({
+      path: 'org-1/2026/bg.png',
+      type: 'image/png',
+    }));
+
+    expect(result.composition).toBe(composition);
+    expect(result.unresolved).toEqual([{ fileId: 'bg-file', background: true }]);
+  });
+
   it('returns the same composition reference when every clip already has a src', async () => {
     const resolver = vi.fn();
     const composition = video([clip({ fileId: 'file-1', src: 'https://example.com/a.png' })]);

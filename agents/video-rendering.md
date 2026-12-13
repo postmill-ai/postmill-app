@@ -66,10 +66,14 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      and image backgrounds through the org-owned File row (`File.path`) before the
      payload is stored (`composition-file-sources.ts`), and refuse the export with a
      400 when a reference cannot be resolved — an omitted clip is reported, never
-     silently shipped. `DesignService.importDesign` applies the same resolution to a
+     silently shipped. Resolution accepts only the document's own loadable `src`
+     forms (`data:`, `http(s)`, same-origin `/uploads/`): a storage adapter with no
+     public URL persists a bare key or `/<key>` that the headless page cannot fetch,
+     so those stay unresolved instead of failing later inside the render.
+     `DesignService.importDesign` applies the same resolution to a
      raw `.json` doc before persisting it, so an imported clip is renderable in the
-     editor and previews too (an unresolvable v1 cross-org reference stays verbatim
-     rather than failing the import). A resolved clip also inherits its `mediaType`
+     editor and previews too (an unresolvable reference stays verbatim rather than
+     failing the import). A resolved clip also inherits its `mediaType`
      hint from the File row's type (`video*`/`image*`) when it has none, so a
      generated video at an extensionless URL is drawn as video instead of an image.
      Hidden/audio tracks and sticker clips with frames are left untouched.
