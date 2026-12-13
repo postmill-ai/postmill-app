@@ -8579,5 +8579,10 @@
   "transcript_empty": "音声が検出されませんでした",
   "telegram_bot_webhook_conflict": "このボットはすでに別のワークスペースまたはデプロイメントでチャットメッセージを受信しています。Telegram では、ボットはチャット更新の受信かチャンネルへの投稿のどちらか一方のみ可能です。このチャンネル用に @BotFather で別のボットを作成してください。",
   "telegram_bot_in_use_by_channel": "このボットはすでに別のワークスペースまたはデプロイメントで投稿チャンネルとして接続されています。チャットには専用のボットが必要です。チャット用に @BotFather で別のボットを作成してください。",
-  "telegram_bot_in_use_by_comms": "このボットはすでにこのワークスペースまたは別のワークスペースでチャットメッセージを受信しています。このチャンネルには専用のボットが必要です。このチャンネル用に @BotFather で別のボットを作成してください。"
+  "telegram_bot_in_use_by_comms": "このボットはすでにこのワークスペースまたは別のワークスペースでチャットメッセージを受信しています。このチャンネルには専用のボットが必要です。このチャンネル用に @BotFather で別のボットを作成してください。",
+  "failed_to_save_webhook": "Webhookを保存できませんでした",
+  "failed_to_invite_member": "招待を送信できませんでした",
+  "failed_to_delete_campaign": "キャンペーンを削除できませんでした",
+  "failed_to_save_autopost": "自動投稿ルールを保存できませんでした",
+  "failed_to_connect_channel": "チャンネルを接続できませんでした"
 }

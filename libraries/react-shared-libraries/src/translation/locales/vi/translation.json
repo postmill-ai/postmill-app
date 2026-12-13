@@ -8579,5 +8579,10 @@
   "transcript_empty": "Không phát hiện thấy giọng nói",
   "telegram_bot_webhook_conflict": "Bot này đã nhận tin nhắn trò chuyện trong một không gian làm việc hoặc triển khai khác. Telegram chỉ cho phép bot nhận cập nhật trò chuyện hoặc đăng lên kênh, không thể cả hai. Hãy tạo một bot riêng bằng @BotFather cho kênh này.",
   "telegram_bot_in_use_by_channel": "Bot này đã được kết nối làm kênh đăng bài trong một không gian làm việc hoặc triển khai khác. Trò chuyện cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho trò chuyện.",
-  "telegram_bot_in_use_by_comms": "Bot này đã nhận tin nhắn trò chuyện trong không gian làm việc này hoặc không gian làm việc khác. Kênh này cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho kênh này."
+  "telegram_bot_in_use_by_comms": "Bot này đã nhận tin nhắn trò chuyện trong không gian làm việc này hoặc không gian làm việc khác. Kênh này cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho kênh này.",
+  "failed_to_save_webhook": "Không thể lưu webhook",
+  "failed_to_invite_member": "Không thể gửi lời mời",
+  "failed_to_delete_campaign": "Không thể xóa chiến dịch",
+  "failed_to_save_autopost": "Không thể lưu quy tắc đăng tự động",
+  "failed_to_connect_channel": "Không thể kết nối kênh"
 }

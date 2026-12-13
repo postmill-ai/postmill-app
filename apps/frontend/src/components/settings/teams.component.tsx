@@ -25,6 +25,7 @@ import {
   getTeamMemberStatus,
   type TeamMemberStatus,
 } from '@postmill-ai/frontend/components/settings/team-status';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 const PAGE_SIZE = 25;
 
@@ -83,7 +84,7 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
   );
 };
 
-const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
+export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
@@ -100,13 +101,20 @@ const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
         ...(values.roleId ? { roleId: values.roleId } : {}),
       }),
     });
-    const body = await res.json().catch(() => ({} as any));
+    // useFetch resolves a handled refusal (billing 402, 403, 429) as a non-OK
+    // Response instead of throwing. Parsing that envelope as `{ url }` toasted
+    // "Invitation link sent" (or copied `undefined`) for an invite the server
+    // never created. A 429 already gets the shared localized notice.
     if (!res.ok) {
-      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      toast.show(msg || t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('failed_to_invite_member', 'Failed to send invitation')),
+          'warning'
+        );
+      }
       return;
     }
-    const { url } = body;
+    const { url } = await res.json().catch(() => ({} as any));
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
     } else {

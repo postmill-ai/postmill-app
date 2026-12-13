@@ -8579,5 +8579,10 @@
   "transcript_empty": "Es wurde keine Sprache erkannt",
   "telegram_bot_webhook_conflict": "Dieser Bot empfängt bereits Chatnachrichten in einem anderen Workspace oder einer anderen Bereitstellung. Telegram erlaubt einem Bot entweder Chat-Updates oder das Posten in einen Kanal, nicht beides. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
   "telegram_bot_in_use_by_channel": "Dieser Bot ist bereits als Posting-Kanal in einem anderen Workspace oder einer anderen Bereitstellung verbunden. Chat benötigt einen eigenen Bot. Erstelle für den Chat einen separaten Bot mit @BotFather.",
-  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather."
+  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
+  "failed_to_save_webhook": "Webhook konnte nicht gespeichert werden",
+  "failed_to_invite_member": "Einladung konnte nicht gesendet werden",
+  "failed_to_delete_campaign": "Kampagne konnte nicht gelöscht werden",
+  "failed_to_save_autopost": "Auto-Post-Regel konnte nicht gespeichert werden",
+  "failed_to_connect_channel": "Kanal konnte nicht verbunden werden"
 }

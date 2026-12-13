@@ -15,6 +15,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
@@ -41,7 +42,7 @@ const getWebhookOptions = (t: (key: string, fallback: string) => string) => [
   { label: t('specific_integrations', 'Specific integrations'), value: 'specific' },
 ];
 
-const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload }) => {
+export const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload }) => {
   const fetch = useFetch();
   const t = useT();
   const options = getWebhookOptions(t);
@@ -82,13 +83,26 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
   }, [options, form]);
 
   const callBack = useCallback(async (values: any) => {
-    await fetch('/webhooks', {
+    const res = await fetch('/webhooks', {
       method: data?.id ? 'PUT' : 'POST',
       body: JSON.stringify({
         ...(data?.id ? { id: data.id } : {}),
         ...values,
       }),
     });
+    // useFetch resolves a handled refusal (billing 402, 403, 429) as a non-OK
+    // Response instead of throwing. Closing the modal and toasting success here
+    // reported a webhook the server never wrote. A 429 already gets the shared
+    // localized notice from LayoutContext.afterRequest.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('failed_to_save_webhook', 'Failed to save webhook')),
+          'warning'
+        );
+      }
+      return;
+    }
     toast.show(
       data?.id ? t('webhook_updated_successfully', 'Webhook updated successfully') : t('webhook_added_successfully', 'Webhook added successfully'),
       'success'

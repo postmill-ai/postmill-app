@@ -60,7 +60,11 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', 
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => ({
   CampaignCard: (props: any) => {
     mockCampaignCard(props);
-    return <div data-testid="campaign-card" />;
+    return (
+      <div>
+        <button onClick={props.onDelete}>Delete {props.campaign.name}</button>
+      </div>
+    );
   },
 }));
 
@@ -76,8 +80,17 @@ const campaign = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
+const response = (status: number, body: unknown = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: vi.fn(async () => body),
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mockFetch.mockReset();
+  mockDeleteDialog.mockReset();
+  mockDeleteDialog.mockResolvedValue(true);
   searchParams = new URLSearchParams();
   campaigns = [];
   permissionsResolved = true;
@@ -86,7 +99,6 @@ beforeEach(() => {
     'posts:update': true,
     'posts:delete': true,
   };
-  mockDeleteDialog.mockResolvedValue(true);
 });
 
 describe('CampaignsPage RBAC', () => {
@@ -165,7 +177,7 @@ describe('CampaignsPage mutation failures', () => {
 
     await cardProps().onDelete();
 
-    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).toHaveBeenCalledWith('Failed to delete campaign', 'warning');
     expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
     expect(mockSwrMutate).not.toHaveBeenCalled();
   });
@@ -312,5 +324,51 @@ describe('CampaignsPage pagination', () => {
     expect(renderedNames()).toHaveLength(25);
     expect(renderedNames()).toContain('Campaign 26');
     expect(renderedNames()).not.toContain('Campaign 1');
+  });
+});
+
+describe('CampaignsPage — refused delete', () => {
+  it('keeps the campaign and shows the server refusal instead of claiming success', async () => {
+    campaigns = [campaign];
+    mockFetch.mockResolvedValue(
+      response(403, { message: 'Your role cannot delete campaigns' })
+    );
+    render(<CampaignsPage />);
+
+    fireEvent.click(screen.getByText('Delete Launch'));
+
+    await waitFor(() =>
+      expect(mockShow).toHaveBeenCalledWith(
+        'Your role cannot delete campaigns',
+        'warning'
+      )
+    );
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalledWith('/campaigns');
+  });
+
+  it('does not duplicate the shared rate-limit notice on a 429', async () => {
+    campaigns = [campaign];
+    mockFetch.mockResolvedValue(response(429, { message: 'Too many requests' }));
+    render(<CampaignsPage />);
+
+    fireEvent.click(screen.getByText('Delete Launch'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(mockShow).not.toHaveBeenCalled();
+    expect(mockSwrMutate).not.toHaveBeenCalledWith('/campaigns');
+  });
+
+  it('reports deleted and refreshes only after the server accepts the delete', async () => {
+    campaigns = [campaign];
+    mockFetch.mockResolvedValue(response(204));
+    render(<CampaignsPage />);
+
+    fireEvent.click(screen.getByText('Delete Launch'));
+
+    await waitFor(() =>
+      expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success')
+    );
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
   });
 });

@@ -8751,5 +8751,10 @@
   "transcript_empty": "Nie wykryto mowy",
   "telegram_bot_webhook_conflict": "Ten bot już odbiera wiadomości czatu w innym obszarze roboczym lub wdrożeniu. Telegram pozwala botowi albo odbierać aktualizacje czatu, albo publikować w kanale — nie oba naraz. Utwórz osobnego bota przez @BotFather dla tego kanału.",
   "telegram_bot_in_use_by_channel": "Ten bot jest już połączony jako kanał publikacji w innym obszarze roboczym lub wdrożeniu. Czat potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla czatu.",
-  "telegram_bot_in_use_by_comms": "Ten bot już odbiera wiadomości czatu w tym lub innym obszarze roboczym. Ten kanał potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla tego kanału."
+  "telegram_bot_in_use_by_comms": "Ten bot już odbiera wiadomości czatu w tym lub innym obszarze roboczym. Ten kanał potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla tego kanału.",
+  "failed_to_save_webhook": "Nie udało się zapisać webhooka",
+  "failed_to_invite_member": "Nie udało się wysłać zaproszenia",
+  "failed_to_delete_campaign": "Nie udało się usunąć kampanii",
+  "failed_to_save_autopost": "Nie udało się zapisać reguły automatycznego publikowania",
+  "failed_to_connect_channel": "Nie udało się połączyć kanału"
 }

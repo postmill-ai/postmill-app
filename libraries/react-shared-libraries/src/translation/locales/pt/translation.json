@@ -8585,5 +8585,10 @@
   "transcript_empty": "Nenhuma fala foi detectada",
   "telegram_bot_webhook_conflict": "Este bot já recebe mensagens de chat em outro espaço de trabalho ou implantação. O Telegram permite que um bot receba atualizações de chat ou publique em um canal, mas não ambos. Crie um bot separado com @BotFather para este canal.",
   "telegram_bot_in_use_by_channel": "Este bot já está conectado como canal de publicação em outro espaço de trabalho ou implantação. O chat precisa de seu próprio bot. Crie um bot separado com @BotFather para o chat.",
-  "telegram_bot_in_use_by_comms": "Este bot já recebe mensagens de chat neste ou em outro espaço de trabalho. Este canal precisa de seu próprio bot. Crie um bot separado com @BotFather para este canal."
+  "telegram_bot_in_use_by_comms": "Este bot já recebe mensagens de chat neste ou em outro espaço de trabalho. Este canal precisa de seu próprio bot. Crie um bot separado com @BotFather para este canal.",
+  "failed_to_save_webhook": "Não foi possível salvar o webhook",
+  "failed_to_invite_member": "Não foi possível enviar o convite",
+  "failed_to_delete_campaign": "Não foi possível excluir a campanha",
+  "failed_to_save_autopost": "Não foi possível salvar a regra de autopost",
+  "failed_to_connect_channel": "Não foi possível conectar o canal"
 }
