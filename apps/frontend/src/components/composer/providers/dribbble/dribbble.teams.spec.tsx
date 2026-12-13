@@ -1,10 +1,17 @@
 import React from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FormProvider, useForm } from 'react-hook-form';
 import { DribbbleTeams } from './dribbble.teams';
 
 const get = vi.hoisted(() => vi.fn());
+const onChange = vi.hoisted(() => vi.fn());
 
 vi.mock(
   '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function',
@@ -21,7 +28,7 @@ const TestTeams = () => {
   const form = useForm();
   return (
     <FormProvider {...form}>
-      <DribbbleTeams name="team" onChange={vi.fn()} />
+      <DribbbleTeams name="team" onChange={onChange} />
     </FormProvider>
   );
 };
@@ -30,6 +37,7 @@ describe('DribbbleTeams', () => {
   afterEach(() => {
     cleanup();
     get.mockReset();
+    onChange.mockReset();
   });
 
   it('settles to no teams when the team lookup fails', async () => {
@@ -38,5 +46,38 @@ describe('DribbbleTeams', () => {
 
     await waitFor(() => expect(get).toHaveBeenCalledWith('teams'));
     await waitFor(() => expect(container.firstChild).toBeNull());
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('renders the selector and reports the selected team when the lookup succeeds', async () => {
+    get.mockResolvedValue([
+      { id: 'team-1', name: 'Designers' },
+      { id: 'team-2', name: 'Illustrators' },
+    ]);
+    render(<TestTeams />);
+
+    const select = await screen.findByRole('combobox');
+    expect(screen.getByRole('option', { name: 'Designers' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Illustrators' })).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: 'team-1' } });
+
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: expect.objectContaining({
+          value: 'team-1',
+          name: 'team',
+        }),
+      }),
+    );
+  });
+
+  it('renders no selector when the account has no teams', async () => {
+    get.mockResolvedValue([]);
+    const { container } = render(<TestTeams />);
+
+    await waitFor(() => expect(get).toHaveBeenCalledWith('teams'));
+    await waitFor(() => expect(container.firstChild).toBeNull());
+    expect(screen.queryByRole('combobox')).toBeNull();
   });
 });
