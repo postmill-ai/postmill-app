@@ -68,6 +68,27 @@ describe('RecommendationsTab', () => {
     expect(mockPush).toHaveBeenCalledWith('/x');
   });
 
+  it('renders repeated recommendation entries without React duplicate-key warnings', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const recommendations = [
+      { type: 'best_time', title: 'Post earlier', description: 'd1', action: 'View', link: '/x', priority: 1 },
+      { type: 'coverage_gap', title: 'Add a channel', description: 'd2', action: 'Go', link: '/y', priority: 9 },
+    ];
+    mockUseRecommendations.mockReturnValue({
+      data: { recommendations: [...recommendations, ...recommendations] },
+      isLoading: false,
+      error: undefined,
+    });
+
+    render(<RecommendationsTab />);
+
+    expect(screen.getAllByText(/Post earlier|Add a channel/)).toHaveLength(4);
+    expect(
+      error.mock.calls.flat().some((value) => String(value).includes('same key'))
+    ).toBe(false);
+    error.mockRestore();
+  });
+
   it('formats a structured best-time recommendation with its zone and sample', () => {
     mockUseRecommendations.mockReturnValue({
       data: {

@@ -71,7 +71,7 @@ export const RecommendationsTab: FC<RecommendationsTabProps> = ({
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
-      {items.map((item: RecommendationItem) => {
+      {items.map((item: RecommendationItem, index: number) => {
         const bestTime = item.bestTime;
         const namedSlot = bestTime
           ? hasBestTimeSlot(bestTime) &&
@@ -79,7 +79,7 @@ export const RecommendationsTab: FC<RecommendationsTabProps> = ({
           : false;
         return (
           <div
-            key={`${item.type}-${item.title}`}
+            key={`${item.type}-${item.title}-${index}`}
             className="bg-newBgColorInner rounded-[12px] border border-newTableBorder p-[20px] flex flex-col gap-[12px]"
           >
             <div className="flex items-center gap-[8px]">
