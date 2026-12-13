@@ -86,7 +86,7 @@ export const CampaignChannelsSection: FC<{
             <button
               type="button"
               onClick={() => setShowAll(true)}
-              className="col-span-full text-left text-[12px] text-btnPrimaryAccent hover:underline py-[4px]"
+              className="col-span-full text-start text-[12px] text-btnPrimaryAccent hover:underline py-[4px]"
             >
               +{hiddenCount} {t('more_lowercase', 'more')}
             </button>
@@ -95,7 +95,7 @@ export const CampaignChannelsSection: FC<{
             <button
               type="button"
               onClick={() => setShowAll(false)}
-              className="col-span-full text-left text-[12px] text-newTableText hover:underline py-[4px]"
+              className="col-span-full text-start text-[12px] text-newTableText hover:underline py-[4px]"
             >
               {t('show_less', '- Show less')}
             </button>

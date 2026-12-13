@@ -72,10 +72,17 @@ describe('campaign Settings sections', () => {
     expect(screen.getByText('Channel 9')).toBeTruthy();
     expect(screen.queryByText('Channel 10')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '+1 more' }));
+    const moreButton = screen.getByRole('button', { name: '+1 more' });
+    // RTL-safe label alignment: logical text-start, never physical text-left.
+    expect(moreButton.className).toContain('text-start');
+    expect(moreButton.className).not.toContain('text-left');
+
+    fireEvent.click(moreButton);
 
     expect(screen.getByText('Channel 10')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '- Show less' })).toBeTruthy();
+    const lessButton = screen.getByRole('button', { name: '- Show less' });
+    expect(lessButton.className).toContain('text-start');
+    expect(lessButton.className).not.toContain('text-left');
   });
 
   it('hides technical tagged-item types from non-admin tabs and the Add modal', () => {
