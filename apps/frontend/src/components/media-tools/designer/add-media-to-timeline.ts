@@ -233,7 +233,7 @@ export function probeVideoMetadata(
     let resolved = false;
     let succeeded = false;
     const probe = document.createElement('video');
-    const timeout = window.setTimeout(() => fail(), 5000);
+    const timeout = globalThis.setTimeout(() => fail(), 5000);
     const readMetadata = (): VideoMetadata => ({
       durationMs: Math.max(1000, Math.round((probe.duration || 10) * 1000)),
       width: probe.videoWidth || undefined,
@@ -242,7 +242,7 @@ export function probeVideoMetadata(
     const fail = () => {
       if (resolved || succeeded) return;
       resolved = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       resolve({ durationMs: 10000, probeFailed: true });
     };
 
@@ -250,7 +250,7 @@ export function probeVideoMetadata(
     probe.onloadedmetadata = () => {
       if (succeeded) return;
       succeeded = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       const metadata = readMetadata();
       if (resolved) onLateSuccess?.(metadata);
       else {
@@ -272,14 +272,14 @@ export function probeAudioMetadata(
     let resolved = false;
     let succeeded = false;
     const probe = document.createElement('audio');
-    const timeout = window.setTimeout(() => fail(), 5000);
+    const timeout = globalThis.setTimeout(() => fail(), 5000);
     const readMetadata = (): VideoMetadata => ({
       durationMs: Math.max(1000, Math.round((probe.duration || 10) * 1000)),
     });
     const fail = () => {
       if (resolved || succeeded) return;
       resolved = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       resolve({ durationMs: 10000, probeFailed: true });
     };
 
@@ -287,7 +287,7 @@ export function probeAudioMetadata(
     probe.onloadedmetadata = () => {
       if (succeeded) return;
       succeeded = true;
-      window.clearTimeout(timeout);
+      globalThis.clearTimeout(timeout);
       const metadata = readMetadata();
       if (resolved) onLateSuccess?.(metadata);
       else {

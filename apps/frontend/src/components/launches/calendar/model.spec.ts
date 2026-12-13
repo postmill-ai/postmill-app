@@ -1,0 +1,116 @@
+import { describe, expect, it, vi } from 'vitest';
+import dayjs from 'dayjs';
+import {
+  CalendarPost,
+  calendarPostStatus,
+  clusterCalendarCards,
+  createCalendarCard,
+  groupCalendarPosts,
+  matchesCampaignFilter,
+  NO_CAMPAIGN_FILTER,
+} from './model';
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
+  newDayjs: (...args: any[]) => dayjs(...args),
+}));
+
+const post = (
+  id: string,
+  group: string,
+  publishDate: string,
+  state: CalendarPost['state'] = 'QUEUE',
+  approvalStatus?: string | null
+) =>
+  ({
+    id,
+    group,
+    publishDate: new Date(publishDate),
+    state,
+    approvalStatus,
+    integration: { id: `integration-${id}`, providerIdentifier: 'instagram' },
+    tags: [],
+  } as CalendarPost);
+
+describe('calendar card model', () => {
+  it('combines only rows with the same group and minute', () => {
+    const first = post('one', 'group-a', '2030-01-01T10:00:10Z');
+    const second = post('two', 'group-a', '2030-01-01T10:00:50Z');
+    const otherGroup = post('three', 'group-b', '2030-01-01T10:00:00Z');
+    const otherMinute = post('four', 'group-a', '2030-01-01T10:01:00Z');
+
+    const cards = groupCalendarPosts([first, second, otherGroup, otherMinute]);
+
+    expect(cards).toHaveLength(3);
+    expect(cards[0].posts.map((candidate) => candidate.id)).toEqual(['one', 'two']);
+    expect(cards[1].posts.map((candidate) => candidate.id)).toEqual(['three']);
+    expect(cards[2].posts.map((candidate) => candidate.id)).toEqual(['four']);
+  });
+
+  it('clusters different groups at the same minute for side-by-side rendering', () => {
+    const cards = groupCalendarPosts([
+      post('one', 'group-a', '2030-01-01T10:00:00Z'),
+      post('two', 'group-b', '2030-01-01T10:00:00Z'),
+      post('three', 'group-c', '2030-01-01T10:01:00Z'),
+    ]);
+
+    const rows = clusterCalendarCards(cards);
+    expect(rows.map((row) => row.map((card) => card.group))).toEqual([
+      ['group-a', 'group-b'],
+      ['group-c'],
+    ]);
+  });
+
+  it('sorts unsorted input before clustering equal-minute cards', () => {
+    const cards = groupCalendarPosts([
+      post('late', 'group-c', '2030-01-01T10:01:00Z'),
+      post('first', 'group-a', '2030-01-01T10:00:00Z'),
+      post('second', 'group-b', '2030-01-01T10:00:00Z'),
+    ]);
+
+    expect(clusterCalendarCards(cards).map((row) => row.map((card) => card.group))).toEqual([
+      ['group-a', 'group-b'],
+      ['group-c'],
+    ]);
+  });
+
+  it('uses the most urgent status in a mixed group', () => {
+    const scheduled = post('one', 'group-a', '2030-01-01T10:00:00Z', 'QUEUE');
+    const published = post('two', 'group-a', '2030-01-01T10:00:00Z', 'PUBLISHED');
+    const inReview = post(
+      'three',
+      'group-a',
+      '2030-01-01T10:00:00Z',
+      'DRAFT',
+      'pending'
+    );
+    const failed = post('four', 'group-a', '2030-01-01T10:00:00Z', 'ERROR');
+
+    expect(createCalendarCard(published, [published, scheduled]).status).toBe(
+      'SCHEDULED'
+    );
+    expect(createCalendarCard(scheduled, [scheduled, inReview]).status).toBe(
+      'IN_REVIEW'
+    );
+    expect(createCalendarCard(inReview, [inReview, failed]).status).toBe('FAILED');
+  });
+
+  it('matches campaign and no-campaign filters', () => {
+    const campaignPost = { campaignId: 'campaign-1' } as CalendarPost;
+    const uncampaignPost = { campaignId: null } as CalendarPost;
+
+    expect(matchesCampaignFilter(campaignPost, ['campaign-1'])).toBe(true);
+    expect(matchesCampaignFilter(campaignPost, ['campaign-2'])).toBe(false);
+    expect(matchesCampaignFilter(uncampaignPost, [NO_CAMPAIGN_FILTER])).toBe(true);
+    expect(matchesCampaignFilter(campaignPost, [NO_CAMPAIGN_FILTER])).toBe(false);
+    expect(matchesCampaignFilter(campaignPost, [])).toBe(true);
+  });
+
+  it('covers every public display status', () => {
+    expect(calendarPostStatus(post('draft', 'g', '2030-01-01T10:00:00Z', 'DRAFT'))).toBe('DRAFT');
+    expect(calendarPostStatus(post('review', 'g', '2030-01-01T10:00:00Z', 'DRAFT', 'pending'))).toBe('IN_REVIEW');
+    expect(calendarPostStatus(post('queue', 'g', '2030-01-01T10:00:00Z', 'QUEUE'))).toBe('SCHEDULED');
+    expect(calendarPostStatus(post('publishing', 'g', '2030-01-01T10:00:00Z', 'PUBLISHING'))).toBe('PUBLISHING');
+    expect(calendarPostStatus(post('published', 'g', '2030-01-01T10:00:00Z', 'PUBLISHED'))).toBe('PUBLISHED');
+    expect(calendarPostStatus(post('failed', 'g', '2030-01-01T10:00:00Z', 'ERROR'))).toBe('FAILED');
+  });
+});

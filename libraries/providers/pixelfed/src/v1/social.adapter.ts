@@ -1,12 +1,12 @@
 import {
-  AuthTokenDetails, ChannelSetupDescriptor, PostDetails, PostResponse, SocialProvider,
+  AuthTokenDetails, ChannelSetupDescriptor, DeletePostDetails, PostDetails, PostResponse, SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract, ValidityMedia } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Integration } from '@prisma/client';
 import dayjs from 'dayjs';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class PixelfedProvider extends SocialAbstract implements SocialProvider {
@@ -118,6 +118,21 @@ export class PixelfedProvider extends SocialAbstract implements SocialProvider {
       })
     ).json();
     return media.id as string;
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const { base, token } = this.creds(integration);
+    return runSocialDelete(() =>
+      this.fetch(`${base}/api/v1/statuses/${encodeURIComponent(postDetails.releaseId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    );
   }
 
   async post(

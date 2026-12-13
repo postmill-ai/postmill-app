@@ -815,7 +815,7 @@ export const AddProviderComponent: FC<{
             <div className="p-[16px] max-h-[60vh] overflow-y-auto">
               <div className="whitespace-pre-wrap text-[14px] text-textColor wrap-break-word">{instructions}</div>
               {!instructions && (
-                <div className="text-textColor/50 text-[14px]">
+                <div className="text-newTableText text-[14px]">
                   {t(
                     'no_setup_instructions',
                     'No setup instructions available. This channel uses OAuth authentication. Click the channel icon to connect.'

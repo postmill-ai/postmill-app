@@ -67,7 +67,8 @@ export const MAX_FILTERS_PER_ELEMENT = 16;
 // v15 adds optional timestamped canvas-space motionPath data to video clips.
 // v16 adds optional loop metadata to preset-tagged emphasis keyframes.
 // v17 adds non-rendered product-scene identity used to replace generated backgrounds safely.
-export const DESIGNER_DOC_VERSION = 17;
+// v18 adds optional horizontal/vertical text orientation to static text and video clips.
+export const DESIGNER_DOC_VERSION = 18;
 
 /**
  * Maximum pages per image output, INCLUDING page 1 (`output.children` itself).
