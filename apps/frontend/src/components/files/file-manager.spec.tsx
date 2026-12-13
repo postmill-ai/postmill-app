@@ -427,6 +427,35 @@ describe('FileManager URL sync', () => {
     expect(mockReplace).toHaveBeenCalledWith('/files/Brand%20assets/Logos', { scroll: false });
   });
 
+  it('does not reopen a consumed ?folderId= link when the app returns to the Files root', async () => {
+    window.history.replaceState(null, '', '/files?folderId=d1a');
+    const view = renderManager({ urlSync: true });
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith('/files/Brand%20assets/Logos', { scroll: false })
+    );
+
+    // Next applies that rewrite: the query is gone and the name path is current.
+    navigation.pathname = '/files/Brand%20assets/Logos';
+    window.history.replaceState(null, '', '/files/Brand%20assets/Logos');
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <FileManager standalone urlSync />
+      </SWRConfig>
+    );
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+
+    // The sidebar's "Files" link is the same route, so the component stays
+    // mounted; the consumed query must not override the now-empty path.
+    navigation.pathname = '/files';
+    window.history.replaceState(null, '', '/files');
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <FileManager standalone urlSync />
+      </SWRConfig>
+    );
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  });
+
   it('pushes the folder path without a server navigation', async () => {
     renderManager({ urlSync: true });
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());

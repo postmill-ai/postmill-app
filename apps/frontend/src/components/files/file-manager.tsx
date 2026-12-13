@@ -280,9 +280,11 @@ export const FileManager: FC<{
   );
 
   // `useSearchParams` would put every FileManager host behind a Suspense
-  // boundary, so read the query from the location after mount instead. A
-  // notification opens `/files?folderId=…` in a new tab, so the initial URL is
-  // the case that matters; popstate covers Back/Forward.
+  // boundary, so read the query from the location instead. A notification opens
+  // `/files?folderId=…` in a new tab, so the initial URL is the case that
+  // matters; re-reading on pathname and popstate also drops a consumed query —
+  // once the deep link is rewritten to a name path, or an in-app Files link
+  // returns to the plain root, the state must not reopen that folder.
   useEffect(() => {
     if (!urlSync) return;
     const read = () =>
@@ -290,7 +292,7 @@ export const FileManager: FC<{
     read();
     window.addEventListener('popstate', read);
     return () => window.removeEventListener('popstate', read);
-  }, [urlSync]);
+  }, [urlSync, pathname]);
 
   // With `urlSync` the open folder is read straight out of the address bar,
   // which makes deep links and browser Back/Forward work with no state to keep
