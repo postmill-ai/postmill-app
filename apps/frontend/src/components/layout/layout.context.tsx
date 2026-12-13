@@ -16,6 +16,7 @@ import {
   navigateAfterAuth,
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
+import { isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 export default function LayoutContext(params: { children: ReactNode }) {
   if (params?.children) {
     // eslint-disable-next-line react/no-children-prop
@@ -180,14 +181,18 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressRateLimitToast) {
           return true;
         }
-        // An exhausted AI budget is a 429 too, but it is an org-state answer
-        // with its own message — not throttling. The component renders it.
-        const budgetExceeded = await response
+        // An exhausted AI budget is also a 429, but it is an organization-state
+        // refusal with its own message — the calling panel renders it. Toasting
+        // "too many requests" here would contradict that and imply the user is
+        // being throttled for making requests too quickly.
+        const budgetRefusal = await response
           .clone()
           .json()
-          .then((body: any) => body?.error === 'BudgetExceeded')
+          .then((body) => isBudgetRefusal(body))
           .catch(() => false);
-        if (budgetExceeded) return true;
+        if (budgetRefusal) {
+          return true;
+        }
         const now = Date.now();
         if (now - lastRateLimitToastAt > RATE_LIMIT_TOAST_WINDOW_MS) {
           lastRateLimitToastAt = now;
