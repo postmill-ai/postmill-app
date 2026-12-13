@@ -414,6 +414,9 @@ describe('AiUserController', () => {
         EXCEPTION_FILTERS_METADATA,
         AiUserController.prototype.createMediaJob,
       );
+      // `toContain` alone passes on undefined, so without this assertion removing
+      // @UseFilters survived the suite. The metadata must exist as an array first.
+      expect(Array.isArray(filters)).toBe(true);
       expect(filters).toContain(MediaCapabilityFilter);
     });
 
