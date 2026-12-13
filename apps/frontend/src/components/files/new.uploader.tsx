@@ -488,6 +488,11 @@ export function useUppyUploader(props: {
         // and name the refused files in a warning.
         const saveResults = await Promise.all(
           toSave.map(async ({ name, path, originalName, order }) => {
+            // The route refuses an empty basename by answering `false` with a
+            // 2xx status, so a falsy body is a failed save just like a missing
+            // row. Fall back to the original name or URL so the warning still
+            // identifies the refused file when the basename is empty.
+            const label = name || originalName || path;
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
               body: JSON.stringify({
@@ -498,17 +503,17 @@ export function useUppyUploader(props: {
             });
 
             if (!response.ok) {
-              return { name, order, file: null };
+              return { name: label, order, file: null };
             }
 
             const file = await response.json();
-            // A saved row always carries an id and a path. Anything else is
-            // not safe for the composer to render or post.
+            // A saved row always carries an id and a path. A false body or any
+            // other shape is not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { name, order, file: null };
+              return { name: label, order, file: null };
             }
 
-            return { name, order, file };
+            return { name: label, order, file };
           })
         );
 
