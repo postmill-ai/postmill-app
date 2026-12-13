@@ -37,6 +37,8 @@ export interface ProviderConfigFormProps<Meta = any> {
   keysUrl?: string;
   /** Localized catalog description (same string the provider info modal shows). */
   description?: string;
+  /** Human-written billing guidance, supplied only by surfaces that should show it. */
+  costNote?: string;
   /** Last config-write timestamp (ISO) — shown next to the Configured status. */
   updatedAt?: string | null;
   onClose: () => void;
@@ -57,6 +59,7 @@ export function ProviderConfigForm<Meta = any>({
   docsUrl,
   keysUrl,
   description,
+  costNote,
   updatedAt,
   onClose,
   onSaved,
@@ -239,7 +242,7 @@ export function ProviderConfigForm<Meta = any>({
         </div>
       )}
 
-      {(description || keysHref) && (
+      {(description || keysHref || costNote) && (
         <div className="text-[13px] leading-[1.5] text-textColor bg-btnPrimary/10 border border-btnPrimary/30 rounded-[8px] p-[12px] flex items-start gap-[10px]">
           <svg
             viewBox="0 0 20 20"
@@ -303,6 +306,14 @@ export function ProviderConfigForm<Meta = any>({
               >
                 {t('visit_website', 'Visit website')} ↗
               </a>
+            )}
+            {costNote && (
+              <span className="block mt-[8px]">
+                <span className="font-semibold">
+                  {t('setup_ai_cost_title', 'What will it cost?')}
+                </span>{' '}
+                {t(`provider_cost_note_${identifier}`, costNote)}
+              </span>
             )}
           </span>
         </div>

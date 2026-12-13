@@ -39,6 +39,15 @@ describe('settings nav config', () => {
     }
   });
 
+  it('marks only Campaigns as leaving Settings and preserves its tier gate', () => {
+    expect(SETTINGS_NAV.filter((i) => i.external).map((i) => i.key)).toEqual(['campaigns']);
+    expect(item('campaigns')).toMatchObject({ href: '/campaigns', external: true });
+    expect(item('campaigns').gate!(ctx({ user: { tier: { campaigns: true } } }))).toBe(true);
+    expect(item('campaigns').gate!(ctx({ user: { tier: { campaigns: false } } }))).toBe(false);
+    expect(en.settings_nav_external_hint).toBe('Opens {{label}}');
+    expect(en.settings_nav_external_aria).toBe('{{label}} (leaves Settings)');
+  });
+
   it('has no standalone roles item (folded into Team)', () => {
     expect(SETTINGS_NAV.some((i) => i.key === 'roles')).toBe(false);
     expect(SETTINGS_NAV.some((i) => i.key === 'team')).toBe(true);

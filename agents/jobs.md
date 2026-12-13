@@ -55,6 +55,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `retention-purge` | `TZ=UTC 30 3 * * *` | — | Data-retention purge. |
 | `org-portability-expiry` | `17 * * * *` (hourly) | — | Marks expired organization-portability jobs `expired` (`OrgPortabilityRepository.expireJobs`), clears their temporary archive keys and removes their private spool archives (`OrgPortabilityService.purgeExpired`). `ready`/`completed`/`failed` jobs expire at `expiresAt`; active `uploading`/`validating`/`pending`/`processing` jobs are kept past it until they have also been idle (no `updatedAt` bump) for a full 24h TTL, so a running job never loses its archive mid-run while a stuck one is still reaped. A completed export's `expiresAt` restarts at completion + 24h. |
 | `payments-expire-canceled` | `TZ=UTC 15 3 * * *` | — | Tears down subscriptions whose `cancelAt` passed (+1 day) for payment providers without period-end cancel (Stripe and manual rows are excluded at the query), then counts Stripe rows past `cancelAt` with no teardown webhook and warns with sample ids (observability only). Returns `{checked, tornDown, failed, staleStripe}`. `PaymentsService.expireCanceledSubscriptions`. |
+| `payments-renewal-reminders` | `TZ=UTC 45 3 * * *` | — | Reconciles missing/elapsed PayPal, Apple, and Google billing schedules, then sends owner-only trial reminders within 3 days and annual renewal reminders within 7 days after refreshing live provider state. Stripe uses `trial_will_end`/`invoice.upcoming` webhooks. Per-charge `PaymentEvent` claims suppress duplicates across retries; returns `{checked, synced, reminded, failed}`. `PaymentsService.sendUpcomingReminders`. |
 
 ### Event-triggered functions
 
@@ -63,6 +64,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `analytics-sync-org` | `analytics/sync-org` | concurrency 5 | Per-org analytics: fans out `analytics/sync-integration` per channel (id `analytics:channel:{orgId}:{integrationId}:{today}`), then post snapshots (cursor-paginated durable steps), prune/rollup, shortlink snapshots, side-effects. |
 | `analytics-sync-integration` | `analytics/sync-integration` | concurrency 10 | Per-integration channel snapshot, 7 days back (`INTEGRATION_DAYS_BACK`). |
 | `analytics-backfill` | `analytics/backfill` | — | Backfill one integration's history. |
+| `post-import-published` | `post/import-published` | concurrency 2 | Import up to 50 owned posts from the last 30 days on connect/reconnect for X, Threads, Mastodon, and Bluesky. Insert-only and deduped by `(integrationId, releaseId)`; no publish, webhook, notification, streak, storage, or quota side effects. Emission ids are unique per connect: `post_import_${orgId}_${integrationId}_${randomUUID()}`. |
 | `comments-sync-org` | `comments/sync-org` | concurrency 5 | Per-org comment sync; each webhook/notify step is its own `step.run` (no double-send on retry). |
 | `media-jobs-poll-job` | `media/poll-job` | concurrency 15 | Poll one provider media job. |
 | `media-render` | `media/render` | `concurrency: { limit: getRenderConcurrency() }` (`VIDEO_RENDER_CONCURRENCY`, default 3) | Local video render (Designer timeline + clip-merge) in a resource-capped Podman container. |
@@ -79,7 +81,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `autopost-process` | `autopost/process` | `cancelOn: [{ event: 'autopost/cancel', if: 'async.data.id == event.data.id' }]` | Process autopost, `step.sleep('wait-1h','1h')`, re-emit `autopost/process` (self-loop, **no event id** — a constant id would kill recurrence). |
 | `refresh-token` | `integration/refresh-token` | `cancelOn: [{ event: 'integration/refresh-token/cancel', ... }]` | Refresh one integration token; self-chains with `retries` counter in event data, capped at `MAX_REFRESH_RETRIES = 5`; next cycle id `` `refresh_${integrationId}_${randomUUID()}` `` (unique per cycle — a constant id lands in the dedupe store and black-holes the chain). |
 | `streak-tracker` | `streak/start` | `cancelOn: [{ event: 'streak/cancel', if: 'async.data.organizationId == event.data.organizationId' }]` | 22h sleep → streak reminder via `postActivity.notifyStreakReminder` (NotificationService, category `streak`) → 2h sleep → streak end. |
-| `post-publish-${taskQueue}` | `post/publish` with `if: event.data.taskQueue == "${taskQueue}"` | `concurrency: { limit, key: 'event.data.organizationId' }`; `cancelOn: [{ event: 'post/cancel', if: 'async.data.postId == event.data.postId' }]` | One function per unique provider task-queue (base identifier, e.g. `post-publish-instagram`). Limits derived from `providerModules` (`apps/backend/src/providers.generated`) — the most conservative `maxConcurrentJob` wins when variants share a queue. Handles sleep-until-publish, atomic `claimForPublish`, per-channel publishing, plugs, repeat-post re-emission (id `` `post_${post.id}_repeat_${currentIndex}_${post.createdAt.getTime()}` ``). |
+| `post-publish-${taskQueue}` | `post/publish` with `if: event.data.taskQueue == "${taskQueue}"` | `concurrency: { limit, key: 'event.data.organizationId' }`; `cancelOn: [{ event: 'post/cancel', if: 'async.data.postId == event.data.postId' }]` | One function per unique provider task-queue (base identifier, e.g. `post-publish-instagram`). Limits derived from `providerModules` (`apps/backend/src/providers.generated`) — the most conservative `maxConcurrentJob` wins when variants share a queue. Handles sleep-until-publish, atomic `claimForPublish`, per-channel publishing, plugs, repeat-post re-emission (id `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``). Re-reads the organization pause after scheduling sleeps and before claims/side effects; delayed comments/plugs wait for `post/resume`, while queued and repeat work exits without an error. Resume-dispatched repeats carry `scheduledAt`. |
 
 ## 3. Patterns
 
@@ -130,7 +132,7 @@ Backed by Prisma model `InngestFunctionRun` (schema.prisma ~L1938): one row per 
 Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 `inngestRunRepository.getAllLatest()`) for `/health`. Used by: `analytics-collection`,
 `comments-collection`, `media-jobs-poll`, `missing-post-finder`, `campaign-tag-purge`,
-`retention-purge`, `payments-expire-canceled`.
+`retention-purge`, `payments-expire-canceled`, `payments-renewal-reminders`.
 
 ## 4. Recipe: add a new function (5 steps)
 
@@ -190,8 +192,11 @@ store and black-holes every later send (reschedules silently never fire). Real p
     — body in the digest so two distinct same-minute mails (rotated reset tokens) are not collapsed.
   - Digest fan-out: `` `digest:daily:${userId}:${organizationId}:${today}` ``.
   - Per-integration analytics: `` `analytics:channel:${organizationId}:${integration.id}:${today}` ``.
-  - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${post.createdAt.getTime()}` ``
-    (creation timestamp, not `startTime`, so the id is stable across retries/memoization).
+  - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``.
+    The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across
+    retries of that occurrence while preventing different occurrences from deduping each other.
+  - Resume-dispatched future repeats: `` `post_${post.id}_resume_${uuidv4()}` `` with `scheduledAt`
+    for the next strictly future occurrence. Missed repeat occurrences are never emitted.
 - **Step ids** (`step.run('<id>', ...)`) must be unique within a function and stable across
   code versions — changing a step id re-runs that step on in-flight resumes.
 
@@ -222,7 +227,7 @@ docker compose -f docker/docker-compose.dev.yaml --profile jobs up -d   # postgr
   `getFunctions()` list. No separate worker process exists — the backend process executes steps.
 - `DEV_DISABLE_CRON=true` disables the `@nestjs/schedule` module only; it has **no effect**
   on Inngest crons. To disable Inngest, unset `USE_INNGEST`.
-- Health: `/health` surfaces per-cron latest-run status from the `InngestFunctionRun` ledger.
+- Health: `/health` surfaces per-cron latest-run status from the `InngestFunctionRun` ledger and reports `missingRequiredFunctions` when a required handler such as `template-store-submission` is absent. Sell Design preflight refuses new submissions while this list is non-empty. Boot Guard checks the built backend's health manifest, not merely the introspection HTTP status/function count. Separately, `media-jobs-poll` stops redispatching a submission that stays `queued` for `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes), marks it `failed` with `handler_unavailable`, and allows it to be resumed after the app is re-synced.
 
 ## 8. Testing
 
