@@ -264,15 +264,29 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-    return this._fileService.saveFile(
-      org.id,
-      body.name,
-      body.path,
-      body.originalName || undefined,
-      body.folderId,
-      fileSize
-    );
+    try {
+      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+      return await this._fileService.saveFile(
+        org.id,
+        body.name,
+        body.path,
+        body.originalName || undefined,
+        body.folderId,
+        fileSize
+      );
+    } catch (err) {
+      // The export is already written to storage when this route runs: a
+      // refused save (quota, folder ownership, DB) must not leave an untracked
+      // object consuming quota. Cleanup is best-effort — the refusal surfaces.
+      try {
+        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
+        );
+      }
+      throw err;
+    }
   }
 
   @Delete('/:id')

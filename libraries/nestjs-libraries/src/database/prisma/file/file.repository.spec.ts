@@ -276,6 +276,20 @@ describe('FileRepository — metadata storage', () => {
       select: expect.objectContaining({ metadata: true }),
     }));
   });
+
+  it('finds any row for a path, including a trashed one, before cleanup', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'trashed-1' });
+
+    await expect(repo.findAnyByPath('org-1', '/uploads/clip.mp4')).resolves.toEqual({
+      id: 'trashed-1',
+    });
+    // No deletedAt filter: a trash-bin row still owns the bytes a restore needs.
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', path: '/uploads/clip.mp4' },
+      select: { id: true },
+    });
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

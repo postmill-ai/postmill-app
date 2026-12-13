@@ -814,6 +814,47 @@ export class FileService {
     }
   }
 
+  /**
+   * Remove an exported object whose save was refused, so a definitive refusal
+   * never leaves untracked bytes consuming org or provider quota. Only paths
+   * that belong to the org's storage are eligible, and an object any File row
+   * still references (live or trashed) is kept.
+   *
+   * Never throws: the caller must surface the original refusal, and a cleanup
+   * failure is a logged warning only.
+   */
+  async discardUntrackedStorageObject(
+    orgId: string,
+    filePath: string,
+    folderId?: string | null,
+  ): Promise<boolean> {
+    try {
+      const prefixes =
+        await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      const owned = prefixes.some((prefix) => filePath.startsWith(prefix));
+      if (!owned) {
+        return false;
+      }
+
+      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
+      if (tracked) {
+        return false;
+      }
+
+      const adapter = await this._storageService.resolveAdapterForFolder(
+        folderId,
+        orgId
+      );
+      await adapter.removeFile(filePath);
+      return true;
+    } catch (err) {
+      this._logger.warn(
+        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+      );
+      return false;
+    }
+  }
+
   // ── Import from URL ──────────────────────────────────────────
 
   async importFromUrl(

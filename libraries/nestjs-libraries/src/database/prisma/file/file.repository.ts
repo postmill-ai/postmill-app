@@ -427,6 +427,21 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Any row referencing this storage path, live or trashed. Path-ownership
+   * checks that gate a storage delete must include trashed rows so a restore
+   * never points at bytes another save already removed.
+   */
+  findAnyByPath(org: string, filePath: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        path: filePath,
+      },
+      select: { id: true },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {
