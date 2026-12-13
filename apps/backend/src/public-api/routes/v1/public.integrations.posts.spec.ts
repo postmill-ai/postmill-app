@@ -11,6 +11,7 @@ import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defa
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 describe('PublicIntegrationsController.findSlot', () => {
   const org = { id: 'org-1' } as any;
@@ -303,7 +304,10 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
       {}, // notificationService
       integrationManager,
       refreshIntegrationService,
-      {}, {}, {}
+      {}, // storageService
+      {}, // aiDefaults
+      {}, // aiMediaService
+      { resolve: vi.fn().mockResolvedValue(undefined) } // channelEgressService
     );
 
     await expect(
@@ -313,6 +317,76 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
     // attempts: 0, 1, 2 → MAX_REFRESH_RETRIES(2)+1 = 3 provider calls, then 502.
     expect(search).toHaveBeenCalledTimes(3);
     expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('PublicIntegrationsController.integration-trigger — channel VPN egress', () => {
+  const org = { id: 'org-1' } as any;
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerConfigId: 'cfg-1',
+    internalId: 'iid',
+    token: 'tok',
+  };
+
+  const make = (dispatcher: any) => {
+    let seen: unknown;
+    const search = vi.fn(async () => {
+      seen = getVpnDispatcher();
+      return { ok: true };
+    });
+    const provider = { identifier: 'x', refreshWait: false, search };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
+    };
+    const channelEgressService = {
+      resolve: vi.fn().mockResolvedValue(dispatcher),
+    };
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      { refresh: vi.fn() }, // refreshIntegrationService
+      {}, // storageService
+      {}, // aiDefaults
+      {}, // aiMediaService
+      channelEgressService
+    );
+    return { ctrl, seen: () => seen, channelEgressService };
+  };
+
+  it('runs the whitelisted tool call inside the channel dispatcher', async () => {
+    const dispatcher = { tag: 'vpn' } as any;
+    const { ctrl, seen, channelEgressService } = make(dispatcher);
+
+    const result = await ctrl.triggerIntegrationTool(org, 'int-1', {
+      methodName: 'search',
+      data: {},
+    });
+
+    expect(result).toEqual({ output: { ok: true } });
+    expect(seen()).toBe(dispatcher);
+    expect(channelEgressService.resolve).toHaveBeenCalledWith(integration);
+  });
+
+  it('keeps direct egress when the channel has no VPN dispatcher', async () => {
+    const { ctrl, seen } = make(undefined);
+
+    await ctrl.triggerIntegrationTool(org, 'int-1', {
+      methodName: 'search',
+      data: {},
+    });
+
+    expect(seen()).toBeUndefined();
   });
 });
 

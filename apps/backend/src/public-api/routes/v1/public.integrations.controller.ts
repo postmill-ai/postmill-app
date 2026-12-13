@@ -95,6 +95,8 @@ import { VideoDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { TriggerIntegrationToolDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/trigger-integration-tool.dto';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 @ApiTags('Public API')
 @ApiSecurity('api-key')
@@ -111,6 +113,7 @@ export class PublicIntegrationsController {
     private _storageService: StorageService,
     private _aiDefaults: AiDefaultsService,
     private _aiMediaService: AiMediaService,
+    private _channelEgressService: ChannelEgressService,
   ) {}
 
   // The object is already stored when saveFile runs; on any post-write failure
@@ -831,18 +834,27 @@ export class PublicIntegrationsController {
       throw new HttpException({ msg: 'Tool not found' }, 400);
     }
 
+    // Dynamic tool dispatch is an out-of-publish provider call, so scope it to
+    // the channel's VPN exit (undefined = direct egress). The retry after a
+    // token refresh re-enters the same dispatcher.
+    const vpnDispatcher = await this._channelEgressService.resolve(
+      getIntegration
+    );
+
     // 4.2c — cap the token-refresh retries. A provider that keeps throwing
     // RefreshToken (or a refresh that keeps returning a token that still fails)
     // must not spin forever; give up and 502 after a bounded number of attempts.
     const MAX_REFRESH_RETRIES = 2;
     for (let attempt = 0; attempt <= MAX_REFRESH_RETRIES; attempt++) {
       try {
-        // @ts-ignore
-        const result = await integrationProvider[body.methodName](
-          getIntegration.token,
-          body.data || {},
-          getIntegration.internalId,
-          getIntegration
+        const result = await runWithVpnDispatcher(vpnDispatcher, () =>
+          // @ts-ignore
+          integrationProvider[body.methodName](
+            getIntegration.token,
+            body.data || {},
+            getIntegration.internalId,
+            getIntegration
+          )
         );
 
         return { output: result };
