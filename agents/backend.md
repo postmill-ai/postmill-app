@@ -262,6 +262,13 @@ Invariants:
   dead-lettered source (the stored hash is committed before the failed store write), and deleting the
   item clears its entry. Computed embeddings are cached in Redis for an hour, so a retry after the
   vector store (not the embedding provider) failed reuses the paid vectors instead of re-embedding.
+  The embedding model id comes from the RAG `embeddingModel` setting or the provider catalog's first
+  `kind: 'embedding'` entry — never the utility scope's chat model id. An explicit override wins. A
+  provider that cannot embed, whose catalog has no embedding entry, or whose embedding model's width
+  does not match the configured vector-store dimension indexes text-only instead of failing the job
+  (the dimension is checked from the catalog entry before the call and from the returned vectors
+  after it, for hubs that do not declare one). The Knowledge status reports the embedding model the
+  org's AI provider resolves, or none.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
   60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers

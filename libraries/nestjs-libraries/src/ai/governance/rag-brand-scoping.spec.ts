@@ -31,6 +31,10 @@ const brands = { getBrandStrict: vi.fn(), getBrandOwnedStrict: vi.fn() };
 const settingsManager = { getSettings: vi.fn() };
 const modelProvider = {
   embeddingModel: vi.fn().mockResolvedValue(null),
+  resolveEmbeddingModel: vi.fn().mockResolvedValue({
+    providerId: 'openai',
+    modelId: 'text-embedding-3-small',
+  }),
   resolveConfigForScope: vi.fn().mockResolvedValue({ providerId: 'openai', modelId: 'embed' }),
 };
 
@@ -41,7 +45,6 @@ const createService = () => new RagService(
   settingsManager as any,
   {} as any,
   { recordSpend: vi.fn(), checkBudget: vi.fn() } as any,
-  { get: vi.fn().mockResolvedValue(null) } as any,
   brands as any,
 );
 
