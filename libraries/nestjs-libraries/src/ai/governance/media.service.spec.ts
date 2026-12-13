@@ -758,7 +758,7 @@ describe('AiMediaService', () => {
       await expect(service.speechToText(Buffer.from('audio'))).rejects.toThrow(CapabilityNotAvailable);
     });
 
-    it('transcribes via an STT-capable adapter and stores the transcript document (§11.1)', async () => {
+    it('transcribes via an STT-capable adapter and links the job to the stored transcript (§11.1)', async () => {
       const adapter = makeAdapter('deepgram', { stt: true }, {
         speechToText: vi.fn().mockResolvedValue('the transcript'),
       });
@@ -772,8 +772,14 @@ describe('AiMediaService', () => {
         provider: 'deepgram',
         text: 'the transcript',
       });
+      // The completed queue row must reference the stored document, or its Copy /
+      // To composer actions fetch nothing and warn "Could not load transcript".
       expect(mockCreateMediaJob).toHaveBeenCalledWith(
-        expect.objectContaining({ provider: 'deepgram', operation: 'stt' }),
+        expect.objectContaining({
+          provider: 'deepgram',
+          operation: 'stt',
+          artifactUrl: '/uploads/t.txt',
+        }),
       );
     });
 
@@ -786,6 +792,9 @@ describe('AiMediaService', () => {
 
       const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
       expect(result).toBe('text');
+      // No document to point at: the row is persisted artifact-less and the queue
+      // hides the transcript actions for it.
+      expect(mockCreateMediaJob.mock.calls[0][0].artifactUrl).toBeUndefined();
     });
   });
 
