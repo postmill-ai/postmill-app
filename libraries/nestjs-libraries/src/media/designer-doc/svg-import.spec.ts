@@ -164,11 +164,22 @@ describe('parseSvgDocument', () => {
     expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
   });
 
+  it('keeps an apostrophe inside a quoted attribute value', () => {
+    // Only a quote after `=` opens quote state, but a value that does open it
+    // must still tolerate both quote characters and `>`.
+    const [shape] = parseSvgDocument(
+      `<svg><rect width="9" height="9" data-label="it's > fine"/></svg>`
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
+  });
+
   it('keeps visible siblings when non-rendered text contains a bare <', () => {
     // A `<` in title/desc text is not markup. The scanner used to consume the
     // container's own closing tag, so the hidden frame never closed and every
-    // later sibling was silently dropped (with an empty `skipped` list).
-    for (const text of ['2 < 3', 'use <b here']) {
+    // later sibling was silently dropped (with an empty `skipped` list). An
+    // apostrophe after the bare `<` used to open the scanner's quote state and
+    // run to EOF, dropping the closing tag just the same.
+    for (const text of ['2 < 3', 'use <b here', "2 < 3 it's fine"]) {
       const svg = `<svg viewBox="0 0 10 10">
         <rect width="5" height="5"/>
         <desc>${text}</desc>

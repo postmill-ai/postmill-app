@@ -144,25 +144,32 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
     }
 
     // A start or end tag. Scan to the first `>` outside a quoted value, so a
-    // `>` inside an attribute cannot truncate the tag. A raw `<` outside a
-    // quoted value cannot occur in a well-formed tag, so it means this `<` was
-    // stray text: drop the segment and resume at the inner `<`. Otherwise a
-    // stray `<` in text (`<desc>2 < 3</desc>`) would swallow the container's
-    // closing tag and silently hide every later sibling.
+    // `>` inside an attribute cannot truncate the tag. A quote only opens a
+    // value directly after an `=` (as in `name="value"`); elsewhere it is
+    // prose, and treating a text apostrophe as a quote would run the scan to
+    // EOF and silently drop every later sibling (`<desc>2 < 3 it's fine`). A
+    // raw `<` outside a quoted value cannot occur in a well-formed tag, so it
+    // means this `<` was stray text: drop the segment and resume at the inner
+    // `<`. Otherwise a stray `<` in text (`<desc>2 < 3</desc>`) would swallow
+    // the container's closing tag and silently hide every later sibling.
     let cursor = start + 1;
     let quote: string | null = null;
     let inner = -1;
+    // Last non-whitespace character seen outside a quoted value.
+    let previous = '';
     for (; cursor < length; cursor++) {
       const char = svg[cursor];
       if (quote) {
         if (char === quote) quote = null;
-      } else if (char === '"' || char === "'") {
+      } else if ((char === '"' || char === "'") && previous === '=') {
         quote = char;
       } else if (char === '>') {
         break;
       } else if (char === '<') {
         inner = cursor;
         break;
+      } else if (char.trim()) {
+        previous = char;
       }
     }
     if (cursor >= length) return; // unterminated tag: no later `<` is markup
