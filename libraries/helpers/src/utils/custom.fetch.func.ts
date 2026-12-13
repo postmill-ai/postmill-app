@@ -70,15 +70,15 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
-    }
-
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead; handlers must clone before reading the body.
+    await params?.afterRequest?.(url, options, fetchRequest);
+    return fetchRequest;
   };
 };
 
