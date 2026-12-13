@@ -754,3 +754,24 @@ describe('MediaSelectorModal requireFile', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe('MediaSelectorModal upload completion', () => {
+  it('persists a notification naming the destination folder when an upload batch finishes', async () => {
+    render(<MediaSelectorModal open onClose={noop} />);
+
+    await act(async () => {
+      await mockUploaderProps.current.onUploadSuccess([
+        { id: 'file-1', folderId: 'folder-1' },
+        { id: 'file-2', folderId: 'folder-1' },
+      ]);
+    });
+
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call).toBeTruthy();
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'folder-1', fileCount: 2 }],
+    });
+  });
+});

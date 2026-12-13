@@ -46,8 +46,15 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: ({ label }: { label?: string }) => (
-    <div data-testid={label ? 'empty-uploader' : 'uploader'}>{label}</div>
+  FileUploader: ({ label, onUploadComplete }: any) => (
+    <button
+      data-testid={label ? 'empty-uploader' : 'uploader'}
+      onClick={() =>
+        onUploadComplete([{ id: 'uploaded-1', folderId: 'd1' }])
+      }
+    >
+      {label}
+    </button>
   ),
 }));
 
@@ -618,5 +625,29 @@ describe('FileManager mutation permissions', () => {
     fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 });
     expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+  });
+});
+
+describe('FileManager upload completion notice', () => {
+  it('records a persistent notice naming the destination folder after completing', async () => {
+    renderManager();
+    const uploader = await screen.findByTestId('uploader');
+
+    fireEvent.click(uploader);
+
+    await waitFor(() => {
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true);
+    });
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call?.[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'd1', fileCount: 1 }],
+    });
   });
 });

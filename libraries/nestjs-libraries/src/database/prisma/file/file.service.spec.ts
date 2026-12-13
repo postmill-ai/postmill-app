@@ -1032,3 +1032,41 @@ describe('FileService — folder storage binding (KAN-1435)', () => {
     expect(model.fileFolder.create).toHaveBeenCalled();
   });
 });
+
+describe('FileService — upload destination', () => {
+  const tree = [
+    {
+      id: 'folder-a',
+      name: 'Brand assets',
+      children: [
+        { id: 'folder-b', name: 'Logos & marks', children: [] },
+      ],
+    },
+  ];
+
+  it('resolves the display name and the library path for the folder', async () => {
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+    vi.spyOn(fileRepo, 'getFolderTree').mockResolvedValue(tree as never);
+
+    await expect(service.getFolderDestination('org-1', 'folder-b')).resolves.toEqual({
+      name: 'Logos & marks',
+      link: '/files/Brand%20assets/Logos%20%26%20marks',
+    });
+  });
+
+  it('falls back to the library root for no folder or a foreign id', async () => {
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+    vi.spyOn(fileRepo, 'getFolderTree').mockResolvedValue(tree as never);
+
+    await expect(service.getFolderDestination('org-1', null)).resolves.toEqual({
+      name: null,
+      link: '/files',
+    });
+    await expect(service.getFolderDestination('org-1', 'foreign')).resolves.toEqual({
+      name: null,
+      link: '/files',
+    });
+  });
+});

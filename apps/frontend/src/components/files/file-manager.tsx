@@ -12,6 +12,8 @@ import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-pr
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { FileUploader } from '@postmill-ai/frontend/components/files/file-uploader';
+import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload.types';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
 import clsx from 'clsx';
@@ -465,6 +467,19 @@ export const FileManager: FC<{
     tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [highlightedFileId, data]);
 
+  const notifyUploadComplete = useUploadCompletionNotice();
+
+  // Completion can arrive after the user switched folders. The local refresh
+  // keeps the open folder current; the persistent notification names where the
+  // files actually landed so they can find them from anywhere in the app.
+  const handleUploadComplete = useCallback(
+    (files?: UploadedFile[]) => {
+      refresh();
+      notifyUploadComplete(files);
+    },
+    [refresh, notifyUploadComplete]
+  );
+
   const moveFileToFolder = useCallback(
     async (fileId: string, folderId: string | null) => {
       const res = await fetch(`/files/${fileId}/move`, {
@@ -764,7 +779,7 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                 />
               ) : undefined
@@ -932,7 +947,7 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
                 />

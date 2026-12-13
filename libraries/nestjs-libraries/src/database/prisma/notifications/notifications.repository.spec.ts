@@ -82,6 +82,39 @@ describe('NotificationsRepository targeted rows', () => {
     });
   });
 
+  it('hides targeted rows from the organization-wide feed', async () => {
+    const { repository, notifications } = makeRepository();
+
+    await repository.getNotificationsPaginated('org-1', '', 0);
+
+    expect(notifications.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org-1',
+          targetUserId: null,
+        }),
+        select: expect.objectContaining({
+          reads: expect.objectContaining({ where: { userId: '' } }),
+        }),
+      })
+    );
+  });
+
+  it('refuses to mark another member’s targeted row read', async () => {
+    const { repository, notifications } = makeRepository();
+
+    await repository.markAsRead('notif-1', 'user-1', 'org-1');
+
+    expect(notifications.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        id: 'notif-1',
+        organizationId: 'org-1',
+        ...audience('user-1'),
+      }),
+      select: { id: true },
+    });
+  });
+
   it('does not let another member delete a targeted row', async () => {
     const { repository, notifications } = makeRepository();
 

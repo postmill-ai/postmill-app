@@ -19,6 +19,8 @@ import {
 import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
 import { getMediaPickerUppyLocale } from './media-picker-uppy-locale';
 import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload.types';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { Dashboard } from '@uppy/react';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
@@ -275,12 +277,19 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     if (mediaDragTimerRef.current !== null) clearTimeout(mediaDragTimerRef.current);
   }, []);
 
+  const notifyUploadComplete = useUploadCompletionNotice();
+
   const uppy = useUppyUploader({
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     folderId: myFilesFolderId,
     preserveFilesOnError: true,
     validateBeforeAdd: true,
-    onUploadSuccess: () => {},
+    onUploadSuccess: (files) => {
+      // The per-file toast disappears with the dialog; persist where the batch
+      // landed in the notification bell as well, so closing the picker (or
+      // switching folders) cannot hide the destination.
+      notifyUploadComplete(files as unknown as UploadedFile[]);
+    },
     onStart: () => {},
     onEnd: () => {},
     onFileUploadSuccess: (savedFile: FileItem) => {

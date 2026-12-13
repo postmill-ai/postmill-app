@@ -18,11 +18,13 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ApiTags } from '@nestjs/swagger';
 import {
   RegisterPushTokenDto,
   UpdateNotificationPreferenceDto,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import { UploadCompleteNotificationDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/upload.complete.dto';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
 import { DesignerExportCompleteDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/designer-export-complete.dto';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
@@ -34,7 +36,8 @@ export class NotificationsController {
   constructor(
     private _notificationsService: NotificationService,
     private _preferenceService: NotificationPreferenceService,
-    private _pushService: PushNotificationService
+    private _pushService: PushNotificationService,
+    private _fileService: FileService
   ) {}
 
   @Get('/')
@@ -118,6 +121,44 @@ export class NotificationsController {
       organization.id,
       user.id
     );
+    return { success: true };
+  }
+
+  /**
+   * Record a finished upload as a persistent, per-user notification. The
+   * uploader is the only recipient: this is their activity, not an org event.
+   * Folder ids are resolved through the org-scoped files service, so a caller
+   * can never attach someone else's folder name to their notice.
+   */
+  @Post('/upload-complete')
+  @Throttle({ default: { limit: 120, ttl: 3600000 } })
+  async uploadComplete(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() organization: Organization,
+    @Body() body: UploadCompleteNotificationDto
+  ) {
+    // A batch may have been split across destinations; fold duplicate ids so
+    // one batch can never produce two notices for the same folder.
+    const counts = new Map<string | null, number>();
+    for (const destination of body.destinations) {
+      const folderId = destination.folderId ?? null;
+      counts.set(folderId, (counts.get(folderId) ?? 0) + destination.fileCount);
+    }
+
+    for (const [folderId, fileCount] of counts) {
+      const destination = await this._fileService.getFolderDestination(
+        organization.id,
+        folderId
+      );
+      await this._notificationsService.notifyUploadComplete({
+        orgId: organization.id,
+        userId: user.id,
+        folderName: destination.name,
+        link: destination.link,
+        fileCount,
+      });
+    }
+
     return { success: true };
   }
 

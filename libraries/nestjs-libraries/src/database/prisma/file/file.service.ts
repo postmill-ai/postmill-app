@@ -424,6 +424,47 @@ export class FileService {
 
   // ── Folder Operations ────────────────────────────────────────
 
+  /**
+   * Resolve the destination shown in a persistent upload notice: the folder's
+   * display name plus the same `/files/<name>/<name>` path the library uses in
+   * its address bar. Unknown/foreign ids fall back to the library root.
+   */
+  async getFolderDestination(
+    org: string,
+    folderId?: string | null
+  ): Promise<{ name: string | null; link: string }> {
+    if (!folderId) {
+      return { name: null, link: '/files' };
+    }
+    const tree = await this._fileRepository.getFolderTree(org);
+    const path = this._findFolderPath(tree, folderId);
+    if (!path) {
+      return { name: null, link: '/files' };
+    }
+    return {
+      name: path[path.length - 1].name,
+      link: `/files/${path.map((folder) => encodeURIComponent(folder.name)).join('/')}`,
+    };
+  }
+
+  private _findFolderPath(
+    folders: { id: string; name: string; children?: unknown[] }[],
+    id: string,
+    trail: { id: string; name: string }[] = []
+  ): { id: string; name: string }[] | null {
+    for (const folder of folders) {
+      const here = [...trail, { id: folder.id, name: folder.name }];
+      if (folder.id === id) return here;
+      const below = this._findFolderPath(
+        (folder.children ?? []) as { id: string; name: string; children?: unknown[] }[],
+        id,
+        here
+      );
+      if (below) return below;
+    }
+    return null;
+  }
+
   async createFolder(org: string, data: {
     name: string;
     parentId?: string;

@@ -8,10 +8,12 @@ import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload.types';
 
 export const FileUploader: FC<{
   folderId: string | null;
-  onUploadComplete: () => void;
+  /** Receives the saved rows (with their destination folder) on completion. */
+  onUploadComplete: (files?: UploadedFile[]) => void;
   variant?: 'default' | 'header';
   label?: string;
 }> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
@@ -22,8 +24,8 @@ export const FileUploader: FC<{
   const uppy = useUppyUploader({
     folderId,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
-    onUploadSuccess: async () => {
-      onUploadComplete();
+    onUploadSuccess: async (files) => {
+      onUploadComplete(files as unknown as UploadedFile[]);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),

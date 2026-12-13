@@ -382,6 +382,40 @@ export class NotificationService {
   }
 
   // Convenience senders.
+  /**
+   * A finished Files/media upload is personal activity, not an organization
+   * event: the row is scoped to the uploader and points at the destination
+   * folder. In-app only — an upload must not email or push the team.
+   */
+  async notifyUploadComplete(params: {
+    orgId: string;
+    userId: string;
+    folderName: string | null;
+    link: string;
+    fileCount: number;
+  }) {
+    const { orgId, userId, folderName, link, fileCount } = params;
+    // Folder names are user content rendered through SafeContent; escape them
+    // before they become notification markup (NOTIF-01).
+    const destination = this._escapeHtml(folderName ?? 'All Files');
+    const message =
+      fileCount === 1
+        ? `1 file uploaded to "${destination}"`
+        : `${fileCount} files uploaded to "${destination}"`;
+
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Upload complete',
+      message,
+      link,
+      metadata: { folderName, fileCount },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyPostPublishFailure(
     orgId: string,
     integrationName: string,
