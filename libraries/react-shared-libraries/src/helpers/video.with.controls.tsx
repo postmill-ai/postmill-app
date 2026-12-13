@@ -85,6 +85,7 @@ export const VideoWithControls: FC<{
         <track kind="captions" label={t('no_captions', 'No captions')} />
       </video>
       <div
+        data-media-controls
         className={clsx(
           'absolute inset-x-[6px] z-10 flex items-center gap-[6px] rounded-full bg-black/65 px-[8px] py-[5px] text-white',
           controlsClassName || 'bottom-[6px]',
