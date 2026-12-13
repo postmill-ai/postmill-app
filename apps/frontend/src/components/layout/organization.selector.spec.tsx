@@ -35,6 +35,11 @@ vi.mock('swr', () => ({
 
 import { OrganizationSelector } from './organization.selector';
 
+const openSwitcher = () =>
+  fireEvent.click(
+    screen.getByRole('button', { name: /select organization/i })
+  );
+
 describe('OrganizationSelector leave action', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -49,15 +54,38 @@ describe('OrganizationSelector leave action', () => {
   it('offers Leave organization even when the member belongs to one org', () => {
     render(<OrganizationSelector />);
 
+    openSwitcher();
+
     expect(
-      screen.getByRole('button', { name: /leave organization/i })
+      screen.getByRole('menuitem', { name: /leave organization/i })
+    ).toBeTruthy();
+  });
+
+  it('exposes the desktop switcher as a keyboard-focusable menu button', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', {
+      name: /select organization/i,
+    });
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      screen.getByRole('menuitem', { name: /leave organization/i })
     ).toBeTruthy();
   });
 
   it('posts to the leave endpoint and lands on the next organization', async () => {
     render(<OrganizationSelector />);
+    openSwitcher();
 
-    fireEvent.click(screen.getByRole('button', { name: /leave organization/i }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /leave organization/i })
+    );
 
     await waitFor(() =>
       expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/leave', {
@@ -70,8 +98,11 @@ describe('OrganizationSelector leave action', () => {
   it('does nothing when the confirmation is dismissed', async () => {
     mocks.deleteDialog.mockResolvedValue(false);
     render(<OrganizationSelector />);
+    openSwitcher();
 
-    fireEvent.click(screen.getByRole('button', { name: /leave organization/i }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /leave organization/i })
+    );
 
     await waitFor(() => expect(mocks.deleteDialog).toHaveBeenCalled());
     expect(mocks.fetch).not.toHaveBeenCalledWith('/settings/team/leave', {
@@ -85,8 +116,11 @@ describe('OrganizationSelector leave action', () => {
       json: async () => ({ message: 'Cannot leave as the last owner' }),
     });
     render(<OrganizationSelector />);
+    openSwitcher();
 
-    fireEvent.click(screen.getByRole('button', { name: /leave organization/i }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /leave organization/i })
+    );
 
     await waitFor(() =>
       expect(mocks.toast).toHaveBeenCalledWith(
