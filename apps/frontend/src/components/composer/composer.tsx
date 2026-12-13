@@ -54,9 +54,10 @@ export const Composer: FC<ComposerProps> = (props) => {
 
   useEffect(() => {
     setDummy(!!props.dummy);
-    setDate(props.date || newDayjs());
+    setDate(props.date || newDayjs(undefined, props.timezone));
     setAllIntegrations(props.allIntegrations || []);
     setIsCreateSet(!!props.addEditSets);
+    useLaunchStore.getState().setBrandId(props.brandId ?? null);
 
     return () => {
       // Campaign/brand context is set by callers (campaign dashboard, etc.) and
@@ -67,6 +68,8 @@ export const Composer: FC<ComposerProps> = (props) => {
   }, [
     props.dummy,
     props.date,
+    props.timezone,
+    props.brandId,
     props.allIntegrations,
     props.addEditSets,
     setDummy,
@@ -362,7 +365,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
           !props.addEditSets &&
           !props.dummy
         }
-        date={props.date || newDayjs()}
+        date={props.date || newDayjs(undefined, props.timezone)}
         dateExplicit={!!props.date}
         customClose={props.customClose ?? (() => router.push('/posts'))}
         mutate={props.mutate ?? (() => router.refresh())}

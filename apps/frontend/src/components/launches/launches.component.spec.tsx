@@ -125,6 +125,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args),
+  getTimezone: () => 'UTC',
 }));
 vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
   useIntegrationList: () => ({

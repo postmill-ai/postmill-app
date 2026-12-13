@@ -25,8 +25,8 @@ vi.mock(
 import { AnalyticsFilterBar } from './filter.bar';
 
 // Must track the component's defaultRange() (today-30d → today): hardcoded
-// dates make the "date" chip appear as soon as real time moves past them,
-// which changes the Filter button's aria-label and breaks the queries below.
+// dates count as applied as soon as real time moves past them, which changes
+// the Filter button's aria-label and breaks the queries below.
 const props = {
   from: dayjs().subtract(30, 'day').format('YYYY-MM-DD'),
   to: dayjs().format('YYYY-MM-DD'),
@@ -70,6 +70,35 @@ describe('AnalyticsFilterBar', () => {
     );
     expect(view.getAllByText('Nov 1 – Nov 20, 2026').length).toBeGreaterThan(0);
     expect(view.getByText('vs Oct 12 – Oct 31, 2026')).toBeTruthy();
-    expect(view.getByRole('button', { name: 'Filter' })).toBeTruthy();
+    expect(
+      view.getByRole('button', { name: 'Filter (1 applied)' })
+    ).toBeTruthy();
+  });
+
+  it('enables Clear all for a date-only filter and resets the date range', () => {
+    const onRangeChange = vi.fn();
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-01"
+        to="2026-11-20"
+        onRangeChange={onRangeChange}
+      />
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
+    expect(onRangeChange).toHaveBeenCalledWith({
+      from: props.from,
+      to: props.to,
+      compare: false,
+    });
+
+    fireEvent.click(
+      view.getByRole('button', { name: 'Filter (1 applied)' })
+    );
+    expect(
+      (view.getByRole('button', { name: 'Clear all (1)' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(false);
   });
 });

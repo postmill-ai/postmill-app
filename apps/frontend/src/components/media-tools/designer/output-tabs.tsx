@@ -663,7 +663,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
               {/* Frozen and page-count badges wrap beside the dimensions so neither
                   covers them, and Frozen stays neutral so it never reads as selected. */}
               <div className="flex max-w-[94px] flex-wrap items-center justify-center gap-0.5 leading-none mobile:hidden">
-                <span className="text-[9px] text-textColor/50">
+                <span className="text-[9px] text-newTableText">
                   {output.width}×{output.height}
                 </span>
                 {output.frozen && (
@@ -798,7 +798,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                       }`}
                     >
                       <span>{output.name}</span>
-                      <span className="text-[10px] text-textColor/50 ml-1">
+                      <span className="text-[10px] text-newTableText ml-1">
                         {output.width}×{output.height}
                       </span>
                       {output.frozen && (
@@ -868,7 +868,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
             aria-pressed={editFormatOnly}
             onClick={() => store.getState().setEditFormatOnly(true)}
             className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
-              editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
+              editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-newTableText hover:text-textColor'
             }`}
           >
             {t('designer_this_format_only', 'This format only')}
@@ -883,7 +883,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
             data-tooltip-id="tooltip"
             data-tooltip-content={t('designer_all_formats_hint', 'Add or edit matching elements in every linked format. Delete affects this format only. Frozen formats stay unchanged.')}
             className={`h-6 rounded-sm px-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
-              !editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor/50 hover:text-textColor'
+              !editFormatOnly ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-newTableText hover:text-textColor'
             }`}
           >
             {t('designer_all_formats', 'All formats')}
@@ -907,7 +907,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
           aria-label={t('designer_add_format_aria', 'Add format')}
           data-tooltip-id="tooltip"
           data-tooltip-content={t('designer_add_format_aria', 'Add format')}
-          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
+          className="shrink-0 flex flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-studioBorder px-2 text-newTableText hover:border-designerAccent hover:text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-30 disabled:hover:border-studioBorder mobile:h-[52px]!"
           style={{ minWidth: 96, height: THUMB_H }}
         >
           <span className="text-[22px] leading-none">+</span>
@@ -1168,7 +1168,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
                   ? t('designer_link_format_edits', 'Link edits across formats')
                   : t('designer_unlink_format_edits', 'Unlink edits between formats')}
               </span>
-              <span className="mt-0.5 block text-[10px] leading-snug text-textColor/50">
+              <span className="mt-0.5 block text-[10px] leading-snug text-newTableText">
                 {editFormatOnly
                   ? t('designer_link_format_edits_hint', 'Resume shared element edits; existing element links are preserved')
                   : t('designer_unlink_format_edits_hint', 'Edit whichever format is active without syncing linked elements; existing links are preserved')}

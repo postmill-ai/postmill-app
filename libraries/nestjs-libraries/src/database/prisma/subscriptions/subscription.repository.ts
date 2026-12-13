@@ -300,7 +300,10 @@ export class SubscriptionRepository {
   }
 
   // Stripe rows whose scheduled end passed without the `customer.subscription.deleted`
-  // webhook that is supposed to tear them down. Observability only — never mutated here.
+  // webhook that is supposed to tear them down. This query never mutates: the caller
+  // stamps the sampled rows. The capped sample orders never-checked rows first, then
+  // oldest-checked, so a block of persistently stale Stripe rows cannot starve newer
+  // ones from the log.
   async findStaleStripeCancellations(before: Date, sampleLimit = 10) {
     const where = { provider: 'stripe', cancelAt: { lt: before }, deletedAt: null, isLifetime: false };
     const [count, sample] = await Promise.all([
@@ -308,16 +311,23 @@ export class SubscriptionRepository {
       this._subscription.model.subscription.findMany({
         where,
         select: { id: true, organizationId: true, cancelAt: true },
-        orderBy: { cancelAt: 'asc' },
+        orderBy: [{ staleStripeCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
         take: sampleLimit,
       }),
     ]);
     return { count, sample };
   }
 
-  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit = 200) {
+  findReminderCandidates(
+    now: Date,
+    trialBefore: Date,
+    renewalBefore: Date,
+    limit = 200,
+    afterId?: string
+  ) {
     return this._subscription.model.subscription.findMany({
       where: {
+        id: afterId ? { gt: afterId } : undefined,
         deletedAt: null,
         cancelAt: null,
         isLifetime: false,
@@ -335,7 +345,7 @@ export class SubscriptionRepository {
           select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
         },
       },
-      orderBy: [{ currentPeriodEnd: 'asc' }, { trialEndsAt: 'asc' }],
+      orderBy: { id: 'asc' },
       take: limit,
     });
   }
@@ -391,6 +401,13 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
       data: schedule,
+    });
+  }
+
+  markStaleStripeChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { staleStripeCheckedAt: checkedAt },
     });
   }
 

@@ -953,7 +953,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
       await pickFile(page, name);
     }
     const picker = page.getByTestId('media-picker');
-    await picker.getByRole('button', { name: 'Confirm (4)', exact: true }).click();
+    await picker.getByRole('button', { name: 'Add 4 selected media', exact: true }).click();
     await expect(page.getByText('Choose up to 3 files.', { exact: true })).toBeVisible();
     await expect(picker).toHaveCount(0);
     expect(mocks.generationCount(), 'more than three references must not submit').toBe(0);
@@ -962,7 +962,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
     for (const name of ['reference-one.png', 'reference-two.png', 'reference-three.png']) {
       await pickFile(page, name);
     }
-    await picker.getByRole('button', { name: 'Confirm (3)', exact: true }).click();
+    await picker.getByRole('button', { name: 'Add 3 selected media', exact: true }).click();
     await expect(picker).toHaveCount(0);
     await expect(page.getByText('3 of 3 selected', { exact: true })).toBeVisible();
     expect(mocks.generationCount(), 'reference selection must not auto-generate').toBe(0);
@@ -1002,7 +1002,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
     await pickFile(page, 'reference-one.png');
     await pickFile(page, 'reference-two.png');
     const picker = page.getByTestId('media-picker');
-    await picker.getByRole('button', { name: 'Confirm (2)', exact: true }).click();
+    await picker.getByRole('button', { name: 'Add 2 selected media', exact: true }).click();
     await expect(picker).toHaveCount(0);
     await expect(page.getByText('2/3', { exact: true })).toBeVisible();
     expect(mocks.generationCount(), 'saving references must not generate').toBe(0);
@@ -1039,7 +1039,10 @@ test.describe('Provider video workflows (network stubbed)', () => {
       reference_images: expectedReferences,
     });
 
-    await page.getByRole('button', { name: 'Save (Ctrl+S)', exact: true }).click();
+    // KAN-40 hides the Designer toolbar Save button at the default 1280px
+    // Playwright viewport (`maxMedia:hidden`, max-width: 1400px). The global
+    // Ctrl+S handler saves at every width, so drive the save by shortcut.
+    await page.keyboard.press('Control+s');
     await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
     await openDesigner(page);
     await openVideoDialog(page);

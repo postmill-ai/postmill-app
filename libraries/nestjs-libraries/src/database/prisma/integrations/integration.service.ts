@@ -280,6 +280,24 @@ export class IntegrationService {
       }
     }
 
+    if (type === 'social' && username && result?.id) {
+      try {
+        if (isInngestEnabled()) {
+          await inngest.send({
+            name: 'post/import-published',
+            data: { integrationId: result.id, organizationId: org },
+            id: `post_import_${org}_${result.id}_${randomUUID()}`,
+          });
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to enqueue post/import-published for integration ${result.id}: ${
+            (err as any)?.message
+          }`
+        );
+      }
+    }
+
     return result;
   }
 
@@ -289,8 +307,12 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  getIntegrationsHealth(org: string) {
+    return this._integrationRepository.getIntegrationsHealth(org);
+  }
+
   async getHealthSummary(org: string) {
-    const list = await this._integrationRepository.getIntegrationsHealth(org);
+    const list = await this.getIntegrationsHealth(org);
     return list.filter((i) => i.refreshNeeded || i.disabled);
   }
 

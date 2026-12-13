@@ -85,6 +85,17 @@ describe('format consistency', () => {
     expect(result[0]).toMatchObject({ outputIndex: 0, pageNumber: 0, elementType: 'text' });
   });
 
+  it('reports full-width text in blocking safe zones while ignoring full-bleed backgrounds', () => {
+    const banner = output('linkedin-banner', [
+      element('headline', { x: 0, y: 200, width: 1584 }),
+      element('backdrop', { type: 'shape', x: 0, y: 0, width: 1584, height: 396 }),
+    ], { width: 1584, height: 396 });
+
+    expect(findSafeZoneOverlaps(doc([banner]))).toEqual([
+      expect.objectContaining({ elementId: 'headline', zone: 'Profile Photo' }),
+    ]);
+  });
+
   it('uses rotated bounds for safe-zone overlaps', () => {
     const banner = output('linkedin-banner', [
       element('rotated', { x: 390, y: 100, width: 100, height: 40, rotation: 90 }),

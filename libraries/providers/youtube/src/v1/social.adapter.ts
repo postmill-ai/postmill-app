@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -12,7 +13,7 @@ import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { google, youtube_v3 } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
 import { Readable } from 'node:stream';
-import { safeFetch, YoutubeSettingsDto } from '@postmill-ai/provider-kernel';
+import { safeFetch, YoutubeSettingsDto, runSocialDelete } from '@postmill-ai/provider-kernel';
 import {
   BadBody,
   SocialAbstract,
@@ -528,6 +529,21 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       picture: information.picture,
       username: information.username,
     };
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
+    client.setCredentials({ access_token: accessToken });
+    const youtubeClient = youtube(client);
+    return runSocialDelete(() =>
+      postDetails.parentReleaseId
+        ? youtubeClient.comments.delete({ id: postDetails.releaseId })
+        : youtubeClient.videos.delete({ id: postDetails.releaseId })
+    );
   }
 
   async post(

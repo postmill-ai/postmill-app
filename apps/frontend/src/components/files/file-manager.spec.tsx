@@ -250,6 +250,14 @@ describe('FileManager sidebar', () => {
     expect(screen.getByText(/Trash/)).toBeTruthy();
   });
 
+  it('hides the uploader from a read-only viewer', async () => {
+    mockPermissionAllowed = false;
+    renderManager();
+
+    await waitFor(() => expect(screen.getByText('File Library')).toBeTruthy());
+    expect(screen.queryByTestId('uploader')).toBeNull();
+  });
+
   it('never renders the inline sidebar in drawer mode (modal hosts)', async () => {
     // The inline column is gated on the `lg:` *viewport* query, so inside a
     // 720px dialog it would otherwise still render on any desktop.
