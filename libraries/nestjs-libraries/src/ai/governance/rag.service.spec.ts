@@ -166,6 +166,7 @@ const mockRepo = {
   textSearchTerms: vi.fn().mockResolvedValue([]),
   findPostsForBackfill: vi.fn().mockResolvedValue([]),
   findMediaForBackfill: vi.fn().mockResolvedValue([]),
+  findTopPerformingPosts: vi.fn().mockResolvedValue([]),
   getOrgRagEnabled: vi.fn().mockResolvedValue(null),
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn().mockResolvedValue([]),
@@ -295,6 +296,7 @@ describe('RagService', () => {
     mockRepo.textSearchTerms.mockResolvedValue([]);
     mockRepo.findPostsForBackfill.mockResolvedValue([]);
     mockRepo.findMediaForBackfill.mockResolvedValue([]);
+    mockRepo.findTopPerformingPosts.mockResolvedValue([]);
     mockRepo.getOrgRagEnabled.mockResolvedValue(null);
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
@@ -1091,6 +1093,54 @@ describe('RagService', () => {
         expect.objectContaining({ embeddings: [[0.1, 0.2, 0.3]] }),
       );
       expect(storedHash).not.toContain(':text-only');
+    });
+  });
+
+  describe('indexTopPerformingPosts (brand memory)', () => {
+    it('re-indexes a legacy brand-memory source with a matching hash but no vectors', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Legacy brand content.', title: '', description: '' };
+      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+      const service = createService();
+
+      await expect(
+        service.indexTopPerformingPosts('org-1', 10, 'user-1'),
+      ).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'brand_memory', 'p1');
+      expect(mockEmbeddingModel.doEmbed).toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceType: 'brand_memory', sourceId: 'p1' }),
+      );
+    });
+
+    it('still skips a brand-memory source that has vectors and a matching hash', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Vectorized brand content.', title: '', description: '' };
+      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(true);
+      const service = createService();
+
+      await expect(service.indexTopPerformingPosts('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
+    it('indexes a brand-memory source whose content changed without a presence check', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'New brand content.', title: '', description: '' };
+      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: 'stale-hash' });
+      const service = createService();
+
+      await expect(service.indexTopPerformingPosts('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.sourceHasVectors).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceType: 'brand_memory', sourceId: 'p1' }),
+      );
     });
   });
 

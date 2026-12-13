@@ -1737,7 +1737,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         post.id,
       );
 
-      if (existing && existing.contentHash === contentHash) continue;
+      if (existing && existing.contentHash === contentHash) {
+        // Legacy brand-memory rows were hashed while embeddings always failed,
+        // so a matching hash can still have no vectors. Re-embed those on an
+        // explicit reindex; a source that already has vectors (or whose store
+        // cannot be checked) keeps the hash skip.
+        if (await this._hasStoredVectors(organizationId, 'brand_memory', post.id)) continue;
+        this._logger.log(
+          `Brand memory: re-indexing brand_memory:${post.id} because its chunks have no vectors`,
+        );
+      }
 
       const indexVersion = await this._aiRagRepository.allocateSourceVersion(
         organizationId,
