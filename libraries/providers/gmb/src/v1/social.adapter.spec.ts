@@ -48,7 +48,11 @@ describe('GmbProvider Google SDK transport', () => {
     const raw = vi.spyOn(provider as any, 'fetchRaw');
     const result = await provider.authenticate(
       { code: 'oauth-code', codeVerifier: 'verifier' },
-      { client_id: 'client-id', client_secret: 'client-secret' }
+      {
+        client_id: 'client-id',
+        client_secret: 'client-secret',
+        instanceUrl: '',
+      }
     );
 
     expect(result.accessToken).toBe('access-token');
