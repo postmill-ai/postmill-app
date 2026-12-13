@@ -205,7 +205,10 @@ super-admin branch to the billing path.
   asset upload. It charges only after HeyGen accepts the submission, under
   `media-charge-<jobId>`, and writes `AIMediaJob.costUsd`; a rejected submission stays
   uncharged and the lifecycle reverses a charged job that later fails. A refusal answers the
-  same 429 `BudgetExceeded` envelope as the other media routes.
+  same 429 `BudgetExceeded` envelope as the other media routes. A translation batch admits
+  each language separately: if the cap is reached mid-batch the accepted jobs stay and the
+  response's `refusedLanguages` lists every skipped language so the Studio can report the
+  actual started count.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

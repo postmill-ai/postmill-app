@@ -352,6 +352,7 @@ describe('HeyGenService', () => {
       folderId: 'folder-1',
     })).resolves.toEqual({
       jobs: [{ language: 'Spanish', jobId: 'job-1' }, { language: 'French', jobId: 'job-2' }],
+      refusedLanguages: [],
     });
 
     expect(mockSafeFetch).toHaveBeenCalledTimes(2);
@@ -375,7 +376,7 @@ describe('HeyGenService', () => {
     await expect(service.translateVideo('org-1', 'user-1', {
       url: 'https://cdn.postmill.example/source.mp4',
       languages: ['Spanish', 'French'],
-    })).resolves.toEqual({ jobs: [{ language: 'French', jobId: 'job-2' }] });
+    })).resolves.toEqual({ jobs: [{ language: 'French', jobId: 'job-2' }], refusedLanguages: [] });
     expect(lifecycle.failJob).toHaveBeenCalledTimes(1);
     expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-2', 'translate:tr-fr', 'org-1');
   });
@@ -584,7 +585,7 @@ describe('HeyGenService', () => {
       expect(budget.recordSpend).not.toHaveBeenCalled();
     });
 
-    it('keeps translations accepted before the cap is reached and charges each one', async () => {
+    it('keeps translations accepted before the cap is reached and reports the refused language', async () => {
       const { service, lifecycle, budget } = makeService();
       budget.checkBudget
         .mockResolvedValueOnce({ allowed: true, reservationId: 'res-es' })
@@ -594,7 +595,10 @@ describe('HeyGenService', () => {
       await expect(service.translateVideo('org-1', 'user-1', {
         url: 'https://cdn.postmill.example/source.mp4',
         languages: ['Spanish', 'French'],
-      })).resolves.toEqual({ jobs: [{ language: 'Spanish', jobId: 'job-1' }] });
+      })).resolves.toEqual({
+        jobs: [{ language: 'Spanish', jobId: 'job-1' }],
+        refusedLanguages: ['French'],
+      });
 
       expect(budget.checkBudget).toHaveBeenCalledTimes(2);
       expect(mockSafeFetch).toHaveBeenCalledTimes(1);
@@ -604,6 +608,25 @@ describe('HeyGenService', () => {
       expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'translate:tr-es', 'org-1');
       expect(budget.releaseReservation).toHaveBeenCalledTimes(1);
       expect(budget.releaseReservation).toHaveBeenCalledWith('res-es');
+    });
+
+    it('reports every remaining language as refused when the cap stops a multi-language batch', async () => {
+      const { service, budget } = makeService();
+      budget.checkBudget
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'res-es' })
+        .mockResolvedValueOnce({ allowed: false, reason: 'org_budget_exceeded' });
+      mockSafeFetch.mockResolvedValue(json({ data: { video_translation_ids: ['tr-es'] } }));
+
+      await expect(service.translateVideo('org-1', 'user-1', {
+        url: 'https://cdn.postmill.example/source.mp4',
+        languages: ['Spanish', 'French', 'German'],
+      })).resolves.toEqual({
+        jobs: [{ language: 'Spanish', jobId: 'job-1' }],
+        refusedLanguages: ['French', 'German'],
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledTimes(2);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(1);
     });
   });
 });

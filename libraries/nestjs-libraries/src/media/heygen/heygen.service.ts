@@ -415,22 +415,28 @@ export class HeyGenService {
     orgId: string,
     userId: string,
     params: { fileId?: string; url?: string; languages: string[]; folderId?: string | null },
-  ): Promise<{ jobs: Array<{ language: string; jobId: string }> }> {
+  ): Promise<{ jobs: Array<{ language: string; jobId: string }>; refusedLanguages: string[] }> {
     if (!params.languages?.length) throw new ForbiddenException('Pick at least one language');
     const { key: apiKey, version } = await this._getConfig(orgId);
     const sourceUrl = params.url || (params.fileId ? await this._resolvePublicUrl(orgId, params.fileId) : null);
     if (!sourceUrl) throw new ForbiddenException('A source video is required');
 
     const jobs: Array<{ language: string; jobId: string }> = [];
-    for (const language of params.languages) {
+    const refusedLanguages: string[] = [];
+    for (const [index, language] of params.languages.entries()) {
       let admission: HeyGenBudgetAdmission;
       try {
         admission = await this._admitPaidRun(orgId, 'video');
       } catch (err) {
-        // A cap that runs out mid-batch keeps the translations already accepted;
-        // a refusal before anything started surfaces the budget error (429)
-        // instead of the generic "all failed" 403.
-        if (err instanceof BudgetExceeded && jobs.length > 0) break;
+        // A cap that runs out mid-batch keeps the translations already accepted
+        // and reports every remaining language as refused, so the Studio can
+        // tell the user exactly what started instead of claiming the whole
+        // selection is running. A refusal before anything started surfaces the
+        // budget error (429) instead of the generic "all failed" 403.
+        if (err instanceof BudgetExceeded && jobs.length > 0) {
+          refusedLanguages.push(...params.languages.slice(index));
+          break;
+        }
         throw err;
       }
 
@@ -479,7 +485,7 @@ export class HeyGenService {
       }
     }
     if (jobs.length === 0) throw new ForbiddenException('All translations failed to start');
-    return { jobs };
+    return { jobs, refusedLanguages };
   }
 
   private async _readFileBytes(orgId: string, fileId: string): Promise<{ buffer: Buffer; mime: string }> {
