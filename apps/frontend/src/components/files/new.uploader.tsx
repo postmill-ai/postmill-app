@@ -17,9 +17,20 @@ import {
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
+
+class SaveMediaError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+    this.name = 'SaveMediaError';
+  }
+}
 
 type UploadLimits = {
   maxBytes: number;
@@ -309,31 +320,53 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
+        const fallbackMessage = tRef.current(
+          'upload_save_failed',
+          'Could not save the uploaded media.'
+        );
+
+        try {
+          const loadAllMedia = (
+            await Promise.all(
+              toSave.map(async ({ name, path, originalName, order }) => {
+                const response = await fetchRef.current('/files/save-media', {
                   method: 'POST',
                   body: JSON.stringify({
                     name,
                     originalName,
                     path,
                   }),
-                })
-              ).json(),
-              order,
-            }))
+                });
+                if (!response.ok) {
+                  throw new SaveMediaError(
+                    await readErrorMessage(response, fallbackMessage),
+                    response.status
+                  );
+                }
+                return { file: await response.json(), order };
+              })
+            )
           )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+            .sort((a, b) => {
+              return a.order - b.order;
+            })
+            .map((p) => p.file);
 
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+          setLockedRef.current(false);
+          fileOrderIndex = 0;
+          callbacksRef.current.onUploadSuccess(loadAllMedia);
+        } catch (error) {
+          // The upload is not confirmed: an error envelope must never be
+          // attached as saved media. Release the lock so the composer is
+          // usable, and leave a visible failure notice. A 402 has already
+          // opened the payment/billing dialog via the fetch wrapper.
+          setLockedRef.current(false);
+          fileOrderIndex = 0;
+          toastRef.current.show(
+            error instanceof SaveMediaError ? error.message : fallbackMessage,
+            'warning'
+          );
+        }
         return;
       }
 
