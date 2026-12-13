@@ -5,7 +5,12 @@ import {
   type AICapabilities,
   type AIScope,
 } from './ai-provider.interface';
-import { ProviderKernel, ProviderUpstreamError, upstreamErrorFromUnknown } from '@postmill-ai/provider-kernel';
+import {
+  ProviderKernel,
+  ProviderUpstreamError,
+  isCallerCancellation,
+  upstreamErrorFromUnknown,
+} from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -121,6 +126,7 @@ function toProviderError(
 // and must never pause that provider — least of all for other organizations.
 function countsTowardBreaker(err: unknown): boolean {
   return (
+    !isCallerCancellation(err) &&
     err instanceof ProviderUpstreamError &&
     (err.kind === 'unavailable' || err.kind === 'timeout')
   );
@@ -509,6 +515,9 @@ export class AIModelProvider {
           }
           return result;
         } catch (err) {
+          // The caller stopped the request: not an outage, and never a reason
+          // to retry on the fallback provider (its work would be discarded).
+          if (isCallerCancellation(err)) throw err;
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
           this._health.recordError(config.providerId);
           if (countsTowardBreaker(primaryErr)) {
@@ -530,6 +539,7 @@ export class AIModelProvider {
           }
           return result;
         } catch (fallbackErrRaw) {
+          if (isCallerCancellation(fallbackErrRaw)) throw fallbackErrRaw;
           const fallbackErr = toProviderError(
             fallbackErrRaw,
             fallbackConfig.providerId,
@@ -547,7 +557,7 @@ export class AIModelProvider {
       }
       throw primaryErr;
     } catch (err) {
-      if (attemptedFallbackProvider) {
+      if (attemptedFallbackProvider && !isCallerCancellation(err)) {
         this._health.recordError(attemptedFallbackProvider);
       }
       throw err;
@@ -578,6 +588,10 @@ export class AIModelProvider {
         this._health.recordSuccess(primaryConfig.providerId);
         return result;
       } catch (err) {
+        // A caller abort (chat Stop / request cancellation) says nothing about
+        // the provider and must not open the org's breaker or spend a fallback
+        // call whose output nobody will read (KAN-1920).
+        if (isCallerCancellation(err)) throw err;
         primaryErr = toProviderError(err, primaryConfig.providerId, primaryConfig.adapter, primaryConfig.version);
         this._health.recordError(primaryConfig.providerId);
         if (countsTowardBreaker(primaryErr)) {
@@ -597,6 +611,7 @@ export class AIModelProvider {
         this._health.recordSuccess(fallbackConfig.providerId);
         return result;
       } catch (fallbackErrRaw) {
+        if (isCallerCancellation(fallbackErrRaw)) throw fallbackErrRaw;
         const fallbackErr = toProviderError(
           fallbackErrRaw,
           fallbackConfig.providerId,
@@ -1872,7 +1887,7 @@ export class AIModelProvider {
           try {
             result = await (model as any).doGenerate({ prompt: promptPayload, abortSignal: args.signal });
           } catch (err) {
-            this._health.recordError(providerId);
+            if (!isCallerCancellation(err)) this._health.recordError(providerId);
             throw toProviderError(err, providerId, adapter, version);
           }
           const outputText = this._extractText(result);
@@ -1992,7 +2007,7 @@ export class AIModelProvider {
               abortSignal: args.signal,
             });
           } catch (err) {
-            this._health.recordError(providerId);
+            if (!isCallerCancellation(err)) this._health.recordError(providerId);
             throw toProviderError(err, providerId, adapter, version);
           }
           const outputText = this._extractText(result);

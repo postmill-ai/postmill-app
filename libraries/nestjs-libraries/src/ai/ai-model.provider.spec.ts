@@ -839,6 +839,159 @@ describe('AIModelProvider', () => {
     });
   });
 
+  describe('caller cancellation accounting (KAN-1920)', () => {
+    const abortError = () =>
+      Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+
+    it('keeps the breaker closed and records no health error for repeated deferred aborts', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const model: any = await provider.languageModel('utility', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(abortError());
+        await expect(model.doGenerate({ prompt: [] })).rejects.toMatchObject({ name: 'AbortError' });
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('does not spend a deferred fallback call after the caller cancels', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(abortError()),
+      };
+      const fallbackModel = { doGenerate: vi.fn() };
+      wireCancellationFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      await expect(model.doGenerate({ prompt: [] })).rejects.toMatchObject({ name: 'AbortError' });
+
+      expect(fallbackModel.doGenerate).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('keeps a cancelled LangChain invoke out of health and breaker accounting', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(abortError()),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      await expect(model.invoke([{ role: 'user', content: 'hi' }])).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('keeps the breaker closed for repeated immediate generateText aborts', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const controller = new AbortController();
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockImplementationOnce(async () => {
+          controller.abort();
+          throw abortError();
+        });
+        await expect(
+          provider.generateText('utility', 'hello', {
+            orgId: 'org-123',
+            signal: controller.signal,
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('does not record health for a cancelled direct-model call', async () => {
+      mockGetByIdentifier.mockResolvedValue({ credentials: { apiKey: 'sk-test' } });
+      mockDoGenerate.mockRejectedValueOnce(abortError());
+
+      await expect(
+        provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'hi' }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('does not retry an immediate cancellation on the fallback provider', async () => {
+      const primaryModel = { doGenerate: vi.fn().mockRejectedValue(abortError()) };
+      const fallbackModel = { doGenerate: vi.fn() };
+      wireCancellationFallback(primaryModel, fallbackModel);
+
+      await expect(provider.generateText('utility', 'hello', { orgId: 'org-123' })).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+
+      expect(fallbackModel.doGenerate).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('still counts a provider TimeoutError as an outage', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(
+          Object.assign(new Error('Request timed out'), { name: 'TimeoutError' }),
+        );
+        await expect(provider.generateText('utility', 'hello', { orgId: 'org-123' })).rejects.toThrow();
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+    });
+
+    // Same wiring as the deferred block above, but keyed for an aborted
+    // primary: the fallback must never be constructed or called.
+    function wireCancellationFallback(primaryModel: any, fallbackModel: any) {
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(primaryModel),
+        createLangchainModel: vi.fn().mockReturnValue(primaryModel),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(fallbackModel),
+        createLangchainModel: vi.fn().mockReturnValue(fallbackModel),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o-mini' }
+          : null,
+      );
+      return { primaryAdapter, fallbackAdapter };
+    }
+  });
+
   describe('languageModel stream usage recording', () => {
     const partsStream = (parts: any[]) =>
       new ReadableStream({
