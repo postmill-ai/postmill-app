@@ -8,6 +8,25 @@ const wallDate = (date: dayjs.Dayjs, dayOffset: number) =>
     .add(dayOffset, 'day')
     .format('YYYY-MM-DD');
 
+// `dayjs.tz` resolves a wall time repeated by a fall-back transition to its
+// later occurrence. A row labelled 01:00 must start when 01:00 first occurs:
+// otherwise the 00:00 row stays two wall hours wide and the first occurrence's
+// posts render under the 12:00 AM label. Probe the whole- and half-hour DST
+// shifts and keep the earliest instant that still reads as the same wall time.
+const firstWallOccurrence = (
+  resolved: dayjs.Dayjs,
+  wallTime: string,
+  timezone: string
+) => {
+  for (const shift of [60, 30]) {
+    const earlier = resolved.subtract(shift, 'minute').tz(timezone);
+    if (earlier.format('YYYY-MM-DDTHH:mm') === wallTime) {
+      return earlier;
+    }
+  }
+  return resolved;
+};
+
 // Build the instant for an hour row in the calendar's zone. Adding hours to
 // midnight is instant arithmetic and keeps midnight's offset, so after a DST
 // change every later hour is an hour off. Rebuilding the wall time also lets
@@ -19,12 +38,16 @@ export const hourDate = (
 ) => {
   const dayOffset = Math.floor(hour / 24);
   const hourOfDay = ((hour % 24) + 24) % 24;
+  const wallTime = `${wallDate(date, dayOffset)}T${String(
+    hourOfDay
+  ).padStart(2, '0')}:00`;
 
   // Return the zoned object as-is: re-wrapping an already-zoned dayjs through
   // newDayjs re-applies the offset and lands an hour late for the repeated hour
   // when the runtime zone matches the calendar zone.
-  return dayjs.tz(
-    `${wallDate(date, dayOffset)}T${String(hourOfDay).padStart(2, '0')}:00`,
+  return firstWallOccurrence(
+    dayjs.tz(wallTime, timezone),
+    wallTime,
     timezone
   );
 };

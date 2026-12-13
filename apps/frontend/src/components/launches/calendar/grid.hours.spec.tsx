@@ -143,10 +143,16 @@ describe('CalendarColumn hour matching', () => {
     expect(postRows).toEqual([3]);
   });
 
-  it('renders a fall-back post in the repeated hour exactly once', () => {
-    const [postRows] = renderDay('2026-11-01', ['2026-11-01T09:30:00Z']);
+  it('renders both fall-back occurrences in the repeated hour row', () => {
+    const [first, second] = renderDay('2026-11-01', [
+      '2026-11-01T08:30:00Z',
+      '2026-11-01T09:30:00Z',
+    ]);
 
-    expect(postRows).toEqual([1]);
+    // 01:30 PDT is the first occurrence of the repeated wall hour; it belongs to
+    // the 01:00 row, not the 00:00 row. 01:30 PST is the second occurrence.
+    expect(first).toEqual([1]);
+    expect(second).toEqual([1]);
   });
 
   it('keeps boundary posts in the later row only', () => {

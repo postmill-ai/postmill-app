@@ -108,16 +108,18 @@ describe('WeekView hours', () => {
 
     const rows = rowsForDay(0);
 
-    // America/Los_Angeles repeats 01:00 on 1 November 2026. The first 01:00
-    // occurrence stays in the 00:00 row (which spans two wall hours) and the
-    // second gets the 01:00 row — neither is dropped and neither is duplicated.
+    // America/Los_Angeles repeats 01:00 on 1 November 2026. The 01:00 row starts
+    // at the first occurrence (08:00 UTC), so it owns both 01:xx occurrences and
+    // the 00:00 row stays one wall hour long.
     expect(rows[0].start.toISOString()).toBe('2026-11-01T07:00:00.000Z');
-    expect(rows[0].end.toISOString()).toBe('2026-11-01T09:00:00.000Z');
-    expect(rows[1].start.toISOString()).toBe('2026-11-01T09:00:00.000Z');
+    expect(rows[0].end.toISOString()).toBe('2026-11-01T08:00:00.000Z');
+    expect(rows[1].start.toISOString()).toBe('2026-11-01T08:00:00.000Z');
     expect(rows[1].end.toISOString()).toBe('2026-11-01T10:00:00.000Z');
 
-    // 01:30 PST (09:30 UTC) is the repeated occurrence — it must still show,
-    // once, in the 01:00 row.
+    // Both 01:30 PDT (08:30 UTC) and 01:30 PST (09:30 UTC) show, once each, in
+    // the row labelled 01:00.
+    expect(rowsContaining('2026-11-01T08:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-11-01T08:30:00.000Z', rows[1])).toBe(true);
     expect(rowsContaining('2026-11-01T09:30:00.000Z', rows)).toBe(1);
     expect(isInHourRange('2026-11-01T09:30:00.000Z', rows[1])).toBe(true);
 
