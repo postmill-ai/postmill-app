@@ -70,6 +70,21 @@ describe('openInDesigner', () => {
     expect(window.sessionStorage.getItem(TIMELINE_KEY)).toBeNull();
   });
 
+  it('opens an image with the existing crop tool selected', () => {
+    const navigate = vi.fn();
+    openInDesigner(
+      {
+        operation: 'image',
+        artifactUrl: 'https://cdn.example/i.png',
+        initialTool: 'crop',
+      },
+      navigate
+    );
+    const url = new URL(navigate.mock.calls[0][0], 'https://app.example');
+    expect(url.searchParams.get('type')).toBe('photo');
+    expect(url.searchParams.get('tool')).toBe('crop');
+  });
+
   it('ignores non-media operations and missing artifacts', () => {
     const navigate = vi.fn();
     openInDesigner({ operation: 'stt', artifactUrl: 'https://cdn.example/t.txt' }, navigate);

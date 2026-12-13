@@ -252,7 +252,7 @@ describe('audio keyframe copy/paste', () => {
       { tMs: 1000, props: { volume: 1 } },
     ]);
     expect(store.getState().history.length).toBe(depth + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Paste keyframes');
+    expect(store.getState().historyLabels.at(-1)).toBe('paste_keyframes');
     store.getState().undo();
     expect(store.getState().doc).toEqual(before);
   });
@@ -308,7 +308,7 @@ describe('animation copy/paste between clips', () => {
     expect(result.targetCount).toBe(2);
     expect(result.skipped[0]).toEqual({ reasons: ['audio'] });
     expect(store.getState().history.length).toBe(depth + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Paste animation');
+    expect(store.getState().historyLabels.at(-1)).toBe('paste_animation');
     expect(store.getState().selectedClip).toBe(primary);
 
     const first = findClip(store, sourceTrack, 'first')!;

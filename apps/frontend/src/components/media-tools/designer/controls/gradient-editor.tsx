@@ -5,29 +5,18 @@ import { ColorSwatch, SegmentedControl, Slider } from './index';
 import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { trySetPointerCapture } from '../pointer-capture';
+import { defaultGradient } from '../gradient-draft';
 
 /**
  * The gradient editor.
  *
- * The schema has always allowed `stops: {offset, color}[]` of any length, and
- * **nothing in the product could author more than two**: the Gradient tool
- * hardcoded `[fill, #FFFFFF]`, the canvas background offered start/end/angle,
- * `defaultStyle` seeded two. A three-stop ramp was expressible, storable and
- * renderable, and unreachable.
+ * The schema allows `stops: {offset, color}[]` of any length, and this editor
+ * owns stop creation, removal, color, and offset editing wherever a ramp exists.
  *
  * One editor, mounted everywhere a gradient exists, so a ramp authored on a
  * shape behaves the same as one on the page background or in a Gradient
  * Overlay.
  */
-
-const DEFAULT_GRADIENT: DesignerGradient = {
-  type: 'linear',
-  angle: 0,
-  stops: [
-    { offset: 0, color: '#2B5CD3' },
-    { offset: 1, color: '#FFFFFF' },
-  ],
-};
 
 /** CSS for the preview strip — the same ramp, drawn by the browser. */
 export const gradientCss = (g: DesignerGradient): string => {
@@ -50,16 +39,20 @@ export const gradientCss = (g: DesignerGradient): string => {
 export const GradientEditor: FC<{
   value?: DesignerGradient;
   onChange: (next: DesignerGradient) => void;
-  /** Called once when a drag ends, for a single history entry. */
+  /** Called once when a change ends, for a single history entry. */
   onCommit?: () => void;
   brandColors?: string[];
   brandEnforcement?: boolean;
 }> = ({ value, onChange, onCommit, brandColors, brandEnforcement }) => {
   const t = useT();
-  const gradient = value?.stops?.length ? value : DEFAULT_GRADIENT;
+  const gradient = value?.stops?.length ? value : defaultGradient();
   const stops = gradient.stops;
   const stripRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<number | null>(null);
+  // Set on the first pointer-move of a drag: a plain click (down/up, no move)
+  // changes nothing, so committing it would push an empty history entry —
+  // the same guard Slider keeps with its `changed` ref.
+  const moved = useRef(false);
 
   const patch = useCallback(
     (next: Partial<DesignerGradient>) => onChange({ ...gradient, ...next }),
@@ -109,17 +102,21 @@ export const GradientEditor: FC<{
   const onPointerDown = (index: number) => (e: React.PointerEvent) => {
     e.preventDefault();
     dragging.current = index;
+    moved.current = false;
     trySetPointerCapture(e.target as HTMLElement, e.pointerId);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (dragging.current === null) return;
+    moved.current = true;
     setStop(dragging.current, { offset: offsetFromEvent(e.clientX) });
   };
 
   const endDrag = () => {
     if (dragging.current === null) return;
     dragging.current = null;
+    if (!moved.current) return;
+    moved.current = false;
     onCommit?.();
   };
 
@@ -197,7 +194,7 @@ export const GradientEditor: FC<{
               aria-label={t('designer_remove_stop', 'Remove stop')}
               disabled={stops.length <= 2}
               onClick={() => removeStop(i)}
-              className="text-textColor/50 hover:text-textColor disabled:opacity-30 text-[14px] leading-none px-1"
+              className="text-newTableText hover:text-textColor disabled:opacity-30 text-[14px] leading-none px-1"
             >
               ×
             </button>

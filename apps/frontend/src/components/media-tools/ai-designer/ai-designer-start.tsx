@@ -676,7 +676,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
                     <button
                       type="button"
                       onClick={() => removeCustomSize(s.id)}
-                      className="text-textColor/50 hover:text-dangerText"
+                      className="text-newTableText hover:text-dangerText"
                       aria-label={t('remove_custom_size', 'Remove custom size')}
                     >
                       ✕
@@ -731,7 +731,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
                     colors: activeBrand.palette?.length || 0,
                     fonts: (activeBrand.fontFamilies?.length || 0) + (activeBrand.customFonts?.length || 0),
                     logos: activeBrand.logoFileIds?.length || 0,
-                    assets: activeBrand.assets?.length || 0,
+                    assets: activeBrand.assets?.filter((asset) => asset.kind !== 'sticker').length || 0,
                     formats: activeBrand.preferredFormats?.length || 0,
                   })}
                   {' · '}
@@ -790,7 +790,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
             <h2 className="text-[14px] font-semibold text-textColor">
               {t('reference_images', 'Reference images')}
             </h2>
-            <p className="text-[12px] text-textColor/50">
+            <p className="text-[12px] text-newTableText">
               {t(
                 'reference_images_guide_the_brief',
                 'Visual references guide style, mood and subject. Choose Logo to place the original logo asset directly, without regenerating it.'
@@ -808,7 +808,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
                   : t('add_reference', 'Add reference')}
               </Button>
               {referenceImporting && (
-                <span className="text-[12px] text-textColor/50">
+                <span className="text-[12px] text-newTableText">
                   {t('importing_stock_reference_ellipsis', 'Importing stock reference…')}
                 </span>
               )}
@@ -855,7 +855,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
                         )
                       );
                     }}
-                    className="text-textColor/50 hover:text-dangerText"
+                    className="text-newTableText hover:text-dangerText"
                     aria-label={t('remove_reference', 'Remove reference')}
                   >
                     ✕
@@ -956,7 +956,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
             {isConnected &&
               selectedChannels.length === 0 &&
               customSizes.length === 0 && (
-                <p className="text-[12px] text-textColor/50">
+                <p className="text-[12px] text-newTableText">
                   {t(
                     'select_at_least_one_format_to_continue',
                     'Select at least one format to continue'

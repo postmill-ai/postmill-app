@@ -1,7 +1,7 @@
 'use client';
 
 import { FC } from 'react';
-import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { useRouter } from 'next/navigation';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
@@ -11,6 +11,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { CustomizePopover, DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
+import { dayjsForLanguage } from './dayjs-locale';
 
 interface DashboardHeaderProps {
   sections: DashboardSectionMeta[];
@@ -30,10 +31,14 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   const firstName =
     user?.profile?.name?.trim().split(/\s+/)[0] ||
     t('greeting_fallback_name', 'there');
-  const hour = dayjs().tz(getTimezone()).hour();
+  const hour = dayjsForLanguage(undefined, i18next.resolvedLanguage)
+    .tz(getTimezone())
+    .hour();
   const greeting = greetingForUser(firstName, hour, t);
 
-  const dateLabel = dayjs().tz(getTimezone()).format(t('dashboard_date_format', 'dddd, MMMM D'));
+  const dateLabel = dayjsForLanguage(undefined, i18next.resolvedLanguage)
+    .tz(getTimezone())
+    .format(t('dashboard_date_format', 'dddd, MMMM D'));
 
   return (
     <div className="flex flex-col gap-[8px] mb-[20px]">

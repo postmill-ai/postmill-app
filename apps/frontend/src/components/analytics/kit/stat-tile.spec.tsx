@@ -127,6 +127,34 @@ describe('StatTile (rich / kpi variant)', () => {
     )!.click();
     expect(onClick).toHaveBeenCalledOnce();
   });
+
+  it('shows the definition and previous range below the change badge', () => {
+    render(
+      <StatTile
+        kpi={baseKpi}
+        definition="Total impressions in this period."
+        comparisonRange="Dec 25 – Dec 31, 2023"
+      />
+    );
+    expect(screen.getByText('Total impressions in this period.')).toBeTruthy();
+    expect(screen.getByText('vs Dec 25 – Dec 31, 2023')).toBeTruthy();
+  });
+
+  it('hides an unavailable comparison instead of showing 0.0%', () => {
+    render(<StatTile kpi={{ ...baseKpi, previousTotal: null, percentageChange: null }} />);
+    expect(screen.queryByText('0.0%')).toBeFalsy();
+  });
+
+  it('distinguishes unreported metrics and partial platform coverage', () => {
+    const { rerender } = render(
+      <StatTile kpi={{ ...baseKpi, total: 0 }} reported={false} unreportedPlatforms={['X']} />
+    );
+    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+    rerender(<StatTile kpi={baseKpi} unreportedPlatforms={['X']} />);
+    expect(screen.getByText('12.3K')).toBeTruthy();
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+  });
 });
 
 describe('StatTile value sizing', () => {

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireRead } from './tool.helpers';
+import { parseOrg, requireRead, normalizeTimezone } from './tool.helpers';
 
 @Injectable()
 export class AnalyticsRecommendationsTool implements AgentToolInterface {
@@ -26,7 +26,12 @@ export class AnalyticsRecommendationsTool implements AgentToolInterface {
           openWorldHint: false,
         },
       },
-      inputSchema: z.object({}),
+      inputSchema: z.object({
+        tz: z
+          .string()
+          .optional()
+          .describe('IANA timezone of the requesting user; defaults to UTC'),
+      }),
       outputSchema: z.object({
         recommendations: z.array(
           z.object({
@@ -36,6 +41,14 @@ export class AnalyticsRecommendationsTool implements AgentToolInterface {
             action: z.string(),
             link: z.string(),
             priority: z.number(),
+            bestTime: z
+              .object({
+                day: z.number().nullable(),
+                hour: z.number().nullable(),
+                tz: z.string(),
+                sampleSize: z.number(),
+              })
+              .optional(),
           })
         ),
       }),
@@ -44,7 +57,10 @@ export class AnalyticsRecommendationsTool implements AgentToolInterface {
         requireRead(context as any);
         const org = parseOrg(context as any);
 
-        const result = await this._analyticsService.getRecommendations(org as any);
+        const result = await this._analyticsService.getRecommendations(
+          org as any,
+          normalizeTimezone(inputData.tz),
+        );
         return result;
       },
     });

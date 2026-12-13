@@ -6,7 +6,7 @@ organise media assets, and use AI to generate and optimise your content.
 
 ## Supported channels
 
-X (Twitter), LinkedIn (profile and page), Reddit, Instagram (Business and Standalone), Facebook,
+X, LinkedIn (profile and page), Reddit, Instagram (Business and Standalone), Facebook,
 Threads, YouTube, Google My Business, TikTok, Pinterest, Dribbble, Discord, Slack, Kick, Twitch,
 Mastodon, Bluesky, Lemmy, Farcaster, Telegram, Nostr, VK, Medium, Dev.to, Hashnode, WordPress,
 ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, GoToSocial, Akkoma, Friendica,
@@ -44,4 +44,4 @@ Misskey, Sharkey, LINE, Matrix, Discourse, Odysee.
 | [Subscription & Billing](./subscription-and-billing.md) | Plans, trials, metered caps, add-ons, payment providers, payment methods, and invoices. |
 | [Supported Channels](./supported-channels.md) | Capability matrix for every provider — analytics, comments, first comment, polls, video, carousel, alt text, and more. |
 
-> Verified against v1.6.0
+> Verified against v1.7.0
