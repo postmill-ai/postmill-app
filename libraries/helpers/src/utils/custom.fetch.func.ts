@@ -26,6 +26,18 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  /**
+   * Session/billing chokepoint, run before the response reaches the caller.
+   *
+   * It receives a clone of a failure response, so a handler that reads the
+   * body (the payment dialog needs the server's message) cannot consume it for
+   * the caller — the caller still needs that body to explain the refusal.
+   *
+   * The `boolean` result is legacy: the caller always receives the response.
+   * Returning `false` used to withhold it behind a never-settling promise,
+   * which stranded the caller's in-progress UI (e.g. uploading the rest of a
+   * Transloadit batch after "Move to billing").
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -70,15 +82,22 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
+    if (params?.afterRequest) {
+      // Hand the handler a copy for failures: it may read the body (the billing
+      // dialog shows the server's message) and the caller must still be able to
+      // read the same body to explain the refusal after the dialog closes.
+      // Success responses are left alone — cloning a streamed download (the
+      // export dialog fetches files through this wrapper) would buffer it.
+      const observed = fetchRequest.ok ? fetchRequest : fetchRequest.clone();
+      await params.afterRequest(url, options, observed);
     }
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    // Always settle with the response. `afterRequest` may have handled the
+    // refusal (billing/trial dialog, redirect), but withholding the response
+    // used to leave the caller's spinner/lock running forever and stopped a
+    // save-media batch from confirming the rows that did persist. Callers check
+    // `res.ok` and reset; a handled refusal is not an error to swallow silently.
+    return fetchRequest;
   };
 };
 
