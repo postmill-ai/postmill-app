@@ -307,14 +307,20 @@ function lineNumberAt(text, index) {
 
 // PostgreSQL makes the `COLUMN` keyword optional for column operations on an
 // ALTER TABLE: `DROP "y"`, `ADD "y" ...`, `ALTER "y" ...`. When the keyword is
-// omitted, the next token must not be another object/action keyword (`DROP
-// TABLE`, `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, …) or the check
-// would mislabel an unrelated operation as a column change.
-const NON_COLUMN_OBJECT = new Set(
-  'TABLE CONSTRAINT INDEX VIEW SCHEMA TYPE SEQUENCE FUNCTION PROCEDURE TRIGGER RULE POLICY EXTENSION DOMAIN DATABASE ROLE USER TABLESPACE OWNED SERVER PUBLICATION SUBSCRIPTION COLLATION CONVERSION STATISTICS AGGREGATE OPERATOR CAST LANGUAGE ACCESS EVENT TRANSFORM MATERIALIZED FOREIGN PRIMARY UNIQUE CHECK EXCLUDE GENERATED ATTRIBUTE VALUE NOT DEFAULT EXPRESSION IDENTITY'.split(
-    ' '
-  )
-);
+// omitted, the next token names the column unless it starts a non-column action
+// that is valid in that position. The set is per action because the same word
+// is a column name in one position and a keyword in another: inside ALTER
+// TABLE, `DROP TYPE`, `ADD INDEX` and `ALTER VALUE` can only be columns, while
+// `DROP CONSTRAINT`, `ADD PRIMARY KEY` and `ALTER CONSTRAINT` are not. The
+// property drops (`DROP NOT NULL`, `DROP DEFAULT`, `DROP EXPRESSION`,
+// `DROP IDENTITY`) and `ADD GENERATED` only follow an `ALTER [COLUMN] name`.
+const NON_COLUMN_TARGETS = {
+  DROP: new Set(['CONSTRAINT', 'NOT', 'DEFAULT', 'EXPRESSION', 'IDENTITY']),
+  ADD: new Set(['CONSTRAINT', 'PRIMARY', 'UNIQUE', 'CHECK', 'EXCLUDE', 'FOREIGN', 'GENERATED']),
+  // TABLE/FOREIGN skip the statement keyword itself (`ALTER TABLE …` /
+  // `ALTER FOREIGN TABLE …`) so the report starts at the column action.
+  ALTER: new Set(['CONSTRAINT', 'TABLE', 'FOREIGN']),
+};
 
 // The next token at or after `index` in the original SQL, skipping whitespace
 // and comments: `"` for a quoted identifier (consumed whole), an upper-cased
@@ -374,8 +380,8 @@ function isIdentifierToken(token) {
 
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
 // `COLUMN`, or an optional `IF [NOT] EXISTS` and then a column name rather than
-// another object or action keyword.
-function isColumnTarget(sql, index) {
+// a non-column action valid for that keyword (`action`).
+function isColumnTarget(sql, index, action) {
   let { token, end } = tokenAt(sql, index);
   if (token === 'COLUMN') return true;
   if (token === 'IF') {
@@ -387,7 +393,7 @@ function isColumnTarget(sql, index) {
   // Use the Unicode-aware identifier test rather than an ASCII first-letter
   // check: an unquoted column may start with any letter PostgreSQL accepts
   // (`DROP école`), and `tokenAt` upper-cases the word first.
-  return isIdentifierToken(token) && !NON_COLUMN_OBJECT.has(token);
+  return isIdentifierToken(token) && !NON_COLUMN_TARGETS[action].has(token);
 }
 
 // True when the DROP at `index` of the masked text starts an ALTER TABLE action:
@@ -666,9 +672,9 @@ function findRenameFindings(sql) {
 }
 
 // The first match of `pattern` in a clause whose keyword acts on a column.
-function columnOperation(clause, pattern, keywordLength, base, sql) {
+function columnOperation(clause, pattern, keywordLength, base, sql, action) {
   for (const match of clause.matchAll(pattern)) {
-    if (isColumnTarget(sql, base + match.index + keywordLength)) return match;
+    if (isColumnTarget(sql, base + match.index + keywordLength, action)) return match;
   }
   return null;
 }
@@ -695,7 +701,8 @@ function findDestructive(sql) {
     [
       /\bDROP\b/g,
       'DROP COLUMN',
-      (index) => startsAlterTableAction(maskedUpper, index) && isColumnTarget(sql, index + 4),
+      (index) =>
+        startsAlterTableAction(maskedUpper, index) && isColumnTarget(sql, index + 4, 'DROP'),
     ],
     [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
   ];
@@ -749,7 +756,7 @@ function findClauseFindings(sql, findings) {
           .replace(/\s+/g, ' ');
 
       const base = stmtSpan.start + clauseSpan.start;
-      const addColumn = columnOperation(clause, /\bADD\b/gi, 3, base, sql);
+      const addColumn = columnOperation(clause, /\bADD\b/gi, 3, base, sql, 'ADD');
       if (addColumn) {
         const definition = clause.slice(addColumn.index);
         if (/\bNOT\s+NULL\b/i.test(definition) && !/\bDEFAULT\b/i.test(definition)) {
@@ -761,7 +768,7 @@ function findClauseFindings(sql, findings) {
         }
       }
 
-      const alterColumn = columnOperation(clause, /\bALTER\b/gi, 5, base, sql);
+      const alterColumn = columnOperation(clause, /\bALTER\b/gi, 5, base, sql, 'ALTER');
       if (alterColumn) {
         const definition = clause.slice(alterColumn.index);
         if (/\bSET\s+NOT\s+NULL\b/i.test(definition)) {
