@@ -7,17 +7,14 @@ import { Integrations } from '@postmill-ai/frontend/components/launches/calendar
 import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
-export const useRemoveChannelFromPost = () => {
+export const useConfirmChannelRemoval = () => {
   const t = useT();
   const decision = useDecisionModal();
-  const addOrRemoveSelectedIntegration = useLaunchStore(
-    (state) => state.addOrRemoveSelectedIntegration,
-  );
 
   return useCallback(
     async (integration: Integrations) => {
       const platform = getChannelPlatformName(integration);
-      const approved = await decision.open({
+      return decision.open({
         title: t(
           'remove_platform_from_post_title',
           'Remove {{platform}} from this post?',
@@ -36,7 +33,20 @@ export const useRemoveChannelFromPost = () => {
         cancelLabel: t('cancel', 'Cancel'),
         approveDanger: true,
       });
+    },
+    [decision, t],
+  );
+};
 
+export const useRemoveChannelFromPost = () => {
+  const confirmRemoval = useConfirmChannelRemoval();
+  const addOrRemoveSelectedIntegration = useLaunchStore(
+    (state) => state.addOrRemoveSelectedIntegration,
+  );
+
+  return useCallback(
+    async (integration: Integrations) => {
+      const approved = await confirmRemoval(integration);
       if (!approved) {
         return false;
       }
@@ -44,6 +54,6 @@ export const useRemoveChannelFromPost = () => {
       addOrRemoveSelectedIntegration(integration, {});
       return true;
     },
-    [addOrRemoveSelectedIntegration, decision, t],
+    [addOrRemoveSelectedIntegration, confirmRemoval],
   );
 };

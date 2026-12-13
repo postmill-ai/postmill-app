@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -15,7 +16,7 @@ import { Integration } from '@prisma/client';
 import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
@@ -202,6 +203,38 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         id: String(p.id),
         name: p.name,
       }));
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const channel =
+      postDetails.releaseURL?.match(
+        /^https:\/\/discord\.com\/channels\/[^/]+\/([^/]+)\/[^/]+$/
+      )?.[1] || postDetails.settings?.channel;
+    return runSocialDelete(
+      () =>
+        this.fetch(
+          `https://discord.com/api/channels/${channel}/messages/${postDetails.releaseId}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bot ${clientInformation?.token || ''}` },
+          }
+        ),
+      (error: any) => {
+        if (error?.status !== 404) return false;
+        const body = error?.json ?? error?.body ?? '';
+        try {
+          return JSON.parse(body).code === 10008;
+        } catch {
+          return String(body).includes('10008');
+        }
+      }
+    );
   }
 
   async post(

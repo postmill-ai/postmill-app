@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   pdf: vi.fn(),
   upload: vi.fn(),
   toast: vi.fn(),
+  picks: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -32,7 +33,19 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => null,
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => {
-  const state = { selectedIntegrations: [] };
+  const state: any = {
+    integrations: [],
+    selectedIntegrations: [],
+    setAllIntegrations: (integrations: any[]) => {
+      state.integrations = integrations;
+    },
+    setSelectedIntegrations: (selected: any[]) => {
+      state.selectedIntegrations = selected.map((item) => ({
+        integration: item.selectedIntegrations,
+        settings: item.settings,
+      }));
+    },
+  };
   return {
     useLaunchStore: Object.assign(
       (selector: (value: typeof state) => unknown) => selector(state),
@@ -41,7 +54,10 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   };
 });
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: () => null,
+  PicksSocialsComponent: (props: any) => {
+    mocks.picks(props);
+    return null;
+  },
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({
   default: () => null,
@@ -132,6 +148,7 @@ beforeEach(() => {
   mocks.pdf.mockReset().mockResolvedValue(new Blob(['pdf']));
   mocks.upload.mockReset();
   mocks.toast.mockReset();
+  mocks.picks.mockReset();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   Object.assign(URL, {
     createObjectURL: vi.fn((blob: Blob) => `blob:${blob.size}`),
@@ -162,6 +179,54 @@ describe('ExportDialog previews', () => {
 
     rerender(dialog());
     await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('ExportDialog Create Post channels', () => {
+  it('uses immediate selection for more than four matching channels', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: state.doc.outputs.map((output) => ({
+          ...output,
+          formatId: 'x-post',
+        })),
+      },
+    }));
+    mocks.fetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === '/integrations/list'
+          ? {
+              integrations: Array.from({ length: 5 }, (_, index) => ({
+                id: `channel-${index}`,
+                identifier: 'x',
+                name: `Channel ${index}`,
+                disabled: false,
+                inBetweenSteps: false,
+              })),
+            }
+          : [],
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog
+          store={store}
+          initialAction="create-post"
+          onClose={vi.fn()}
+        />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Channels' }));
+
+    await waitFor(() => expect(mocks.picks).toHaveBeenCalled());
+    expect(mocks.picks).toHaveBeenLastCalledWith({
+      allowedIdentifiers: ['x'],
+      transactional: false,
+    });
   });
 });
 
@@ -533,6 +598,7 @@ describe('ExportDialog duplicate output names', () => {
   it('uploads distinct filenames for legacy duplicate custom outputs with the same dimensions', async () => {
     const store = makeStore();
     store.setState((state) => ({
+      designId: 'design-1',
       doc: {
         ...state.doc,
         outputs: state.doc.outputs.map((output) => ({
@@ -564,6 +630,55 @@ describe('ExportDialog duplicate output names', () => {
     expect(names).toEqual([
       'Test - Custom_size_400x400_1.png',
       'Test - Custom_size_400x400_2.png',
+    ]);
+    expect(mocks.upload.mock.calls.map(([, formData]) => ({
+      designId: formData.get('designId'),
+      outputId: formData.get('outputId'),
+      formatId: formData.get('formatId'),
+      pageNumber: formData.get('pageNumber'),
+    }))).toEqual([
+      { designId: 'design-1', outputId: 'out-a', formatId: 'custom', pageNumber: '0' },
+      { designId: 'design-1', outputId: 'out-b', formatId: 'custom', pageNumber: '0' },
+    ]);
+  });
+
+  it('stamps every exported page with its own page number', async () => {
+    const store = makeSingleOutputStore();
+    store.setState((state) => ({
+      designId: 'design-1',
+      doc: {
+        ...state.doc,
+        outputs: [{
+          ...state.doc.outputs[0],
+          formatId: 'ig-portrait',
+          pages: [{ id: 'page-two', children: [] }],
+        }],
+      },
+    }));
+    mocks.upload.mockImplementation((_endpoint, formData) => {
+      const name = (formData.get('file') as File).name;
+      return Promise.resolve({ id: name, path: `/files/${name}` });
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: /Next: Export \d+ file/ }));
+    await screen.findByRole('img', { name: 'Output 1' });
+    fireEvent.click(screen.getByRole('button', { name: /^Export \d+ file$/ }));
+    expect(await screen.findByText('Saved to /files')).toBeTruthy();
+
+    expect(mocks.upload.mock.calls.map(([, formData]) => ({
+      designId: formData.get('designId'),
+      outputId: formData.get('outputId'),
+      formatId: formData.get('formatId'),
+      pageNumber: formData.get('pageNumber'),
+    }))).toEqual([
+      { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '0' },
+      { designId: 'design-1', outputId: 'out-a', formatId: 'ig-portrait', pageNumber: '1' },
     ]);
   });
 

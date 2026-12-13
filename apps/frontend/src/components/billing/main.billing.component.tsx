@@ -19,7 +19,7 @@ import { useSWRConfig } from 'swr';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { Textarea } from '@postmill-ai/react/form/textarea';
+import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useFireEvents } from '@postmill-ai/helpers/utils/use.fire.events';
 import { useUtmUrl } from '@postmill-ai/helpers/utils/utm.saver';
 import { useTrack } from '@postmill-ai/react/helpers/use.track';
@@ -279,48 +279,6 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
     </div>
   );
 };
-const Info: FC<{
-  proceed: (feedback: string) => void;
-}> = ({ proceed }) => {
-  const [feedback, setFeedback] = useState('');
-  const modal = useModals();
-  const events = useFireEvents();
-  const cancel = useCallback(() => {
-    proceed(feedback);
-    events('cancel_subscription');
-    modal.closeAll();
-  }, [proceed, feedback, events, modal]);
-
-  const t = useT();
-
-  return (
-    <div className="relative flex gap-[20px] flex-col flex-1 rounded-[4px]">
-      <div>
-        {t(
-          'would_you_mind_shortly_tell_us_what_we_could_have_done_better',
-          'Would you mind shortly tell us what we could have done better?'
-        )}
-      </div>
-      <div>
-        <Textarea
-          className="bg-newBgColorInner"
-          label={'Feedback'}
-          name="feedback"
-          disableForm={true}
-          value={feedback}
-          onChange={(e) => setFeedback(e.target.value)}
-        />
-      </div>
-      <div>
-        <Button disabled={feedback.length < 20} onClick={cancel}>
-          {feedback.length < 20
-            ? t('please_add_at_least', 'Please add at least 20 characters')
-            : t('cancel_subscription', 'Cancel Subscription')}
-        </Button>
-      </div>
-    </div>
-  );
-};
 const normalizePeriod = (p?: string): 'MONTHLY' | 'YEARLY' =>
   p === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
 
@@ -334,6 +292,8 @@ export const MainBillingComponent: FC<{
   const user = useUser();
   const dub = useDubClickId();
   const modal = useModals();
+  const events = useFireEvents();
+  const openCancellationFeedback = useCancellationFeedbackModal();
   const router = useRouter();
   const utm = useUtmUrl();
   const track = useTrack(user);
@@ -405,14 +365,8 @@ export const MainBillingComponent: FC<{
       if (reactivate) {
         setLoading(true);
         const { cancel_at } = await (
-          await fetch('/billing/cancel', {
+          await fetch('/billing/resume', {
             method: 'POST',
-            body: JSON.stringify({
-              feedback: '',
-            }),
-            headers: {
-              'Content-Type': 'application/json',
-            },
           })
         ).json();
         setSubscription((subs) => ({
@@ -464,27 +418,15 @@ export const MainBillingComponent: FC<{
           }
         }
 
-        const info = await new Promise((res) => {
-          modal.openModal({
-            title: t(
-              'we_are_sorry_to_see_you_go',
-              'We are sorry to see you go :('
-            ),
-            withCloseButton: true,
-            classNames: {
-              modal: 'bg-transparent text-textColor',
-            },
-            children: <Info proceed={(e) => res(e)} />,
-          });
-        });
+        const feedback = await openCancellationFeedback('cancel');
+        if (feedback === null) return;
 
+        events('cancel_subscription');
         setLoading(true);
         const { cancel_at } = await (
           await fetch('/billing/cancel', {
             method: 'POST',
-            body: JSON.stringify({
-              feedback: info,
-            }),
+            body: JSON.stringify(feedback),
             headers: {
               'Content-Type': 'application/json',
             },
@@ -504,7 +446,7 @@ export const MainBillingComponent: FC<{
         setLoading(false);
       }
     },
-    [fetch, modal, subscription, t, toast, capabilities]
+    [fetch, modal, subscription, t, toast, capabilities, events, openCancellationFeedback]
   );
 
   const moveToCheckout = useCallback(

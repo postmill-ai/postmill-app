@@ -63,10 +63,11 @@ export const DesignerGalleryToolbar: FC<{
           <Button
             key={value}
             secondary={size !== value}
+            size="compact-icon"
             aria-pressed={size === value}
             aria-label={t('gallery_size_value', 'Size {{size}}', { size: value.toUpperCase() })}
             onClick={() => onSizeChange(value)}
-            className="h-[30px] w-[32px] px-0 text-[11px]"
+            className="w-[32px]"
           >
             {value.toUpperCase()}
           </Button>

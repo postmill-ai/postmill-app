@@ -1,5 +1,28 @@
+import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ThreadsProvider } from './social.adapter';
+import { ThreadsProvider, threadsSocialModule } from './social.adapter';
+
+describe('ThreadsProvider OAuth deletion scope', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('requests threads_delete for the advertised deletePost capability', async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.example.com');
+    const provider = new ThreadsProvider();
+
+    const { url } = await provider.generateAuthUrl({
+      client_id: 'client-id',
+    } as any);
+
+    expect(new URL(url).searchParams.get('scope')?.split(',')).toContain(
+      'threads_delete'
+    );
+    expect(threadsSocialModule.manifest.capabilities).toMatchObject({
+      deletePost: true,
+    });
+  });
+});
 
 describe('ThreadsProvider.checkLoaded', () => {
   let provider: ThreadsProvider;
@@ -67,5 +90,88 @@ describe('ThreadsProvider.checkLoaded', () => {
       /Threads media container container-3 did not finish processing after 60 attempts/
     );
     expect(fetchMock).toHaveBeenCalledTimes(60);
+  });
+});
+
+describe('ThreadsProvider.listPublishedPosts', () => {
+  it('maps owned threads and resolves carousel media', async () => {
+    const provider = new ThreadsProvider();
+    const fetchMock = vi.fn(async (url: string) => ({
+      json: async () => url.includes('/children?')
+        ? {
+            data: [
+              { id: 'child-1', media_type: 'VIDEO', media_url: 'https://cdn.example.com/video.mp4', thumbnail_url: 'https://cdn.example.com/poster.jpg' },
+              { id: 'child-2', media_type: 'IMAGE', media_url: 'https://cdn.example.com/image.jpg' },
+            ],
+          }
+        : {
+            data: [
+              {
+                id: 'thread-1',
+                text: 'carousel',
+                media_type: 'CAROUSEL',
+                permalink: 'https://threads.net/@user/post/thread-1',
+                timestamp: '2026-02-15T12:00:00.000Z',
+              },
+              {
+                id: 'old-1',
+                text: 'old',
+                media_type: 'TEXT',
+                permalink: 'https://threads.net/@user/post/old-1',
+                timestamp: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          },
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toContain('/user-1/threads?fields=');
+    expect(result).toEqual([{
+      id: 'thread-1',
+      url: 'https://threads.net/@user/post/thread-1',
+      text: 'carousel',
+      publishedAt: '2026-02-15T12:00:00.000Z',
+      media: [
+        { type: 'video', path: 'https://cdn.example.com/video.mp4', thumbnail: 'https://cdn.example.com/poster.jpg' },
+        { type: 'image', path: 'https://cdn.example.com/image.jpg', thumbnail: undefined },
+      ],
+    }]);
+  });
+
+  it('returns an empty list for an empty authoritative response', async () => {
+    const provider = new ThreadsProvider();
+    (provider as any).fetch = vi.fn(async () => ({ json: async () => ({ data: [] }) }));
+
+    await expect(provider.listPublishedPosts(
+      'user-1',
+      'token',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50
+    )).resolves.toEqual([]);
+  });
+});
+
+describe('ThreadsProvider plug metadata', () => {
+  it('uses corrected auto-plug copy and field labels', () => {
+    const plugs = Reflect.getMetadata(
+      'custom:plug',
+      ThreadsProvider.prototype
+    ) as any[];
+    const plug = plugs.find((p) => p.methodName === 'autoPlugPost');
+
+    expect(plug.description).toBe(
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion'
+    );
+    expect(
+      plug.fields.find((field: any) => field.name === 'likesAmount').description
+    ).toBe('The amount of likes to trigger the plug');
   });
 });
