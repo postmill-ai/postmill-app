@@ -18,6 +18,8 @@ vi.mock('@uppy/core', () => {
   class Uppy {
     files: Record<string, any> = {};
     handlers: Record<string, ((...args: any[]) => any)[]> = {};
+    plugins: { id: string }[] = [];
+    state = { files: this.files, info: [] as any[] };
 
     constructor() {
       h.instances.push(this);
@@ -25,10 +27,31 @@ vi.mock('@uppy/core', () => {
 
     addPreProcessor() {}
 
-    use() {}
+    cancelAll() {}
+
+    use() {
+      // The shipping uploader iterates plugins to wait for pending thumbnails
+      // before removing completed files. Keep one non-thumbnail plugin so the
+      // deferred-removal path stays exercisable without faking a generator.
+      this.plugins.push({ id: 'mock-plugin' });
+    }
+
+    iteratePlugins(callback: (plugin: { id: string }) => void) {
+      this.plugins.forEach(callback);
+    }
 
     on(event: string, callback: (...args: any[]) => any) {
       (this.handlers[event] ||= []).push(callback);
+    }
+
+    once(event: string, callback: (...args: any[]) => any) {
+      const wrapper = (...args: any[]) => {
+        this.handlers[event] = (this.handlers[event] || []).filter(
+          (handler) => handler !== wrapper
+        );
+        return callback(...args);
+      };
+      this.on(event, wrapper);
     }
 
     removeFile(id: string) {
@@ -39,6 +62,10 @@ vi.mock('@uppy/core', () => {
 
     setFileState() {}
 
+    setState(patch: Record<string, any>) {
+      Object.assign(this.state, patch);
+    }
+
     setOptions() {}
 
     getFiles() {
@@ -46,7 +73,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return this.state;
     }
 
     clear() {}
