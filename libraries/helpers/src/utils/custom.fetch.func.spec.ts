@@ -195,4 +195,46 @@ describe('customFetch afterRequest', () => {
       response
     );
   });
+
+  it('gives afterRequest a failure clone so the caller can still read the body', async () => {
+    const response = makeResponse(402, { message: 'Payment required' });
+    const clone = vi.spyOn(response, 'clone');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    let observedResponse: Response | undefined;
+    const fetchWithDialog = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, observed) => {
+        observedResponse = observed;
+        await observed.json();
+        return false;
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithDialog('/files/save-media', { method: 'POST' })
+    );
+
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(observedResponse).not.toBe(response);
+    expect(settled).toBe(response);
+    await expect(settled.json()).resolves.toEqual({
+      message: 'Payment required',
+    });
+  });
+
+  it('does not clone a successful response', async () => {
+    const response = makeResponse(200, { id: 'saved' });
+    const clone = vi.spyOn(response, 'clone');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchOk = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => true,
+    });
+
+    await settleWithin(fetchOk('/files/save-media', { method: 'POST' }));
+
+    expect(clone).not.toHaveBeenCalled();
+  });
 });

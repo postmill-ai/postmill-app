@@ -4470,6 +4470,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "La dimensione massima consentita è {{size}} MB.",
   "upload_save_failed": "Impossibile salvare il contenuto caricato \"{{file}}\".",
+  "upload_complete_failed": "Caricamento terminato, ma non è stato possibile aggiungere i file. Controlla la pagina File prima di riprovare.",
   "upload_save_partial": "Salvati {{saved}} di {{total}} file. Impossibile salvare: {{files}}",
   "stock_import_fallback": "importazione di stock",
   "ai_image": "Immagine AI",

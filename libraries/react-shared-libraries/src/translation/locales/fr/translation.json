@@ -4470,6 +4470,7 @@
   "file_size_mb": "{{size}} Mo",
   "upload_max_size_toast": "Taille maximale autorisée : {{size}} Mo.",
   "upload_save_failed": "Impossible d'enregistrer le média téléversé « {{file}} ».",
+  "upload_complete_failed": "Le téléversement est terminé, mais les fichiers n'ont pas pu être ajoutés. Vérifiez la page Fichiers avant de réessayer.",
   "upload_save_partial": "{{saved}} sur {{total}} fichiers enregistrés. Impossible d'enregistrer : {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "Image IA",
