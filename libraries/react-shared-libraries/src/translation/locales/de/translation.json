@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
+  "billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
+  "failed_to_delete_files": "Dateien konnten nicht gelöscht werden",
+  "failed_to_move_files": "Dateien konnten nicht verschoben werden",
+  "failed_to_delete_campaign": "Kampagne konnte nicht gelöscht werden",
+  "failed_to_update_campaign": "Kampagne konnte nicht aktualisiert werden"
 }

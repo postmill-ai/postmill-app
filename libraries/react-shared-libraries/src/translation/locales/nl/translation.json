@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+  "billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "failed_to_delete_files": "Bestanden verwijderen mislukt",
+  "failed_to_move_files": "Bestanden verplaatsen mislukt",
+  "failed_to_delete_campaign": "Campagne verwijderen mislukt",
+  "failed_to_update_campaign": "Campagne bijwerken mislukt"
 }

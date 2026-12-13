@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
+  "billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "failed_to_delete_files": "无法删除文件",
+  "failed_to_move_files": "无法移动文件",
+  "failed_to_delete_campaign": "无法删除广告系列",
+  "failed_to_update_campaign": "无法更新广告系列"
 }

@@ -9114,5 +9114,9 @@
   "designer_submenu_sharpen": "Резкость",
   "designer_submenu_stylize": "Стилизация",
   "designer_submenu_video": "Видео",
-"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов."
+  "billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов.",
+  "failed_to_delete_files": "Не удалось удалить файлы",
+  "failed_to_move_files": "Не удалось переместить файлы",
+  "failed_to_delete_campaign": "Не удалось удалить кампанию",
+  "failed_to_update_campaign": "Не удалось обновить кампанию"
 }

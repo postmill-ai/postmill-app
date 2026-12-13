@@ -8956,5 +8956,9 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
+  "billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "failed_to_delete_files": "No se pudieron eliminar los archivos",
+  "failed_to_move_files": "No se pudieron mover los archivos",
+  "failed_to_delete_campaign": "No se pudo eliminar la campaña",
+  "failed_to_update_campaign": "No se pudo actualizar la campaña"
 }

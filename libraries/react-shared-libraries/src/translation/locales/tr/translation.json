@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+  "billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir.",
+  "failed_to_delete_files": "Dosyalar silinemedi",
+  "failed_to_move_files": "Dosyalar taşınamadı",
+  "failed_to_delete_campaign": "Kampanya silinemedi",
+  "failed_to_update_campaign": "Kampanya güncellenemedi"
 }

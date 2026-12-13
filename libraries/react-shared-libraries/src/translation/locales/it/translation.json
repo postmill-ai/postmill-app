@@ -8956,5 +8956,9 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+  "billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "failed_to_delete_files": "Impossibile eliminare i file",
+  "failed_to_move_files": "Impossibile spostare i file",
+  "failed_to_delete_campaign": "Impossibile eliminare la campagna",
+  "failed_to_update_campaign": "Impossibile aggiornare la campagna"
 }

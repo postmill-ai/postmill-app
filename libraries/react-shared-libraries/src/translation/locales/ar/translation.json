@@ -9278,5 +9278,9 @@
   "designer_submenu_sharpen": "حدة",
   "designer_submenu_stylize": "تنميط",
   "designer_submenu_video": "فيديو",
-"billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
+  "billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية.",
+  "failed_to_delete_files": "تعذّر حذف الملفات",
+  "failed_to_move_files": "تعذّر نقل الملفات",
+  "failed_to_delete_campaign": "تعذّر حذف الحملة",
+  "failed_to_update_campaign": "تعذّر تحديث الحملة"
 }

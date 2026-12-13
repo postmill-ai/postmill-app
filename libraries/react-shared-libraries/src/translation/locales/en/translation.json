@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+  "billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "failed_to_delete_files": "Failed to delete files",
+  "failed_to_move_files": "Failed to move files",
+  "failed_to_delete_campaign": "Failed to delete campaign",
+  "failed_to_update_campaign": "Failed to update campaign"
 }

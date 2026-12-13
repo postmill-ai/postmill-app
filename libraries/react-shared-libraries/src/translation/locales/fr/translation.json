@@ -8956,5 +8956,9 @@
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
   "designer_submenu_video": "Vidéo",
-"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
+  "billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai.",
+  "failed_to_delete_files": "Impossible de supprimer les fichiers",
+  "failed_to_move_files": "Impossible de déplacer les fichiers",
+  "failed_to_delete_campaign": "Impossible de supprimer la campagne",
+  "failed_to_update_campaign": "Impossible de mettre à jour la campagne"
 }

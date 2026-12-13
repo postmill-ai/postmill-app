@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "Penajaman",
   "designer_submenu_stylize": "Stilisasi",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba."
+  "billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba.",
+  "failed_to_delete_files": "Gagal menghapus file",
+  "failed_to_move_files": "Gagal memindahkan file",
+  "failed_to_delete_campaign": "Gagal menghapus kampanye",
+  "failed_to_update_campaign": "Gagal memperbarui kampanye"
 }

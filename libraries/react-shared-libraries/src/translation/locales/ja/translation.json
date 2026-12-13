@@ -8950,5 +8950,9 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
+  "billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "failed_to_delete_files": "ファイルを削除できませんでした",
+  "failed_to_move_files": "ファイルを移動できませんでした",
+  "failed_to_delete_campaign": "キャンペーンを削除できませんでした",
+  "failed_to_update_campaign": "キャンペーンを更新できませんでした"
 }
