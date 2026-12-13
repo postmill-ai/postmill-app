@@ -146,6 +146,45 @@ export function useUppyUploader(props: {
       setLockedRef.current(false);
     };
 
+    // Uppy's core listener re-emits every `upload-error` as an `error` event
+    // that carries no file (the failing file is only on `upload-error`), and it
+    // emits that `error` before our own `upload-error` listener runs. Track the
+    // failed files ourselves and remove only those. Transloadit forbids removing
+    // a file while its assembly is running, so defer those removals until the
+    // assembly finishes.
+    const pendingFailedFiles = new Set<string>();
+
+    const isInActiveTransloaditUpload = (fileId: string) => {
+      if (transloaditRef.current.length === 0) return false;
+      const currentUploads = uppy.getState().currentUploads ?? {};
+      return Object.values(currentUploads).some((upload: any) =>
+        (upload?.fileIDs ?? []).includes(fileId)
+      );
+    };
+
+    const flushFailedFiles = () => {
+      for (const fileId of [...pendingFailedFiles]) {
+        if (!uppy.getState().files[fileId]) {
+          pendingFailedFiles.delete(fileId);
+          continue;
+        }
+        if (isInActiveTransloaditUpload(fileId)) continue;
+        uppy.removeFile(fileId);
+        pendingFailedFiles.delete(fileId);
+      }
+      if (uppy.getFiles().length === 0) {
+        fileOrderIndex = 0;
+      }
+      releaseLockIfIdle();
+    };
+
+    const deferFailedFile = (fileId: string) => {
+      pendingFailedFiles.add(fileId);
+      // Wait for the synchronous error/upload-error burst to settle before
+      // deciding whether the failed file can be removed.
+      queueMicrotask(flushFailedFiles);
+    };
+
     // check for valid file types it can be something like this image/*,video/mp4.
     // If it's an image, I need to replace image/* with image/png, image/jpeg, image/jpeg, image/gif (separately)
     uppy.addPreProcessor((fileIDs) => {
@@ -286,22 +325,33 @@ export function useUppyUploader(props: {
       });
     });
     uppy.on('error', (_error, file) => {
+      const hasFailedFiles = uppy.getFiles().some((p) => (p as any).error);
       if (file?.id) {
-        // Uppy reports a per-file error with the failing file. Remove only that
-        // file so the rest of its batch and any later queued batch keep
-        // uploading; clearing the uploader here would drop their media.
-        uppy.removeFile(file.id);
-      } else {
-        // A failure with no file belongs to the whole upload run.
+        // Some plugins report the failing file directly on the error event.
+        deferFailedFile(file.id);
+      } else if (!hasFailedFiles && pendingFailedFiles.size === 0) {
+        // Uppy's core listener re-emits a per-file `upload-error` here with no
+        // file; those files already carry `.error` and are handled by
+        // `upload-error`. Only a genuine whole-run failure (no failed file at
+        // all) should clear the uploader, because clearing drops every queued
+        // and uploading batch along with the failure.
+        pendingFailedFiles.clear();
         uppy.clear();
-      }
-      callbacksRef.current.onEnd();
-      if (uppy.getFiles().length === 0) {
         fileOrderIndex = 0;
       }
+      callbacksRef.current.onEnd();
       // A save from an earlier batch or a queued later batch may still be
       // running; only unlock when neither is left.
       releaseLockIfIdle();
+      // The run may have removed its upload since the earlier deferred flush,
+      // so retry once the current event burst has settled.
+      if (pendingFailedFiles.size > 0 || hasFailedFiles) {
+        queueMicrotask(flushFailedFiles);
+      }
+    });
+    uppy.on('upload-error', (file) => {
+      // The per-file event carries the file that failed; remove only that one.
+      if (file?.id) deferFailedFile(file.id);
     });
     uppy.on('upload-start', () => {
       callbacksRef.current.onStart();
@@ -312,6 +362,7 @@ export function useUppyUploader(props: {
       // blanket `uppy.clear()` would delete it.
       for (const file of [...result.successful, ...result.failed]) {
         uppy.removeFile(file.id);
+        pendingFailedFiles.delete(file.id);
       }
 
       callbacksRef.current.onEnd();
@@ -369,14 +420,14 @@ export function useUppyUploader(props: {
           // Releasing here (rather than before the request) keeps the lock on
           // until the completed batch's rows are attached. A second batch that
           // is queued or saving keeps it locked for its own completion.
-          releaseLockIfIdle();
+          flushFailedFiles();
         }
         return;
       }
 
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
-      releaseLockIfIdle();
+      flushFailedFiles();
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

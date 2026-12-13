@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   instances: [] as any[],
+  transloadit: [] as string[],
   locked: false,
 }));
 
@@ -10,6 +11,7 @@ vi.mock('@uppy/core', () => {
   class FakeUppy {
     handlers = new Map<string, ((...args: any[]) => any)[]>();
     files: Record<string, any> = {};
+    currentUploads: Record<string, any> = {};
     counter = 0;
 
     constructor() {
@@ -42,7 +44,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, currentUploads: this.currentUploads };
     }
 
     addFile(file: any) {
@@ -84,7 +86,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: h.transloadit,
   }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -143,6 +145,7 @@ const renderUploader = () => {
 
 beforeEach(() => {
   h.instances = [];
+  h.transloadit = [];
   h.locked = false;
 });
 
@@ -151,7 +154,7 @@ afterEach(() => {
 });
 
 describe('useUppyUploader error handling', () => {
-  it('keeps another queued file and the lock when one file errors', async () => {
+  it('keeps another queued file and the lock when Uppy re-emits a per-file error without a file', async () => {
     const { uppy, onUploadSuccess } = renderUploader();
 
     let firstId = '';
@@ -162,8 +165,17 @@ describe('useUppyUploader error handling', () => {
     });
     expect(h.locked).toBe(true);
 
-    act(() => {
-      uppy.emit('error', new Error('upload failed'), uppy.getState().files[firstId]);
+    await act(async () => {
+      // Installed @uppy/core sets the file's error, re-emits `error` with no
+      // file, and only then emits `upload-error` with the failing file.
+      uppy.getState().files[firstId].error = 'upload failed';
+      uppy.emit('error', new Error('Failed to upload a.png'));
+      uppy.emit(
+        'upload-error',
+        uppy.getState().files[firstId],
+        new Error('upload failed')
+      );
+      await Promise.resolve();
     });
 
     expect(uppy.getState().files[firstId]).toBeUndefined();
@@ -198,5 +210,87 @@ describe('useUppyUploader error handling', () => {
     expect(uppy.getState().files[firstId]).toBeUndefined();
     expect(uppy.getState().files[secondId]).toBeUndefined();
     expect(h.locked).toBe(false);
+  });
+
+  it('defers removing a failed file while its Transloadit assembly is active', async () => {
+    h.transloadit = ['transloadit-key'];
+    const { uppy } = renderUploader();
+    await act(async () => {});
+
+    let firstId = '';
+    let secondId = '';
+    act(() => {
+      firstId = uppy.addFile(file('a.png'));
+      secondId = uppy.addFile(file('b.png'));
+      uppy.currentUploads = { upload1: { fileIDs: [firstId] } };
+    });
+
+    await act(async () => {
+      uppy.getState().files[firstId].error = 'assembly failed';
+      uppy.emit('error', new Error('Failed to upload a.png'));
+      uppy.emit(
+        'upload-error',
+        uppy.getState().files[firstId],
+        new Error('assembly failed')
+      );
+      await Promise.resolve();
+    });
+
+    // Removing a file from an active assembly throws, so it stays until the
+    // run finishes.
+    expect(uppy.getState().files[firstId]).toBeDefined();
+    expect(uppy.getState().files[secondId]).toBeDefined();
+    expect(h.locked).toBe(true);
+
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [uppy.getState().files[firstId]],
+        transloadit: [{ results: {} }],
+      });
+    });
+
+    expect(uppy.getState().files[firstId]).toBeUndefined();
+    expect(uppy.getState().files[secondId]).toBeDefined();
+    expect(h.locked).toBe(true);
+  });
+
+  it('removes a deferred failed file once its upload run ends without completing', async () => {
+    h.transloadit = ['transloadit-key'];
+    const { uppy } = renderUploader();
+    await act(async () => {});
+
+    let firstId = '';
+    let secondId = '';
+    act(() => {
+      firstId = uppy.addFile(file('a.png'));
+      secondId = uppy.addFile(file('b.png'));
+      uppy.currentUploads = { upload1: { fileIDs: [firstId] } };
+    });
+
+    await act(async () => {
+      uppy.getState().files[firstId].error = 'assembly failed';
+      uppy.emit('error', new Error('Failed to upload a.png'));
+      uppy.emit(
+        'upload-error',
+        uppy.getState().files[firstId],
+        new Error('assembly failed')
+      );
+      await Promise.resolve();
+    });
+    expect(uppy.getState().files[firstId]).toBeDefined();
+
+    // Uppy removes the failed run and emits a run-level error instead of
+    // `complete`; the deferred removal must still happen.
+    await act(async () => {
+      uppy.currentUploads = {};
+      uppy.emit('error', new Error('upload run failed'));
+      await Promise.resolve();
+    });
+
+    expect(uppy.getState().files[firstId]).toBeUndefined();
+    expect(uppy.getState().files[secondId]).toBeDefined();
+    expect(h.locked).toBe(true);
   });
 });
