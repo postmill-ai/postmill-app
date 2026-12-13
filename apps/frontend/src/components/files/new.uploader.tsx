@@ -370,6 +370,13 @@ export function useUppyUploader(props: {
                 if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
                   return { noWorkspace: true as const, order };
                 }
+                // `fetch` resolves for non-2xx too, and a refusal still carries
+                // a parseable JSON error envelope. Only a 2xx call persisted a
+                // row: counting the envelope would overstate the saved-files
+                // notice and hand the host an error body as saved media.
+                if (!response.ok) {
+                  return { refused: true as const, order };
+                }
                 if (body == null) {
                   throw new Error('save-media returned an unreadable response');
                 }
