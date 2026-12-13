@@ -6,6 +6,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
+import { renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -28,18 +29,12 @@ export const YoutubePreview: FC<{
     );
 
     const finalValue =
-      newContent
-        .slice(start, end)
-        .replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-          return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-        }) +
+      renderMentionPlaceholders(newContent.slice(start, end)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'this_text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      newContent.slice(end).replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-        return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-      }) +
+      renderMentionPlaceholders(newContent.slice(end)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image };
