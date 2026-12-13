@@ -225,7 +225,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
   it('defers an unmarked request while a save batch is in flight', async () => {
     window.history.pushState({}, '', '/files');
-    beginNoWorkspaceBatch();
+    const batch = beginNoWorkspaceBatch();
     try {
       // The app-wide unread-count poll carries no marker. It must not unload
       // the tab before the uploader can stash what the batch already saved.
@@ -238,7 +238,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
       expect(result).toBe(true);
       expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
     } finally {
-      endNoWorkspaceBatch();
+      endNoWorkspaceBatch(undefined, batch);
     }
 
     // The deferred poll recorded the lost workspace for the settling batch.
@@ -260,7 +260,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
     try {
       window.history.pushState({}, '', '/files');
       const flushNotice = vi.fn();
-      beginNoWorkspaceBatch(
+      const batch = beginNoWorkspaceBatch(
         NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
         flushNotice
       );
@@ -277,7 +277,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
       expect(result).toBe(false);
       expect(flushNotice).toHaveBeenCalledTimes(1);
       expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
-      endNoWorkspaceBatch(flushNotice);
+      endNoWorkspaceBatch(flushNotice, batch);
     } finally {
       vi.useRealTimers();
     }

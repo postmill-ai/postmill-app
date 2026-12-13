@@ -329,7 +329,7 @@ export function useUppyUploader(props: {
         // same moment, which would otherwise unload the tab before the notice
         // below is stashed.
         const settled = await (async () => {
-          beginNoWorkspaceBatch();
+          const batch = beginNoWorkspaceBatch();
           try {
             return await Promise.allSettled(
               toSave.map(async ({ name, path, originalName, order }) => {
@@ -357,7 +357,7 @@ export function useUppyUploader(props: {
               })
             );
           } finally {
-            endNoWorkspaceBatch();
+            endNoWorkspaceBatch(undefined, batch);
           }
         })();
 

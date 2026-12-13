@@ -392,7 +392,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     // A second media-save batch (another post editor or the Files uploader) is
     // still saving. A poll/other request already answered NO_WORKSPACE and the
     // layout recorded the deferred redirect.
-    beginNoWorkspaceBatch();
+    const otherBatch = beginNoWorkspaceBatch();
     try {
       markNoWorkspaceRedirectPending();
 
@@ -414,14 +414,14 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       // own save calls reported NO_WORKSPACE.
       expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     } finally {
-      endNoWorkspaceBatch();
+      endNoWorkspaceBatch(undefined, otherBatch);
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
   });
 
   it('leaves the redirect to the last batch when another is in flight', async () => {
-    beginNoWorkspaceBatch();
+    const otherBatch = beginNoWorkspaceBatch();
     try {
       const fetch = saveByName((name) =>
         name === 'b.png'
@@ -439,7 +439,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
       expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     } finally {
-      endNoWorkspaceBatch();
+      endNoWorkspaceBatch(undefined, otherBatch);
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);

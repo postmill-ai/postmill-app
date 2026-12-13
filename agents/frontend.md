@@ -71,9 +71,12 @@ What the fetch wrapper does automatically:
   batch must settle and report the files that already persisted; the caller then stashes the saved
   count, routes to `/no-workspace`, and the page shows a persistent notice. Do not use it for
   ordinary reads.
-- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()` (paired with
-  `endNoWorkspaceBatch()` in a `finally`), so **every** request — including app-wide polls such as
-  the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
+- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()`, which returns a
+  batch id, and pairs it with `endNoWorkspaceBatch(flushNotice, id)` in a `finally`, so **every**
+  request — including app-wide polls such as the unread-count refresh — defers its
+  `NO_WORKSPACE` redirect until the batch settles. Always pass that id (and to
+  `extendNoWorkspaceBatchDeferral`): each batch owns its own deadline, so a late settlement from a
+  batch that already expired must not clear a newer batch's deferral. The
   deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
   request that noticed. A settling batch reads that flag without consuming it
   (`isNoWorkspaceRedirectPending`) so it still records the files it saved; the last settling batch
