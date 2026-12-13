@@ -81,7 +81,14 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/sync')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // Every run persists its artifact, so the hosted storage meter is part of the
+  // billing gate: an org with no storage headroom must be refused here, before
+  // the paid Replicate prediction, not later at the save-url import. MEDIA
+  // itself is never paywalled, but stays documented as part of the entitlement.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async runSync(
@@ -106,7 +113,12 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/async')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // Same pre-provider storage admission as run/sync: a capped org must not be
+  // billed for an artifact that completion would then refuse to store.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async runAsync(

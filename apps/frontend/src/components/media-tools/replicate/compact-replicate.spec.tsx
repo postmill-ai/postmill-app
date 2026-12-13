@@ -239,6 +239,36 @@ describe('CompactReplicate', () => {
     expect(onGenerated).not.toHaveBeenCalled();
   });
 
+  it('surfaces the storage refusal from the run route and never imports the artifact', async () => {
+    const message =
+      'You have reached the hosted storage limit for your subscription. Buy a storage add-on, or upgrade your plan.';
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/run/sync')) {
+        return Promise.resolve(
+          notOk({ statusCode: 402, error: 'Payment Required', message })
+        );
+      }
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(MODEL_DETAIL));
+      return Promise.resolve(ok({}));
+    });
+    const onGenerated = vi.fn();
+    const onError = vi.fn();
+    wrap(
+      <CompactReplicate operation="image" prompt="a cat" onGenerated={onGenerated} onError={onError} />
+    );
+    await pickModel('text-to-image');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+    expect(onError).toHaveBeenCalledWith(message);
+    // The paid prediction was refused before it ran, so there is nothing to import.
+    expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
+    expect(onGenerated).not.toHaveBeenCalled();
+  });
+
   it('surfaces the real job error when an async run fails', async () => {
     jobPayload = { status: 'failed', result: null, error: 'NSFW content detected' };
     const onGenerated = vi.fn();
