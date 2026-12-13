@@ -12,6 +12,7 @@ import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-pr
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { FileUploader } from '@postmill-ai/frontend/components/files/file-uploader';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/new.uploader';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
 import clsx from 'clsx';
@@ -46,6 +47,24 @@ const SORT_OPTIONS: { field: string; order: string; key: string; label: string }
   { field: 'size', order: 'asc', key: 'smallest_first', label: 'Smallest first' },
   { field: 'type', order: 'asc', key: 'type', label: 'Type' },
 ];
+
+/**
+ * The folders that received rows the open view does not show. Uploads keep
+ * the folder they were added from, so a slow assembly can finish after the
+ * user has navigated somewhere else; without this the rows are only
+ * discoverable by searching the library (KAN-1892). `null` is the root.
+ */
+export function uploadDestinationsOutsideView(
+  files: UploadedFile[],
+  openFolderId: string | null
+): (string | null)[] {
+  const destinations = new Set<string | null>();
+  for (const file of files) {
+    const folderId = file.folderId ?? null;
+    if (folderId !== openFolderId) destinations.add(folderId);
+  }
+  return [...destinations];
+}
 
 const GridIcon: FC<{ className?: string }> = ({ className }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className={className}>
@@ -179,6 +198,7 @@ export const FileManager: FC<{
   const [detailsFile, setDetailsFile] = useState<FileItem | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
+  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>([]);
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -265,6 +285,17 @@ export const FileManager: FC<{
   useEffect(() => {
     onFolderChange?.(selectedFolderId);
   }, [selectedFolderId, onFolderChange]);
+
+  // Opening a folder fulfils its notice: the rows are now in view, so the
+  // reminder has done its job whether the user followed its button or walked
+  // the tree to the same place. Adjusting during render (rather than in an
+  // effect) avoids a cascading render and keeps a background navigation — a
+  // picker host retargeting the folder — from leaving a stale reminder.
+  const [lastNoticeFolderId, setLastNoticeFolderId] = useState(selectedFolderId);
+  if (lastNoticeFolderId !== selectedFolderId) {
+    setLastNoticeFolderId(selectedFolderId);
+    setUploadDestinations((prev) => prev.filter((folderId) => folderId !== selectedFolderId));
+  }
 
   // A path that no longer resolves — the folder was renamed or deleted — shows
   // the root, so don't leave the dead path in the address bar.
@@ -356,6 +387,27 @@ export const FileManager: FC<{
     mutate();
     mutateFolders();
   }, [mutate, mutateFolders]);
+
+  const handleUploadComplete = useCallback(
+    (files: UploadedFile[]) => {
+      refresh();
+      const destinations = uploadDestinationsOutsideView(files, selectedFolderId);
+      if (!destinations.length) return;
+      setUploadDestinations((prev) => [
+        ...prev,
+        ...destinations.filter((folderId) => !prev.includes(folderId)),
+      ]);
+    },
+    [refresh, selectedFolderId]
+  );
+
+  const openUploadDestination = useCallback(
+    (folderId: string | null) => {
+      handleFolderSelect(folderId);
+      setUploadDestinations((prev) => prev.filter((item) => item !== folderId));
+    },
+    [handleFolderSelect]
+  );
 
   const moveFileToFolder = useCallback(
     async (fileId: string, folderId: string | null) => {
@@ -634,7 +686,7 @@ export const FileManager: FC<{
             action={
               <FileUploader
                 folderId={selectedFolderId}
-                onUploadComplete={refresh}
+                onUploadComplete={handleUploadComplete}
                 variant="header"
               />
             }
@@ -772,6 +824,52 @@ export const FileManager: FC<{
           selectedFolderId={selectedFolderId}
           onSelect={handleFolderSelect}
         />
+
+        {uploadDestinations.map((destination) => {
+          // The full path, not just the leaf name: sibling folders can share a
+          // name at different depths, and "Logos" alone would not say which.
+          const folderPath =
+            destination === null
+              ? []
+              : ancestorsOf(foldersData || [], destination).map((folder) => folder.name);
+          const folderName =
+            destination === null
+              ? t('all_files', 'All Files')
+              : folderPath.length
+                ? folderPath.join(' / ')
+                : t('folder', 'Folder');
+          return (
+            <div
+              key={destination ?? 'root'}
+              role="status"
+              data-testid="upload-destination-notice"
+              className="mb-[12px] flex items-center gap-[12px] rounded-[8px] border border-btnPrimary/40 bg-btnPrimary/10 px-[14px] py-[10px] text-[13px] text-textColor"
+            >
+              <span className="flex-1">
+                {t('upload_saved_to_folder', 'Uploaded to {{folder}}', { folder: folderName })}
+              </span>
+              <button
+                type="button"
+                onClick={() => openUploadDestination(destination)}
+                className="shrink-0 rounded-[6px] px-[8px] py-[4px] font-[500] text-btnPrimaryAccent hover:bg-btnPrimary/15"
+              >
+                {t('open_folder', 'Open folder')}
+              </button>
+              <button
+                type="button"
+                aria-label={t('dismiss', 'Dismiss')}
+                onClick={() =>
+                  setUploadDestinations((prev) => prev.filter((item) => item !== destination))
+                }
+                className="shrink-0 rounded-[6px] p-[4px] text-newTextColor/70 hover:bg-boxHover hover:text-textColor"
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M1 1L11 11M11 1L1 11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+          );
+        })}
 
         <BulkToolbar
           selectedFiles={selectedFiles}

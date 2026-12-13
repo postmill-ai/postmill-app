@@ -4575,6 +4575,8 @@
   "show_failed_posts_count_other": "Показать {{count}} неудачных публикаций",
   "uploaded_n_files_one": "Загружен {{count}} файл",
   "uploaded_n_files_other": "Загружено {{count}} файлов",
+  "upload_saved_to_folder": "Загружено в {{folder}}",
+  "open_folder": "Открыть папку",
   "n_slots_count_one": "{{count}} слот",
   "n_slots_count_other": "{{count}} слотов",
   "designer_n_drafts_created_one": "Создан {{count}} черновик",

@@ -3,7 +3,10 @@
 import React, { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import {
+  useUppyUploader,
+  type UploadedFile,
+} from '@postmill-ai/frontend/components/files/new.uploader';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
@@ -11,7 +14,12 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 
 export const FileUploader: FC<{
   folderId: string | null;
-  onUploadComplete: () => void;
+  /**
+   * Receives the rows the server saved. A caller that shows a folder-scoped
+   * list needs them to tell the user when a slow upload landed in another
+   * folder than the one now open (KAN-1892).
+   */
+  onUploadComplete: (files: UploadedFile[]) => void;
   variant?: 'default' | 'header';
 }> = ({ folderId, onUploadComplete, variant = 'default' }) => {
   const uploaderRef = useRef<HTMLInputElement>(null);
@@ -21,8 +29,8 @@ export const FileUploader: FC<{
   const uppy = useUppyUploader({
     folderId,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
-    onUploadSuccess: async () => {
-      onUploadComplete();
+    onUploadSuccess: async (files) => {
+      onUploadComplete(files);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),

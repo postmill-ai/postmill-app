@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
@@ -34,9 +34,18 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
   useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(false) }),
 }));
-// The uploader pulls in Uppy, which is heavy and irrelevant here.
+// The uploader pulls in Uppy, which is heavy and irrelevant here. Capture the
+// completion callback so a test can report where a slow upload actually landed.
+const uploaderHarness = vi.hoisted(() => ({
+  onUploadComplete: undefined as
+    | ((files: { id: string; folderId?: string | null }[]) => void)
+    | undefined,
+}));
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: () => <div data-testid="uploader" />,
+  FileUploader: (props: { onUploadComplete: typeof uploaderHarness.onUploadComplete }) => {
+    uploaderHarness.onUploadComplete = props.onUploadComplete;
+    return <div data-testid="uploader" />;
+  },
 }));
 
 import { FileManager } from './file-manager';
@@ -90,6 +99,7 @@ const renderManager = (props: Record<string, unknown> = {}) =>
 
 beforeEach(() => {
   localStorage.clear();
+  uploaderHarness.onUploadComplete = undefined;
   mockFetch.mockReset();
   mockReplace.mockReset();
   mockPushState.mockClear();
@@ -333,6 +343,80 @@ describe('FileManager URL sync', () => {
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
     expect(mockPushState).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileManager upload location notice', () => {
+  const completeUpload = async (files: { id: string; folderId?: string | null }[]) => {
+    await waitFor(() => expect(uploaderHarness.onUploadComplete).toBeTypeOf('function'));
+    await act(async () => {
+      uploaderHarness.onUploadComplete!(files);
+    });
+  };
+
+  it('tells the user which other folder received a finished upload', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    await completeUpload([{ id: 'f2', folderId: 'd1a' }]);
+
+    expect(await screen.findByText('Uploaded to Brand assets / Logos')).toBeTruthy();
+    expect(screen.getByRole('status')).toBeTruthy();
+  });
+
+  it('opens the destination folder and clears the notice', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    await completeUpload([{ id: 'f2', folderId: 'd1a' }]);
+
+    fireEvent.click(await screen.findByText('Open folder'));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+    await waitFor(() => expect(screen.queryByText('Uploaded to Brand assets / Logos')).toBeNull());
+  });
+
+  it('names the library root when a root upload finished elsewhere', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    await completeUpload([{ id: 'f2', folderId: null }, { id: 'f3', folderId: null }]);
+
+    expect(await screen.findByText('Uploaded to All Files')).toBeTruthy();
+  });
+
+  it('lists each folder that received part of one batch', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    await completeUpload([
+      { id: 'f2', folderId: 'd1' },
+      { id: 'f3', folderId: 'd1a' },
+    ]);
+
+    expect(await screen.findByText('Uploaded to Brand assets')).toBeTruthy();
+    expect(await screen.findByText('Uploaded to Brand assets / Logos')).toBeTruthy();
+    expect(screen.getAllByTestId('upload-destination-notice')).toHaveLength(2);
+  });
+
+  it('stays quiet when the upload landed in the folder now open', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    await completeUpload([{ id: 'f2', folderId: null }]);
+
+    expect(screen.queryByTestId('upload-destination-notice')).toBeNull();
+  });
+
+  it('can be dismissed without navigating', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    await completeUpload([{ id: 'f2', folderId: 'd1a' }]);
+
+    fireEvent.click(await screen.findByLabelText('Dismiss'));
+
+    await waitFor(() => expect(screen.queryByTestId('upload-destination-notice')).toBeNull());
   });
 });
 
