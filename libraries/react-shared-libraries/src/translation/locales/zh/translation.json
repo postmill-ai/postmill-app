@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
+"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "no_workspace_saved_media_title": "你的上传已保存到文件库",
+  "no_workspace_saved_media_description_one": "在工作区访问权限变更前，{{count}} 个文件刚刚完成保存。如果访问权限恢复，你可以在文件库中找到它们。",
+  "no_workspace_saved_media_description_other": "在工作区访问权限变更前，{{count}} 个文件刚刚完成保存。如果访问权限恢复，你可以在文件库中找到它们。"
 }

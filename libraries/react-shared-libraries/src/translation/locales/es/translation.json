@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
+"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "no_workspace_saved_media_title": "Tu carga llegó a la biblioteca de archivos",
+  "no_workspace_saved_media_description_one": "{{count}} archivo terminó de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, lo encontrarás en la biblioteca de archivos.",
+  "no_workspace_saved_media_description_other": "{{count}} archivos terminaron de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, los encontrarás en la biblioteca de archivos."
 }

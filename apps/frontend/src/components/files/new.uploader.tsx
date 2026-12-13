@@ -20,6 +20,7 @@ import {
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { beginNoWorkspaceMediaSaveBatch } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -557,6 +558,13 @@ export function useUppyUploader(props: {
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
+        // `/files/save-media` persists one row per call, so a batch that loses
+        // workspace access mid-flight can already have saved rows when a later
+        // call answers 403 NO_WORKSPACE. Record each row as its call returns;
+        // the redirect chokepoint flushes those rows into the /no-workspace
+        // notice even if the batch has not settled yet.
+        const saveBatch = beginNoWorkspaceMediaSaveBatch();
+
         const settledResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order, folderId }) => {
             const response = await fetchRef.current('/files/save-media', {
@@ -572,6 +580,11 @@ export function useUppyUploader(props: {
                 ...(folderId ? { folderId } : {}),
               }),
             });
+            // A 2xx response is the row that persisted; count it before the
+            // body is parsed so a redirect cannot outrun the handoff.
+            if (response.ok) {
+              saveBatch.recordSaved(originalName || name);
+            }
 
             if (!response.ok) {
               return { name, order, file: null };
@@ -586,7 +599,14 @@ export function useUppyUploader(props: {
 
             return { name, order, file };
           })
-        );
+        ).finally(() => {
+          // The batch finished (success or failure) with the workspace intact,
+          // so its rows must not surface on a later NO_WORKSPACE redirect. On
+          // NO_WORKSPACE, navigateToNoWorkspace has already flushed the batch
+          // into the sessionStorage handoff before the response settles, so
+          // settling here cannot discard those rows.
+          saveBatch.settle();
+        });
 
         // Settle every save independently: a rejected request for one file
         // must not discard rows the server already persisted for the others.

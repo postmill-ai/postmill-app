@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
+"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "no_workspace_saved_media_title": "Tệp tải lên của bạn đã vào thư viện Tệp",
+  "no_workspace_saved_media_description_one": "Đã lưu xong {{count}} tệp ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện Tệp.",
+  "no_workspace_saved_media_description_other": "Đã lưu xong {{count}} tệp ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện Tệp."
 }

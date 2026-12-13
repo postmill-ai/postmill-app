@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "no_workspace_saved_media_title": "Your upload reached the Files library",
+  "no_workspace_saved_media_description_one": "{{count}} file finished saving just before your workspace access changed. If your access is restored, you will find it in the Files library.",
+  "no_workspace_saved_media_description_other": "{{count}} files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library."
 }

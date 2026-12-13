@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Nitidez",
   "designer_submenu_stylize": "Estilização",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
+"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste.",
+  "no_workspace_saved_media_title": "Seu upload chegou à biblioteca de arquivos",
+  "no_workspace_saved_media_description_one": "{{count}} arquivo terminou de ser salvo pouco antes de seu acesso ao espaço de trabalho mudar. Se seu acesso for restaurado, você o encontrará na biblioteca de arquivos.",
+  "no_workspace_saved_media_description_other": "{{count}} arquivos terminaram de ser salvos pouco antes de seu acesso ao espaço de trabalho mudar. Se seu acesso for restaurado, você os encontrará na biblioteca de arquivos."
 }

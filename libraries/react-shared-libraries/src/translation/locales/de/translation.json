@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
+"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
+  "no_workspace_saved_media_title": "Dein Upload hat die Dateibibliothek erreicht",
+  "no_workspace_saved_media_description_one": "{{count}} Datei wurde gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek.",
+  "no_workspace_saved_media_description_other": "{{count}} Dateien wurden gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek."
 }

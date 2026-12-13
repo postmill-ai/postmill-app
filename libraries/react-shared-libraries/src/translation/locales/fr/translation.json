@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
   "designer_submenu_video": "Vidéo",
-"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
+"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai.",
+  "no_workspace_saved_media_title": "Votre envoi a atteint la bibliothèque de fichiers",
+  "no_workspace_saved_media_description_one": "{{count}} fichier a fini d'être enregistré juste avant le changement de votre accès à l'espace de travail. Si votre accès est rétabli, vous le trouverez dans la bibliothèque de fichiers.",
+  "no_workspace_saved_media_description_other": "{{count}} fichiers ont fini d'être enregistrés juste avant le changement de votre accès à l'espace de travail. Si votre accès est rétabli, vous les trouverez dans la bibliothèque de fichiers."
 }

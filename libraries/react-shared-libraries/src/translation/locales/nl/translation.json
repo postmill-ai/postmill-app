@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "no_workspace_saved_media_title": "Je upload heeft de bestandenbibliotheek bereikt",
+  "no_workspace_saved_media_description_one": "{{count}} bestand is net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je het in de bestandenbibliotheek.",
+  "no_workspace_saved_media_description_other": "{{count}} bestanden zijn net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je ze in de bestandenbibliotheek."
 }

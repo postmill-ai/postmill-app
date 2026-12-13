@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
+"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "no_workspace_saved_media_title": "アップロードはファイルライブラリに保存されました",
+  "no_workspace_saved_media_description_one": "ワークスペースへのアクセスが変わる直前に、{{count}} 件のファイルの保存が完了しました。アクセスが復元されると、ファイルライブラリで確認できます。",
+  "no_workspace_saved_media_description_other": "ワークスペースへのアクセスが変わる直前に、{{count}} 件のファイルの保存が完了しました。アクセスが復元されると、ファイルライブラリで確認できます。"
 }

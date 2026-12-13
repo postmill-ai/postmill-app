@@ -62,6 +62,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import LayoutContext, { setClientCookie } from './layout.context';
+import {
+  beginNoWorkspaceMediaSaveBatch,
+  readNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const makeResponse = (
   status: number,
@@ -325,6 +329,66 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
     expect(result).toBe(false);
     expect(window.location.pathname).toBe('/no-workspace');
+  });
+});
+
+describe('LayoutContext afterRequest — NO_WORKSPACE saved-media handoff', () => {
+  const originalLocation = window.location;
+  let locationStub: { pathname: string; href: string };
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    locationStub = { pathname: '/posts/post', href: '' };
+    Object.defineProperty(window, 'location', {
+      value: locationStub,
+      writable: true,
+      configurable: true,
+    });
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('hands rows saved by an unfinished media batch to the redirect target', async () => {
+    const batch = beginNoWorkspaceMediaSaveBatch();
+    batch.recordSaved('a.png');
+
+    const result = await capturedAfterRequest(
+      '/user/self',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    expect(result).toBe(false);
+    expect(locationStub.href).toBe('/no-workspace');
+    expect(readNoWorkspaceSavedMedia()).toEqual({
+      count: 1,
+      names: ['a.png'],
+    });
+  });
+
+  it('redirects without a notice when no rows were saved', async () => {
+    const result = await capturedAfterRequest(
+      '/user/self',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    expect(result).toBe(false);
+    expect(locationStub.href).toBe('/no-workspace');
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
   });
 });
 

@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir.",
+  "no_workspace_saved_media_title": "Yüklemeniz Dosyalar kitaplığına ulaştı",
+  "no_workspace_saved_media_description_one": "Çalışma alanı erişiminiz değişmeden hemen önce {{count}} dosya kaydedildi. Erişiminiz geri gelirse dosyaları Dosyalar kitaplığında bulacaksınız.",
+  "no_workspace_saved_media_description_other": "Çalışma alanı erişiminiz değişmeden hemen önce {{count}} dosya kaydedildi. Erişiminiz geri gelirse dosyaları Dosyalar kitaplığında bulacaksınız."
 }

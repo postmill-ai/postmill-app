@@ -64,10 +64,18 @@ What the fetch wrapper does automatically:
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. The wrapper always settles and returns the response once
-  `afterRequest` finishes; its boolean no longer controls whether the caller sees the response.
-  After a 402/403/406 dialog or redirect the caller receives the response, so check `res.ok` and
-  reset any in-progress UI. Handlers must clone before reading the body.
+  **406 → finish-trial dialog**; **403 `NO_WORKSPACE` → `/no-workspace`**. The wrapper always
+  settles and returns the response once `afterRequest` finishes; its boolean no longer controls
+  whether the caller sees the response. After a 402/403/406 dialog or redirect the caller receives
+  the response, so check `res.ok` and reset any in-progress UI. Handlers must clone before reading
+  the body.
+- The `NO_WORKSPACE` redirect goes through `navigateToNoWorkspace()` in
+  `components/layout/no.workspace.ts`; never assign `window.location` directly for it. That helper
+  flushes any unfinished `/files/save-media` batch into a sessionStorage handoff, and
+  `/no-workspace` renders it as a persistent saved-media notice. A multi-file batch registers with
+  `beginNoWorkspaceMediaSaveBatch()` and calls `recordSaved()` for each row as its call returns
+  (2xx), then `settle()` when the whole batch finishes with the workspace intact. The redirect can
+  therefore outrun the uploader without losing the rows it already persisted.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "no_workspace_saved_media_title": "Il tuo caricamento è arrivato nella libreria File",
+  "no_workspace_saved_media_description_one": "{{count}} file ha terminato il salvataggio poco prima che cambiasse l'accesso al tuo spazio di lavoro. Se l'accesso viene ripristinato, lo troverai nella libreria File.",
+  "no_workspace_saved_media_description_other": "{{count}} file hanno terminato il salvataggio poco prima che cambiasse l'accesso al tuo spazio di lavoro. Se l'accesso viene ripristinato, li troverai nella libreria File."
 }

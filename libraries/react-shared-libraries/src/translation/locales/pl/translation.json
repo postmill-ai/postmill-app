@@ -9122,5 +9122,10 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "no_workspace_saved_media_title": "Przesłane pliki trafiły do biblioteki plików",
+  "no_workspace_saved_media_description_one": "{{count}} plik zapisał się tuż przed zmianą dostępu do obszaru roboczego. Po przywróceniu dostępu znajdziesz go w bibliotece plików.",
+  "no_workspace_saved_media_description_few": "{{count}} pliki zapisały się tuż przed zmianą dostępu do obszaru roboczego. Po przywróceniu dostępu znajdziesz je w bibliotece plików.",
+  "no_workspace_saved_media_description_many": "{{count}} plików zapisało się tuż przed zmianą dostępu do obszaru roboczego. Po przywróceniu dostępu znajdziesz je w bibliotece plików.",
+  "no_workspace_saved_media_description_other": "{{count}} pliku zapisało się tuż przed zmianą dostępu do obszaru roboczego. Po przywróceniu dostępu znajdziesz je w bibliotece plików."
 }
