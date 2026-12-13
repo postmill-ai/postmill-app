@@ -439,34 +439,62 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
+        // `useFetch` resolves handled refusals (402/403/429) with the raw
+        // Response instead of throwing. Treat a non-OK response as a failed
+        // save rather than mapping its error envelope into the saved-file
+        // list, and keep the rows that other calls did save.
+        const settled = await Promise.allSettled(
+          toSave.map(async ({ name, path, originalName, order }) => {
+            const response = await fetchRef.current('/files/save-media', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                originalName,
+                path,
+              }),
+            });
+            if (response.ok === false) {
+              throw new Error(
+                await readErrorMessage(
+                  response,
+                  tRef.current('upload_failed', 'Upload failed')
+                )
+              );
+            }
+            return { file: await response.json(), order };
+          })
+        );
+
+        const loadAllMedia = settled
+          .flatMap((result) =>
+            result.status === 'fulfilled' ? [result.value] : []
           )
-        )
           .sort((a, b) => {
             return a.order - b.order;
           })
           .map((p) => p.file);
+
+        const failedMessage = settled.find(
+          (result) => result.status === 'rejected'
+        );
 
         setLockedRef.current(false);
         fileOrderIndex = 0;
         for (const savedFile of loadAllMedia) {
           callbacksRef.current.onFileUploadSuccess?.(savedFile);
         }
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+        if (loadAllMedia.length > 0) {
+          callbacksRef.current.onUploadSuccess(loadAllMedia);
+        }
+        if (failedMessage?.status === 'rejected') {
+          toastRef.current.show(
+            failedMessage.reason instanceof Error &&
+              failedMessage.reason.message
+              ? failedMessage.reason.message
+              : tRef.current('upload_failed', 'Upload failed'),
+            'warning'
+          );
+        }
         return;
       }
 
