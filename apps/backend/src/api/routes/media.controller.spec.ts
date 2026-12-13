@@ -382,6 +382,27 @@ describe('MediaController — Designer AI-media routes', () => {
       });
     });
 
+    it('records no notice when generation is blocked', async () => {
+      const { controller, notificationService } = build();
+      vi.spyOn(controller, 'generateImage').mockResolvedValue(false as any);
+
+      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+
+      expect(res).toBe(false);
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('records no notice when saving the image to Files fails', async () => {
+      const { controller, aiMediaService, notificationService } = build();
+      aiMediaService.saveUrlToFile.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        controller.generateImageFromText(org, user, { body: {} } as any, 'a cat')
+      ).rejects.toThrow('storage down');
+
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
     it('rewrites a terse prompt but keeps the original request alongside', async () => {
       const { controller, aiDefaults } = build();
 
