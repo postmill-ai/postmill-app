@@ -9,6 +9,7 @@ import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { Button } from '@postmill-ai/react/form/button';
 import {
   ChevronLeftIcon,
@@ -31,6 +32,10 @@ interface ScheduleTimelineProps {
 const ComposerFillButton: FC<{ date: string }> = ({ date }) => {
   const router = useRouter();
   const t = useT();
+  const permissions = usePermissions();
+  if (permissions.isResolved && !permissions.hasPermission('posts', 'create')) {
+    return null;
+  }
   return (
     <button
       type="button"

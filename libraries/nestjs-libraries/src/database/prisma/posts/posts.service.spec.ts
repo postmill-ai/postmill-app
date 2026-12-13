@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Logger } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
   PostsRepository: vi.fn(),
@@ -569,6 +569,23 @@ describe('PostsService Inngest dispatch', () => {
     });
   });
 
+  it('startWorkflow can skip the cancel when redispatching after resume', async () => {
+    await service.startWorkflow(
+      'linkedin',
+      'post-789',
+      'org-3',
+      'QUEUE' as State,
+      undefined,
+      { cancelExisting: false }
+    );
+
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(inngest.send).mock.calls[0][0]).toMatchObject({
+      name: 'post/publish',
+      data: { postId: 'post-789' },
+    });
+  });
+
   it('startWorkflow returns early for DRAFT state after sending cancel', async () => {
     await service.startWorkflow('youtube', 'post-draft', 'org-4', 'DRAFT' as State);
 
@@ -730,6 +747,123 @@ function makePostsService(overrides: Record<string, any> = {}) {
 
   return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
+
+describe('connected channel provider resolution', () => {
+  const provider = () => ({
+    checkValidity: vi.fn().mockResolvedValue(true),
+    maxLength: vi.fn().mockReturnValue(280),
+    stripLinks: vi.fn().mockReturnValue(false),
+  });
+
+  it('validates a connected channel when the new-connection gate rejects it', async () => {
+    const { service, integrationService, integrationManager } = makePostsService();
+    integrationService.getIntegrationById.mockResolvedValue({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      additionalSettings: '[]',
+      name: 'Connected X account',
+    });
+    integrationManager.getSocialIntegration.mockRejectedValue(
+      new Error('Integration not available: x')
+    );
+    integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+
+    const [result] = await service.validatePosts('org-1', [
+      {
+        type: 'draft',
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'Draft text', image: [] }],
+      },
+    ]);
+
+    expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith('x', 'v1');
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: 'int-1',
+      identifier: 'x',
+      errors: true,
+      emptyContent: false,
+      tooLong: false,
+    });
+  });
+
+  it('creates a draft for a connected channel when the new-connection gate rejects it', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockRejectedValue(
+      new Error('Integration not available: x')
+    );
+    integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+    postRepository.createOrUpdatePost.mockResolvedValue({
+      posts: [
+        {
+          id: 'draft-1',
+          state: 'DRAFT',
+          integration: { providerVersion: 'v1' },
+        },
+      ],
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    const result = await service.createPost(
+      'org-1',
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            integration: { id: 'int-1' },
+            settings: { __type: 'x' },
+            value: [{ content: 'Draft text', image: [] }],
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith('x');
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(result).toEqual([{ postId: 'draft-1', integration: 'int-1' }]);
+  });
+
+  it.each(['schedule', 'now'] as const)(
+    'keeps the availability gate for a %s post',
+    async (type) => {
+      const { service, integrationManager, postRepository } = makePostsService();
+      integrationManager.getSocialIntegration.mockRejectedValue(
+        new NotFoundException('Integration not available: x')
+      );
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+
+      await expect(
+        service.createPost(
+          'org-1',
+          {
+            type,
+            date: '2099-01-01T10:00:00',
+            shortLink: false,
+            tags: [],
+            posts: [
+              {
+                integration: { id: 'int-1' },
+                settings: { __type: 'x' },
+                value: [{ content: 'Scheduled text', image: [] }],
+              },
+            ],
+          } as any,
+          'WEB'
+        )
+      ).rejects.toThrow('Integration not available: x');
+
+      expect(integrationManager.getSocialIntegration).toHaveBeenCalledWith('x', 'org-1');
+      expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    }
+  );
+});
 
 describe('internal post comments', () => {
   it('loads comments after verifying post ownership', async () => {
@@ -1443,6 +1577,28 @@ describe('4.1b — changeDate guards', () => {
       'v1'
     );
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('carries the resumed schedule as the occurrence cursor', async () => {
+    const { service } = makePostsService();
+    const scheduledAt = '2030-01-08T00:00:00.000Z';
+
+    await service.startRepeatWorkflow('x', 'p1', 'org-1', scheduledAt, 'v1');
+
+    expect(inngest.send).toHaveBeenNthCalledWith(2, {
+      name: 'post/publish',
+      data: {
+        postId: 'p1',
+        organizationId: 'org-1',
+        taskQueue: 'x',
+        maxConcurrentJob: 1,
+        postNow: true,
+        repeat: true,
+        scheduledAt,
+        occurrenceDate: scheduledAt,
+      },
+      id: expect.stringMatching(/^post_p1_resume_/),
+    });
   });
 
   it('allows a draft drop to assign a date without a channel or publish event', async () => {

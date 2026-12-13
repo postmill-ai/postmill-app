@@ -18,7 +18,7 @@ const placeholders = (value: string) =>
 
 const translatedKeys = [
   'channels_needing_details',
-  'channels_selected_count',
+  'n_selected_count',
   'customize_for_platform',
   'platform_details',
   'select_all',
@@ -224,6 +224,60 @@ describe('composer channel localization', () => {
           instance.t('clear_channels_from_post_description', { count }),
         ).toBe(clearExpected[index]);
       });
+    },
+  );
+
+  it.each([
+    {
+      locale: 'es',
+      expected: [
+        '0 seleccionados',
+        '1 seleccionado',
+        '2 seleccionados',
+        '5 seleccionados',
+      ],
+    },
+    {
+      locale: 'fr',
+      expected: [
+        '0 sélectionné',
+        '1 sélectionné',
+        '2 sélectionnés',
+        '5 sélectionnés',
+      ],
+    },
+    {
+      locale: 'it',
+      expected: [
+        '0 selezionati',
+        '1 selezionato',
+        '2 selezionati',
+        '5 selezionati',
+      ],
+    },
+    {
+      locale: 'pt',
+      expected: [
+        '0 selecionado',
+        '1 selecionado',
+        '2 selecionados',
+        '5 selecionados',
+      ],
+    },
+  ])(
+    'renders the $locale picker footer count with real i18next',
+    async ({ locale, expected }) => {
+      const instance = i18next.createInstance();
+      await instance.init({
+        lng: locale,
+        fallbackLng: 'en',
+        defaultNS: 'translation',
+        resources: { [locale]: { translation: readCatalog(locale) } },
+      });
+
+      expect(
+        [0, 1, 2, 5].map((count) => instance.t('n_selected_count', { count })),
+      ).toEqual(expected);
     },
   );
 });

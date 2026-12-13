@@ -1,6 +1,28 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ThreadsProvider } from './social.adapter';
+import { ThreadsProvider, threadsSocialModule } from './social.adapter';
+
+describe('ThreadsProvider OAuth deletion scope', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('requests threads_delete for the advertised deletePost capability', async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.example.com');
+    const provider = new ThreadsProvider();
+
+    const { url } = await provider.generateAuthUrl({
+      client_id: 'client-id',
+    } as any);
+
+    expect(new URL(url).searchParams.get('scope')?.split(',')).toContain(
+      'threads_delete'
+    );
+    expect(threadsSocialModule.manifest.capabilities).toMatchObject({
+      deletePost: true,
+    });
+  });
+});
 
 describe('ThreadsProvider.checkLoaded', () => {
   let provider: ThreadsProvider;

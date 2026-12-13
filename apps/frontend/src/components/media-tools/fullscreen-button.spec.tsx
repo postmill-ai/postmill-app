@@ -31,11 +31,14 @@ const esc = (target: Document | HTMLElement = document) =>
 afterEach(cleanup);
 
 describe('full screen', () => {
-  it('starts collapsed', () => {
+  it('starts collapsed with a discoverable tooltip', () => {
     render(<Studio />);
     expect(root().className).toContain(COLLAPSED);
     expect(root().className).not.toContain('fixed inset-0');
     expect(toggle().getAttribute('aria-label')).toBe('Enter full screen');
+    expect(toggle().getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(toggle().getAttribute('data-tooltip-content')).toBe('Full screen');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
   });
 
   it('expands to cover the viewport, under the modal layer', () => {
@@ -48,6 +51,8 @@ describe('full screen', () => {
     // The base classes survive the swap.
     expect(root().className).toContain('bg-studioBg');
     expect(toggle().getAttribute('aria-label')).toBe('Exit full screen');
+    expect(toggle().getAttribute('data-tooltip-content')).toBe('Exit full screen (Esc)');
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
   });
 
   it('collapses again on a second click', () => {

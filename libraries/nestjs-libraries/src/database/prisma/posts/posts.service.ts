@@ -990,27 +990,34 @@ export class PostsService {
     postId: string,
     orgId: string,
     state: State,
-    providerVersion?: string
+    providerVersion?: string,
+    options: { cancelExisting?: boolean } = {}
   ) {
     if (!providerIdentifier && state !== 'DRAFT') {
       throw new BadRequestException('A channel is required before publishing');
     }
 
-    try {
-      if (isInngestEnabled()) {
-        await inngest.send({
-          name: 'post/cancel',
-          data: { postId },
-        });
-      } else {
-        this._warnInngestDisabledOnce();
+    // KAN-442: resume redispatch passes `cancelExisting: false`. The post may
+    // be publishing right now; cancelling its original run would interrupt a
+    // publish that a fresh run then refuses to take over. The atomic claim
+    // de-duplicates the extra event instead.
+    if (options.cancelExisting !== false) {
+      try {
+        if (isInngestEnabled()) {
+          await inngest.send({
+            name: 'post/cancel',
+            data: { postId },
+          });
+        } else {
+          this._warnInngestDisabledOnce();
+        }
+      } catch (err) {
+        Logger.error(
+          `Failed to send post/cancel event for post ${postId}: ${
+            (err as Error)?.message
+          }`
+        );
       }
-    } catch (err) {
-      Logger.error(
-        `Failed to send post/cancel event for post ${postId}: ${
-          (err as Error)?.message
-        }`
-      );
     }
 
     if (state === 'DRAFT') {
@@ -1083,6 +1090,7 @@ export class PostsService {
         postNow: true,
         repeat: true,
         scheduledAt,
+        occurrenceDate: scheduledAt,
       },
       id: `post_${postId}_resume_${uuidv4()}`,
     });
@@ -1152,10 +1160,15 @@ export class PostsService {
           );
         }
 
-        const provider = await this._integrationManager.getSocialIntegration(
+        const provider = this._integrationManager.getSocialIntegrationUnchecked(
           integration.providerIdentifier,
-          integration.organizationId
+          integration.providerVersion ?? undefined
         );
+        if (!provider) {
+          throw new NotFoundException(
+            `Unknown integration: ${integration.providerIdentifier}`
+          );
+        }
 
         let additionalSettings: any[] = [];
         try {
@@ -1325,10 +1338,12 @@ export class PostsService {
       const providerIdentifier = (post.settings as any)?.__type;
       const provider = channellessDraft
         ? undefined
-        : await this._integrationManager.getSocialIntegration(
-            providerIdentifier,
-            orgId
-          );
+        : body.type === 'draft'
+          ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
+          : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
+      if (!channellessDraft && !provider) {
+        throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
+      }
       const removeLinks = !!provider?.stripLinks?.();
 
       let messages = (post.value || []).map((p) => p.content);

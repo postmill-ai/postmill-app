@@ -8,7 +8,11 @@ import { isInHourRange } from './hour-date';
 type Row = { start: dayjs.Dayjs; end: dayjs.Dayjs };
 
 const capturedRows: Row[] = [];
-const state = { startDate: '2026-03-08', endDate: '2026-03-08' };
+const state = {
+  startDate: '2026-03-08',
+  endDate: '2026-03-08',
+  timezone: 'America/Los_Angeles',
+};
 
 vi.mock('./context', () => ({
   useCalendar: () => ({ ...state }),
@@ -62,7 +66,7 @@ describe('RangeView hours', () => {
     state.startDate = '2026-03-08';
     state.endDate = '2026-03-08';
     vi.stubGlobal('localStorage', {
-      getItem: () => 'America/Los_Angeles',
+      getItem: () => 'America/New_York',
     });
   });
 

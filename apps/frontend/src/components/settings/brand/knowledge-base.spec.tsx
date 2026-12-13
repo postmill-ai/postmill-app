@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig, useSWRConfig } from 'swr';
 import { KnowledgeBase } from './knowledge-base';
 
@@ -70,6 +70,7 @@ const makeItems = (count: number, prefix = 'item') =>
 let currentStatus: ReturnType<typeof makeStatus>;
 let currentItems: ReturnType<typeof makeItems>;
 let currentSearchHits: Array<{ text: string; sourceType: string; sourceId: string; score: number }>;
+let failRefreshes = false;
 
 const CacheStatusControl = ({ orgId }: { orgId: string }) => {
   const { mutate } = useSWRConfig();
@@ -86,16 +87,22 @@ const CacheStatusControl = ({ orgId }: { orgId: string }) => {
   );
 };
 
-const tree = (cache: Map<any, any>, withCacheControl = false, legacy = false) => (
-  <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>
+const tree = (cache: Map<any, any>, withCacheControl = false, legacy = false, throwOnRefreshError = false) => (
+  <SWRConfig
+    value={{
+      provider: () => cache,
+      dedupingInterval: 0,
+      onError: throwOnRefreshError ? (error: Error) => { throw error; } : undefined,
+    }}
+  >
     <KnowledgeBase brandId={legacy ? undefined : 'brand-1'} legacy={legacy} />
     {withCacheControl ? <CacheStatusControl orgId={mockUser.orgId} /> : null}
   </SWRConfig>
 );
 
-const renderKnowledge = (withCacheControl = false, legacy = false) => {
+const renderKnowledge = (withCacheControl = false, legacy = false, throwOnRefreshError = false) => {
   const cache = new Map<any, any>();
-  const view = render(tree(cache, withCacheControl, legacy));
+  const view = render(tree(cache, withCacheControl, legacy, throwOnRefreshError));
   return { cache, ...view };
 };
 
@@ -114,9 +121,10 @@ describe('KnowledgeBase', () => {
     currentStatus = makeStatus();
     currentItems = makeItems(1);
     currentSearchHits = [{ text: 'A useful answer', sourceType: 'text', sourceId: 'item-1', score: 0.9 }];
+    failRefreshes = false;
     fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
       const method = options?.method || 'GET';
-      if (url.startsWith('/rag/status')) return response(currentStatus);
+      if (url.startsWith('/rag/status')) return response(currentStatus, !failRefreshes);
       if (url.startsWith('/rag/items?')) {
         const request = new URL(url, 'https://app.postmill.ai');
         const offset = Number(request.searchParams.get('offset') || 0);
@@ -126,7 +134,7 @@ describe('KnowledgeBase', () => {
           total: currentItems.length,
           offset,
           limit,
-        });
+        }, !failRefreshes);
       }
       if (url === '/rag/enabled' && method === 'PUT') {
         currentStatus = { ...currentStatus, enabled: true, organizationEnabled: true };
@@ -255,6 +263,49 @@ describe('KnowledgeBase', () => {
       expect(fetchMock).toHaveBeenCalledWith('/rag/items/text/item-1?scope=unassigned', expect.objectContaining({ method: 'DELETE' }));
     });
     expect(toasterShow).toHaveBeenCalledWith('Item deleted', 'success');
+  });
+
+  it('keeps a successful add when refreshing Knowledge fails', async () => {
+    renderKnowledge(false, false, true);
+    expect(await screen.findByText('item-1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Content' }));
+    fireEvent.change(screen.getByPlaceholderText('Paste or type something for the AI to learn...'), {
+      target: { value: 'New Knowledge item' },
+    });
+    failRefreshes = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Knowledge' }));
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(toasterShow).toHaveBeenCalledWith('Added to Knowledge', 'success');
+    expect(toasterShow).not.toHaveBeenCalledWith('Could not add content', 'warning');
+  });
+
+  it('keeps a successful delete when refreshing Knowledge fails', async () => {
+    renderKnowledge(false, false, true);
+    expect(await screen.findByText('item-1')).toBeTruthy();
+    failRefreshes = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(toasterShow).toHaveBeenCalledWith('Item deleted', 'success');
+    expect(toasterShow).not.toHaveBeenCalledWith('Failed to delete item', 'warning');
+  });
+
+  it('keeps a successful backfill when refreshing Knowledge fails', async () => {
+    renderKnowledge(false, false, true);
+    expect(await screen.findByText('item-1')).toBeTruthy();
+    failRefreshes = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Learn from my posts' }));
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(toasterShow).toHaveBeenCalledWith('Finished learning from your posts — added 1 new items', 'success');
+    expect(toasterShow).not.toHaveBeenCalledWith('Could not learn from your posts', 'warning');
   });
 
   it('clears every loaded SWR page after enabling and revalidates on revisit without stale search results', async () => {

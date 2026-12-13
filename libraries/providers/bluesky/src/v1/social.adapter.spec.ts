@@ -149,13 +149,15 @@ beforeEach(() => {
 });
 
 function installPorts(
-  isSafePublicHttpsUrl: (url: string) => Promise<boolean> = async () => true
+  isSafePublicHttpsUrl: (url: string) => Promise<boolean> = async () => true,
+  getVpnDispatcher: () => any = () => undefined,
+  undiciFetch: any = async (): Promise<any> => new Response()
 ) {
   setSocialFetchPorts({
-    getVpnDispatcher: (): any => undefined,
+    getVpnDispatcher,
     ssrfSafeDispatcher: undefined,
     isSafePublicHttpsUrl,
-    undiciFetch: (async (): Promise<any> => new Response()) as any,
+    undiciFetch,
     RefreshTokenError: class extends Error {},
     BadBodyError: TestBadBody,
     timer: (async (): Promise<any> => undefined) as any,
@@ -334,7 +336,11 @@ describe('BlueskyProvider remediation', () => {
       { customInstanceDetails: 'encrypted' } as any
     );
 
-    expect(transport).toHaveBeenCalledWith(imageUrl, undefined, 'bluesky');
+    expect(transport).toHaveBeenCalledWith(
+      imageUrl,
+      { validateRedirects: true },
+      'bluesky'
+    );
     expect(h.agentOpts[0]).toEqual({
       service: 'https://bsky.social',
       fetch: expect.any(Function),
@@ -392,6 +398,61 @@ describe('BlueskyProvider remediation', () => {
     expect(transport.mock.calls.some(([url]) => url === videoUrl)).toBe(false);
   });
 
+  it.each(['image', 'video'] as const)(
+    'rejects an unsafe %s redirect before dispatching it over VPN',
+    async (mediaType) => {
+      const mediaUrl = `https://cdn.example.com/media.${mediaType === 'image' ? 'png' : 'mp4'}`;
+      const redirectUrl = 'http://127.0.0.1/private';
+      const vpnDispatcher = { vpn: true };
+      const isSafePublicHttpsUrl = vi.fn(async (url: string) =>
+        url.startsWith('https://')
+      );
+      const undiciFetch = vi.fn(async (url: string, _init?: any) => {
+        if (url.startsWith('https://plc.directory/')) {
+          return new Response(null, { status: 404 });
+        }
+        return new Response(null, {
+          status: 302,
+          headers: { location: redirectUrl },
+        });
+      });
+      installPorts(
+        isSafePublicHttpsUrl,
+        () => vpnDispatcher,
+        undiciFetch
+      );
+      const provider = new BlueskyProvider();
+
+      await expect(
+        provider.post(
+          'me.bsky.social',
+          'unused-access-token',
+          [
+            {
+              id: 'p1',
+              message: `${mediaType} post`,
+              media: [{ path: mediaUrl }],
+              settings: {},
+            } as any,
+          ],
+          { customInstanceDetails: 'encrypted' } as any
+        )
+      ).rejects.toThrow('Blocked URL');
+
+      const mediaCalls = undiciFetch.mock.calls.filter(
+        ([url]) => url === mediaUrl
+      );
+      expect(mediaCalls).toHaveLength(1);
+      expect(mediaCalls[0][1]).toMatchObject({
+        dispatcher: vpnDispatcher,
+        redirect: 'manual',
+      });
+      expect(
+        undiciFetch.mock.calls.some(([url]) => url === redirectUrl)
+      ).toBe(false);
+    }
+  );
+
   it('POLL-07: caps video blob polling and fails terminally after max attempts', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
     const provider = new BlueskyProvider();
@@ -429,7 +490,11 @@ describe('BlueskyProvider remediation', () => {
         (e) => e
       );
 
-    expect(transport).toHaveBeenCalledWith(videoUrl, undefined, 'bluesky');
+    expect(transport).toHaveBeenCalledWith(
+      videoUrl,
+      { validateRedirects: true },
+      'bluesky'
+    );
     expect(h.agentOpts.at(-1)).toEqual({
       service: 'https://video.bsky.app',
       fetch: (provider as any).agentFetch,
