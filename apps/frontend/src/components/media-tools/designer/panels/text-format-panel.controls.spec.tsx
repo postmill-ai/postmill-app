@@ -4,6 +4,7 @@ import { SWRConfig } from 'swr';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fitTextToBox, type MeasureText } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
 import { TextFormatPanel } from './text-format-panel';
+import { announceTextEditDiscarded } from '../text-edit-session';
 import {
   createDesignerStore,
   type DesignerElement,
@@ -204,6 +205,135 @@ describe('TextFormatPanel auto-fit controls', () => {
     expect(element(store).fontWeight).toBe(500);
     expect(element(store).richText?.every((run) => run.fontWeight === 500)).toBe(true);
     editor.remove();
+  });
+
+  it('forgets the highlighted range once the edit session ends without it', async () => {
+    const { store } = await renderPanel();
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    editor.textContent = 'Summer sale this weekend only at our downtown store';
+    document.body.appendChild(editor);
+    editor.focus();
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 0);
+    range.setEnd(editor.firstChild!, 6);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    // Escape discards the edit and unmounts the overlay: no editor remains,
+    // so the remembered range is stale.
+    editor.remove();
+
+    const weight = screen.getByRole('combobox', { name: 'Weight' });
+    fireEvent.pointerDown(weight);
+    fireEvent.change(weight, { target: { value: '700' } });
+
+    // With no live editor selection the Inspector styles the whole layer at
+    // element level, exactly as it did before the retained-selection change.
+    expect(element(store).fontWeight).toBe(700);
+    expect(element(store).richText).toBeUndefined();
+  });
+
+  it('forgets the remembered range when the overlay reports a discarded session', async () => {
+    const { store } = await renderPanel();
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    editor.textContent = 'Summer sale this weekend only at our downtown store';
+    document.body.appendChild(editor);
+    editor.focus();
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 0);
+    range.setEnd(editor.firstChild!, 6);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    // The overlay announced a discard (Escape) and the session is over.
+    selection.removeAllRanges();
+    act(() => announceTextEditDiscarded('copy'));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Weight' }), {
+      target: { value: '700' },
+    });
+
+    expect(element(store).fontWeight).toBe(700);
+    expect(element(store).richText).toBeUndefined();
+    editor.remove();
+  });
+
+  it('keeps the highlighted run when the pointer enters the panel before the editor closes', async () => {
+    const { store } = await renderPanel();
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    editor.textContent = 'Summer sale this weekend only at our downtown store';
+    document.body.appendChild(editor);
+    editor.focus();
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 0);
+    range.setEnd(editor.firstChild!, 6);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    const weight = screen.getByRole('combobox', { name: 'Weight' });
+    // The pointerdown that ends the edit by moving into the Inspector still
+    // sees the editor mounted, so the remembered range is carried over.
+    fireEvent.pointerDown(weight);
+    weight.focus();
+    selection.removeAllRanges();
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+    fireEvent.change(weight, { target: { value: '700' } });
+
+    expect(element(store).fontWeight).toBeUndefined();
+    expect(element(store).richText).toEqual([
+      { text: 'Summer', fontWeight: 700 },
+      { text: ' sale this weekend only at our downtown store' },
+    ]);
+    editor.remove();
+  });
+
+  it('keeps the highlighted run through a multi-step Inspector control', async () => {
+    const { store } = await renderPanel();
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 'copy');
+    editor.setAttribute('contenteditable', 'true');
+    editor.tabIndex = 0;
+    editor.textContent = 'Summer sale this weekend only at our downtown store';
+    document.body.appendChild(editor);
+    editor.focus();
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 0);
+    range.setEnd(editor.firstChild!, 6);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    const weight = screen.getByRole('combobox', { name: 'Weight' });
+    // The pointerdown that starts the Inspector interaction sees the editor
+    // mounted and hands the highlighted range over to the panel.
+    fireEvent.pointerDown(weight);
+    // The blur then unmounts the overlay; opening a popover and picking a
+    // value is a second pointerdown with no editor in the DOM.
+    editor.remove();
+    fireEvent.pointerDown(weight);
+    fireEvent.change(weight, { target: { value: '700' } });
+
+    expect(element(store).fontWeight).toBeUndefined();
+    expect(element(store).richText).toEqual([
+      { text: 'Summer', fontWeight: 700 },
+      { text: ' sale this weekend only at our downtown store' },
+    ]);
   });
 
   it('styles the intended slice when the selection crosses a line break', async () => {

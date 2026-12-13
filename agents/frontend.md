@@ -514,7 +514,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   synthetic-mouse duplicate commit after a touch gesture.
 - **Inspector formatting preserves the active rich-text selection.** While text is being edited, the
   Text panel remembers the last non-empty contenteditable range only while focus stays in the editor or
-  Inspector; collapsing the range or moving outside clears it. A partial edit on otherwise flat text
+  Inspector; collapsing the range or moving outside clears it, and so does a discarded edit session —
+  Escape, or the overlay unmounting because its target vanished, announces the discard so a later
+  Inspector change styles the whole layer instead of a range nobody has highlighted any more. A
+  partial edit on otherwise flat text
   creates rich runs instead of changing the element-wide style. When an Inspector edit changes the runs
   mid-edit, the editing overlay rewrites its contenteditable DOM from the new runs and restores the
   saved range, so typing after the Inspector edit still commits the styled runs. If uncommitted typing

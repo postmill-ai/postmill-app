@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import { buildTextEditCommit, TextEditingOverlay } from './text-editing';
+import { onTextEditDiscarded } from './text-edit-session';
 import { createDesignerStore, type DesignerElement, type TextRun } from './designer.store';
 import { adjustSelectedTextFontSize } from './text-shortcuts';
 
@@ -458,5 +459,57 @@ describe('TextEditingOverlay block line breaks', () => {
     fireEvent.blur(editor);
 
     expect(onUpdate).toHaveBeenCalledWith('t1', { text, richText: undefined });
+  });
+});
+
+describe('TextEditingOverlay discarded sessions', () => {
+  const renderOverlay = () => {
+    const onUpdate = vi.fn();
+    const onComplete = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: el,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete,
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    return { view, editor, onUpdate, onComplete };
+  };
+
+  it('announces a discarded session on Escape and does not commit', () => {
+    const { editor, onUpdate, onComplete } = renderOverlay();
+    const discarded = vi.fn();
+    const unsubscribe = onTextEditDiscarded(discarded);
+
+    fireEvent.keyDown(editor, { key: 'Escape' });
+
+    expect(discarded).toHaveBeenCalledWith('t1');
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(onUpdate).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('does not announce a discarded session on a blur commit', () => {
+    const { editor } = renderOverlay();
+    const discarded = vi.fn();
+    const unsubscribe = onTextEditDiscarded(discarded);
+
+    fireEvent.blur(editor);
+
+    expect(discarded).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('announces a discarded session when the overlay unmounts without a blur', () => {
+    const { view } = renderOverlay();
+    const discarded = vi.fn();
+    const unsubscribe = onTextEditDiscarded(discarded);
+
+    view.unmount();
+
+    expect(discarded).toHaveBeenCalledWith('t1');
+    unsubscribe();
   });
 });
