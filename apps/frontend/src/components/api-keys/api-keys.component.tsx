@@ -185,7 +185,11 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
     }
   }, [decision, fetch, mutate, toaster, rotateName, onKeyCreated, t]);
 
-  if (isLoading) return null;
+  // Keep the section mounted while a no-data retry is in flight (SWR sets
+  // isLoading on revalidation when nothing is cached) so the error card and
+  // Create action do not disappear, and keep a just-created key's one-time
+  // plaintext modal on screen until the user dismisses it.
+  if (isLoading && !error && !createdKey) return null;
 
   return (
     <div className="flex flex-col gap-[20px]">
@@ -250,7 +254,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
               {t('failed_to_load_api_keys_description', 'Check your connection and try again.')}
             </div>
           </div>
-          <Button secondary onClick={() => reloadKeys()}>
+          <Button secondary loading={isLoading} onClick={() => reloadKeys()}>
             {t('try_again', 'Try again')}
           </Button>
         </div>

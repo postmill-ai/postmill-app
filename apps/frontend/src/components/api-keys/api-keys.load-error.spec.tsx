@@ -48,6 +48,16 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
+const deferredResponse = () => {
+  let resolve!: (response: MockResponse) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<MockResponse>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
 const mockList = (response: MockResponse) => {
   mockFetchFn.mockImplementation((url: string) => {
     if (url === '/user/api-keys') {
@@ -119,6 +129,97 @@ describe('ApiKeysSection list load', () => {
     expect(
       screen.queryByText('No API keys yet. Create one to get started.')
     ).toBeNull();
+  });
+
+  it('keeps the error card and Create action mounted while the retry request is pending', async () => {
+    const pendingList = deferredResponse();
+    let listCalls = 0;
+    mockFetchFn.mockImplementation((url: string) => {
+      if (url === '/user/api-keys') {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({ statusCode: 500, message: 'Request failed' }),
+          });
+        }
+        return pendingList.promise;
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    render(<ApiKeysSection />, { wrapper });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(listCalls).toBe(2));
+
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText('Failed to load API keys')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create Key' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Try again' }).getAttribute('aria-busy')
+    ).toBe('true');
+
+    pendingList.resolve({
+      ok: true,
+      status: 200,
+      json: async () => [apiKey],
+    });
+
+    expect(await screen.findByText('CI key')).toBeTruthy();
+    expect(screen.queryByText('Failed to load API keys')).toBeNull();
+  });
+
+  it('keeps the created-key plaintext modal mounted while the post-create list revalidation is pending', async () => {
+    const pendingList = deferredResponse();
+    let listCalls = 0;
+    mockFetchFn.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/user/api-keys') {
+        if (init?.method === 'POST') {
+          return Promise.resolve({
+            ok: true,
+            status: 201,
+            json: async () => ({
+              plaintext: 'pm_live_new_secret',
+              prefix: 'pm_live_new',
+              name: 'Leaked key',
+            }),
+          });
+        }
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({ statusCode: 500, message: 'Request failed' }),
+          });
+        }
+        return pendingList.promise;
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    render(<ApiKeysSection />, { wrapper });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Create Key' }));
+    fireEvent.change(screen.getByPlaceholderText('My API Key'), {
+      target: { value: 'Leaked key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    expect(await screen.findByText('API Key Created')).toBeTruthy();
+    expect(screen.getByText('pm_live_new_secret')).toBeTruthy();
+    await waitFor(() => expect(listCalls).toBe(2));
+
+    expect(screen.getByText('API Key Created')).toBeTruthy();
+    expect(screen.getByText('pm_live_new_secret')).toBeTruthy();
+
+    pendingList.resolve({
+      ok: true,
+      status: 200,
+      json: async () => [],
+    });
   });
 
   it('renders the key list when loading succeeds', async () => {
