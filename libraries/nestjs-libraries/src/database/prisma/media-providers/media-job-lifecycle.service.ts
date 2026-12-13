@@ -94,6 +94,65 @@ function extraArtifactFailureReason(raw?: string | null): string {
 // admit them so the Deepgram studio can record transcript history as media jobs.
 type AsyncOperation = 'video' | 'audio' | 'avatar' | 'image' | 'stt' | 'slide' | 'caption' | 'video-bg' | 'video-upscale' | 'design-export' | 'design-bulk-create';
 
+// §6.2 crash-recovery: the durable extra-artifact fan-out plan stored on the completed PRIMARY
+// job (`AIMediaJob.extraArtifactsJson`). `urls` is the attemptable prefix (bounded by the cap)
+// and `total` is the full provider-returned batch, so a resumed sweep reports the same counts
+// as the process that first completed the primary. `finalizing` is the compare-and-swap
+// tombstone that elects one notifier after every sibling has reached a terminal state.
+interface ExtraArtifactBatchPlan {
+  urls: string[];
+  total: number;
+  metadata?: MediaArtifactMetadata;
+  finalizing?: boolean;
+}
+
+function serializeExtraArtifactBatch(
+  urls: string[],
+  metadata?: MediaArtifactMetadata,
+): string {
+  const plan: ExtraArtifactBatchPlan = {
+    urls: urls.slice(0, MAX_EXTRA_ARTIFACTS),
+    total: urls.length,
+    ...(metadata ? { metadata } : {}),
+  };
+  try {
+    return JSON.stringify(plan);
+  } catch {
+    // Metadata that cannot be serialized must never fail the primary's completion — the plan
+    // (URLs + count) is what makes the batch recoverable.
+    return JSON.stringify({ urls: plan.urls, total: plan.total });
+  }
+}
+
+function parseExtraArtifactBatch(raw?: string | null): ExtraArtifactBatchPlan | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ExtraArtifactBatchPlan> | null;
+    if (!parsed || !Array.isArray(parsed.urls)) return null;
+    const urls = parsed.urls.filter((url): url is string => typeof url === 'string' && !!url);
+    const total = typeof parsed.total === 'number' && parsed.total >= urls.length
+      ? parsed.total
+      : urls.length;
+    return {
+      urls: urls.slice(0, MAX_EXTRA_ARTIFACTS),
+      total,
+      ...(parsed.metadata && typeof parsed.metadata === 'object'
+        ? { metadata: parsed.metadata as MediaArtifactMetadata }
+        : {}),
+      ...(parsed.finalizing === true ? { finalizing: true } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Deterministic sibling id: a resume/replay of the same primary must address the SAME row for
+// each extra index, so a crash between creating and completing a sibling can neither duplicate
+// a File row nor orphan a pending job.
+function extraArtifactSiblingId(primaryId: string, index: number): string {
+  return `${primaryId}-x${index}`;
+}
+
 const OPERATION_FOLDER: Record<string, string> = {
   image: 'images',
   video: 'video',
@@ -187,6 +246,7 @@ export class MediaJobLifecycleService {
   // ── Job creation / provider-reference tracking ──
 
   async createPendingJob(params: {
+    id?: string;
     organizationId: string;
     userId?: string;
     provider: string;
@@ -199,6 +259,7 @@ export class MediaJobLifecycleService {
     inputJson?: string | null;
   }): Promise<AIMediaJob> {
     return this._aiSettings.createMediaJob({
+      id: params.id,
       organizationId: params.organizationId,
       userId: params.userId,
       provider: params.provider,
@@ -359,7 +420,13 @@ export class MediaJobLifecycleService {
       // concurrent invocations both see `completed`; only the one that flips the row
       // out of pending/processing downloads/stores/notifies — the loser short-circuits.
       if (!(await this._claimForCompletion(job.id, job.organizationId))) return 'skipped';
-      const ok = await this.completeJob(job, poll.artifactUrl, poll.metadata, job.folderId);
+      // §6.2 crash-recovery: the extra-artifact plan is persisted atomically with the primary's
+      // terminal write, BEFORE any sibling lands. A process death between the primary completing
+      // and the fan-out (or mid-fan-out) therefore leaves a durable record the sweep can finish,
+      // instead of paid extras discoverable only as File rows with no batch notice.
+      const ok = await this.completeJob(job, poll.artifactUrl, poll.metadata, job.folderId, {
+        extraArtifactUrls: poll.extraArtifactUrls,
+      });
       // Land any additional artifacts from the SAME generation (e.g. Suno returns 2 clips) as
       // sibling completed jobs. Done after the primary completes: the atomic claim above already
       // guarantees a single winner, so siblings are created exactly once. (Primary-first ordering
@@ -397,52 +464,313 @@ export class MediaJobLifecycleService {
   // Land extra artifacts from a single generation as independent sibling completed jobs.
   // Public entry point shared by the async poll path (extraArtifactUrls) and the sync
   // studio path (a multi-image generateImage returns the full set inline); applies the
-  // §6.2 fan-out cap in one place. Returns the number of extras actually saved and sends
-  // one aggregate notice for the batch — see `_landExtraArtifacts`.
+  // §6.2 fan-out cap in one place. Returns the number of extras actually saved and sends one
+  // aggregate notice for the batch — see `_landExtraArtifactBatch`.
+  //
+  // Crash-safe: the durable plan lives on the primary row (`extraArtifactsJson`), written by
+  // `completeJob` in the same update that marks the primary completed. A process death before
+  // or during this loop therefore leaves an outstanding plan that `resumePendingExtraArtifactBatches`
+  // finishes on the next sweep — the already-landed extras get their batch notice, and the
+  // paid extras the dead process never attempted are still downloaded instead of being lost
+  // behind the primary's completed claim.
   async landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
   ): Promise<number> {
     if (!urls.length) return 0;
-    // Pass the whole batch through: the private fan-out applies the §6.2 cap but still needs
-    // the original length so the notice can account for every artifact the provider returned.
-    const { saved, reasons, overCap } = await this._landExtraArtifacts(primary, urls, metadata);
-    const dropped = reasons.length + overCap;
-    // Siblings land with notify:false so a batch does not fire one notice per extra, but the
-    // primary's single "ready" notice does not mention them either. One aggregate notice tells
-    // the user what landed and — when the cap or a storage failure dropped paid extras — what
-    // did not, instead of leaving the loss discoverable only in Files or the logs.
-    if (dropped === 0) {
-      if (saved > 0) {
-        await this._notify(
-          primary,
-          'success',
-          `AI ${primary.operation} batch ready`,
-          `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
-            saved === 1 ? 'was' : 'were'
-          } saved to the media library, alongside the first.`,
-          {
-            link: '/files',
-            metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
-          },
+    // Re-read the row: `completeJob` persists the plan atomically with the completion, but the
+    // caller's `primary` object predates that write. A caller that completed the primary without
+    // passing `extraArtifactUrls` (or a direct call) records the plan here, before any sibling.
+    let plan: ExtraArtifactBatchPlan | null = null;
+    try {
+      const current = await this.getJob(primary.id, primary.organizationId);
+      plan = parseExtraArtifactBatch(current?.extraArtifactsJson);
+    } catch (err) {
+      this._logger.warn(
+        `Could not read the extra-artifact plan for job ${primary.id}: ${(err as Error).message}`,
+      );
+    }
+    if (!plan) {
+      plan = {
+        urls: urls.slice(0, MAX_EXTRA_ARTIFACTS),
+        total: urls.length,
+        ...(metadata ? { metadata } : {}),
+      };
+      try {
+        await this._aiSettings.updateMediaJob(primary.organizationId, primary.id, {
+          extraArtifactsJson: JSON.stringify(plan),
+          extraBatchPending: true,
+        });
+      } catch (err) {
+        // Best-effort durability: the fan-out still runs (the artifacts are paid for), it just
+        // cannot be resumed if this process dies before finishing.
+        this._logger.warn(
+          `Could not persist the extra-artifact plan for job ${primary.id}: ${(err as Error).message}`,
         );
       }
-      return saved;
+    }
+    return this._landExtraArtifactBatch(primary, plan);
+  }
+
+  // §6.2 crash-recovery: finish every outstanding batch whose fan-out never completed. Called by
+  // the media-jobs sweep; bounded so one sweep cannot spend unbounded time downloading.
+  async resumePendingExtraArtifactBatches(limit = 20): Promise<number> {
+    let batches: AIMediaJob[] = [];
+    try {
+      batches = await this._aiSettings.getPendingExtraArtifactBatches(limit);
+    } catch (err) {
+      this._logger.warn(`Extra-artifact batch lookup failed: ${(err as Error).message}`);
+      return 0;
+    }
+    let resumed = 0;
+    for (const primary of batches) {
+      const plan = parseExtraArtifactBatch(primary.extraArtifactsJson);
+      if (!plan) {
+        // The plan is unreadable (or empty): drop it so the sweep stops selecting the row.
+        await this._clearExtraArtifactBatch(primary);
+        continue;
+      }
+      try {
+        await this._landExtraArtifactBatch(primary, plan);
+        resumed++;
+      } catch (err) {
+        // One broken batch never fails the sweep; its plan stays for the next pass.
+        this._logger.warn(
+          `Extra-artifact batch resume failed for job ${primary.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (resumed > 0) {
+      this._logger.warn(`Resumed ${resumed} unfinished extra-artifact batch(es)`);
+    }
+    return resumed;
+  }
+
+  // Bring one durable batch to a terminal state: create/land the missing siblings idempotently,
+  // then elect exactly one notifier. A sibling still in flight (another worker mid-completion,
+  // or one waiting for the stale-`landing` reclaim) keeps the plan outstanding for the next
+  // sweep rather than being reported as lost.
+  private async _landExtraArtifactBatch(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+  ): Promise<number> {
+    if (plan.finalizing) {
+      // A previous finalizer claimed the notice and died before clearing the plan: send it from
+      // the persisted sibling rows instead of leaving the batch silently unnotified.
+      const outcome = await this._tallyExtraArtifactBatch(primary, plan);
+      if (outcome.pending > 0) return outcome.saved;
+      return this._notifyExtraArtifactBatch(primary, plan, outcome);
+    }
+    const outcome = await this._landAttemptableExtraArtifacts(primary, plan);
+    if (outcome.pending > 0) return outcome.saved;
+    return this._notifyExtraArtifactBatch(primary, plan, outcome);
+  }
+
+  // Create/complete each attemptable sibling exactly once. Sibling ids are derived from the
+  // primary id + index, so a resumed or concurrent fan-out addresses the same rows: a crash
+  // between create and complete leaves a pending sibling the next pass lands, and a crash after
+  // complete but before the notice cannot duplicate the File row.
+  private async _landAttemptableExtraArtifacts(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+  ): Promise<{ saved: number; reasons: string[]; pending: number }> {
+    let saved = 0;
+    const reasons: string[] = [];
+    let pending = 0;
+    for (let index = 0; index < plan.urls.length; index++) {
+      const url = plan.urls[index];
+      try {
+        const sibling = await this._getOrCreateExtraArtifactSibling(primary, plan, index);
+        if (sibling.status === 'completed') {
+          saved++;
+          continue;
+        }
+        if (sibling.status === 'failed') {
+          reasons.push(extraArtifactFailureReason(sibling.error));
+          continue;
+        }
+        // Claim the terminal transition so a live fan-out racing the sweep cannot download and
+        // store the same sibling twice. A loser re-reads: completed counts as saved, failed as
+        // dropped, and anything else stays pending for the next pass.
+        if (!(await this._claimForCompletion(sibling.id, sibling.organizationId))) {
+          const after = await this.getJob(sibling.id, sibling.organizationId).catch(() => null);
+          if (after?.status === 'completed') {
+            saved++;
+          } else if (after?.status === 'failed') {
+            reasons.push(extraArtifactFailureReason(after.error));
+          } else {
+            pending++;
+          }
+          continue;
+        }
+        if (await this.completeJob(sibling, url, plan.metadata, primary.folderId, { notify: false })) {
+          saved++;
+          continue;
+        }
+        // completeJob records the failure on the sibling row and returns false. Re-read it to
+        // quote the redacted reason; a row still pending/processing/landing is retryable and
+        // must not be reported as finally lost.
+        const after = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
+        if (after?.status === 'completed') {
+          saved++;
+        } else if (after?.status === 'failed') {
+          reasons.push(extraArtifactFailureReason(after.error));
+        } else {
+          pending++;
+        }
+      } catch (err) {
+        reasons.push(extraArtifactFailureReason((err as Error).message));
+        this._logger.warn(
+          `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return { saved, reasons, pending };
+  }
+
+  private async _getOrCreateExtraArtifactSibling(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+    index: number,
+  ): Promise<AIMediaJob> {
+    const siblingId = extraArtifactSiblingId(primary.id, index);
+    const existing = await this.getJob(siblingId, primary.organizationId);
+    if (existing) return existing;
+    try {
+      return await this.createPendingJob({
+        id: siblingId,
+        organizationId: primary.organizationId,
+        userId: primary.userId ?? undefined,
+        provider: primary.provider,
+        operation: primary.operation as AsyncOperation,
+        folderId: primary.folderId,
+        model: primary.model,
+        version: primary.version,
+        inputJson: primary.inputJson,
+      });
+    } catch (err) {
+      // Lost a create race to a concurrent fan-out: its row is the one to drive.
+      const raced = await this.getJob(siblingId, primary.organizationId).catch(() => null);
+      if (raced) return raced;
+      throw err;
+    }
+  }
+
+  // Best-effort tally from the persisted sibling rows, used only to replay a finalized batch
+  // whose notifier died before sending. A row that no longer exists is reported as dropped.
+  private async _tallyExtraArtifactBatch(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+  ): Promise<{ saved: number; reasons: string[]; pending: number }> {
+    let saved = 0;
+    const reasons: string[] = [];
+    let pending = 0;
+    for (let index = 0; index < plan.urls.length; index++) {
+      const siblingId = extraArtifactSiblingId(primary.id, index);
+      let sibling: AIMediaJob | null = null;
+      try {
+        sibling = await this.getJob(siblingId, primary.organizationId);
+      } catch {
+        pending++;
+        continue;
+      }
+      if (!sibling) {
+        reasons.push('the extra artifact record is no longer available');
+      } else if (sibling.status === 'completed') {
+        saved++;
+      } else if (sibling.status === 'failed') {
+        reasons.push(extraArtifactFailureReason(sibling.error));
+      } else {
+        pending++;
+      }
+    }
+    return { saved, reasons, pending };
+  }
+
+  // Elect one notifier with a CAS on the plan, then send the aggregate notice. The plan moves to
+  // its `finalizing` tombstone first so a live completion racing the sweep cannot fire a second
+  // notice; it is cleared only after `notify()` reports success, so a crashed/failed notification
+  // is retried by the sweep instead of vanishing. At-least-once: a crash between the notification
+  // insert and the clear can re-send the same notice — losing it is the failure mode this fixes.
+  private async _notifyExtraArtifactBatch(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+    outcome: { saved: number; reasons: string[]; pending: number },
+  ): Promise<number> {
+    if (!plan.finalizing) {
+      const current = await this.getJob(primary.id, primary.organizationId).catch(() => null);
+      const expected = current?.extraArtifactsJson;
+      if (!expected) return outcome.saved;
+      // Another worker claimed finalization while our fan-out pass was running. It owns the
+      // notice — do not replay it and duplicate the notification.
+      if (parseExtraArtifactBatch(expected)?.finalizing) return outcome.saved;
+      const claimed = await this._aiSettings
+        .claimExtraArtifactBatchState(
+          primary.organizationId,
+          primary.id,
+          expected,
+          JSON.stringify({ ...plan, finalizing: true }),
+        )
+        .catch(() => false);
+      if (!claimed) return outcome.saved;
+    }
+    const notified = await this._sendExtraArtifactBatchNotice(primary, plan, outcome);
+    if (notified) await this._clearExtraArtifactBatch(primary);
+    return outcome.saved;
+  }
+
+  private async _clearExtraArtifactBatch(primary: AIMediaJob): Promise<void> {
+    try {
+      await this._aiSettings.clearExtraArtifactBatch(primary.organizationId, primary.id);
+    } catch (err) {
+      this._logger.warn(
+        `Could not clear the extra-artifact plan for job ${primary.id}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  // Siblings land with notify:false so a batch does not fire one notice per extra, but the
+  // primary's single "ready" notice does not mention them either. One aggregate notice tells
+  // the user what landed and — when the cap or a storage failure dropped paid extras — what
+  // did not, instead of leaving the loss discoverable only in Files or the logs.
+  private async _sendExtraArtifactBatchNotice(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+    outcome: { saved: number; reasons: string[]; pending: number },
+  ): Promise<boolean> {
+    const { saved, reasons } = outcome;
+    const attempted = plan.total;
+    const overCap = Math.max(0, attempted - plan.urls.length);
+    const dropped = reasons.length + overCap;
+    if (dropped === 0) {
+      if (saved === 0) return true;
+      return this._notify(
+        primary,
+        'success',
+        `AI ${primary.operation} batch ready`,
+        `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
+          saved === 1 ? 'was' : 'were'
+        } saved to the media library, alongside the first.`,
+        {
+          link: '/files',
+          metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
+        },
+      );
     }
 
-    const files = `extra ${primary.operation} file${urls.length === 1 ? '' : 's'}`;
+    const files = `extra ${primary.operation} file${attempted === 1 ? '' : 's'}`;
     const message = saved > 0
-      ? `${saved} of ${urls.length} ${files} from this batch ${
+      ? `${saved} of ${attempted} ${files} from this batch ${
           saved === 1 ? 'was' : 'were'
         } saved to the media library. ${dropped} ${
           dropped === 1 ? 'was' : 'were'
         } not saved: ${this._extraArtifactLossReason(reasons, overCap)}`
-      : `None of the ${urls.length} ${files} from this batch could be saved: ${this._extraArtifactLossReason(
+      : `None of the ${attempted} ${files} from this batch could be saved: ${this._extraArtifactLossReason(
           reasons,
           overCap,
         )}`;
-    await this._notify(
+    return this._notify(
       primary,
       'success',
       `AI ${primary.operation} batch ${saved > 0 ? 'partly saved' : 'not saved'}`,
@@ -452,14 +780,13 @@ export class MediaJobLifecycleService {
         metadata: {
           extraCount: saved,
           batchPrimaryJobId: primary.id,
-          attemptedExtras: urls.length,
+          attemptedExtras: attempted,
           savedExtras: saved,
           droppedExtras: dropped,
           overCapExtras: overCap,
         },
       },
     );
-    return saved;
   }
 
   // Borrow a bounded, de-duplicated reason for the batch notice. A real storage failure stays
@@ -478,72 +805,6 @@ export class MediaJobLifecycleService {
     return unique.slice(0, 2).join('; ');
   }
 
-  // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
-  // takes) as independent sibling jobs, each already completed, so every clip becomes its own
-  // File row + render-queue card. Best-effort: a dropped sibling is logged and never fails the
-  // primary job's completion, but the batch was billed in full — so the count and redacted
-  // reasons are returned for the aggregate notice rather than disappearing into the logs.
-  private async _landExtraArtifacts(
-    primary: AIMediaJob,
-    urls: string[],
-    metadata?: MediaArtifactMetadata,
-  ): Promise<{ saved: number; reasons: string[]; overCap: number }> {
-    let saved = 0;
-    const reasons: string[] = [];
-    // §6.2 still bounds downloads + File rows, so only the prefix is attempted; the overflow
-    // is carried as a count so the notice can report the rest of the paid batch.
-    const attemptable = urls.slice(0, MAX_EXTRA_ARTIFACTS);
-    const overCap = urls.length - attemptable.length;
-    for (const url of attemptable) {
-      try {
-        const sibling = await this.createPendingJob({
-          organizationId: primary.organizationId,
-          userId: primary.userId ?? undefined,
-          provider: primary.provider,
-          operation: primary.operation as AsyncOperation,
-          folderId: primary.folderId,
-          model: primary.model,
-          version: primary.version,
-          inputJson: primary.inputJson,
-        });
-        if (await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false })) {
-          saved++;
-          continue;
-        }
-        // completeJob records the failure on the sibling row and returns false. Re-read it to
-        // quote the redacted reason; a row still pending/processing/landing is retryable (e.g.
-        // the transient-artifact retry path) and must not be reported as finally lost.
-        const failed = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
-        if (
-          failed?.status === 'pending' ||
-          failed?.status === 'processing' ||
-          failed?.status === 'landing'
-        ) {
-          continue;
-        }
-        const reason =
-          failed?.status === 'failed'
-            ? extraArtifactFailureReason(failed.error)
-            : extraArtifactFailureReason(null);
-        reasons.push(reason);
-        this._logger.warn(
-          `Dropped extra artifact for job ${primary.id} (sibling ${sibling.id}): ${reason}`,
-        );
-      } catch (err) {
-        reasons.push(extraArtifactFailureReason((err as Error).message));
-        this._logger.warn(
-          `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
-        );
-      }
-    }
-    if (overCap > 0) {
-      this._logger.warn(
-        `Batch for job ${primary.id} returned ${urls.length} extra artifacts; ` +
-          `${overCap} exceeded the ${MAX_EXTRA_ARTIFACTS}-artifact fan-out cap and were not landed`,
-      );
-    }
-    return { saved, reasons, overCap };
-  }
 
   // Download the artifact (provider URLs expire), land it in tenant storage under the
   // provider root's typed folder, persist metadata, mark completed and notify (§11.2/11.5/11.7).
@@ -663,7 +924,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string,
     metadata?: MediaArtifactMetadata,
     folderId?: string | null,
-    options?: { notify?: boolean },
+    options?: { notify?: boolean; extraArtifactUrls?: string[] },
   ): Promise<boolean> {
     try {
       const stored = await this.storeArtifact({
@@ -675,7 +936,14 @@ export class MediaJobLifecycleService {
         metadata,
         folderId,
       });
-      return await this._finishJobCompletion(job, stored, options);
+      return await this._finishJobCompletion(job, stored, {
+        notify: options?.notify,
+        // §6.2 crash-recovery: persist the extra-artifact plan in the SAME update that marks the
+        // primary completed, so a crash between completion and the fan-out is recoverable.
+        extraArtifactsJson: options?.extraArtifactUrls?.length
+          ? serializeExtraArtifactBatch(options.extraArtifactUrls, metadata)
+          : undefined,
+      });
     } catch (err) {
       await this.failJob(job, `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`, {
         notify: options?.notify,
@@ -717,12 +985,17 @@ export class MediaJobLifecycleService {
   private async _finishJobCompletion(
     job: AIMediaJob,
     stored: StoredArtifact,
-    options?: { notify?: boolean },
+    options?: { notify?: boolean; extraArtifactsJson?: string },
   ): Promise<boolean> {
     await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
       status: 'completed',
       artifactUrl: stored.path,
       error: null,
+      // §6.2 crash-recovery: the batch plan is part of the terminal transition, never a later
+      // second write — otherwise a crash in between would still lose the paid extras.
+      ...(options?.extraArtifactsJson
+        ? { extraArtifactsJson: options.extraArtifactsJson, extraBatchPending: true }
+        : {}),
     });
 
     if (stored.mediaType === 'video') {
@@ -937,6 +1210,9 @@ export class MediaJobLifecycleService {
 
   async processPendingJobs(limit = 100): Promise<{ processed: number; completed: number; failed: number }> {
     await this.reclaimStaleLandingJobs();
+    // §6.2 crash-recovery: finish extra-artifact batches whose fan-out died mid-loop. Their
+    // primary is already `completed`, so the pending/processing sweep below can never see them.
+    await this.resumePendingExtraArtifactBatches();
 
     const jobs = await this._aiSettings.getPendingMediaJobs(limit);
     let completed = 0;
@@ -1050,13 +1326,16 @@ export class MediaJobLifecycleService {
     return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
   }
 
+  // Returns whether the notice was actually persisted. The batch finalizer relies on this: it
+  // only clears the durable plan after a successful insert, so a failed notification is retried
+  // by the sweep instead of being silently dropped.
   private async _notify(
     job: AIMediaJob,
     type: 'success' | 'fail',
     subject: string,
     message: string,
     extra?: { link?: string; metadata?: Record<string, unknown> },
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this._notificationService.notify({
         orgId: job.organizationId,
@@ -1067,8 +1346,10 @@ export class MediaJobLifecycleService {
         metadata: { ...extra?.metadata, mediaJobId: job.id, operation: job.operation },
         channels: { email: false, push: false, inApp: true },
       });
+      return true;
     } catch (err) {
       this._logger.warn(`Media job notification failed: ${(err as Error).message}`);
+      return false;
     }
   }
 }

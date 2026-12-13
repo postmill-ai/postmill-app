@@ -211,6 +211,7 @@ export class AiSettingsRepository {
 
   // ── AIMediaJob ──
   createMediaJob(data: {
+    id?: string;
     organizationId: string;
     userId?: string;
     provider: string;
@@ -242,6 +243,8 @@ export class AiSettingsRepository {
       model?: string | null;
       version?: string | null;
       inputJson?: string | null;
+      extraArtifactsJson?: string | null;
+      extraBatchPending?: boolean;
       creditType?: string | null;
     },
   ) {
@@ -407,6 +410,42 @@ export class AiSettingsRepository {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { status: 'landing', updatedAt: { lt: cutoff } },
       data: { status: 'processing' },
+    });
+    return res.count;
+  }
+
+  // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
+  // `extraBatchPending` is true only while a plan is outstanding, so this scan stays bounded
+  // even against a large history of completed jobs.
+  getPendingExtraArtifactBatches(limit = 20) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { extraBatchPending: true },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  // Compare-and-swap on the durable batch plan: only the caller whose expected snapshot still
+  // matches may move the batch to its next state, so a live completion racing the sweep can
+  // never both finalize (and notify for) one batch.
+  async claimExtraArtifactBatchState(
+    organizationId: string,
+    id: string,
+    expectedJson: string,
+    nextJson: string,
+  ): Promise<boolean> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, extraArtifactsJson: expectedJson },
+      data: { extraArtifactsJson: nextJson },
+    });
+    return res.count === 1;
+  }
+
+  // The batch is finalized (or unrecoverable): drop the plan so the sweep stops selecting it.
+  async clearExtraArtifactBatch(organizationId: string, id: string): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, extraBatchPending: true },
+      data: { extraArtifactsJson: null, extraBatchPending: false },
     });
     return res.count;
   }

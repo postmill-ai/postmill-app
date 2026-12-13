@@ -223,13 +223,22 @@ export class MediaStudioService {
         const result = await adapter.generateImage(promptStr, options);
         const url = result.image || result.images?.[0];
         if (!url) throw new Error('Provider returned no image');
-        const ok = await this._lifecycle.completeJob(job, url, result.metadata, job.folderId);
-        if (!ok) throw new Error('Failed to store generated image');
         // Multi-image generations bill for the whole batch (Higgsfield Soul, Ideogram/Recraft
         // n>1, OpenAI-compatible hubs, …): land every extra image as its own sibling completed
         // job — primary-first, exactly like the async poll path's extraArtifactUrls fan-out.
-        if (result.images && result.images.length > 1) {
-          await this._lifecycle.landExtraArtifacts(job, result.images.slice(1), result.metadata);
+        // The plan rides on the primary's completion update so a crash between the two (or
+        // mid-fan-out) is resumed by the sweep rather than stranding paid images.
+        const extras = result.images && result.images.length > 1 ? result.images.slice(1) : [];
+        const ok = await this._lifecycle.completeJob(
+          job,
+          url,
+          result.metadata,
+          job.folderId,
+          extras.length ? { extraArtifactUrls: extras } : undefined,
+        );
+        if (!ok) throw new Error('Failed to store generated image');
+        if (extras.length) {
+          await this._lifecycle.landExtraArtifacts(job, extras, result.metadata);
         }
         return { jobId: job.id };
       }

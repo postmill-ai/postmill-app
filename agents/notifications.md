@@ -80,6 +80,18 @@ carried as a not-saved count, so artifacts the provider returned and billed for 
 never silently absent from the notice. The aggregate notice is sent once per primary job — the
 completion claim short-circuits re-runs.
 
+The fan-out is crash-safe. The batch plan (`urls` + metadata + the full provider-returned count) is
+persisted on the primary `AIMediaJob` in the same write that marks it `completed`
+(`extraArtifactsJson` / `extraBatchPending`), before the first sibling is created. A process death
+before or during the fan-out therefore leaves an outstanding plan that
+`resumePendingExtraArtifactBatches` finishes on the media-jobs sweep: already-landed extras are
+counted (never re-downloaded), the remaining paid extras are landed, and the one aggregate notice is
+sent only after every attemptable sibling is terminal. The notice is cleared from the plan only
+after `notify()` succeeds, so a failed notification is retried instead of lost; the CAS that elects
+the notifier prevents a live fan-out racing the sweep from sending a duplicate. A sibling that is
+still in flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never
+reported as lost.
+
 ## The 10 categories — three lockstep places
 
 Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget`,

@@ -525,6 +525,7 @@ export class AiSettingsService {
   // ── AIMediaJob ──
 
   createMediaJob(data: {
+    id?: string;
     organizationId: string;
     userId?: string;
     provider: string;
@@ -556,6 +557,8 @@ export class AiSettingsService {
       model?: string | null;
       version?: string | null;
       inputJson?: string | null;
+      extraArtifactsJson?: string | null;
+      extraBatchPending?: boolean;
       creditType?: string | null;
     },
   ) {
@@ -606,6 +609,30 @@ export class AiSettingsService {
   // between the completion claim and the terminal write) back to `processing`.
   reclaimStaleLandingJobs(cutoff: Date) {
     return this._repository.reclaimStaleLandingJobs(cutoff);
+  }
+
+  // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
+  getPendingExtraArtifactBatches(limit = 20) {
+    return this._repository.getPendingExtraArtifactBatches(limit);
+  }
+
+  // §6.2 crash-recovery: CAS on the durable batch plan — exactly one caller advances it.
+  claimExtraArtifactBatchState(
+    organizationId: string,
+    id: string,
+    expectedJson: string,
+    nextJson: string,
+  ) {
+    return this._repository.claimExtraArtifactBatchState(
+      organizationId,
+      id,
+      expectedJson,
+      nextJson,
+    );
+  }
+
+  clearExtraArtifactBatch(organizationId: string, id: string) {
+    return this._repository.clearExtraArtifactBatch(organizationId, id);
   }
 
   // ── AIPromptLibraryItem ──

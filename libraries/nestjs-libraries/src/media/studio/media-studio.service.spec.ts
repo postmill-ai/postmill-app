@@ -216,6 +216,8 @@ describe('MediaStudioService', () => {
         'https://provider.test/out.png',
         undefined,
         undefined,
+        // single image: no extra-artifact plan on the completion write
+        undefined,
       );
     });
 
@@ -348,6 +350,10 @@ describe('MediaStudioService', () => {
         'https://provider.test/a.png',
         metadata,
         undefined,
+        // the plan rides on the primary's completion write so a crash mid-fan-out is recoverable
+        {
+          extraArtifactUrls: ['https://provider.test/b.png', 'https://provider.test/c.png'],
+        },
       );
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledTimes(1);
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledWith(
