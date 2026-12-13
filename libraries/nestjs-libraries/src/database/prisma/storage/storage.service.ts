@@ -613,13 +613,15 @@ export class StorageService {
     const targetAdapter = this.#buildAdapter(target);
 
     // Where migrated files land in the folder tree (#52), and the provenance to
-    // stamp on each moved File row (null = platform base). A LOCAL target is the
-    // platform base when local disk is the platform, so normalize it the same way
-    // writes do.
+    // stamp on each moved File row (null = platform base). Normalize through the
+    // same helper as writes: a LOCAL target is the platform base when local disk
+    // is the platform (null), but a distinct backend on an S3 platform base and
+    // must keep its id — otherwise the moved rows would resolve to S3 and strand
+    // the local copies.
     let targetFolderId: string | null = null;
     const targetStorageProviderId = await this.normalizeStorageProviderId(
       orgId,
-      target.type === StorageProviderType.LOCAL ? null : targetId
+      targetId
     );
     if (target.type !== StorageProviderType.LOCAL) {
       const existing = await this._storageRepository.findMountFolder(

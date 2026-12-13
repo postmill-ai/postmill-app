@@ -260,9 +260,11 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
 
   function repoForMigrate(page: any[]) {
     return makeRepo({
-      findById: vi.fn().mockImplementation((id: string) =>
-        Promise.resolve(id === 'src' ? source : target)
-      ),
+      findById: vi
+        .fn()
+        .mockImplementation((_orgId: string, id: string) =>
+          Promise.resolve(id === 'src' ? source : target)
+        ),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
     });
   }
@@ -295,6 +297,40 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(res.done).toBe(true);
     expect(repo.updateMediaLocation).toHaveBeenCalledWith('org-1', 'm1', 'new-path', null, null);
     expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+  });
+
+  it('stamps a LOCAL target with its own provenance on an S3 platform base', async () => {
+    // With STORAGE_PROVIDER=s3 the LOCAL config is a distinct backend, not the
+    // platform base. A migrated row must keep pointing at it, or later reads,
+    // moves and deletes would resolve to S3 while the bytes are on local disk.
+    const previous = { ...process.env };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'test-key';
+    process.env.S3_SECRET_ACCESS_KEY = 'test-secret';
+    process.env.S3_BUCKET = 'platform-bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const repo = repoForMigrate([
+        { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+      ]);
+      adapterMock.readFile.mockResolvedValue(Buffer.alloc(10));
+      adapterMock.writeBuffer.mockResolvedValue('new-path');
+      const service = makeStorageService(repo);
+
+      const res = await service.migrate('src', 'tgt', 'org-1');
+
+      expect(res).toMatchObject({ migrated: 1, failed: 0, done: true });
+      expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+        'org-1',
+        'm1',
+        'new-path',
+        null,
+        'tgt'
+      );
+    } finally {
+      process.env = previous;
+    }
   });
 
   it('keeps the source when target verification fails (size mismatch)', async () => {
