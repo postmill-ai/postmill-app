@@ -5436,6 +5436,6 @@
   "sell_mode_image": "Görsel tasarım",
   "sell_mode_video": "Video tasarımı",
   "sell_status_unknown": "Bilinmeyen durum",
-  "upload_save_failed": "Yüklenen medya kaydedilemedi.",
-  "upload_save_partial": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Kaydedilemeyenler: {{files}}"
+  "upload_save_failed": "{{file}} dosyasının kaydedildiği doğrulanamadı. Dosya kitaplığında zaten olabilir; yeniden yüklemeden önce orayı kontrol edin.",
+  "upload_save_partial": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler."
 }

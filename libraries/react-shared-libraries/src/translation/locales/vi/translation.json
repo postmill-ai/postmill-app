@@ -5436,6 +5436,6 @@
   "sell_mode_image": "Thiết kế hình ảnh",
   "sell_mode_video": "Thiết kế video",
   "sell_status_unknown": "Trạng thái không xác định",
-  "upload_save_failed": "Không thể lưu tệp đã tải lên.",
-  "upload_save_partial": "Đã lưu {{saved}} trên {{total}} tệp. Không thể lưu: {{files}}"
+  "upload_save_failed": "Không thể xác nhận rằng {{file}} đã được lưu. Tệp có thể đã có trong thư viện Tệp; hãy kiểm tra ở đó trước khi tải lên lại.",
+  "upload_save_partial": "Đã lưu {{saved}} trên {{total}} tệp. Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó."
 }

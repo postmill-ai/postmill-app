@@ -5436,6 +5436,6 @@
   "sell_mode_image": "图片设计",
   "sell_mode_video": "视频设计",
   "sell_status_unknown": "未知状态",
-  "upload_save_failed": "无法保存上传的媒体。",
-  "upload_save_partial": "已保存 {{saved}}/{{total}} 个文件。无法保存：{{files}}"
+  "upload_save_failed": "无法确认 {{file}} 是否已保存。它可能已在文件库中；请先在那里查看，再重新上传。",
+  "upload_save_partial": "已保存 {{saved}}/{{total}} 个文件。无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。"
 }

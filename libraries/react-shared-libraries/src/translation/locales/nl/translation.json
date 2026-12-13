@@ -5435,6 +5435,6 @@
   "sell_mode_image": "Afbeeldingsontwerp",
   "sell_mode_video": "Video-ontwerp",
   "sell_status_unknown": "Onbekende status",
-  "upload_save_failed": "Kan het geüploade bestand niet opslaan.",
-  "upload_save_partial": "{{saved}} van {{total}} bestanden opgeslagen. Kon niet opslaan: {{files}}"
+  "upload_save_failed": "Kon niet bevestigen dat {{file}} is opgeslagen. Het staat mogelijk al in je bestandenbibliotheek; controleer dat daar voordat je het opnieuw uploadt.",
+  "upload_save_partial": "{{saved}} van {{total}} bestanden opgeslagen. Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al."
 }
