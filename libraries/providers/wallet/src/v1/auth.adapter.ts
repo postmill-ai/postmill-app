@@ -166,14 +166,18 @@ class WalletAuthCapability implements AuthCapability {
     }
   }
 
-  async getUser(providerToken: string): Promise<AuthUserInfo> {
+  async getUser(providerToken: string): Promise<AuthUserInfo | false> {
+    // Fail closed. Returning a truthy { id: '', email: '' } made
+    // loginOrRegisterProvider treat an unverifiable callback as a real user,
+    // look up the shared empty provider id and mint a JWT/account for it
+    // (KAN-1629 review). false is the AuthCapability "cannot verify" result.
     if ((await this.getToken(providerToken)) === '') {
-      return { id: '', email: '' };
+      return false;
     }
 
     const payload = parseWalletPayload(providerToken);
     if (!payload) {
-      return { id: '', email: '' };
+      return false;
     }
 
     const { publicKey } = payload;

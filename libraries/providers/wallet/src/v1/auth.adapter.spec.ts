@@ -235,4 +235,26 @@ describe('walletAuthModule', () => {
       'Invalid wallet login payload',
     );
   });
+
+  // A truthy { id: '', email: '' } made loginOrRegisterProvider treat an
+  // unverifiable callback as a real user and mint an account/JWT for the
+  // shared empty provider id (KAN-1629 review). getUser must fail closed.
+  it.each([
+    ['non-base64 garbage', '%%%'],
+    ['empty code', ''],
+    ['base64 that is not JSON', Buffer.from('not json').toString('base64')],
+    ['JSON null', Buffer.from('null').toString('base64')],
+    ['missing signature', encoded({ publicKey, challenge: validChallenge })],
+  ])('getUser fails closed for %s', async (_label, code) => {
+    const { adapter } = makeCapability();
+
+    await expect(adapter.getUser(code)).resolves.toBe(false);
+  });
+
+  it('getUser fails closed when the challenge was never issued for the wallet', async () => {
+    const { adapter, redis } = makeCapability();
+    redis.values.delete(`wallet:${publicKey}`);
+
+    await expect(adapter.getUser(encoded(validPayload))).resolves.toBe(false);
+  });
 });

@@ -856,6 +856,35 @@ describe('AuthService (backend)', () => {
       ).rejects.toThrow('Invalid provider token');
     });
 
+    // The real wallet adapter used to map an unverifiable callback to the
+    // truthy { id: '', email: '' }, so register/login looked up the shared
+    // empty provider id and created or signed into an account (KAN-1629).
+    it.each([
+      ['register', () => makeRegisterBody({ providerToken: '%%%' })],
+      ['login', () => makeLoginBody({ providerToken: '%%%' })],
+    ])(
+      'rejects a malformed WALLET %s through the real adapter without creating an account (KAN-1629)',
+      async (_flow, body) => {
+        providerManager.getProvider.mockReturnValue(
+          walletProviderModules[0].create({
+            extras: {
+              redis: { get: vi.fn(), set: vi.fn().mockResolvedValue('OK') },
+            },
+          } as never)
+        );
+
+        await expect(
+          service.routeAuth(Provider.WALLET, body(), 'ip', 'ua')
+        ).rejects.toThrow('Invalid provider token');
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+        expect(usersService.createSession).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
     it('consumes a single-use provider credential before resolving the account', async () => {
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
       usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
@@ -1737,13 +1766,19 @@ describe('AuthService (backend)', () => {
       expect(providerInstance.generateLink).toHaveBeenCalledWith({ state: 's' });
     });
 
-    it('checkExists rejects an invalid provider user', async () => {
+    it('checkExists rejects an invalid provider user with a recoverable 400', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue(null);
 
-      await expect(service.checkExists('GITHUB', 'code')).rejects.toThrow(
-        'Invalid user'
-      );
+      await expect(service.checkExists('GITHUB', 'code')).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('checkExists returns a jwt for an existing account', async () => {
@@ -1946,6 +1981,19 @@ describe('AuthService (backend)', () => {
         BadRequestException
       );
       expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('checkExists turns a false provider user into a recoverable 400 before any account lookup', async () => {
+      // Wallet's getUser can fail on the second verification if the one-time
+      // challenge expires between checkExists's getToken guard and getUser.
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue(false);
+
+      await expect(service.checkExists('WALLET', 'code')).rejects.toMatchObject({
+        status: 400,
+      });
       expect(usersService.getUserByProvider).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });

@@ -625,7 +625,13 @@ export class AuthService {
     }
     const user = await providerInstance.getUser(token);
     if (!user) {
-      throw new Error('Invalid user');
+      // The adapter could not verify the caller. Wallet can hit this on the
+      // second getToken call inside getUser if the one-time challenge expires
+      // between the guard above and here; it is still a recoverable client
+      // error, not the 500 an uncaught Error would produce (KAN-1629).
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,
