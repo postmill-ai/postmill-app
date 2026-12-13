@@ -20,6 +20,11 @@ import {
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import {
+  navigateToNoWorkspace,
+  stashNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
+import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -557,10 +562,18 @@ export function useUppyUploader(props: {
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
+        //
+        // `/files/save-media` persists one row per call. A batch that loses
+        // workspace membership mid-flight can therefore have already written
+        // rows when a later call answers 403 NO_WORKSPACE. Settle every call
+        // independently, confirm the rows that did land, and keep the tab open
+        // long enough to report them: the layout defers the redirect for these
+        // requests, so the uploader owns the route out of the tab.
         const settledResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order, folderId }) => {
-            const response = await fetchRef.current('/files/save-media', {
+            const init: DeferredNoWorkspaceRedirectInit = {
               method: 'POST',
+              deferNoWorkspaceRedirect: true,
               body: JSON.stringify({
                 name,
                 originalName,
@@ -571,9 +584,16 @@ export function useUppyUploader(props: {
                 // the server keeps its existing root behavior.
                 ...(folderId ? { folderId } : {}),
               }),
-            });
+            };
+            const response = await fetchRef.current('/files/save-media', init);
 
             if (!response.ok) {
+              if (response.status === 403) {
+                const body = await response.json().catch(() => null);
+                if (body?.error === 'NO_WORKSPACE') {
+                  return { name, order, file: null, noWorkspace: true as const };
+                }
+              }
               return { name, order, file: null };
             }
 
@@ -605,14 +625,23 @@ export function useUppyUploader(props: {
 
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
+        const lostWorkspace = saveResults.some(
+          (result) => 'noWorkspace' in result && result.noWorkspace
+        );
 
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
+        if (lostWorkspace && savedRows.length > 0) {
+          // Record the notice before any callback runs, so a host that
+          // navigates in `onUploadSuccess` cannot lose it.
+          stashNoWorkspaceSavedMedia(savedRows.length);
+        }
+
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
+        if (refusedNames.length > 0 && !lostWorkspace) {
           const refused = refusedNames.join(', ');
           toastRef.current.show(
             toSave.length > 1
@@ -645,6 +674,12 @@ export function useUppyUploader(props: {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
           }
           callbacksRef.current.onUploadSuccess(savedRows);
+        }
+
+        if (lostWorkspace) {
+          // The layout skipped its redirect for this batch; route now so the
+          // notice on /no-workspace reports how many rows were saved.
+          navigateToNoWorkspace();
         }
         return;
       }

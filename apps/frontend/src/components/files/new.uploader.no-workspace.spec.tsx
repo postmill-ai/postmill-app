@@ -1,0 +1,305 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readNoWorkspaceSavedMedia } from '@postmill-ai/frontend/components/layout/no.workspace';
+
+const h = vi.hoisted(() => ({
+  instances: [] as any[],
+  transloadit: [] as string[],
+  fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
+  setLocked: vi.fn(),
+  toast: vi.fn(),
+  navigateToNoWorkspace: vi.fn(),
+}));
+
+vi.mock('@uppy/core', () => {
+  class BasePlugin {}
+
+  class Uppy {
+    files: Record<string, any> = {};
+    handlers: Record<string, ((...args: any[]) => any)[]> = {};
+
+    constructor() {
+      h.instances.push(this);
+    }
+
+    addPreProcessor() {}
+
+    use() {}
+
+    on(event: string, callback: (...args: any[]) => any) {
+      (this.handlers[event] ||= []).push(callback);
+    }
+
+    removeFile(id: string) {
+      delete this.files[id];
+    }
+
+    setFileMeta() {}
+
+    setFileState() {}
+
+    setOptions() {}
+
+    getFiles() {
+      return Object.values(this.files);
+    }
+
+    getState() {
+      return { files: this.files };
+    }
+
+    clear() {}
+
+    emit(event: string, ...args: any[]) {
+      return Promise.all(
+        (this.handlers[event] || []).map((callback) => callback(...args)),
+      );
+    }
+  }
+
+  return { default: Uppy, Uppy, BasePlugin };
+});
+
+vi.mock('@uppy/compressor', () => ({
+  default: class Compressor {},
+}));
+
+vi.mock('@uppy/react', () => ({
+  Dashboard: () => null,
+}));
+
+vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
+  getUppyUploadPlugin: () => ({ plugin: class Plugin {}, options: {} }),
+}));
+
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => ({
+    backendUrl: 'http://backend.test',
+    disableImageCompression: true,
+    transloadit: h.transloadit,
+  }),
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => h.fetch,
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: h.toast }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: (selector: (state: any) => any) =>
+    selector({ setLocked: h.setLocked }),
+}));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
+vi.mock(
+  '@postmill-ai/frontend/components/layout/no.workspace',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@postmill-ai/frontend/components/layout/no.workspace')
+      >();
+    return {
+      ...actual,
+      navigateToNoWorkspace: h.navigateToNoWorkspace,
+    };
+  },
+);
+
+import { useUppyUploader } from './new.uploader';
+
+const limits = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 10 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
+const saveMediaResponse = (status: number, body: Record<string, unknown>) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => body,
+});
+
+const noWorkspaceResponse = () =>
+  saveMediaResponse(403, {
+    statusCode: 403,
+    error: 'NO_WORKSPACE',
+    message: 'Your account is not a member of an active workspace',
+  });
+
+const transloaditBatch = (
+  files: { id: string; name: string; order: number }[],
+) => ({
+  successful: files.map(({ id, order }) => ({
+    id,
+    meta: { addedOrder: String(order) },
+    response: { body: {} },
+  })),
+  failed: [],
+  transloadit: [
+    {
+      results: {
+        ':original': files.map(({ name, order }) => ({
+          url: `https://cdn.test/${name}`,
+          name,
+          user_meta: { addedOrder: String(order) },
+        })),
+      },
+    },
+  ],
+});
+
+const saveByName = (
+  handler: (name: string) => ReturnType<typeof saveMediaResponse>,
+) =>
+  vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/files/limits') {
+      return { json: async () => limits };
+    }
+    const { name } = JSON.parse(String(init?.body));
+    return handler(name);
+  });
+
+const savedMedia = (id: string, name: string) => ({
+  id,
+  name,
+  originalName: name,
+  path: `/uploads/${name}`,
+  thumbnail: null,
+  type: 'image',
+});
+
+const renderUploader = () => {
+  const onUploadSuccess = vi.fn();
+  const onStart = vi.fn();
+  const onEnd = vi.fn();
+  renderHook(() =>
+    useUppyUploader({
+      onUploadSuccess,
+      onStart,
+      onEnd,
+      allowedFileTypes: 'image/*',
+    }),
+  );
+  return { onUploadSuccess, onStart, onEnd };
+};
+
+const saveInits = (fetch: ReturnType<typeof saveByName>) =>
+  (fetch.mock.calls as [string, RequestInit | undefined][])
+    .filter(([url]) => url === '/files/save-media')
+    .map(([, init]) => init);
+
+beforeEach(() => {
+  h.instances = [];
+  h.transloadit = ['transloadit-key'];
+  h.setLocked.mockReset();
+  h.toast.mockReset();
+  h.navigateToNoWorkspace.mockReset();
+  window.sessionStorage.clear();
+  h.fetch = vi.fn(async (url: string) => {
+    if (url === '/files/limits') {
+      return { json: async () => limits };
+    }
+    return saveMediaResponse(200, savedMedia('media-1', 'a.png'));
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  window.sessionStorage.clear();
+});
+
+const completeWith = async (
+  fetch: ReturnType<typeof saveByName>,
+  files: { id: string; name: string; order: number }[],
+) => {
+  h.fetch = fetch;
+  const callbacks = renderUploader();
+  await act(async () => {});
+  const uppy = h.instances[0];
+  await act(async () => {
+    await uppy.emit('complete', transloaditBatch(files));
+  });
+  return callbacks;
+};
+
+describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
+  it('confirms a fully saved batch without routing away', async () => {
+    const fetch = saveByName((name) =>
+      saveMediaResponse(200, savedMedia(`media-${name}`, name)),
+    );
+
+    const { onUploadSuccess } = await completeWith(fetch, [
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+  });
+
+  it('keeps the rows that persisted when another call loses the workspace', async () => {
+    const fetch = saveByName((name) =>
+      name === 'b.png'
+        ? noWorkspaceResponse()
+        : saveMediaResponse(200, savedMedia(`media-${name}`, name)),
+    );
+
+    const { onUploadSuccess } = await completeWith(fetch, [
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    // The persisted row reaches the host instead of being discarded with the
+    // batch, and the refusal never enters the saved-file list.
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    // The redirect would hide a toast, so the persistent notice carries it.
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('routes to the no-workspace screen even when nothing persisted', async () => {
+    const fetch = saveByName(() => noWorkspaceResponse());
+
+    const { onUploadSuccess } = await completeWith(fetch, [
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+  });
+
+  it('defers the redirect on every save so the batch can settle', async () => {
+    const fetch = saveByName((name) =>
+      saveMediaResponse(200, savedMedia(`media-${name}`, name)),
+    );
+
+    await completeWith(fetch, [{ id: 'file-1', name: 'a.png', order: 0 }]);
+
+    const inits = saveInits(fetch);
+    expect(inits).toHaveLength(1);
+    expect(inits[0]).toMatchObject({
+      method: 'POST',
+      deferNoWorkspaceRedirect: true,
+    });
+  });
+});

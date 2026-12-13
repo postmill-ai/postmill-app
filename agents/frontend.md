@@ -64,10 +64,17 @@ What the fetch wrapper does automatically:
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. The wrapper always settles and returns the response once
-  `afterRequest` finishes; its boolean no longer controls whether the caller sees the response.
-  After a 402/403/406 dialog or redirect the caller receives the response, so check `res.ok` and
-  reset any in-progress UI. Handlers must clone before reading the body.
+  **406 → finish-trial dialog**; **403 `NO_WORKSPACE` → `/no-workspace`**. The wrapper always settles
+  and returns the response once `afterRequest` finishes; its boolean no longer controls whether the
+  caller sees the response. After a 402/403/406 dialog or redirect the caller receives the response,
+  so check `res.ok` and reset any in-progress UI. Handlers must clone before reading the body.
+- A request may set `deferNoWorkspaceRedirect: true` on its `RequestInit` (helpers in
+  `components/layout/no.workspace.ts`) to handle a `NO_WORKSPACE` response itself. The uploader's
+  per-file `/files/save-media` calls use it because the batch must settle and report the rows that
+  already persisted; the caller then stashes the saved count, routes to `/no-workspace`. The page
+  consumes that count once on mount (removing the stored copy) and shows a persistent notice for the
+  visit, so a later visit or another account in the same tab is never shown a stale count. Do not use
+  the deferral for ordinary reads.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
