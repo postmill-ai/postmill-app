@@ -105,7 +105,7 @@ vi.mock('@uppy/core', () => {
       return uploadID;
     }
 
-    abortUpload(uploadID: string) {
+    removeUpload(uploadID: string) {
       delete this.currentUploads[uploadID];
     }
 
@@ -633,6 +633,62 @@ describe('useUppyUploader queued batch locking', () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
+  it('does not settle a completed batch awaiting thumbnails when an unrelated error arrives', async () => {
+    h.transloadit = [];
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const completedId = addFile(uppy, 'done.png');
+    h.thumbnailsPending = true;
+    const completedUpload = uppy.startUpload([completedId]);
+    // Uppy removes the run from `currentUploads` before emitting `complete`.
+    uppy.removeUpload(completedUpload);
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        localComplete([{ id: completedId, name: 'done.png' }])
+      );
+    });
+    expect(uppy.getState().files[completedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+
+    const inFlightId = addFile(uppy, 'in-flight.png');
+    uppy.startUpload([inFlightId]);
+
+    // The completed batch is still waiting for thumbnail cleanup. An unrelated
+    // batch-level error must not settle it just because it is not in a live run.
+    h.clearThrows = true;
+    await act(async () => {
+      await uppy.emit('error', new Error('Batch rejected'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(uppy.getState().files[completedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+
+    let inFlightCompletion: Promise<unknown> = Promise.resolve();
+    h.thumbnailsPending = false;
+    await act(async () => {
+      inFlightCompletion = uppy.emit(
+        'complete',
+        localComplete([{ id: inFlightId, name: 'in-flight.png' }])
+      );
+      await inFlightCompletion;
+    });
+
+    // The completed batch still holds the lock until its thumbnail cleanup runs.
+    expect(uppy.getState().files[completedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await uppy.emit('thumbnail:all-generated');
+    });
+
+    expect(uppy.getState().files[completedId]).toBeUndefined();
+    expect(lastLock()).toBe(false);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the lock when a batch-level error aborts a mixed batch during another upload', async () => {
     const { uppy, onEnd } = renderUploader();
     await act(async () => {});
@@ -647,7 +703,7 @@ describe('useUppyUploader queued batch locking', () => {
     // flags.
     const abortedIds = [addFile(uppy, 'good.png'), addFile(uppy, 'bad.xyz')];
     const abortedUpload = uppy.startUpload(abortedIds);
-    uppy.abortUpload(abortedUpload);
+    uppy.removeUpload(abortedUpload);
 
     // A file added after the rejection but before auto-proceed registers its
     // run must not be mistaken for part of the aborted batch.
