@@ -195,13 +195,14 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'font/woff2',
 ]);
 
-// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts. It is
-// an explicit set, not a superset of the upload allowlist above: it adds
-// video/x-m4v, audio/mp3 and application/zip, but omits PDF and several audio/text
-// variants. This blocks a provider from landing `text/html` (or any other active
-// type) in the org bucket, where it could be served and executed. Types without
-// dependable magic bytes use the caller's declared content-type only after passing
-// this allowlist.
+// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts
+// and cross-provider save copies. It adds video/x-m4v, audio/mp3 and
+// application/zip to the user-upload media/document types, so a completed
+// Transloadit PDF/text document can be copied into a BYO folder too. This blocks
+// a provider from landing `text/html` (or any other active type) in the org
+// bucket, where it could be served and executed. Types without dependable magic
+// bytes use the caller's declared content-type only after passing this
+// allowlist.
 export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'image/jpeg',
   'image/png',
@@ -227,7 +228,11 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   // the artifact allowlist must too or a completed audio file cannot be moved.
   'audio/x-m4a',
   'audio/aac',
+  'application/pdf',
   'text/plain',
+  'text/markdown',
+  'text/csv',
+  'text/tab-separated-values',
   'application/json',
   'font/ttf',
   'font/otf',
@@ -239,10 +244,14 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
 
 const STORED_ARTIFACT_EXTENSIONS: Record<string, string> = {
   'application/json': 'json',
+  'application/pdf': 'pdf',
   'audio/x-m4a': 'm4a',
   'audio/aac': 'aac',
   'audio/x-wav': 'wav',
   'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/csv': 'csv',
+  'text/tab-separated-values': 'tsv',
   'font/ttf': 'ttf',
   'font/otf': 'otf',
   'font/woff2': 'woff2',

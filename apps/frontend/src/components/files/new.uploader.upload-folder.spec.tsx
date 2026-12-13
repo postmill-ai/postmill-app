@@ -189,9 +189,9 @@ beforeEach(() => {
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
-      return { json: async () => limits };
+      return { ok: true, json: async () => limits };
     }
-    return { json: async () => savedMedia('media-1', 'a.png') };
+    return { ok: true, json: async () => savedMedia('media-1', 'a.png') };
   });
 });
 
@@ -289,5 +289,36 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         folderId: 'folder-1',
       },
     ]);
+  });
+
+  it('surfaces a refused save-media response instead of delivering its error body', async () => {
+    h.fetch = vi.fn(async (url: string) => {
+      if (url === '/files/limits') {
+        return { ok: true, json: async () => limits };
+      }
+      return {
+        ok: false,
+        status: 502,
+        json: async () => ({
+          message: 'Could not copy the file to the destination storage',
+        }),
+      };
+    });
+    const { onUploadSuccess } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: 'folder-1' })
+      );
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      expect.stringContaining('Could not copy the file to the destination storage'),
+      'warning'
+    );
   });
 });

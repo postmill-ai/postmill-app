@@ -9,7 +9,7 @@ const org: Organization = { id: 'org-1' } as any;
 
 function makeController() {
   const adapter = {
-    readFile: vi.fn(),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
   };
   const storageService = {
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/org-1/']),

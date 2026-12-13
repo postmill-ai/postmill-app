@@ -264,15 +264,31 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-    return this._fileService.saveFile(
+    const imported = await this._fileService.importFromPath(
       org.id,
-      body.name,
       body.path,
-      body.originalName || undefined,
-      body.folderId,
-      fileSize
+      body.folderId
     );
+    let saved;
+    try {
+      saved = await this._fileService.saveFile(
+        org.id,
+        body.name,
+        imported.path ?? body.path,
+        body.originalName || undefined,
+        body.folderId,
+        imported.fileSize
+      );
+    } catch (err) {
+      // A cross-provider import copied the bytes into the folder's provider;
+      // if the row cannot be written, do not leave the copy behind.
+      await imported.cleanup?.();
+      throw err;
+    }
+    // The row now points at the copy; the original cross-provider export is no
+    // longer referenced and can be removed through its owning adapter.
+    await imported.removeSource?.();
+    return saved;
   }
 
   @Delete('/:id')
@@ -466,13 +482,61 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
-      body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+    type BulkSaveItem = (typeof body.items)[number] & {
+      path: string;
+      fileSize: number;
+      cleanup?: () => Promise<void>;
+      removeSource?: () => Promise<void>;
+    };
+    // Settle every import before deciding the batch result: a sibling item may
+    // already have copied bytes into its folder's provider, and a refused
+    // batch must not leave those copies behind. Slots are indexed so the
+    // surviving rows keep the request order.
+    const outcomes: Array<
+      { ok: true; item: BulkSaveItem } | { ok: false; error: unknown }
+    > = [];
+    await Promise.all(
+      body.items.map(async (item, index) => {
+        try {
+          const imported = await this._fileService.importFromPath(
+            org.id,
+            item.path,
+            item.folderId
+          );
+          outcomes[index] = {
+            ok: true,
+            item: {
+              ...item,
+              path: imported.path ?? item.path,
+              fileSize: imported.fileSize,
+              ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+              ...(imported.removeSource
+                ? { removeSource: imported.removeSource }
+                : {}),
+            },
+          };
+        } catch (error) {
+          outcomes[index] = { ok: false, error };
+        }
       })
     );
-    return this._fileService.bulkSave(org.id, items);
+
+    const failure = outcomes.find(
+      (outcome): outcome is { ok: false; error: unknown } => !outcome.ok
+    );
+    if (failure) {
+      await Promise.all(
+        outcomes.map((outcome) =>
+          outcome.ok ? outcome.item.cleanup?.() : undefined
+        )
+      );
+      throw failure.error;
+    }
+
+    return this._fileService.bulkSave(
+      org.id,
+      outcomes.map((outcome) => (outcome as { ok: true; item: BulkSaveItem }).item)
+    );
   }
 
   @Post('/:id/usage')

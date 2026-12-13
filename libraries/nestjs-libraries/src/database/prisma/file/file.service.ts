@@ -12,6 +12,7 @@ import {
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
@@ -19,6 +20,13 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Path to record on the File row. Differs from the request when the bytes
+   * had to be copied into the destination folder's storage provider. */
+  path: string;
+  /** Best-effort removal of a copied object when the File row cannot be saved. */
+  cleanup?: () => Promise<void>;
+  /** Best-effort removal of the source export after the File row is committed. */
+  removeSource?: () => Promise<void>;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -104,6 +112,45 @@ async function rasterizeSvgBuffer(buffer: Buffer, contentType: string): Promise<
     throw new HttpException('Could not convert the SVG download to an image', 415);
   }
 }
+
+const storagePathFilename = (filePath: string): string => {
+  let pathname: string;
+  try {
+    pathname = new URL(filePath).pathname;
+  } catch {
+    pathname = filePath.split('?')[0];
+  }
+  const segment = pathname.split('/').pop() || '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+/**
+ * Resolve the MIME type of an object being copied between storage providers.
+ * `file-type` supplies magic-byte detection for media and PDFs; text documents
+ * have no magic bytes, so fall back to the same extension+UTF-8 detection the
+ * upload pipe uses. Active types (HTML/SVG) never match either path.
+ */
+const resolveCopyContentType = async (
+  buffer: Buffer,
+  filePath: string,
+): Promise<string | undefined> => {
+  const detected = await fromBuffer(buffer);
+  if (detected?.mime) return detected.mime;
+  const filename = storagePathFilename(filePath);
+  const textDocument = await detectTextDocument({
+    originalname: filename,
+    buffer,
+  });
+  if (textDocument?.mime) return textDocument.mime;
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return undefined;
+};
 
 @Injectable()
 export class FileService {
@@ -741,23 +788,42 @@ export class FileService {
 
   async bulkSave(
     org: string,
-    items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
+    items: Array<{
+      name: string;
+      path: string;
+      originalName?: string;
+      fileSize?: number;
+      folderId?: string;
+      /** Remove a cross-provider copy if this item's row cannot be saved. */
+      cleanup?: () => Promise<void>;
+      /** Remove the source export after this item's row is committed. */
+      removeSource?: () => Promise<void>;
+    }>
   ) {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
     // lock, so Promise.all would just queue N transactions on that lock while
     // holding N pool connections. Save in order and fail fast.
     const saved = [];
-    for (const item of items) {
-      saved.push(
-        await this.saveFile(
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      let row;
+      try {
+        row = await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
           item.folderId,
           item.fileSize
-        )
-      );
+        );
+      } catch (err) {
+        // This item's row failed and later items have not been committed;
+        // remove every copied destination object that no row points at.
+        await Promise.all(items.slice(index).map((pending) => pending.cleanup?.()));
+        throw err;
+      }
+      saved.push(row);
+      await item.removeSource?.();
     }
     return saved;
   }
@@ -786,32 +852,111 @@ export class FileService {
    * Validate a client-supplied storage path belongs to the org and read the object.
    * Throws HttpException(400) when the path does not match an org-owned prefix and
    * HttpException(404) when the object cannot be read.
+   *
+   * The bytes are read through the provider that owns the stored path, not the
+   * folder selected for the File row. When those are different providers (e.g. a
+   * Transloadit export in platform storage filed into a BYO mounted folder) the
+   * bytes are copied into the destination provider, and `path` points at the
+   * copy so later reads through the folder adapter find it.
    */
   async importFromPath(
     orgId: string,
     filePath: string,
     folderId?: string | null,
   ): Promise<ImportFromPathResult> {
-    const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
-    const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
-    if (!matchesPrefix) {
+    const source =
+      await this._storageService.resolveAdapterForPathWithConfigId(
+        filePath,
+        orgId,
+      );
+    if (!source) {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
-      orgId,
-    );
+    const destination =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
+    const sameProvider = source.configId === destination.configId;
+
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      buffer = await (sameProvider
+        ? destination.adapter
+        : source.adapter
+      ).readFile(filePath);
+      if (sameProvider) {
+        await this._storageService.assertWithinQuota(orgId, buffer.length);
+        return { buffer, fileSize: buffer.length, path: filePath };
+      }
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
+
+    // Cross-provider save: the object is only readable through its owning
+    // adapter, but the row's folder resolves to a different provider. Copy the
+    // bytes first so the persisted path is readable through the folder adapter
+    // and the destination provider's quota accounts for the new object.
+    const contentType = await resolveCopyContentType(buffer, filePath);
+    if (contentType && !STORED_ARTIFACT_ALLOWED_MIME.has(contentType)) {
+      this._logger.warn(
+        `save-media cross-provider copy rejected unsupported type ${contentType} for org=${orgId}`
+      );
+      throw new HttpException(
+        `Could not copy the file to the destination storage: unsupported type ${contentType}`,
+        502
+      );
+    }
+
+    await this._storageService.assertWithinProviderQuota(
+      destination.adapter,
+      orgId,
+      buffer.length,
+      destination.configId
+    );
+
+    let copiedPath: string;
+    try {
+      copiedPath = contentType
+        ? await destination.adapter.writeBuffer(buffer, contentType)
+        : await destination.adapter.writeBuffer(buffer);
+    } catch (err) {
+      this._logger.warn(
+        `save-media cross-provider copy failed for org=${orgId}: ${(err as Error).message}`
+      );
+      throw new HttpException(
+        'Could not copy the file to the destination storage',
+        502
+      );
+    }
+
+    return {
+      buffer,
+      fileSize: buffer.length,
+      path: copiedPath,
+      cleanup: async () => {
+        try {
+          await destination.adapter.removeFile(copiedPath);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      },
+      removeSource: async () => {
+        try {
+          await source.adapter.removeFile(filePath);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not remove source object ${filePath} for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      },
+    };
   }
 
   // ── Import from URL ──────────────────────────────────────────
