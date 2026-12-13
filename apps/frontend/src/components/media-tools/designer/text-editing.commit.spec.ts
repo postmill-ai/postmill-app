@@ -500,6 +500,7 @@ describe('TextEditingOverlay block line breaks', () => {
   });
 });
 
+<<<<<<< HEAD
 describe('TextEditingOverlay discarded sessions', () => {
   const renderOverlay = () => {
     const onUpdate = vi.fn();
@@ -549,5 +550,33 @@ describe('TextEditingOverlay discarded sessions', () => {
 
     expect(discarded).toHaveBeenCalledWith('t1');
     unsubscribe();
+  });
+});
+
+describe('TextEditingOverlay trailing empty lines', () => {
+  it('keeps the empty line when an Inspector edit rebuilds the editor HTML', () => {
+    const flat = { ...el, text: 'abcd\n', richText: undefined } as DesignerElement;
+    const onUpdate = vi.fn();
+    const props = {
+      stageRect: { x: 0, y: 0, scale: 1 },
+      onUpdate,
+      onComplete: vi.fn(),
+    };
+    const view = render(React.createElement(TextEditingOverlay, { ...props, element: flat }));
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    // The committed trailing newline is an empty line, not a disappearing one.
+    expect(editor.innerHTML).toBe('abcd<div><br></div>');
+
+    const styled = {
+      ...flat,
+      richText: [{ text: 'abcd\n', fontWeight: 700 }],
+    } as DesignerElement;
+    view.rerender(React.createElement(TextEditingOverlay, { ...props, element: styled }));
+
+    expect(editor.innerHTML).toBe('<span style="font-weight:700">abcd</span><div><br></div>');
+    // The store already holds the Inspector runs, so blur has nothing to
+    // write back; the point is that the visible empty line survived the sync.
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
   });
 });

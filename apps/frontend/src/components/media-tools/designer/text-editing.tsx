@@ -225,11 +225,53 @@ const escapeHtml = (s: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+/** Count of newline characters that end `text`. */
+const trailingNewlineCount = (text: string): number =>
+  (text.match(/\n+$/) ?? [''])[0].length;
+
+/**
+ * Empty blocks for the lines a trailing newline leaves open. A contenteditable
+ * does not draw a trailing `<br>` as a line, so `abcd\n` needs
+ * `abcd<div><br></div>`: the block is the empty line and still serializes back
+ * to one newline. Newline-only text starts on that empty line, so it needs one
+ * block more than its newline count.
+ */
+const trailingEmptyLinesHtml = (trailing: number, hasContent: boolean): string =>
+  trailing === 0
+    ? ''
+    : '<div><br></div>'.repeat(trailing + (hasContent ? 0 : 1));
+
+/** Plain text as editor HTML, keeping a trailing empty line visible. */
+const textToHtml = (text: string): string => {
+  const trailing = trailingNewlineCount(text);
+  const body = trailing ? text.slice(0, -trailing) : text;
+  return (
+    escapeHtml(body).replace(/\n/g, '<br>') +
+    trailingEmptyLinesHtml(trailing, body.length > 0)
+  );
+};
+
 export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
   if (!runs.length) return '';
-  return runs
-    .map((run) => {
-      const text = escapeHtml(run.text || '').replace(/\n/g, '<br>');
+  // Only the last non-empty run can end the content, so it owns the trailing
+  // newlines; earlier newlines are internal and stay `<br>`s.
+  let lastTextIndex = -1;
+  for (let index = runs.length - 1; index >= 0; index--) {
+    if ((runs[index].text || '').length) {
+      lastTextIndex = index;
+      break;
+    }
+  }
+  const lastText = lastTextIndex >= 0 ? runs[lastTextIndex].text || '' : '';
+  const trailing = trailingNewlineCount(lastText);
+  const lastTextBody = trailing ? lastText.slice(0, -trailing) : lastText;
+  const textAt = (index: number): string => {
+    const text = index === lastTextIndex ? lastTextBody : runs[index].text || '';
+    return escapeHtml(text).replace(/\n/g, '<br>');
+  };
+  const html = runs
+    .map((run, index) => {
+      const text = textAt(index);
       const css = runStyleToCss(run, el);
       // A raw style attribute needs kebab-case CSS properties — camelCase
       // React keys such as `fontWeight` are dropped by the CSS parser, which
@@ -243,6 +285,10 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
       return style ? `<span style="${style}">${text}</span>` : text;
     })
     .join('');
+  const hasContent = runs.some(
+    (run, index) => (index === lastTextIndex ? lastTextBody : run.text || '').length > 0
+  );
+  return html + trailingEmptyLinesHtml(trailing, hasContent);
 };
 
 const serializeNode = (
@@ -636,7 +682,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
   if (initialHtmlRef.current === null) {
     initialHtmlRef.current = element.richText?.length
       ? runsToHtml(element.richText, element)
-      : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+      : textToHtml(element.text || '');
   }
   const scale = stageRect.scale || 1;
   const toaster = useToaster();
@@ -706,7 +752,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     if (domText === nextText) {
       const nextHtml = nextRuns.length
         ? runsToHtml(nextRuns, element)
-        : escapeHtml(element.text || '').replace(/\n/g, '<br>');
+        : textToHtml(element.text || '');
       if (nextHtml !== editor.innerHTML) editor.innerHTML = nextHtml;
     } else if (nextRuns.length) {
       const align = alignEditorTexts(domText, nextText);
