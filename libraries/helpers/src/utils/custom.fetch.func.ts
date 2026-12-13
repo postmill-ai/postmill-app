@@ -26,6 +26,19 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  /**
+   * Session/billing chokepoint, run before the response reaches the caller.
+   *
+   * Failure responses are passed as a clone so the handler may read the body
+   * (the payment dialog renders the server's message) without consuming it
+   * for the caller.
+   *
+   * The boolean result is legacy and no longer withholds the response: the
+   * wrapper always settles once the handler finishes. A `false` result used to
+   * strand callers that awaited the request (for example an upload batch
+   * waiting on `/files/save-media` after the user chose "Move to billing"),
+   * leaving their lock and loading state raised.
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -70,15 +83,22 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
+    if (params?.afterRequest) {
+      // Hand the handler a copy of a failure: it may read the body (the
+      // billing dialog shows the server's message) and the caller must still
+      // be able to read the same body to explain the refusal. Success
+      // responses are left alone -- cloning a streamed download (exports go
+      // through this wrapper) would buffer it.
+      const observed = fetchRequest.ok ? fetchRequest : fetchRequest.clone();
+      await params.afterRequest(url, options, observed);
     }
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    // Always settle with the response. A handled refusal (billing/trial
+    // dialog, redirect) must not withhold it: the old never-resolving promise
+    // left callers awaiting forever, so an upload batch never confirmed the
+    // rows that did persist and its composer lock/loading state stayed raised
+    // until reload. Callers check `res.ok` and reset their UI.
+    return fetchRequest;
   };
 };
 
