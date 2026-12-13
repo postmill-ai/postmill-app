@@ -33,6 +33,12 @@ describe('heading styles', () => {
     expect(rules).toEqual([]);
   });
 
+  it('does not register Wendy One for application headings and keeps the shared eyebrow class', () => {
+    expect(globalStyles).not.toMatch(/font-family:\s*['"]Wendy One['"]/);
+    expect(globalStyles).not.toMatch(/\.font-wendy\b/);
+    expect(globalStyles).toMatch(/\.eyebrow-label\s*\{/);
+  });
+
   it.each(['heading-h1', 'heading-accent', 'new-btn-text'])(
     'keeps dark-mode --%s at AAA contrast on page and card backgrounds',
     (token) => {
