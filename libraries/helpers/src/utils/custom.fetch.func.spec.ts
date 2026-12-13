@@ -195,4 +195,70 @@ describe('customFetch afterRequest', () => {
       response
     );
   });
+
+  it('does not clone successful responses (streamed downloads stay untouched)', async () => {
+    const response = makeResponse(200, { ok: true });
+    const clone = vi.spyOn(response, 'clone');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchWithObserver = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => true,
+    });
+
+    const settled = await settleWithin(
+      fetchWithObserver('/media/designs/1/download')
+    );
+
+    expect(settled).toBe(response);
+    expect(clone).not.toHaveBeenCalled();
+    await expect(settled.json()).resolves.toEqual({ ok: true });
+  });
+
+  it('settles every save in a batch when one 402 is handled', async () => {
+    const saved = makeResponse(200, { id: 'media-1', name: 'a.png' });
+    const declined = makeResponse(402, {
+      message: 'Your plan has reached its storage limit.',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(saved)
+        .mockResolvedValueOnce(declined)
+    );
+
+    const fetchWithBilling = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      // The wrapper hands the handler a failure clone, so the handler can
+      // read the message directly; the caller still gets its own body.
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 402) return true;
+        await current.json();
+        return false;
+      },
+    });
+
+    // What the Transloadit save-media batch does: one independent call per file.
+    const settled = await settleWithin(
+      Promise.allSettled([
+        fetchWithBilling('/files/save-media', { method: 'POST' }),
+        fetchWithBilling('/files/save-media', { method: 'POST' }),
+      ])
+    );
+
+    expect(settled.map((result) => result.status)).toEqual([
+      'fulfilled',
+      'fulfilled',
+    ]);
+    const [first, second] = settled as PromiseFulfilledResult<Response>[];
+    expect(first.value.ok).toBe(true);
+    expect(second.value.ok).toBe(false);
+    expect(second.value.status).toBe(402);
+    // The wrapper handed the handler a clone; the batch can still read the
+    // specific refusal reason for the row that was not saved.
+    await expect(second.value.json()).resolves.toEqual({
+      message: 'Your plan has reached its storage limit.',
+    });
+  });
 });
