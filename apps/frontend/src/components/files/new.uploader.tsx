@@ -1,7 +1,7 @@
 'use client';
 import React, { useEffect, useRef, useState } from 'react';
 // @ts-ignore
-import Uppy, { BasePlugin, UploadResult, UppyFile } from '@uppy/core';
+import Uppy from '@uppy/core';
 // @ts-ignore
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { getUppyUploadPlugin } from '@postmill-ai/react/helpers/uppy.upload';
@@ -58,9 +58,11 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   }
 }
 
+/** A row created by `/files/save-media` or the local upload plugin. */
+export type UploadedFile = { id: string; folderId?: string | null };
+
 export function useUppyUploader(props: {
-  // @ts-ignore
-  onUploadSuccess: (result: UploadResult) => void;
+  onUploadSuccess: (files: UploadedFile[]) => void;
   onStart: () => void;
   onEnd: () => void;
   allowedFileTypes: string;
@@ -363,7 +365,9 @@ export function useUppyUploader(props: {
 
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      callbacksRef.current.onUploadSuccess(
+        sortedSuccessful.map((p) => p.response.body as unknown as UploadedFile)
+      );
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore
