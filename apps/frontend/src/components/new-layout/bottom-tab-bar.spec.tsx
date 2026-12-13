@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let mockIsGeneral = true;
 let mockBillingEnabled = false;
 let mockPathname = '/dashboard';
+let mockIsLifetime = false;
+// The Billing label is translated per locale; non-English names differ from 'Billing'.
+let mockBillingLabel = 'Billing';
 let mockHasOpenModals = false;
 let mockIsFullscreen = false;
 
@@ -45,6 +48,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
 
 const mockT = vi.fn(
   (_key: string, fallback?: string, options?: { count?: number }) => {
+    if (_key === 'billing') return mockBillingLabel;
     if (!fallback) return _key;
     return options?.count === undefined
       ? fallback
@@ -62,6 +66,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
     orgId: 'test-org',
     role: 'USER',
     tier: 'PRO',
+    isLifetime: mockIsLifetime,
   }),
   ContextWrapper: ({ children }: any) => children,
 }));
@@ -352,5 +357,25 @@ describe('BottomTabBar', () => {
     mockIsFullscreen = true;
     const fullscreen = renderBar();
     expect(fullscreen.container.innerHTML).toBe('');
+  });
+
+  describe('Billing lifetime link', () => {
+    afterEach(() => {
+      mockIsLifetime = false;
+      mockBillingLabel = 'Billing';
+    });
+
+    it('links a localized Billing row to the lifetime page for lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = true;
+      mockBillingLabel = 'Abrechnung';
+      render(<BottomTabBar />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+      const lifetime = screen.getByText('Lifetime').closest('a');
+      expect(lifetime?.getAttribute('href')).toBe('/billing/lifetime');
+      expect(screen.queryByText('Abrechnung')).toBeNull();
+    });
   });
 });

@@ -9,11 +9,16 @@ import { BrandPanel } from './panels/brand-panel';
 import { CanvasInspector } from './panels/canvas-inspector';
 import { ElementsPanel } from './panels/elements-panel';
 import { InspectorPanel } from './panels/inspector-panel';
-import { LayersFooter } from './panels/layers-footer';
+import { LayersActions } from './panels/layers-actions';
 import { LayersPanel } from './panels/layers-panel';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
 
 export type WorkspaceTab = 'inspector' | 'layers' | 'elements' | 'brand' | 'ai';
+
+// Width of the docked desktop workspace panel. DesignerCanvas subtracts this
+// from the available canvas width while the panel is open, so the two must
+// stay in sync (the panel's w-[320px] class below).
+export const DOCKED_WORKSPACE_WIDTH = 320;
 
 export interface DesktopWorkspacePreference {
   activeTab: WorkspaceTab;
@@ -29,12 +34,12 @@ export const isMobileDesignerViewport = () =>
   typeof window !== 'undefined' && window.matchMedia('(max-width: 1025px)').matches;
 
 export const readDesktopWorkspacePreference = (
-  storage: Pick<Storage, 'getItem'>,
+  storage: Pick<Storage, 'getItem'> | undefined,
   orgId?: string | null
 ): DesktopWorkspacePreference => {
   const suffix = storageSuffix(orgId);
   try {
-    const saved = JSON.parse(storage.getItem(`designer-workspace-panel${suffix}`) || 'null');
+    const saved = JSON.parse(storage?.getItem(`designer-workspace-panel${suffix}`) || 'null');
     if (workspaceTabs.has(saved?.activeTab) && typeof saved?.collapsed === 'boolean') {
       return saved;
     }
@@ -44,7 +49,7 @@ export const readDesktopWorkspacePreference = (
 
   const legacyOpen = (panel: 'layers' | 'brand') => {
     try {
-      return !!JSON.parse(storage.getItem(`designer-${panel}-panel${suffix}`) || 'null')?.open;
+      return !!JSON.parse(storage?.getItem(`designer-${panel}-panel${suffix}`) || 'null')?.open;
     } catch {
       return false;
     }
@@ -56,12 +61,12 @@ export const readDesktopWorkspacePreference = (
 };
 
 export const writeDesktopWorkspacePreference = (
-  storage: PreferenceStorage,
+  storage: PreferenceStorage | undefined,
   orgId: string | null | undefined,
   preference: DesktopWorkspacePreference
 ) => {
   try {
-    storage.setItem(
+    storage?.setItem(
       `designer-workspace-panel${storageSuffix(orgId)}`,
       JSON.stringify(preference)
     );
@@ -117,6 +122,7 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
   }[activeTab];
 
   return (
+    // Keep w-[320px] in sync with DOCKED_WORKSPACE_WIDTH — the canvas subtracts it.
     <div
       role="region"
       aria-label={title}
@@ -156,10 +162,10 @@ export const DesktopWorkspacePanel: FC<DesktopWorkspacePanelProps> = ({
 
       {activeTab === 'layers' && (
         <>
+          <LayersActions store={store} />
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             <LayersPanel store={store} />
           </div>
-          <LayersFooter store={store} />
         </>
       )}
       <div hidden={activeTab === 'layers'} className="min-h-0 flex-1 overflow-y-auto p-3">

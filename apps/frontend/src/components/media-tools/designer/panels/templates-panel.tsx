@@ -207,6 +207,7 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
           ? t('templates_panel_apply_video_template_confirm', 'This is a video template — applying it converts your design to video mode and replaces the current design.')
           : t('templates_panel_apply_image_template_confirm', 'This is an image template — applying it converts your design to image mode and replaces the current design.'),
         approveLabel: t('apply', 'Apply'),
+        cancelLabel: t('cancel', 'Cancel'),
       });
       if (!ok) return;
     } else if (guard && !(await guard())) return;
@@ -223,7 +224,11 @@ export const TemplatesPanel: FC<TemplatesPanelProps> = ({ store, onClose, guard,
       return;
     }
     const created = await res.json();
-    store.getState().loadDesign(doc, created.id, full.name, full.id);
+    store.getState().loadDesign(doc, created.id, full.name, full.id, null, {
+      folder: created.folder,
+      updatedAt: created.updatedAt,
+      isUserNamed: created.isUserNamed,
+    });
     await mutate();
     onClose?.();
   }, [activeBrand?.id, store, onClose, fetch, toaster, guard, decision, t, mutate]);

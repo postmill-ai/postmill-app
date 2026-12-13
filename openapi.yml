@@ -1800,6 +1800,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
         - name: limit
           required: false
           in: query
@@ -1852,6 +1857,85 @@ paths:
               schema:
                 type: object
       summary: Mark inbox comments handled (org-wide)
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies:
+    get:
+      operationId: SocialCommentsController_getSavedReplies
+      parameters:
+        - name: brandId
+          required: false
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+    post:
+      operationId: SocialCommentsController_createSavedReply
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSavedReplyDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies/{id}:
+    put:
+      operationId: SocialCommentsController_updateSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSavedReplyDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+    delete:
+      operationId: SocialCommentsController_deleteSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - SocialComments
+  /posts/inbox/saved-replies/{id}/use:
+    post:
+      operationId: SocialCommentsController_useSavedReply
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - SocialComments
   /posts/inbox/unread-count:
@@ -2827,6 +2911,30 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/{id}/tags:
+    put:
+      operationId: PostsController_updatePostTags
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePostTagsDto"
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      tags:
+        - Posts
   /posts/tags:
     get:
       operationId: PostsController_getTags
@@ -2954,7 +3062,21 @@ paths:
   /posts/find-slot:
     get:
       operationId: PostsController_findSlot
-      parameters: []
+      parameters:
+        - name: integrations
+          required: false
+          in: query
+          description: Comma-separated channel IDs whose posting schedules should be used.
+          schema:
+            type: string
+        - name: tz
+          required: false
+          in: query
+          description: IANA time zone used for legacy daytime fallback slots.
+          schema:
+            maxLength: 100
+            example: Asia/Manila
+            type: string
       responses:
         "200":
           description: ""
@@ -2967,6 +3089,11 @@ paths:
         - name: id
           required: true
           in: path
+          schema:
+            type: string
+        - name: tz
+          required: false
+          in: query
           schema:
             type: string
       responses:
@@ -3046,6 +3173,25 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/group/{group}/deletion-capabilities:
+    get:
+      operationId: PostsController_getDeletionCapabilities
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: Check platform deletion support for every release in a post group
+      tags:
+        - Posts
   /posts/group/{group}:
     get:
       operationId: PostsController_getPostsByGroup
@@ -3057,6 +3203,32 @@ paths:
             type: string
       responses:
         "200":
+          description: ""
+      tags:
+        - Posts
+  /posts/pause:
+    get:
+      operationId: PostsController_getPauseStatus
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+    post:
+      operationId: PostsController_pausePosts
+      parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Posts
+  /posts/resume:
+    post:
+      operationId: PostsController_resumePosts
+      parameters: []
+      responses:
+        "201":
           description: ""
       tags:
         - Posts
@@ -3100,6 +3272,12 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Posts
   /posts/generator/draft:
@@ -3132,6 +3310,25 @@ paths:
           description: ""
       tags:
         - Posts
+  /posts/{group}/remote:
+    delete:
+      operationId: PostsController_deletePostFromPlatforms
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: Delete published releases from supported platforms and Postmill
+      tags:
+        - Posts
   /posts/{group}:
     delete:
       operationId: PostsController_deletePost
@@ -3161,6 +3358,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/SetPostColorDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+  /posts/group/{group}/date:
+    put:
+      operationId: PostsController_changeGroupDate
+      parameters:
+        - name: group
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePostDateDto"
       responses:
         "200":
           description: ""
@@ -3881,6 +4098,8 @@ paths:
               - size
               - type
               - createdAt
+              - lastUsedAt
+              - usageCount
         - name: order
           required: false
           in: query
@@ -4233,6 +4452,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/BulkSaveMediaDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Files
+  /files/{id}/usage:
+    post:
+      operationId: FilesController_recordUsage
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordFileUsageDto"
       responses:
         "201":
           description: ""
@@ -7347,12 +7586,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
       tags:
         - Brands
     post:
@@ -7371,6 +7604,82 @@ paths:
             application/json:
               schema:
                 type: object
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets:
+    get:
+      operationId: BrandsController_listHashtagSets
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    post:
+      operationId: BrandsController_createHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Brands
+  /brands/{id}/hashtag-sets/{setId}:
+    put:
+      operationId: BrandsController_updateHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashtagSetDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Brands
+    delete:
+      operationId: BrandsController_deleteHashtagSet
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+        - name: setId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
       tags:
         - Brands
   /brands/{id}:
@@ -10336,6 +10645,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}/metric/{metric}:
@@ -10555,12 +10868,6 @@ paths:
       responses:
         "200":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10691,6 +10998,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -10740,6 +11051,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Analytics
     delete:
@@ -10984,7 +11299,7 @@ paths:
 info:
   title: Postmill API
   description: OpenAPI description of the Postmill backend (NestJS). Generated from the controllers — do not hand-edit; run `pnpm run openapi:generate`.
-  version: 1.6.0
+  version: 1.7.0
   contact: {}
 tags: []
 servers: []
@@ -11625,6 +11940,33 @@ components:
             type: string
       required:
         - commentIds
+    CreateSavedReplyDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+        brandId:
+          type: string
+          nullable: true
+      required:
+        - name
+        - content
+    UpdateSavedReplyDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        content:
+          type: string
+          maxLength: 10000
+        brandId:
+          type: string
+          nullable: true
     ReplyCommentDto:
       type: object
       properties:
@@ -11666,12 +12008,17 @@ components:
         metric:
           type: string
           enum:
-            - comments
-            - likes
-            - followers
-            - posts
-            - clicks
             - impressions
+            - reach
+            - likes
+            - comments
+            - shares
+            - saves
+            - clicks
+            - followers
+            - engagement_rate
+            - video_views
+            - posts
         target:
           type: number
       required:
@@ -11692,6 +12039,8 @@ components:
           type: string
         utmEnabled:
           type: boolean
+        brandId:
+          type: string
         client:
           type: string
         project:
@@ -11729,6 +12078,9 @@ components:
           type: boolean
         utmEnabled:
           type: boolean
+        brandId:
+          type: string
+          nullable: true
         client:
           type: string
         project:
@@ -12001,6 +12353,16 @@ components:
           description: The internal comment/note body to attach to the post.
       required:
         - comment
+    UpdatePostTagsDto:
+      type: object
+      properties:
+        tags:
+          description: Tags to attach to the post.
+          type: array
+          items:
+            $ref: "#/components/schemas/Tags"
+      required:
+        - tags
     CreateTagDto:
       type: object
       properties:
@@ -12135,6 +12497,18 @@ components:
           pattern: ^#?([0-9A-F]{3}|[0-9A-F]{4}|[0-9A-F]{6}|[0-9A-F]{8})$
       required:
         - color
+    ChangePostDateDto:
+      type: object
+      properties:
+        date:
+          type: string
+        action:
+          enum:
+            - update
+            - schedule
+          type: string
+      required:
+        - date
     PostMetadataTagDto:
       type: object
       properties:
@@ -12160,18 +12534,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PostMetadataTagDto"
-    ChangePostDateDto:
-      type: object
-      properties:
-        date:
-          type: string
-        action:
-          type: string
-          enum:
-            - update
-            - schedule
-      required:
-        - date
     BulkCreatePostRowDto:
       type: object
       properties:
@@ -12780,6 +13142,21 @@ components:
             $ref: "#/components/schemas/BulkSaveMediaItemDto"
       required:
         - items
+    RecordFileUsageDto:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - insert
+            - replace
+            - open_in_designer
+        actionId:
+          type: string
+          format: uuid
+      required:
+        - action
+        - actionId
     ImportFromUrlDto:
       type: object
       properties:
@@ -13657,6 +14034,25 @@ components:
     RotateApiKeyDto:
       type: object
       properties: {}
+    HashtagSetDto:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          example: Launch hashtags
+        hashtags:
+          minItems: 1
+          maxItems: 50
+          example:
+            - launch
+            - product
+          type: array
+          items:
+            type: string
+      required:
+        - name
+        - hashtags
     CreateBrandDto:
       type: object
       properties: {}
@@ -13691,6 +14087,8 @@ components:
           type: string
         sourceTemplateId:
           type: string
+        isUserNamed:
+          type: boolean
       required:
         - name
         - doc
@@ -13726,6 +14124,11 @@ components:
           type: string
         previewFileId:
           type: string
+        folderId:
+          type: string
+          nullable: true
+        isUserNamed:
+          type: boolean
     RegenPreviewsDto:
       type: object
       properties:
