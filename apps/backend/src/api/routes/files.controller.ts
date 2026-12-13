@@ -57,6 +57,13 @@ import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limit
 const TMP_UPLOAD_DIR = path.join(tmpdir(), 'postmill-uploads');
 try { mkdirSync(TMP_UPLOAD_DIR, { recursive: true }); } catch {}
 
+/** A bulk-save item after its storage import resolved the persisted path. */
+type BulkSaveMediaItem = BulkSaveMediaDto['items'][number] & {
+  fileSize: number;
+  /** Remove a cross-provider copy if the batch or row save fails. */
+  cleanup?: () => Promise<void>;
+};
+
 @ApiTags('Files')
 @Controller('/files')
 export class FilesController {
@@ -266,17 +273,25 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
+    let imported: Awaited<ReturnType<FileService['importFromPath']>> | undefined;
     try {
-      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+      imported = await this._fileService.importFromPath(
+        org.id,
+        body.path,
+        body.folderId
+      );
       return await this._fileService.saveFile(
         org.id,
         body.name,
-        body.path,
+        imported.path,
         body.originalName || undefined,
         body.folderId,
-        fileSize
+        imported.fileSize
       );
     } catch (err) {
+      // A cross-provider import copied the bytes into the folder's provider;
+      // if the row cannot be written, do not leave the copy behind.
+      await imported?.cleanup?.();
       // The Transloadit export is already written to storage before this route
       // runs. A refused save (quota, folder ownership, DB error) must not leave
       // that paid object behind as untracked bytes. Best-effort: the helper only
@@ -484,13 +499,47 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
+    // Imports run concurrently and a cross-provider one copies bytes into the
+    // destination provider. Track the first failure in completion order (the
+    // error Promise.all used to surface) and clean up copies made by siblings
+    // before rejecting, so a refused batch leaves no orphaned objects.
+    let firstFailure: { error: unknown } | undefined;
+    const settled = await Promise.allSettled(
       body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+        try {
+          const imported = await this._fileService.importFromPath(
+            org.id,
+            item.path,
+            item.folderId
+          );
+          return {
+            ...item,
+            path: imported.path,
+            fileSize: imported.fileSize,
+            ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+          };
+        } catch (err) {
+          firstFailure ??= { error: err };
+          throw err;
+        }
       })
     );
-    return this._fileService.bulkSave(org.id, items);
+
+    const fulfilled: BulkSaveMediaItem[] = [];
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        fulfilled.push(result.value);
+      }
+    }
+
+    if (firstFailure) {
+      await Promise.all(
+        fulfilled.map((item) => item.cleanup?.().catch(() => undefined))
+      );
+      throw firstFailure.error;
+    }
+
+    return this._fileService.bulkSave(org.id, fulfilled);
   }
 
   @Post('/:id/usage')

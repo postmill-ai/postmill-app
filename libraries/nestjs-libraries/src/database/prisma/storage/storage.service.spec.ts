@@ -2156,6 +2156,79 @@ describe('StorageService — operator-selected S3 base', () => {
     ).toBe(false);
   });
 
+  it('resolves a platform-owned path through the platform base adapter', async () => {
+    const resolution = makeResolution();
+    const service = makeStorageService(makeRepo(), undefined, resolution);
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/2026/01/01/export.png',
+    );
+
+    expect(result).toMatchObject({ adapter: adapterMock, configId: null });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({ orgId: 'org-1' }),
+    );
+  });
+
+  it('resolves a mounted provider path through that provider config', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      publicUrl: 'https://cdn.example.com',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+      findById: vi.fn().mockResolvedValue(cloud),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://cdn.example.com/export.png',
+    );
+
+    expect(result).toMatchObject({ adapter: adapterMock, configId: 'r2-1' });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' }),
+    );
+  });
+
+  it('prefers the longest matching prefix when providers share a host', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      publicUrl: 'https://postmill.fsn1.your-objectstorage.com/org-1/byo',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+      findById: vi.fn().mockResolvedValue(cloud),
+    });
+    const service = makeStorageService(repo, undefined, makeResolution());
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/byo/export.png',
+    );
+
+    expect(result).toMatchObject({ configId: 'r2-1' });
+  });
+
+  it('returns null for a path no org provider owns', async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.resolveAdapterForPath('org-1', 'https://evil.example.com/uploads/x.png'),
+    ).resolves.toBeNull();
+  });
+
   it('reports only tenant-scoped platform usage for the base card', async () => {
     adapterMock.getUsageBytes.mockResolvedValue(BigInt(42));
     const repo = makeRepo({
