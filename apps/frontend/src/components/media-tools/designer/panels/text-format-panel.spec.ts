@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   buildFontSizeUpdate,
   buildTextElementPatch,
+  getSelectionOffsets,
   selectionForElement,
 } from './text-format-panel';
 import { growBoxFor } from '../measure-text';
@@ -223,6 +224,78 @@ describe('buildTextElementPatch', () => {
   it('touches nothing when the update has no run-style keys', () => {
     const patch = buildTextElementPatch(richEl(), { lineHeight: 1.5 }, null);
     expect(patch).toEqual({ lineHeight: 1.5 });
+  });
+});
+
+describe('getSelectionOffsets', () => {
+  const selectRange = (node: Node, start: number, end: number): Selection => {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return selection;
+  };
+
+  it('counts a line break so the selection after it styles the intended slice', () => {
+    const element = baseText({
+      id: 't1',
+      text: 'ab\ncd',
+      richText: [{ text: 'ab\ncd' } as TextRun],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 't1');
+    // runsToHtml emits the run text's '\n' as a <br>.
+    editor.innerHTML = 'ab<br>cd';
+    document.body.appendChild(editor);
+    const selection = selectRange(editor.childNodes[2], 0, 2);
+    try {
+      const offsets = getSelectionOffsets('t1');
+      if (!offsets) throw new Error('selection offsets were not measured');
+      // 'cd' starts at offset 3 of 'ab\ncd': 'ab' plus the break. Measuring
+      // with Range.toString() skipped the break and styled '\nc' at [2, 4).
+      expect(offsets).toEqual({ start: 3, end: 5 });
+
+      const patch = buildTextElementPatch(element, { fontWeight: 700 }, offsets);
+      expect(patch.richText).toEqual([
+        { text: 'ab\n' },
+        { text: 'cd', fontWeight: 700 },
+      ]);
+    } finally {
+      selection.removeAllRanges();
+      editor.remove();
+    }
+  });
+
+  it('counts the newline a div block adds when Chrome splits lines', () => {
+    const element = baseText({
+      id: 't1',
+      text: 'ab\ncd',
+      richText: [{ text: 'ab\ncd' } as TextRun],
+    });
+    const editor = document.createElement('div');
+    editor.setAttribute('data-text-editor-id', 't1');
+    // What Enter inside the contenteditable produces in Chrome: a div starts
+    // the rest of the line, and the commit serializer emits its '\n' first.
+    editor.innerHTML = 'ab<div>cd</div>';
+    document.body.appendChild(editor);
+    const cd = editor.querySelector('div')!.firstChild as Text;
+    const selection = selectRange(cd, 0, 2);
+    try {
+      const offsets = getSelectionOffsets('t1');
+      if (!offsets) throw new Error('selection offsets were not measured');
+      expect(offsets).toEqual({ start: 3, end: 5 });
+
+      const patch = buildTextElementPatch(element, { fontWeight: 700 }, offsets);
+      expect(patch.richText).toEqual([
+        { text: 'ab\n' },
+        { text: 'cd', fontWeight: 700 },
+      ]);
+    } finally {
+      selection.removeAllRanges();
+      editor.remove();
+    }
   });
 });
 
