@@ -201,8 +201,11 @@ super-admin branch to the billing path.
 - **Bespoke Deepgram transcription is budget-gated too.** `DeepgramService.transcribe`
   admits through `BudgetService.checkBudget('media', org, 'deepgram')` with the media
   facade's `stt` estimate before reading the source or calling the provider, and records
-  the spend only after Deepgram returns a transcript. A refusal answers the same 429
-  `BudgetExceeded` envelope as the other media routes; a failed provider call is not charged.
+  the spend only after Deepgram returns a transcript. The later saved `stt` job carries
+  the same estimate in `AIMediaJob.costUsd` (job metadata only — the charge already
+  happened at transcription time, so saving writes no second spend row). A refusal
+  answers the same 429 `BudgetExceeded` envelope as the other media routes; a failed
+  provider call is not charged.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

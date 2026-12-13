@@ -169,6 +169,10 @@ export class DeepgramService {
       operation: 'stt',
       model: 'deepgram',
       version: config?.version ?? 'v1',
+      // KAN-1634: the saved job mirrors the charge `transcribe` already recorded, so
+      // the render queue and budget view agree on what the transcript cost. This is
+      // job metadata only — it is not a second AISpendLog row.
+      costUsd: OPERATION_COST_USD.stt,
       inputJson: JSON.stringify({ operation: 'stt', segments: params.segments?.length ?? 0 }),
     });
     const ok = await this._lifecycle.completeJobWithBuffer(

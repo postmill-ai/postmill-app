@@ -31,7 +31,7 @@ function makeService() {
     resolution as never,
     budget as never,
   );
-  return { service, fileService, readFile, speechToTextWords, budget };
+  return { service, lifecycle, aiSettings, fileService, readFile, speechToTextWords, budget };
 }
 
 describe('DeepgramService transcription source size ceiling (§6.2)', () => {
@@ -154,5 +154,52 @@ describe('DeepgramService budget admission and spend (KAN-1634)', () => {
 
     expect(budget.recordSpend).not.toHaveBeenCalled();
     expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-2');
+  });
+
+  it('releases the lease when the source is too large to read', async () => {
+    const { service, fileService, budget } = makeService();
+    fileService.getFileById.mockResolvedValue({
+      id: 'f1',
+      organizationId: 'org-1',
+      path: 'a.mp3',
+      fileSize: 300 * 1024 * 1024,
+      folderId: null,
+    });
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-dg-3' });
+
+    await expect(service.transcribe('org-1', { fileId: 'f1' })).rejects.toThrow('too large');
+
+    expect(budget.recordSpend).not.toHaveBeenCalled();
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-3');
+  });
+});
+
+describe('DeepgramService saved transcript cost (KAN-1634)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('stamps the STT estimate on the saved job without recording a second charge', async () => {
+    const { service, lifecycle, aiSettings, budget } = makeService();
+    lifecycle.createPendingJob.mockResolvedValue({ id: 'job-1' });
+    lifecycle.completeJobWithBuffer.mockResolvedValue(true);
+    aiSettings.getMediaJobById.mockResolvedValue({ artifactUrl: 'documents/stt-job-1.txt' });
+
+    const result = await service.saveTranscript('org-1', 'user-1', {
+      text: 'hello world',
+      segments: [],
+    });
+
+    expect(result).toEqual({ jobId: 'job-1', path: 'documents/stt-job-1.txt' });
+    expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'deepgram',
+        operation: 'stt',
+        costUsd: 0.01,
+      }),
+    );
+    // The charge belongs to the provider call in `transcribe`; saving only records
+    // the job-level cost, so no second spend row is written here.
+    expect(budget.recordSpend).not.toHaveBeenCalled();
   });
 });
