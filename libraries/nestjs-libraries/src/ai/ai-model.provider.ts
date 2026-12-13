@@ -1004,7 +1004,7 @@ export class AIModelProvider {
         });
         this._recordDeferredSuccess(attempt, orgId);
       };
-      // A stream that errors or is cancelled never reaches the finish part.
+      // A stream that errors or is cancelled never reaches a clean finish part.
       // Free the lease in that case rather than holding the cap for its TTL,
       // and count a real outage against the provider's breaker.
       const settleFailure = async (err: unknown) => {
@@ -1033,6 +1033,25 @@ export class AIModelProvider {
           }
         };
       }
+      // OpenAI-compatible providers report a failed SSE chunk as an `error`
+      // stream part (rather than throwing), and may still follow it with a
+      // terminal `finish` part whose `finishReason` is `error`. Neither is a
+      // successful completion: classify the part's error when it carries one,
+      // otherwise treat the provider-reported failure as an outage.
+      const streamPartError = (value: any): unknown => {
+        if (value?.error != null) return value.error;
+        return new ProviderUpstreamError(
+          {
+            domain: 'ai',
+            providerId: attempt.providerId,
+            providerName: attempt.adapter?.name || attempt.providerId,
+            operation: 'stream',
+            ...(attempt.version ? { version: attempt.version } : {}),
+          },
+          'unavailable',
+          'provider reported a stream error',
+        );
+      };
       const sourceStream = response?.stream;
       if (sourceStream && typeof sourceStream.getReader === 'function') {
         const sourceReader = sourceStream.getReader();
@@ -1048,8 +1067,23 @@ export class AIModelProvider {
                 controller.close();
                 return;
               }
+              if (value?.type === 'error') {
+                // A provider-reported error part is a failed attempt, not a
+                // successful stream. Settle failure before the consumer sees
+                // it; a following finish/error part is then a no-op.
+                await settleFailure(streamPartError(value));
+                controller.enqueue(value);
+                return;
+              }
               if (value?.type === 'finish') {
                 finishUsage = value.usage;
+                if (value.finishReason === 'error') {
+                  // Terminal part with an error reason but no thrown error and
+                  // no preceding error part: still a failed attempt.
+                  await settleFailure(streamPartError(value));
+                  controller.enqueue(value);
+                  return;
+                }
                 // Settle when the terminal part arrives: a consumer may close
                 // the reader right after `finish` without reading `done`.
                 await settleSuccess(finishUsage);

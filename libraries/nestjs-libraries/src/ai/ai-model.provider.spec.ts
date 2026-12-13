@@ -1273,6 +1273,62 @@ describe('AIModelProvider', () => {
       expect(health.recordError).not.toHaveBeenCalled();
       expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
     });
+
+    it('records a failure for a mid-stream provider error part instead of the following finish part', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const outage = () =>
+        new ProviderUpstreamError(
+          { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+          'unavailable',
+          'upstream overloaded',
+        );
+      // OpenAI-compatible providers emit an `error` part for a failed SSE chunk
+      // and then a terminal `finish` part with finishReason 'error'.
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: partsStream([
+          { type: 'text-delta', delta: 'partial' },
+          { type: 'error', error: outage() },
+          { type: 'finish', finishReason: 'error' },
+        ]),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        const response = await (model as any).doStream({ prompt: [] });
+        const parts = await drain(response.stream);
+        // The part is passed through to the consumer unchanged.
+        expect(parts.map((p) => p.type)).toEqual(['text-delta', 'error', 'finish']);
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('treats a finish part with finishReason error as a failure even without an error part', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: partsStream([{ type: 'finish', finishReason: 'error', usage: { inputTokens: 4, outputTokens: 0 } }]),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+      await drain(response.stream);
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).toHaveBeenCalledTimes(1);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
   });
 
   describe('imageModel', () => {
