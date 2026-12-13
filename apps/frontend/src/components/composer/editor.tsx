@@ -730,7 +730,10 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       appendImages(result);
-      uppy.clear();
+      // The uploader removes the completed batch's own files. Clearing the
+      // whole instance here would drop a second batch that is still queued or
+      // uploading; with Transloadit installed, clearing during an upload also
+      // throws (`individualCancellation: false`).
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},
