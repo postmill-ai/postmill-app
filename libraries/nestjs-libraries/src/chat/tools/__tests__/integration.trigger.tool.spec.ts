@@ -323,4 +323,51 @@ describe('IntegrationTriggerTool (9.3)', () => {
 
     expect(observed!).toBe(ambient);
   });
+
+  it('leaves direct egress in place when the channel has no VPN selection and none is ambient', async () => {
+    let observed: ReturnType<typeof getVpnDispatcher> = { tag: 'unset' } as any;
+    const integration = {
+      providerIdentifier: 'x',
+      token: 'token-1',
+      internalId: 'internal-1',
+    };
+    const integrationProvider = {
+      identifier: 'x',
+      search: vi.fn().mockImplementation(async () => {
+        observed = getVpnDispatcher();
+        return [];
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
+      getAllTools: vi
+        .fn()
+        .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
+    };
+    const vpnConfig = makeVpnConfig(undefined);
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      { refresh: vi.fn() } as any,
+      vpnConfig as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(vpnConfig.resolveDispatcherForIntegration).toHaveBeenCalledWith(
+      org.id,
+      undefined,
+      'x'
+    );
+    expect(observed).toBeUndefined();
+    expect(result.output).toEqual([]);
+  });
 });
