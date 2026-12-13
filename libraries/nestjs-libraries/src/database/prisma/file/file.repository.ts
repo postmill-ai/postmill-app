@@ -1016,12 +1016,27 @@ export class FileRepository {
     });
   }
 
-  async getStorageBytes(org: string): Promise<number> {
+  /**
+   * Sum the org's live file bytes for the hosted-storage meter.
+   *
+   * `excludeFileId` removes one row from the total. A cross-provider migration
+   * moves an existing `File` row between backends: its bytes are already part
+   * of the org total when the destination quota is checked, so a caller
+   * admitting the copied object must discount that row to avoid counting the
+   * same file twice.
+   */
+  async getStorageBytes(
+    org: string,
+    options?: { excludeFileId?: string },
+  ): Promise<number> {
     const result = await this._file.model.file.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,
         deletedAt: null,
+        ...(options?.excludeFileId
+          ? { id: { not: options.excludeFileId } }
+          : {}),
       },
     });
     return result._sum.fileSize ?? 0;
