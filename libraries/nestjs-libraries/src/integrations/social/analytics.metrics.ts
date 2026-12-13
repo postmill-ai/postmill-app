@@ -296,14 +296,18 @@ export const PROVIDER_METRIC_MAP: Record<string, Record<string, string>> = {
 // alert rule (which only evaluates AnalyticsSnapshot rows) could never fire on
 // one. Keep this list in lockstep with PROVIDER_METRIC_MAP / the provider
 // analytics() implementations: `score` + `upvote_ratio` (Reddit), `favorites`
-// (YouTube/Mastodon family), `reactions` (Facebook/Misskey family), and
-// `outbound_clicks` (Pinterest) are post-level only today.
+// (YouTube/Mastodon family), `reactions` (Facebook/Misskey family),
+// `outbound_clicks` (Pinterest), and `unique_impressions` (LinkedIn Page
+// postAnalytics only — its channel analytics() emits page views, clicks,
+// shares, engagement, comments and followers, but not unique impressions) are
+// post-level only today.
 export const POST_ONLY_METRICS = new Set<string>([
   'score',
   'upvote_ratio',
   'favorites',
   'reactions',
   'outbound_clicks',
+  'unique_impressions',
 ]);
 
 // The subset of canonical metrics an alert rule may target. Alert rules are

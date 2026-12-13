@@ -267,6 +267,30 @@ export const CANONICAL_METRICS: { key: string; labelKey: string; label: string }
   { key: 'favorites', labelKey: 'metric_favorites', label: 'Favorites' },
 ];
 
+// Alert rules are evaluated against channel snapshots only, so metrics that are
+// written only to per-post snapshots can never fire a rule. Keep this set in
+// lockstep with POST_ONLY_METRICS in
+// libraries/nestjs-libraries/src/integrations/social/analytics.metrics.ts.
+// `score` and `upvote_ratio` are canonical but not part of CANONICAL_METRICS.
+const POST_ONLY_METRIC_KEYS = new Set<string>([
+  'score',
+  'upvote_ratio',
+  'favorites',
+  'reactions',
+  'outbound_clicks',
+  'unique_impressions',
+]);
+
+// The subset of CANONICAL_METRICS an alert rule may target. The post tabs still
+// use the full canonical list (post snapshots do carry these metrics).
+export const ALERT_METRICS = CANONICAL_METRICS.filter(
+  (metric) => !POST_ONLY_METRIC_KEYS.has(metric.key)
+);
+
+export function isAlertMetric(metric: string): boolean {
+  return ALERT_METRICS.some((m) => m.key === metric);
+}
+
 // Pattern C helper (fetcher errors, S8) — single source of truth in the shared
 // module; re-exported here so analytics/hooks/*.ts can keep importing it from
 // '../utils'.

@@ -14943,7 +14943,6 @@ components:
           type: string
           enum:
             - impressions
-            - unique_impressions
             - reach
             - engagement
             - likes
@@ -15008,7 +15007,6 @@ components:
           type: string
           enum:
             - impressions
-            - unique_impressions
             - reach
             - engagement
             - likes

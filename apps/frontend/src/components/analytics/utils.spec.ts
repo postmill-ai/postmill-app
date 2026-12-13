@@ -6,6 +6,7 @@ import { SUPPORTED_LANGUAGES } from '@postmill-ai/helpers/translation/languages'
 import ar from '@postmill-ai/react/translation/locales/ar/translation.json';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import {
+  ALERT_METRICS,
   formatCompactNumber,
   formatPercent,
   formatBestTimeSample,
@@ -13,6 +14,7 @@ import {
   formatBestTimeZone,
   hasBestTimeSlot,
   hasEnoughBestTimeSample,
+  isAlertMetric,
   normalizePostDetailResponse,
 } from './utils';
 
@@ -281,5 +283,23 @@ describe('normalizePostDetailResponse', () => {
 
     expect(result.series.impressions).toEqual([{ date: '2026-01-01', value: 100 }]);
     expect(result.metrics.impressions).toBe(100);
+  });
+});
+
+describe('alert-rule metric scope', () => {
+  it('offers only channel-level metrics to alert rules', () => {
+    expect(isAlertMetric('followers')).toBe(true);
+    expect(isAlertMetric('likes')).toBe(true);
+    for (const metric of [
+      'unique_impressions',
+      'favorites',
+      'reactions',
+      'outbound_clicks',
+      'score',
+      'upvote_ratio',
+    ]) {
+      expect(isAlertMetric(metric)).toBe(false);
+      expect(ALERT_METRICS.some((m) => m.key === metric)).toBe(false);
+    }
   });
 });

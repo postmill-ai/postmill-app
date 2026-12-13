@@ -12,8 +12,9 @@ import {
   useAlertRules,
   AlertRule,
   AlertRuleInput,
+  AlertRuleError,
 } from '../hooks/useAlertRules';
-import { CANONICAL_METRICS } from '../utils';
+import { ALERT_METRICS, CANONICAL_METRICS, isAlertMetric } from '../utils';
 import { TabSkeleton, ErrorState } from '../kit/states';
 import { formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 
@@ -81,6 +82,7 @@ export const AlertRulesModal: FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<AlertRuleInput>(emptyRule());
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const channelLabel = (channel?: {
     name?: string;
@@ -105,6 +107,20 @@ export const AlertRulesModal: FC = () => {
     return found ? t(found.labelKey, found.label) : metric;
   };
   const modal = useModals();
+
+  // Server-side validation detail (e.g. a rejected post-only metric) is more
+  // actionable than the generic "Failed to save" copy.
+  const errorMessage = (err: unknown) => {
+    const fe = err as AlertRuleError | undefined;
+    if (fe?.detail) return fe.detail;
+    if (fe?.messageKey) return t(fe.messageKey, fe.message);
+    return t('alert_rule_save_failed', 'Failed to save alert rule');
+  };
+
+  // A rule persisted before the channel-only contract can carry a post-only
+  // metric. It must be corrected (or disabled) before it can be saved again.
+  const legacyMetric =
+    editingId && form.metric && !isAlertMetric(form.metric) ? form.metric : null;
 
   const ruleSentence = (rule: AlertRule) => {
     const sentence = RULE_SENTENCES[conditionFor(rule)];
@@ -131,6 +147,7 @@ export const AlertRulesModal: FC = () => {
 
   const startEdit = (rule: AlertRule) => {
     setEditingId(rule.id);
+    setFormError(null);
     setForm({
       integrationId: rule.integrationId,
       metric: rule.metric,
@@ -144,10 +161,21 @@ export const AlertRulesModal: FC = () => {
   const resetForm = () => {
     setEditingId(null);
     setForm(emptyRule());
+    setFormError(null);
   };
 
   const submit = async () => {
+    if (!isAlertMetric(form.metric)) {
+      const message = t(
+        'alert_rule_metric_unsupported',
+        'Choose a channel-level metric. Post-only metrics are never evaluated by alert rules.'
+      );
+      setFormError(message);
+      toaster.show(message, 'warning');
+      return;
+    }
     setSaving(true);
+    setFormError(null);
     try {
       if (editingId) {
         await update(editingId, form);
@@ -157,8 +185,26 @@ export const AlertRulesModal: FC = () => {
         toaster.show(t('alert_rule_created', 'Alert rule created'), 'success');
       }
       resetForm();
-    } catch {
-      toaster.show(t('alert_rule_save_failed', 'Failed to save alert rule'), 'warning');
+    } catch (err) {
+      const message = errorMessage(err);
+      setFormError(message);
+      toaster.show(message, 'warning');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const disableRule = async (id: string) => {
+    setSaving(true);
+    setFormError(null);
+    try {
+      await update(id, { enabled: false });
+      toaster.show(t('alert_rule_disabled', 'Alert rule disabled'), 'success');
+      resetForm();
+    } catch (err) {
+      const message = errorMessage(err);
+      setFormError(message);
+      toaster.show(message, 'warning');
     } finally {
       setSaving(false);
     }
@@ -175,10 +221,22 @@ export const AlertRulesModal: FC = () => {
   };
 
   const toggle = async (rule: AlertRule) => {
+    // Re-enabling a legacy post-only rule would restore a rule that can never
+    // fire; send the user to the form to replace the metric instead.
+    if (!rule.enabled && !isAlertMetric(rule.metric)) {
+      const message = t(
+        'alert_rule_metric_unsupported',
+        'Choose a channel-level metric. Post-only metrics are never evaluated by alert rules.'
+      );
+      startEdit(rule);
+      setFormError(message);
+      toaster.show(message, 'warning');
+      return;
+    }
     try {
       await update(rule.id, { enabled: !rule.enabled });
-    } catch {
-      toaster.show(t('alert_rule_save_failed', 'Failed to save alert rule'), 'warning');
+    } catch (err) {
+      toaster.show(errorMessage(err), 'warning');
     }
   };
 
@@ -203,8 +261,16 @@ export const AlertRulesModal: FC = () => {
               key={rule.id}
               className="flex items-center justify-between gap-[8px] flex-wrap p-[12px] bg-newBgColorInner border border-newTableBorder rounded-[10px]"
             >
-              <div className="min-w-0 flex-1 text-[13px] font-medium text-textColor">
-                {ruleSentence(rule)}
+              <div className="min-w-0 flex-1 text-[13px]">
+                <div className="font-medium text-textColor">{ruleSentence(rule)}</div>
+                {!isAlertMetric(rule.metric) && (
+                  <div className="mt-[2px] text-[11px] font-medium text-dangerText">
+                    {t(
+                      'alert_rule_metric_unsupported_badge',
+                      'Post-only metric — this rule never fires'
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-[6px]">
                 <button
@@ -251,10 +317,19 @@ export const AlertRulesModal: FC = () => {
           <select
             aria-label={t('metric', 'Metric')}
             value={form.metric}
-            onChange={(e) => setForm((f) => ({ ...f, metric: e.target.value }))}
+            onChange={(e) => {
+              setFormError(null);
+              setForm((f) => ({ ...f, metric: e.target.value }));
+            }}
             className={`${SELECT_CLS} max-w-full`}
           >
-            {CANONICAL_METRICS.map((m) => (
+            {legacyMetric && (
+              <option value={legacyMetric} disabled>
+                {metricLabel(legacyMetric)} —{' '}
+                {t('alert_rule_metric_unsupported_suffix', 'not evaluated by alert rules')}
+              </option>
+            )}
+            {ALERT_METRICS.map((m) => (
               <option key={m.key} value={m.key}>
                 {t(m.labelKey, m.label)}
               </option>
@@ -315,6 +390,33 @@ export const AlertRulesModal: FC = () => {
             {t('alert_enabled', 'Enabled')}
           </span>
         </label>
+        {editingId && legacyMetric && (
+          <div
+            role="status"
+            className="flex flex-col gap-[8px] rounded-[8px] border border-amber-600/40 bg-amber-600/10 p-[10px] text-[12px] text-textColor"
+          >
+            <p>
+              {t(
+                'alert_rule_legacy_metric_notice',
+                'This rule uses {{metric}}, which is only recorded for individual posts. Choose a supported metric to save it, or disable the rule.',
+                { metric: metricLabel(legacyMetric) }
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={() => disableRule(editingId)}
+              disabled={saving}
+              className="self-start px-[10px] py-[5px] text-[12px] font-medium rounded-[6px] bg-newTableHeader text-newTableText hover:text-textColor disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
+            >
+              {t('alert_rule_disable', 'Disable rule')}
+            </button>
+          </div>
+        )}
+        {formError && (
+          <p role="alert" className="text-[12px] text-dangerText">
+            {formError}
+          </p>
+        )}
         <p className="text-[12px] leading-[1.6] text-newTableText">
           {t(
             'alert_rule_delivery',
@@ -331,7 +433,7 @@ export const AlertRulesModal: FC = () => {
           .
         </p>
         <div className="flex items-center gap-[8px]">
-          <Button onClick={submit} disabled={saving} loading={saving}>
+          <Button onClick={submit} disabled={saving || !!legacyMetric} loading={saving}>
             {editingId ? t('save', 'Save') : t('add', 'Add')}
           </Button>
           {editingId && (

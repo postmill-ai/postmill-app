@@ -2211,26 +2211,32 @@ describe('AnalyticsService', () => {
 
     // KAN-1611 — alert rules only evaluate channel snapshots, so post-only
     // metrics must be rejected instead of persisting a rule that never fires.
-    it('createAlertRule throws 400 for a post-only metric before persisting', async () => {
-      (analyticsRepository as any).createAlertRule = vi.fn();
+    it.each(['upvote_ratio', 'unique_impressions'])(
+      'createAlertRule throws 400 for the post-only metric %s before persisting',
+      async (metric) => {
+        (analyticsRepository as any).createAlertRule = vi.fn();
 
-      await expect(
-        service.createAlertRule('org1', {
-          metric: 'upvote_ratio',
-          comparator: 'gte',
-          threshold: 0,
-        }),
-      ).rejects.toThrow(BadRequestException);
-      expect((analyticsRepository as any).createAlertRule).not.toHaveBeenCalled();
-    });
+        await expect(
+          service.createAlertRule('org1', {
+            metric,
+            comparator: 'gte',
+            threshold: 0,
+          }),
+        ).rejects.toThrow(BadRequestException);
+        expect((analyticsRepository as any).createAlertRule).not.toHaveBeenCalled();
+      },
+    );
 
-    it('updateAlertRule throws 400 for a post-only metric before touching the row', async () => {
-      (analyticsRepository as any).updateAlertRule = vi.fn();
+    it.each(['upvote_ratio', 'unique_impressions'])(
+      'updateAlertRule throws 400 for the post-only metric %s before touching the row',
+      async (metric) => {
+        (analyticsRepository as any).updateAlertRule = vi.fn();
 
-      await expect(
-        service.updateAlertRule('org1', 'r1', { metric: 'upvote_ratio' }),
-      ).rejects.toThrow(BadRequestException);
-      expect((analyticsRepository as any).updateAlertRule).not.toHaveBeenCalled();
-    });
+        await expect(
+          service.updateAlertRule('org1', 'r1', { metric }),
+        ).rejects.toThrow(BadRequestException);
+        expect((analyticsRepository as any).updateAlertRule).not.toHaveBeenCalled();
+      },
+    );
   });
 });

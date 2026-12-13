@@ -240,7 +240,14 @@ describe('isKnownMetric', () => {
 
 describe('channel-level metric classification', () => {
   it('marks post-only metrics as not channel-level', () => {
-    for (const metric of ['score', 'upvote_ratio', 'favorites', 'reactions', 'outbound_clicks']) {
+    for (const metric of [
+      'score',
+      'upvote_ratio',
+      'favorites',
+      'reactions',
+      'outbound_clicks',
+      'unique_impressions',
+    ]) {
       expect(POST_ONLY_METRICS.has(metric)).toBe(true);
       expect(isChannelMetric(metric)).toBe(false);
       expect(CHANNEL_METRICS).not.toContain(metric);
