@@ -211,12 +211,15 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
       blockCommentDepth = 1;
       continue;
     }
-    if (char === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+    if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
       // Dollar-quoted body ($$...$$ / $tag$...$tag$). Its text is kept visible
       // to the DROP checks by default; `maskDollarQuoted` masks it instead for
       // keyword-only scans. Either way, quotes and comment markers inside it
-      // must not open a masked region that hides SQL after the body.
-      const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
+      // must not open a masked region that hides SQL after the body. The tag
+      // follows identifier rules, so it may contain non-ASCII letters
+      // (`$café$...$café$`); the identifier-boundary test is Unicode-aware for
+      // the same reason.
+      const dollarTag = /\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/uy;
       dollarTag.lastIndex = i;
       const tag = dollarTag.exec(sql);
       if (tag) {

@@ -135,6 +135,45 @@ test('a dollar-quoted body does not hide a later NOT NULL column', () => {
   assert.match(result.stderr, /"d" TEXT NOT NULL/);
 });
 
+test('a non-ASCII dollar-quote tag does not hide later destructive statements', () => {
+  // Regression for KAN-1658: the tag pattern and identifier-boundary test were
+  // ASCII-only, so `$café$…$café$` was not recognised as one literal and a quote
+  // inside the body opened a string that hid every later statement.
+  const sql =
+    `COMMENT ON TABLE "X" IS $café$it's$café$;\n` +
+    'DROP TABLE "Gone";\n' +
+    `DO $école$ BEGIN\n  RAISE NOTICE 'it''s fine';\n  DROP TABLE "AlsoGone";\nEND $école$;\n` +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/);
+});
+
+test('a non-ASCII dollar-quote tag does not hide a later unsafe clause', () => {
+  const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT $café$it's$café$, ADD COLUMN "b" TEXT NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+});
+
+test('a non-ASCII dollar-quote tag keeps non-executed body text data', () => {
+  const sql =
+    `COMMENT ON TABLE "X" IS $café$it's fine$café$;\n` +
+    `DO $école$ BEGIN RAISE NOTICE 'drop shadow'; END $école$;\n` +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('a real DEFAULT followed by a dollar-quoted literal still passes', () => {
   const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL DEFAULT $$it's$$;`;
 
