@@ -310,6 +310,7 @@ class DesignerMocks {
   readonly consoleErrors: string[] = [];
   readonly pageErrors: string[] = [];
   readonly renderRequests: Array<Record<string, unknown>> = [];
+  readonly staticRenderRequests: Array<Record<string, unknown>> = [];
   readonly fileInformationUpdates: Array<Record<string, unknown>> = [];
   readonly fontUploads: string[] = [];
   readonly stockSearches: string[] = [];
@@ -905,6 +906,7 @@ class DesignerMocks {
 
       if (pathname === '/media/designs/render' && method === 'POST') {
         const body = request.postDataJSON();
+        this.staticRenderRequests.push(body);
         const png = await renderStaticExportMock(body);
         await route.fulfill({ status: 200, contentType: 'image/png', body: png });
         return;
@@ -2996,6 +2998,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(pixels.cropBottomLeft[1]).toBeGreaterThan(pixels.cropBottomLeft[2] + 50);
     expect(pixels.cropBottomRight[0]).toBeGreaterThan(pixels.cropBottomRight[2] + 50);
     expect(pixels.cropBottomRight[1]).toBeGreaterThan(pixels.cropBottomRight[2] + 50);
+    // The exported pixels must come from the server render route this PR mocks,
+    // not from a client-side canvas fallback.
+    expect(mocks.staticRenderRequests.length).toBeGreaterThan(0);
     expect(mocks.generatePosts).toHaveLength(0);
     mocks.expectClean();
   });
@@ -3043,6 +3048,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
       expect(pixel[0]).toBe(pixel[1]);
       expect(pixel[1]).toBe(pixel[2]);
     }
+    // The export must go through the mocked server render route, so this journey
+    // would fail if the client rendered the PNG itself.
+    expect(mocks.staticRenderRequests.length).toBeGreaterThan(0);
     mocks.expectClean();
   });
 
