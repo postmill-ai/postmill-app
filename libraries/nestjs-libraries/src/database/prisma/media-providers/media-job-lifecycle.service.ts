@@ -366,25 +366,49 @@ export class MediaJobLifecycleService {
   // Land extra artifacts from a single generation as independent sibling completed jobs.
   // Public entry point shared by the async poll path (extraArtifactUrls) and the sync
   // studio path (a multi-image generateImage returns the full set inline); applies the
-  // §6.2 fan-out cap in one place.
+  // §6.2 fan-out cap in one place. Returns the number of extras actually saved and sends
+  // one aggregate notice for them — see `_landExtraArtifacts`.
   async landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
-  ): Promise<void> {
-    if (!urls.length) return;
-    await this._landExtraArtifacts(primary, urls.slice(0, MAX_EXTRA_ARTIFACTS), metadata);
+  ): Promise<number> {
+    if (!urls.length) return 0;
+    const saved = await this._landExtraArtifacts(
+      primary,
+      urls.slice(0, MAX_EXTRA_ARTIFACTS),
+      metadata,
+    );
+    // Siblings land with notify:false so a batch does not fire one notice per extra, but
+    // the primary's single "ready" notice does not mention them either: without this
+    // aggregate notice the paid extras are discoverable only by browsing Files.
+    if (saved > 0) {
+      await this._notify(
+        primary,
+        'success',
+        `AI ${primary.operation} batch ready`,
+        `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
+          saved === 1 ? 'was' : 'were'
+        } saved to the media library, alongside the first.`,
+        {
+          link: '/files',
+          metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
+        },
+      );
+    }
+    return saved;
   }
 
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
   // takes) as independent sibling jobs, each already completed, so every clip becomes its own
   // File row + render-queue card. Best-effort: a failed sibling is logged and never fails the
-  // primary job's completion.
+  // primary job's completion; the count of landed extras is returned for the batch notice.
   private async _landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
-  ): Promise<void> {
+  ): Promise<number> {
+    let saved = 0;
     for (const url of urls) {
       try {
         const sibling = await this.createPendingJob({
@@ -397,13 +421,16 @@ export class MediaJobLifecycleService {
           version: primary.version,
           inputJson: primary.inputJson,
         });
-        await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false });
+        if (await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false })) {
+          saved++;
+        }
       } catch (err) {
         this._logger.warn(
           `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
         );
       }
     }
+    return saved;
   }
 
   // Download the artifact (provider URLs expire), land it in tenant storage under the
@@ -916,6 +943,7 @@ export class MediaJobLifecycleService {
     type: 'success' | 'fail',
     subject: string,
     message: string,
+    extra?: { link?: string; metadata?: Record<string, unknown> },
   ): Promise<void> {
     try {
       await this._notificationService.notify({
@@ -923,7 +951,8 @@ export class MediaJobLifecycleService {
         category: 'media',
         title: subject,
         message,
-        metadata: { mediaJobId: job.id, operation: job.operation },
+        ...(extra?.link ? { link: extra.link } : {}),
+        metadata: { ...extra?.metadata, mediaJobId: job.id, operation: job.operation },
         channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {

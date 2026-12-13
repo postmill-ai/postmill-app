@@ -71,6 +71,13 @@ optional `targetUserIds`/`targetRoles` filters.
 `notify: false`. Redis and notification errors are best-effort and must not change job completion
 or failure behavior.
 
+**Multi-artifact batches.** `MediaJobLifecycleService.landExtraArtifacts` lands each extra image/clip
+of one generation as a sibling completed job with `notify: false` (no per-extra notice), then emits
+one aggregate `media` in-app notice naming how many extras were saved, with a `/files` link, for the
+ones that actually landed. Without it the paid extras are discoverable only by browsing Files, and a
+batch that saves nothing sends no batch notice. The aggregate notice is sent once per primary job —
+the completion claim short-circuits re-runs.
+
 ## The 10 categories — three lockstep places
 
 Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget`,

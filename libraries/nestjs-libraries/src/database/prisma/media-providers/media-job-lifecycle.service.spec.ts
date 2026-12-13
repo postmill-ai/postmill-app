@@ -813,12 +813,31 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
     });
 
-    it('does not notify per sibling — only the primary "ready" fires (§6.2)', async () => {
+    it('notifies once for the primary and once for the batch of extra takes', async () => {
       const { service, notificationService } = audioCompleteWithExtras();
 
       expect(await service.processJob('job-1')).toBe('completed');
-      // primary success notification only; the single sibling completes with notify:false
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      // The primary fires its "ready" notice; the sibling itself completes with notify:false
+      // and one aggregate batch notice names the extra take so it is not Files-only.
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(notificationService.notify).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI audio batch ready',
+        message: '1 extra audio file from this batch was saved to the media library, alongside the first.',
+        link: '/files',
+        metadata: { extraCount: 1, batchPrimaryJobId: 'job-1', mediaJobId: 'job-1', operation: 'audio' },
+        channels: { email: false, push: false, inApp: true },
+      });
+    });
+
+    it('does not repeat the batch notice on a second sweep of the completed primary', async () => {
+      const { service, notificationService } = audioCompleteWithExtras();
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(await service.processJob('job-1')).toBe('skipped');
+      // the claim short-circuit means the batch notice is emitted exactly once
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -854,23 +873,44 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         'created-1',
         expect.objectContaining({ status: 'completed' }),
       );
-      // siblings complete silently — the caller's primary already notified
-      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+      // the sibling itself completes silently, but the saved extra is named by one
+      // persistent in-app batch notice instead of being discoverable only in Files
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI image batch ready',
+        message: '1 extra image file from this batch was saved to the media library, alongside the first.',
+        link: '/files',
+        metadata: { extraCount: 1, batchPrimaryJobId: 'job-1', mediaJobId: 'job-1', operation: 'image' },
+        channels: { email: false, push: false, inApp: true },
+      });
     });
 
     it('caps the fan-out at 8 siblings (§6.2) when called directly', async () => {
       const { ctx, primary } = imagePrimary();
-      await ctx.service.landExtraArtifacts(
-        primary,
-        Array.from({ length: 12 }, (_, i) => `https://cdn.test/extra-${i}.png`),
-      );
+      await expect(
+        ctx.service.landExtraArtifacts(
+          primary,
+          Array.from({ length: 12 }, (_, i) => `https://cdn.test/extra-${i}.png`),
+        ),
+      ).resolves.toBe(8);
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      // one aggregate notice for the whole batch, not one per extra
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '8 extra image files from this batch were saved to the media library, alongside the first.',
+          metadata: expect.objectContaining({ extraCount: 8 }),
+        }),
+      );
     });
 
     it('is a no-op for an empty url list', async () => {
       const { ctx, primary } = imagePrimary();
-      await ctx.service.landExtraArtifacts(primary, []);
+      await expect(ctx.service.landExtraArtifacts(primary, [])).resolves.toBe(0);
       expect(ctx.aiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('a failed sibling is logged and does not abort the rest of the fan-out', async () => {
@@ -879,9 +919,28 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         .mockRejectedValueOnce(new Error('storage down'))
         .mockResolvedValue({ id: 'media-2', path: '/uploads/org-1/b.png' });
 
-      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']);
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']),
+      ).resolves.toBe(1);
 
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(2);
+      // only the extra that actually landed is counted in the batch notice
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '1 extra image file from this batch was saved to the media library, alongside the first.',
+          metadata: expect.objectContaining({ extraCount: 1 }),
+        }),
+      );
+    });
+
+    it('sends no batch notice when no extra lands', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
+      ).resolves.toBe(0);
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
   });
 
