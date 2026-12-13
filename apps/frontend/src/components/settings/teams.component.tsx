@@ -214,6 +214,11 @@ export const TeamsComponent = () => {
 
   const { data, mutate, isLoading, error } = useSWR('/api/teams', loadTeam, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
+    // The app-wide SWR config allows three error retries. A refused team read
+    // (402) has already been surfaced by the shared fetch handler's payment
+    // dialog, so retrying it would re-open that dialog on every backoff step.
+    // Skip only the handled paywall; transient failures still get the budget.
+    shouldRetryOnError: (err: { status?: number }) => err?.status !== 402,
   });
 
   const { members, totalMembers, currentPage } = useMemo(() => {
