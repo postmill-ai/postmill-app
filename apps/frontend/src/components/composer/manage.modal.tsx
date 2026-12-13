@@ -745,7 +745,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
-        (type === 'now' || type === 'schedule') &&
+        type === 'schedule' &&
         existingData.group &&
         !existingData.posts?.[0]?.publishDate &&
         !dateUserPicked.current &&

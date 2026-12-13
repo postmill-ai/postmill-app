@@ -22,7 +22,7 @@ const statusPill = (status: string) => {
     case 'failed':
       return `${base} bg-(--negative,#f97066)/10 text-(--negative,#f97066)`;
     case 'processing':
-      return `${base} bg-(--chart-5,#ffac30)/10 text-(--chart-5,#ffac30)`;
+      return `${base} bg-amber-500/10 text-amber-800 dark:text-amber-400`;
     default:
       return `${base} bg-newTableBorder text-newTableText`;
   }

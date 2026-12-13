@@ -7,7 +7,7 @@ import {
   PostResponse,
   SocialProvider,
 } from '../social-provider';
-import { SocialCommentDTO } from '../social';
+import { SocialCommentDTO, SocialPublishedPost } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
 import { SocialAbstract } from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
@@ -519,6 +519,68 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
       this.logger.error(`Mastodon likeComment error: ${err?.message || String(err)}`);
       throw err;
     }
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]> {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const statuses: any[] = [];
+    let maxId: string | undefined;
+
+    while (statuses.length < limit) {
+      const pageLimit = Math.min(40, limit - statuses.length);
+      const params = new URLSearchParams({
+        limit: String(pageLimit),
+        exclude_replies: 'true',
+        exclude_reblogs: 'true',
+        ...(maxId ? { max_id: maxId } : {}),
+      });
+      const page = await (
+        await this.fetch(`${instanceUrl}/api/v1/accounts/${encodeURIComponent(id)}/statuses?${params}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+      ).json() as any[];
+      if (!Array.isArray(page) || page.length === 0) break;
+      statuses.push(...page);
+      maxId = page[page.length - 1]?.id;
+      if (page.length < pageLimit || !maxId) break;
+      if (dayjs(page[page.length - 1]?.created_at).isBefore(dayjs(since))) break;
+    }
+
+    return statuses
+      .filter((status) => {
+        const publishedAt = dayjs(status.created_at);
+        return (
+          status.id &&
+          status.url &&
+          !status.reblog &&
+          !status.in_reply_to_id &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since))
+        );
+      })
+      .slice(0, limit)
+      .map((status) => ({
+        id: status.id,
+        url: status.url,
+        text: htmlToText(status.content || ''),
+        publishedAt: dayjs(status.created_at).toISOString(),
+        media: (status.media_attachments || [])
+          .filter((item: any) => ['image', 'video', 'gifv'].includes(item.type))
+          .map((item: any) => ({
+            type: item.type === 'image' ? ('image' as const) : ('video' as const),
+            path: item.remote_url || item.url,
+            alt: item.description || undefined,
+            thumbnail: item.type === 'image' ? undefined : item.preview_url || undefined,
+          }))
+          .filter((item: any) => item.path),
+      }));
   }
 
   async analytics(

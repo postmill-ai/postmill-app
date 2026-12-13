@@ -132,6 +132,17 @@ export class PostsService {
     private _subscriptionService: SubscriptionService,
   ) {}
 
+  private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
+    if (post?.creationMethod === CreationMethod.IMPORT) {
+      throw new BadRequestException('Imported posts are read-only');
+    }
+  }
+
+  private async _assertGroupNotImported(orgId: string, group: string) {
+    const posts = await this._postRepository.getPostsByGroup(orgId, group);
+    posts.forEach((post) => this._assertNotImported(post));
+  }
+
   searchForMissingThreeHoursPosts() {
     return this._postRepository.searchForMissingThreeHoursPosts();
   }
@@ -223,6 +234,9 @@ export class PostsService {
   }
 
   async updateReleaseId(orgId: string, postId: string, releaseId: string) {
+    this._assertNotImported(
+      await this._postRepository.getPostById(postId, orgId)
+    );
     return this._postRepository.updateReleaseId(postId, orgId, releaseId);
   }
 
@@ -556,6 +570,7 @@ export class PostsService {
   }
 
   async setGroupColor(orgId: string, group: string, color: string | null) {
+    await this._assertGroupNotImported(orgId, group);
     return this._postRepository.setGroupColor(orgId, group, color);
   }
 
@@ -932,6 +947,7 @@ export class PostsService {
   }
 
   async deletePost(orgId: string, group: string) {
+    await this._assertGroupNotImported(orgId, group);
     const { count, posts } = await this._postRepository.deletePost(orgId, group);
 
     // One pending publish run per parent (channel) post — cancel them all.
@@ -974,27 +990,34 @@ export class PostsService {
     postId: string,
     orgId: string,
     state: State,
-    providerVersion?: string
+    providerVersion?: string,
+    options: { cancelExisting?: boolean } = {}
   ) {
     if (!providerIdentifier && state !== 'DRAFT') {
       throw new BadRequestException('A channel is required before publishing');
     }
 
-    try {
-      if (isInngestEnabled()) {
-        await inngest.send({
-          name: 'post/cancel',
-          data: { postId },
-        });
-      } else {
-        this._warnInngestDisabledOnce();
+    // KAN-442: resume redispatch passes `cancelExisting: false`. The post may
+    // be publishing right now; cancelling its original run would interrupt a
+    // publish that a fresh run then refuses to take over. The atomic claim
+    // de-duplicates the extra event instead.
+    if (options.cancelExisting !== false) {
+      try {
+        if (isInngestEnabled()) {
+          await inngest.send({
+            name: 'post/cancel',
+            data: { postId },
+          });
+        } else {
+          this._warnInngestDisabledOnce();
+        }
+      } catch (err) {
+        Logger.error(
+          `Failed to send post/cancel event for post ${postId}: ${
+            (err as Error)?.message
+          }`
+        );
       }
-    } catch (err) {
-      Logger.error(
-        `Failed to send post/cancel event for post ${postId}: ${
-          (err as Error)?.message
-        }`
-      );
     }
 
     if (state === 'DRAFT') {
@@ -1067,6 +1090,7 @@ export class PostsService {
         postNow: true,
         repeat: true,
         scheduledAt,
+        occurrenceDate: scheduledAt,
       },
       id: `post_${postId}_resume_${uuidv4()}`,
     });
@@ -1136,10 +1160,15 @@ export class PostsService {
           );
         }
 
-        const provider = await this._integrationManager.getSocialIntegration(
+        const provider = this._integrationManager.getSocialIntegrationUnchecked(
           integration.providerIdentifier,
-          integration.organizationId
+          integration.providerVersion ?? undefined
         );
+        if (!provider) {
+          throw new NotFoundException(
+            `Unknown integration: ${integration.providerIdentifier}`
+          );
+        }
 
         let additionalSettings: any[] = [];
         try {
@@ -1309,10 +1338,12 @@ export class PostsService {
       const providerIdentifier = (post.settings as any)?.__type;
       const provider = channellessDraft
         ? undefined
-        : await this._integrationManager.getSocialIntegration(
-            providerIdentifier,
-            orgId
-          );
+        : body.type === 'draft'
+          ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
+          : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
+      if (!channellessDraft && !provider) {
+        throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
+      }
       const removeLinks = !!provider?.stripLinks?.();
 
       let messages = (post.value || []).map((p) => p.content);
@@ -1406,6 +1437,19 @@ export class PostsService {
 
     if (replaceDraft) {
       (body as any).type = rawBody.type;
+    }
+
+    for (const post of body.posts) {
+      if (post.group) {
+        await this._assertGroupNotImported(orgId, post.group);
+      }
+      for (const value of post.value) {
+        if (value.id) {
+          this._assertNotImported(
+            await this._postRepository.getPostById(value.id, orgId)
+          );
+        }
+      }
     }
 
     // Reject scheduling in the past — a past publishDate publishes immediately
@@ -1928,6 +1972,7 @@ export class PostsService {
     if (!getPostById) {
       throw new BadRequestException('Post not found');
     }
+    this._assertNotImported(getPostById);
     if (
       action === 'schedule' &&
       getPostById.state === 'PUBLISHED' &&
@@ -2362,6 +2407,18 @@ export class PostsService {
     return this._postRepository.deleteTag(id, orgId);
   }
 
+  async updatePostTags(
+    orgId: string,
+    postId: string,
+    tags: { value: string; label: string }[]
+  ) {
+    const post = await this._postRepository.getPostById(postId, orgId);
+    if (!post) {
+      throw new NotFoundException('Post not found');
+    }
+    return this._postRepository.updatePostTags(orgId, postId, tags);
+  }
+
   async createComment(
     orgId: string,
     userId: string,
@@ -2668,6 +2725,7 @@ export class PostsService {
     if (!post || post.organizationId !== orgId) {
       throw new BadRequestException('Post not found');
     }
+    this._assertNotImported(post);
 
     if (post.state !== State.ERROR) {
       throw new BadRequestException('Post is not in an error state');

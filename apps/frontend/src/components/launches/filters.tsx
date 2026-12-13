@@ -397,6 +397,7 @@ export const Filters = () => {
     { value: 'AUTOPOST', label: t('autopost', 'Autopost') },
     { value: 'MCP', label: t('mcp', 'MCP') },
     { value: 'CLI', label: t('cli', 'CLI') },
+    { value: 'IMPORT', label: t('imported', 'Imported') },
     { value: 'UNKNOWN', label: t('unknown', 'Unknown') },
   ];
 

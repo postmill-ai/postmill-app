@@ -25,7 +25,7 @@ export const ListView = () => {
     timezone,
   } = useCalendar();
 
-  const { editPost, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
+  const { editPost, editTags, deletePost, deletePostFromPlatforms, copyDebugJson, openStatistics, openMissingRelease, openPostDetail, changeColor, retryPost, reconnectChannel, postAnalyticsDrawer } = usePostActions();
 
   // The list renders the same date-range window as the calendar. Both the state
   // filter (Scheduled/Draft/Published) and engagement filter are already applied
@@ -92,6 +92,7 @@ export const ListView = () => {
                       statistics={openStatistics(card.post.id)}
                       missingRelease={openMissingRelease(card.post.id)}
                       editPost={editPost(card.post, false)}
+                      editTags={editTags(card.post)}
                       duplicatePost={editPost(card.post, true)}
                       copyDebugJson={user?.isSuperAdmin ? copyDebugJson(card.post) : undefined}
                       openPostDetail={openPostDetail(card.post)}

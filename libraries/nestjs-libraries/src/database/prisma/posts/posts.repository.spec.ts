@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BadRequestException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { PostsRepository } from './posts.repository';
@@ -756,6 +758,37 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       const posts = await repository.getPosts('org-1', query);
 
       expect(posts.map((p: any) => p.thumb)).toEqual([null, null, null, null]);
+    });
+  });
+
+  describe('updateReleaseId', () => {
+    it('returns a 400 when the release id is already linked to another post', async () => {
+      const duplicateError = new Prisma.PrismaClientKnownRequestError(
+        'Unique constraint failed on the fields: (`integrationId`,`releaseId`)',
+        { code: 'P2002', clientVersion: 'x' }
+      );
+      const update = vi.fn().mockRejectedValue(duplicateError);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await expect(repository.updateReleaseId('post-1', 'org-1', 'release-taken')).rejects.toThrow(
+        new BadRequestException('This platform post is already linked to another post'),
+      );
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1', releaseId: 'missing' },
+        data: { releaseId: 'release-taken' },
+      });
+    });
+
+    it('re-throws non-unique errors unchanged', async () => {
+      const otherError = new Error('database exploded');
+      const update = vi.fn().mockRejectedValue(otherError);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await expect(repository.updateReleaseId('post-1', 'org-1', 'release-2')).rejects.toThrow(
+        otherError,
+      );
     });
   });
 

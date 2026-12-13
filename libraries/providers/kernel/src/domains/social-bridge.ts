@@ -68,6 +68,7 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   changeNickname?: SocialCapability['changeNickname'];
   changeProfilePicture?: SocialCapability['changeProfilePicture'];
   missing?: SocialCapability['missing'];
+  listPublishedPosts?: SocialCapability['listPublishedPosts'];
   comment?: SocialCapability['comment'];
   deletePost?: SocialCapability['deletePost'];
   fetchComments?: SocialCapability['fetchComments'];
@@ -121,6 +122,24 @@ export class SocialProviderKernelAdapter implements SocialCapability {
     }
     if (_provider.missing) {
       this.missing = (id, accessToken) => _provider.missing!(id, accessToken);
+    }
+    if (_provider.listPublishedPosts) {
+      this.listPublishedPosts = (
+        id,
+        accessToken,
+        since,
+        limit,
+        integration,
+        clientInformation
+      ) =>
+        _provider.listPublishedPosts!(
+          id,
+          accessToken,
+          since,
+          limit,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.comment) {
       this.comment = (

@@ -7,6 +7,7 @@ import {
   PostResponse,
   SocialCommentAuthor,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -47,14 +48,13 @@ import { metadata as providerMetadata } from './metadata';
  */
 type ChannelFetch = (
   input: RequestInfo | URL,
-  init?: RequestInit & { timeoutMs?: number }
+  init?: RequestInit & { timeoutMs?: number; validateRedirects?: boolean }
 ) => Promise<Response>;
 
 /**
  * Post media URLs are user-influenced, so they must be public HTTPS before they
- * reach the channel transport. `SocialAbstract.fetch` guarantees connect-time
- * private-IP blocking (and VPN egress), but unlike `safeFetch` it does not
- * require HTTPS or re-validate redirect hops — establish that here first.
+ * reach the channel transport. Media requests also set `validateRedirects` so
+ * the transport checks every hop while retaining per-channel VPN egress.
  */
 async function assertSafeMediaUrl(url: string): Promise<void> {
   if (!(await isSafePublicHttpsUrl(url))) {
@@ -103,10 +103,10 @@ async function reduceImageBySize(
   maxSizeKB = 976
 ) {
   try {
-    // The post image is user-influenced: require a public HTTPS URL before it
-    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    // The post image is user-influenced: require public HTTPS initially and at
+    // every redirect while using the channel transport (VPN egress + SSRF guard).
     await assertSafeMediaUrl(url);
-    const response = await fetchImpl(url);
+    const response = await fetchImpl(url, { validateRedirects: true });
     if (!response.ok) {
       throw new Error(`Failed to fetch image: ${response.statusText}`);
     }
@@ -185,10 +185,10 @@ async function uploadVideo(
   async function downloadVideo(
     url: string
   ): Promise<{ video: Buffer; size: number }> {
-    // The post video is user-influenced: require a public HTTPS URL before it
-    // is downloaded through the channel transport (VPN egress + SSRF guard).
+    // The post video is user-influenced: require public HTTPS initially and at
+    // every redirect while using the channel transport (VPN egress + SSRF guard).
     await assertSafeMediaUrl(url);
-    const response = await fetchImpl(url);
+    const response = await fetchImpl(url, { validateRedirects: true });
     if (!response.ok) {
       throw new Error(`Failed to fetch video: ${response.statusText}`);
     }
@@ -1025,6 +1025,63 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       service: 'https://public.api.bsky.app',
       fetch: this.agentFetch,
     });
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration
+  ): Promise<SocialPublishedPost[]> {
+    const agent = await this.getAgent(integration);
+    const response = await agent.app.bsky.feed.getAuthorFeed({
+      actor: id,
+      limit: Math.min(limit, 100),
+      filter: 'posts_no_replies',
+    });
+
+    return (response.data.feed || [])
+      .filter((item: any) => {
+        const post = item.post;
+        const publishedAt = dayjs(post?.record?.createdAt);
+        return (
+          post?.uri &&
+          !item.reason &&
+          !post.record?.reply &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since))
+        );
+      })
+      .slice(0, limit)
+      .map((item: any) => {
+        const post = item.post;
+        const recordEmbed = post.embed?.media ? post.embed.media : post.embed;
+        const images = (recordEmbed?.images || [])
+          .map((image: any) => ({
+            type: 'image' as const,
+            path: image.fullsize || image.thumb,
+            alt: image.alt || undefined,
+          }))
+          .filter((image: any) => image.path);
+        const isVideo = recordEmbed?.$type === 'app.bsky.embed.video#view';
+        const videoPath = recordEmbed?.playlist || recordEmbed?.thumbnail;
+        const videos = isVideo && videoPath
+          ? [{
+              type: 'video' as const,
+              path: videoPath,
+              thumbnail: recordEmbed.thumbnail || undefined,
+            }]
+          : [];
+
+        return {
+          id: post.uri,
+          url: `https://bsky.app/profile/${post.author?.did || id}/post/${post.uri.split('/').pop()}`,
+          text: this.blueskyContentWithLinks(post.record),
+          publishedAt: dayjs(post.record.createdAt).toISOString(),
+          media: [...images, ...videos],
+        };
+      });
   }
 
   async analytics(

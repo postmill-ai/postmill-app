@@ -133,8 +133,8 @@ export const CreateEditCampaignModal: FC<CreateEditCampaignModalProps> = ({ edit
       return;
     }
 
-    await mutate('/campaigns');
-    if (editing) await mutate(`campaign-dashboard-${editing.id}`);
+    await mutate('/campaigns').catch(() => undefined);
+    if (editing) await mutate(`campaign-dashboard-${editing.id}`).catch(() => undefined);
     toast.show(
       editing ? t('campaign_updated', 'Campaign updated') : t('campaign_created', 'Campaign created'),
       'success'

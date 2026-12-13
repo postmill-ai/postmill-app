@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Logger } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
   PostsRepository: vi.fn(),
@@ -425,7 +425,10 @@ describe('PostsService.updateMedia', () => {
 
 describe('PostsService Inngest dispatch', () => {
   let service: PostsService;
-  let postRepositoryMock: { deletePost: ReturnType<typeof vi.fn> };
+  let postRepositoryMock: {
+    deletePost: ReturnType<typeof vi.fn>;
+    getPostsByGroup: ReturnType<typeof vi.fn>;
+  };
   let integrationManagerMock: {
     getSocialIntegrationUnchecked: ReturnType<typeof vi.fn>;
   };
@@ -436,6 +439,7 @@ describe('PostsService Inngest dispatch', () => {
     vi.mocked(inngest.send).mockResolvedValue(undefined);
 
     postRepositoryMock = {
+      getPostsByGroup: vi.fn().mockResolvedValue([]),
       deletePost: vi.fn().mockResolvedValue({
         count: 1,
         post: { id: 'post-123' },
@@ -565,6 +569,23 @@ describe('PostsService Inngest dispatch', () => {
     });
   });
 
+  it('startWorkflow can skip the cancel when redispatching after resume', async () => {
+    await service.startWorkflow(
+      'linkedin',
+      'post-789',
+      'org-3',
+      'QUEUE' as State,
+      undefined,
+      { cancelExisting: false }
+    );
+
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(inngest.send).mock.calls[0][0]).toMatchObject({
+      name: 'post/publish',
+      data: { postId: 'post-789' },
+    });
+  });
+
   it('startWorkflow returns early for DRAFT state after sending cancel', async () => {
     await service.startWorkflow('youtube', 'post-draft', 'org-4', 'DRAFT' as State);
 
@@ -661,7 +682,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPost: vi.fn(),
     getPostById: vi.fn(),
     getComments: vi.fn().mockResolvedValue([]),
-    getPostsByGroup: vi.fn(),
+    getPostsByGroup: vi.fn().mockResolvedValue([]),
     getPostRootsByGroup: vi.fn(),
     getTags: vi.fn().mockResolvedValue([]),
     hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
@@ -726,6 +747,123 @@ function makePostsService(overrides: Record<string, any> = {}) {
 
   return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, subscriptionService, ragService };
 }
+
+describe('connected channel provider resolution', () => {
+  const provider = () => ({
+    checkValidity: vi.fn().mockResolvedValue(true),
+    maxLength: vi.fn().mockReturnValue(280),
+    stripLinks: vi.fn().mockReturnValue(false),
+  });
+
+  it('validates a connected channel when the new-connection gate rejects it', async () => {
+    const { service, integrationService, integrationManager } = makePostsService();
+    integrationService.getIntegrationById.mockResolvedValue({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      additionalSettings: '[]',
+      name: 'Connected X account',
+    });
+    integrationManager.getSocialIntegration.mockRejectedValue(
+      new Error('Integration not available: x')
+    );
+    integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+
+    const [result] = await service.validatePosts('org-1', [
+      {
+        type: 'draft',
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'Draft text', image: [] }],
+      },
+    ]);
+
+    expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith('x', 'v1');
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: 'int-1',
+      identifier: 'x',
+      errors: true,
+      emptyContent: false,
+      tooLong: false,
+    });
+  });
+
+  it('creates a draft for a connected channel when the new-connection gate rejects it', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockRejectedValue(
+      new Error('Integration not available: x')
+    );
+    integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+    postRepository.createOrUpdatePost.mockResolvedValue({
+      posts: [
+        {
+          id: 'draft-1',
+          state: 'DRAFT',
+          integration: { providerVersion: 'v1' },
+        },
+      ],
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    const result = await service.createPost(
+      'org-1',
+      {
+        type: 'draft',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            integration: { id: 'int-1' },
+            settings: { __type: 'x' },
+            value: [{ content: 'Draft text', image: [] }],
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith('x');
+    expect(integrationManager.getSocialIntegration).not.toHaveBeenCalled();
+    expect(result).toEqual([{ postId: 'draft-1', integration: 'int-1' }]);
+  });
+
+  it.each(['schedule', 'now'] as const)(
+    'keeps the availability gate for a %s post',
+    async (type) => {
+      const { service, integrationManager, postRepository } = makePostsService();
+      integrationManager.getSocialIntegration.mockRejectedValue(
+        new NotFoundException('Integration not available: x')
+      );
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider());
+
+      await expect(
+        service.createPost(
+          'org-1',
+          {
+            type,
+            date: '2099-01-01T10:00:00',
+            shortLink: false,
+            tags: [],
+            posts: [
+              {
+                integration: { id: 'int-1' },
+                settings: { __type: 'x' },
+                value: [{ content: 'Scheduled text', image: [] }],
+              },
+            ],
+          } as any,
+          'WEB'
+        )
+      ).rejects.toThrow('Integration not available: x');
+
+      expect(integrationManager.getSocialIntegration).toHaveBeenCalledWith('x', 'org-1');
+      expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
+      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    }
+  );
+});
 
 describe('internal post comments', () => {
   it('loads comments after verifying post ownership', async () => {
@@ -1441,6 +1579,28 @@ describe('4.1b — changeDate guards', () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
+  it('carries the resumed schedule as the occurrence cursor', async () => {
+    const { service } = makePostsService();
+    const scheduledAt = '2030-01-08T00:00:00.000Z';
+
+    await service.startRepeatWorkflow('x', 'p1', 'org-1', scheduledAt, 'v1');
+
+    expect(inngest.send).toHaveBeenNthCalledWith(2, {
+      name: 'post/publish',
+      data: {
+        postId: 'p1',
+        organizationId: 'org-1',
+        taskQueue: 'x',
+        maxConcurrentJob: 1,
+        postNow: true,
+        repeat: true,
+        scheduledAt,
+        occurrenceDate: scheduledAt,
+      },
+      id: expect.stringMatching(/^post_p1_resume_/),
+    });
+  });
+
   it('allows a draft drop to assign a date without a channel or publish event', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
@@ -2072,6 +2232,118 @@ describe('getPostGroupDebugExport', () => {
   });
 });
 
+describe('imported post mutation guards', () => {
+  it('rejects deletion of an imported group', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroup: vi.fn().mockResolvedValue([{ creationMethod: 'IMPORT' }]),
+        deletePost: vi.fn(),
+      },
+    });
+
+    await expect(service.deletePost('org-1', 'group-1')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects date and release-id changes for an imported post', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          creationMethod: 'IMPORT',
+          state: 'PUBLISHED',
+        }),
+        updateReleaseId: vi.fn(),
+      },
+    });
+
+    await expect(service.changeDate('org-1', 'post-1', '2030-01-01')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    await expect(service.updateReleaseId('org-1', 'post-1', 'release-2')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    expect(postRepository.changeDate).not.toHaveBeenCalled();
+    expect(postRepository.updateReleaseId).not.toHaveBeenCalled();
+  });
+
+  it('rejects a composer update targeting an imported group', async () => {
+    const { service } = makePostsService({
+      postRepository: {
+        getPostsByGroup: vi.fn().mockResolvedValue([{ creationMethod: 'IMPORT' }]),
+      },
+      integrationService: {
+        getIntegrationById: vi.fn().mockResolvedValue({
+          id: 'channel-1',
+          providerIdentifier: 'x',
+        }),
+      },
+    });
+
+    await expect(service.validateAndCreatePost('org-1', {
+      type: 'update',
+      date: '2030-01-01T00:00:00.000Z',
+      shortLink: false,
+      tags: [],
+      posts: [{
+        group: 'group-1',
+        integration: { id: 'channel-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'changed', image: [] }],
+      }],
+    } as any, 'WEB' as any)).rejects.toThrow('Imported posts are read-only');
+  });
+
+  it.each([
+    { type: 'schedule', label: 'scheduling' },
+    { type: 'now', label: 'posting now' },
+    { type: 'draft', label: 'saving as draft' },
+  ] as const)('rejects $label an imported post', async ({ type }) => {
+    const { service } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          creationMethod: 'IMPORT',
+        }),
+      },
+      integrationService: {
+        getIntegrationById: vi.fn().mockResolvedValue({
+          id: 'channel-1',
+          providerIdentifier: 'x',
+        }),
+      },
+    });
+
+    await expect(service.validateAndCreatePost('org-1', {
+      type,
+      date: '2030-01-01T00:00:00.000Z',
+      shortLink: false,
+      tags: [],
+      posts: [{
+        integration: { id: 'channel-1' },
+        settings: { __type: 'x' },
+        value: [{ id: 'post-1', content: 'changed', image: [] }],
+      }],
+    } as any, 'WEB' as any)).rejects.toThrow('Imported posts are read-only');
+  });
+
+  it('allows the narrow tag-only update for an imported post', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostById: vi.fn().mockResolvedValue({ id: 'post-1', creationMethod: 'IMPORT' }),
+        updatePostTags: vi.fn().mockResolvedValue({ id: 'post-1' }),
+      },
+    });
+    const tags = [{ value: 'launch', label: 'launch' }];
+
+    await expect(service.updatePostTags('org-1', 'post-1', tags)).resolves.toEqual({
+      id: 'post-1',
+    });
+    expect(postRepository.updatePostTags).toHaveBeenCalledWith('org-1', 'post-1', tags);
+  });
+});
 
 describe('PostsService.preflightCheck structured findings', () => {
   const baseResult = (overrides: Record<string, any> = {}) => ({

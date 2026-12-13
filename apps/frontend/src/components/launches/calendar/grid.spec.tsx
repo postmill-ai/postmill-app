@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   editPost: vi.fn(),
   runEditPost: vi.fn(),
   show: vi.fn(),
+  retryPost: vi.fn(),
+  reconnectChannel: vi.fn(),
+  cardProps: undefined as any,
 }));
 
 vi.mock('react-dnd', () => ({
@@ -60,6 +63,13 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ isSuperAdmin: false }),
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => true,
+  }),
+}));
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
 }));
@@ -91,6 +101,7 @@ vi.mock('./context', () => ({
 vi.mock('./helpers', () => ({
   usePostActions: () => ({
     editPost: mocks.editPost,
+    editTags: () => vi.fn(),
     deletePost: () => vi.fn(),
     deletePostFromPlatforms: () => vi.fn(),
     copyDebugJson: () => vi.fn(),
@@ -98,12 +109,17 @@ vi.mock('./helpers', () => ({
     openMissingRelease: () => vi.fn(),
     openPostDetail: () => vi.fn(),
     changeColor: () => vi.fn(),
+    retryPost: mocks.retryPost,
+    reconnectChannel: mocks.reconnectChannel,
     postAnalyticsDrawer: null,
   }),
 }));
 
 vi.mock('./card', () => ({
-  CalendarItem: () => null,
+  CalendarItem: (props: any) => {
+    mocks.cardProps = props;
+    return null;
+  },
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -304,6 +320,29 @@ describe('CalendarColumn grouped drag', () => {
     await dropping;
 
     expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).action).toBe('update');
+  });
+});
+
+describe('CalendarColumn grouped recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.cardProps = undefined;
+    mocks.display = 'week';
+    mocks.posts = [
+      { ...first, state: 'PUBLISHED' },
+      { ...second, state: 'ERROR' },
+    ];
+    renderColumn();
+  });
+
+  it('binds retry and reconnect to the failed channel instead of the first post', async () => {
+    await mocks.cardProps.retryPost();
+    await mocks.cardProps.reconnectChannel();
+
+    expect(mocks.retryPost).toHaveBeenCalledWith('post-2');
+    expect(mocks.reconnectChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-2' })
+    );
   });
 });
 

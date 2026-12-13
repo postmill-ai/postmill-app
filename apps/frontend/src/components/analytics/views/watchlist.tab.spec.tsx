@@ -94,6 +94,17 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
+  it('hides add, toggle and remove controls from a read-only viewer', () => {
+    permissionAllowed = false;
+    stubAccounts({ data: [account()] });
+    render(<WatchlistTab />);
+
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enabled' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Growth' })).toBeTruthy();
+  });
+
   it('focuses the handle input from the empty action and hides it from viewers', () => {
     stubAccounts({ data: [] });
     const { rerender } = render(<WatchlistTab />);

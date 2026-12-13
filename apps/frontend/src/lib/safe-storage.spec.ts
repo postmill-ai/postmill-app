@@ -72,7 +72,7 @@ describe('safe-storage', () => {
   });
 
   it('reads, writes and removes values in local storage', () => {
-    storageSet('local', 'key', 'value');
+    expect(storageSet('local', 'key', 'value')).toBe(true);
 
     expect(storageGet('local', 'key')).toBe('value');
 
@@ -82,7 +82,7 @@ describe('safe-storage', () => {
   });
 
   it('reads, writes and removes values in session storage', () => {
-    storageSet('session', 'key', 'value');
+    expect(storageSet('session', 'key', 'value')).toBe(true);
 
     expect(storageGet('session', 'key')).toBe('value');
 
@@ -99,7 +99,7 @@ describe('safe-storage', () => {
 
       expect(() => storageGet(kind, 'key')).not.toThrow();
       expect(storageGet(kind, 'key')).toBeNull();
-      expect(() => storageSet(kind, 'key', 'value')).not.toThrow();
+      expect(storageSet(kind, 'key', 'value')).toBe(false);
       expect(() => storageRemove(kind, 'key')).not.toThrow();
     },
   );
@@ -122,10 +122,18 @@ describe('safe-storage', () => {
       install(name, storage);
 
       expect(storageGet(kind, 'key')).toBeNull();
-      expect(() => storageSet(kind, 'key', 'value')).not.toThrow();
+      expect(storageSet(kind, 'key', 'value')).toBe(false);
       expect(() => storageRemove(kind, 'key')).not.toThrow();
     },
   );
+
+  it('reports a write that cannot be read back as failed', () => {
+    const storage = memoryStorage();
+    vi.spyOn(storage, 'setItem').mockImplementation(() => {});
+    install('sessionStorage', storage);
+
+    expect(storageSet('session', 'key', 'value')).toBe(false);
+  });
 
   it('returns undefined when resolving storage is blocked', () => {
     block('localStorage');

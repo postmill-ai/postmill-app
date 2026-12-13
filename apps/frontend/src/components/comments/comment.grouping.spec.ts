@@ -39,6 +39,23 @@ describe('groupCommentsByPost', () => {
     expect(groups[0].comments.map((c) => c.id)).toEqual(['p1-newest', 'old']);
   });
 
+  it('preserves API priority order and date tie-breaking when requested', () => {
+    const groups = groupCommentsByPost(
+      [
+        comment('high-older', 'p1', '2024-01-01T10:00:00Z'),
+        comment('low-newer', 'p2', '2024-01-05T10:00:00Z'),
+        comment('low-older', 'p1', '2024-01-03T10:00:00Z'),
+      ],
+      true
+    );
+
+    expect(groups.map((g) => g.key)).toEqual(['p1', 'p2']);
+    expect(groups[0].comments.map((c) => c.id)).toEqual([
+      'high-older',
+      'low-older',
+    ]);
+  });
+
   it('keeps comments with no post preview in one fallback group', () => {
     const groups = groupCommentsByPost([
       comment('a', undefined, '2024-01-01T10:00:00Z'),

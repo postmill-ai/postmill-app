@@ -318,9 +318,16 @@ export class SubscriptionRepository {
     return { count, sample };
   }
 
-  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit = 200) {
+  findReminderCandidates(
+    now: Date,
+    trialBefore: Date,
+    renewalBefore: Date,
+    limit = 200,
+    afterId?: string
+  ) {
     return this._subscription.model.subscription.findMany({
       where: {
+        id: afterId ? { gt: afterId } : undefined,
         deletedAt: null,
         cancelAt: null,
         isLifetime: false,
@@ -338,7 +345,7 @@ export class SubscriptionRepository {
           select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
         },
       },
-      orderBy: [{ currentPeriodEnd: 'asc' }, { trialEndsAt: 'asc' }],
+      orderBy: { id: 'asc' },
       take: limit,
     });
   }

@@ -42,6 +42,7 @@ export const CalendarItem: FC<{
   date: dayjs.Dayjs;
   isBeforeNow: boolean;
   editPost: () => void;
+  editTags?: () => void;
   duplicatePost: () => void;
   copyDebugJson?: () => void;
   deletePost?: () => void;
@@ -65,6 +66,7 @@ export const CalendarItem: FC<{
   const { timezone, userTimezone, pauseStatus } = useCalendar();
   const {
     editPost,
+    editTags,
     statistics,
     duplicatePost,
     copyDebugJson,
@@ -99,10 +101,12 @@ export const CalendarItem: FC<{
   const mediaDir = useMediaDirectory();
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const isImported = post.creationMethod === 'IMPORT';
   const showCreationMethodBadge =
-    user?.impersonate &&
-    post.creationMethod &&
-    post.creationMethod !== 'UNKNOWN';
+    isImported ||
+    (user?.impersonate &&
+      post.creationMethod &&
+      post.creationMethod !== 'UNKNOWN');
   const [recovering, setRecovering] = useState(false);
   const isPublished = state === 'PUBLISHED';
   const isMissedDraft =
@@ -112,9 +116,11 @@ export const CalendarItem: FC<{
     !!post.releaseURL &&
     post.releaseURL !== 'missing' &&
     /^https?:\/\//i.test(post.releaseURL);
-  const channel = props.integrations.find((item) => item.id === post.integration?.id);
+  const channel = props.integrations.find(
+    (item) => item.id === statusPost.integration?.id
+  );
   const needsReconnect = !!(
-    channel?.refreshNeeded || post.integration?.refreshNeeded
+    channel?.refreshNeeded || statusPost.integration?.refreshNeeded
   );
   const runRecovery = async (action?: () => Promise<void>) => {
     if (!action || recovering) return;
@@ -129,7 +135,7 @@ export const CalendarItem: FC<{
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
-      canDrag: () => !isPublished,
+      canDrag: () => !isImported && !isPublished,
       item: {
         id: post.id,
         group: card.group,
@@ -145,12 +151,12 @@ export const CalendarItem: FC<{
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    [card, date, isPublished]
+    [card, date, isImported, isPublished]
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
   const actionItems: KebabMenuItem[] = [
-    ...(!isPublished
+    ...(!isImported && !isPublished
       ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
       : []),
     {
@@ -183,34 +189,39 @@ export const CalendarItem: FC<{
       actionItems.push({ label: t('statistics', 'Statistics'), onClick: statistics });
     }
   }
+  if (isImported && editTags) {
+    actionItems.push({ label: t('edit_tags', 'Edit tags'), onClick: editTags });
+  }
   if (copyDebugJson) {
     actionItems.push({
       label: t('copy_debug_json', 'Copy debug JSON'),
       onClick: copyDebugJson,
     });
   }
-  actionItems.push({
-    label: t('change_color', 'Change color'),
-    onClick: changeColor,
-  });
-  if (deletePost || deletePostFromPlatforms) {
-    actionItems.push({ divider: true });
-  }
-  if (deletePostFromPlatforms) {
+  if (!isImported) {
     actionItems.push({
-      label: t('delete_from_platforms_menu', 'Delete from platforms too'),
-      onClick: deletePostFromPlatforms,
-      danger: true,
+      label: t('change_color', 'Change color'),
+      onClick: changeColor,
     });
-  }
-  if (deletePost) {
-    actionItems.push({
-      label: isPublished
-        ? t('remove_from_postmill_only', 'Remove from Postmill only')
-        : t('delete_post', 'Delete Post'),
-      onClick: deletePost,
-      danger: true,
-    });
+    if (deletePost || deletePostFromPlatforms) {
+      actionItems.push({ divider: true });
+    }
+    if (deletePostFromPlatforms) {
+      actionItems.push({
+        label: t('delete_from_platforms_menu', 'Delete from platforms too'),
+        onClick: deletePostFromPlatforms,
+        danger: true,
+      });
+    }
+    if (deletePost) {
+      actionItems.push({
+        label: isPublished
+          ? t('remove_from_postmill_only', 'Remove from Postmill only')
+          : t('delete_post', 'Delete Post'),
+        onClick: deletePost,
+        danger: true,
+      });
+    }
   }
 
   // Mini-post identity: the channel's real handle when it provides one. Page-style
@@ -299,7 +310,7 @@ export const CalendarItem: FC<{
           className="absolute top-[-6px] left-[-6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer"
           data-tooltip-id="tooltip"
           data-tooltip-content={
-            post.error ||
+            statusPost.error ||
             t(
               'post_error_occurred',
               'An error occurred while publishing this post'
@@ -329,8 +340,12 @@ export const CalendarItem: FC<{
         </div>
       )}
       {post.campaignColor && (
+        // Decorative colour strip: the campaign name is rendered as visible text
+        // below. A bare div is generic, whose role forbids a name (axe:
+        // aria-prohibited-attr), so it must not carry an aria-label.
         <div
-          aria-label={props.campaignName || t('campaign', 'Campaign')}
+          aria-hidden="true"
+          data-testid="campaign-color-bar"
           className="h-[5px] min-h-[5px] w-full rounded-tr-[9px] rounded-tl-[9px]"
           style={{ backgroundColor: post.campaignColor }}
         />
@@ -503,7 +518,7 @@ export const CalendarItem: FC<{
         {state === 'ERROR' && (
           <div className="flex flex-col gap-[5px] rounded-[6px] border border-dangerText/30 bg-dangerText/10 p-[5px] text-[9px] leading-[12px] text-dangerText">
             <span className="wrap-break-word">
-              {post.error ||
+              {statusPost.error ||
                 t(
                   'post_error_occurred',
                   'An error occurred while publishing this post'
@@ -597,39 +612,46 @@ export const CalendarItem: FC<{
         )}
         {hasStats && (
           <div className="flex items-center gap-[6px] overflow-hidden whitespace-nowrap text-[9px] leading-[12px] text-textColor/70 [&_svg]:h-[9px] [&_svg]:w-[9px]">
+            {/* `aria-label` is prohibited on the generic role a bare span carries
+                (axe: aria-prohibited-attr), so each metric gets an sr-only label
+                alongside its visible count instead. */}
             {post.lastViews !== undefined && post.lastViews !== null && (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('views', 'Views')}
-                aria-label={t('views', 'Views')}
               >
-                <ViewsIcon /> {formatCompactNumber(post.lastViews)}
+                <ViewsIcon />{' '}
+                <span className="sr-only">{t('views', 'Views')}</span>
+                {formatCompactNumber(post.lastViews)}
               </span>
             )}
             {post.lastLikes !== undefined && post.lastLikes !== null && (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('likes', 'Likes')}
-                aria-label={t('likes', 'Likes')}
               >
-                <LikesIcon /> {formatCompactNumber(post.lastLikes)}
+                <LikesIcon />{' '}
+                <span className="sr-only">{t('likes', 'Likes')}</span>
+                {formatCompactNumber(post.lastLikes)}
               </span>
             )}
             {post.lastComments !== undefined && post.lastComments !== null ? (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('replies', 'Replies')}
-                aria-label={t('replies', 'Replies')}
               >
-                <CommentsIcon /> {formatCompactNumber(post.lastComments)}
+                <CommentsIcon />{' '}
+                <span className="sr-only">{t('replies', 'Replies')}</span>
+                {formatCompactNumber(post.lastComments)}
               </span>
             ) : post.commentCount ? (
               <span
                 className="flex items-center gap-[2px] shrink-0"
                 title={t('replies', 'Replies')}
-                aria-label={t('replies', 'Replies')}
               >
-                <CommentsIcon /> {formatCompactNumber(post.commentCount)}
+                <CommentsIcon />{' '}
+                <span className="sr-only">{t('replies', 'Replies')}</span>
+                {formatCompactNumber(post.commentCount)}
               </span>
             ) : null}
           </div>

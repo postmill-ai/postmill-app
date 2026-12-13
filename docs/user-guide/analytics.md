@@ -30,17 +30,25 @@ the bar, so nothing is cut off. Whichever tab you are on is always one of the on
 
 The landing tab shows high-level KPIs for your organization:
 
-- **KPI Cards**: Total followers, total engagement, and total posts published in the selected
-  period.
+- **Metric tiles**: six primary tiles — **Followers gained**, **Views**, **Reach**,
+  **Engagement**, **Link clicks**, and **Posts published**. Each tile combines the matching
+  platform metrics, shows a one-line definition, and lists any platform that does not report it
+  ("Not reported by …"). **More metrics** reveals secondary tiles such as Comments, Shares, Likes,
+  Saves, and Impressions. Click a tile to open its drill-down panel.
 - **Period-over-Period Comparison**: Percentage change compared to the previous period of equal
   length (e.g., last 30 days vs. the 30 days before that). Displayed as a green up arrow or red
-  down arrow next to each KPI.
+  down arrow on each tile, labelled with the previous date range; a dash means no comparison is
+  available.
+- **Channel scope note**: Unless a campaign is selected, totals cover all activity on connected
+  channels, including posts made outside Postmill. If some channels could not be refreshed, a warning says so.
 - **Anomaly Alerts strip**: When the daily sweep detects an unusual spike or drop, a strip appears
   at the top of the Overview highlighting the affected channel and metric (see
   [Anomaly alerts](#anomaly-alerts) below).
-- **Engagement Chart**: A time-series line chart showing engagement (likes + comments + shares)
-  over the selected date range.
-- **Channel Distribution**: A breakdown of posts and engagement by channel.
+- **Trend chart**: A time-series line chart for the metric chosen in its **Chart metric**
+  selector (the first primary metric by default), with the previous period overlaid when comparison
+  is on. Click a point to open that day's drill-down.
+- **By platform and Channel Comparison**: Horizontal bars for the chart metric per platform, and a
+  per-channel comparison bar chart. Click a bar to open that channel on the Channels tab.
 
 Use the date range selector, channel filter, and campaign filter at the top to narrow the view (see
 [Filters](#filters)). Overview data is cached in Redis for 60 seconds when the end date is not today.
@@ -50,13 +58,19 @@ Use the date range selector, channel filter, and campaign filter at the top to n
 A per-channel breakdown showing:
 
 - **Channel List**: Each connected channel with current follower count, posts this period, and
-  engagement total.
+  engagement total. Channels whose platform does not provide analytics are not listed.
 - **Slide-Out Detail Panel**: Click a channel to open a detailed view with per-metric time-series
   charts (followers over time, engagement over time, posts per day).
 
+The Channels and Overview tabs show when the data was last updated (for example "Updated 3 hours
+ago"; hover for the exact time in your timezone) and note that numbers are collected once a day and
+some platforms report results up to 48 hours late.
+
 ### 3. Posts
 
-A sortable, filterable table of individual posts:
+A sortable, filterable table of the posts published from Postmill. Drafts and failed posts are
+excluded; a post published before the selected range still appears, marked **Published earlier**,
+when it has metrics collected inside the range.
 
 - **Metric Column Picker**: Choose which metrics to display as columns (views, likes, comments,
   shares, clicks).
@@ -76,7 +90,10 @@ has data, falling back to Best time when all five are empty.
 - **Heatmap Grid**: Days of the week (rows) vs. hours of the day (columns). Darker cells indicate
   higher average engagement.
 - **Best Slots List**: A ranked list of the top time slots (day + hour) with their average
-  engagement values.
+  engagement values and how many posts each is based on.
+
+Only published posts count. Times are shown in your selected timezone, and a slot needs at least
+four posts before it is named — otherwise it reads "Not enough data yet".
 
 Use this data to schedule posts during peak engagement windows.
 
@@ -97,10 +114,16 @@ comments inbox filtered to that channel).
 patterns with your organization's average engagement. Each finding links back to the related posts.
 
 **Alerts** — the list of detected anomalies (spikes and drops) with the ability to dismiss each one.
-See [Anomaly alerts](#anomaly-alerts).
+**Manage alert rules** lets you add your own rules, written as a sentence: "Tell me when *metric* on
+*channel* is at or above / is at or below / goes up by / goes down by *threshold*". Rules are
+checked once a day. See [Anomaly alerts](#anomaly-alerts).
 
-**Channel health** — snapshot freshness and analytics coverage for each connected channel, including
-channels whose providers do not support analytics.
+**Channel health** — one row per connected channel (including paused channels and channels whose
+platform does not support analytics) with a plain status such as **Up to date**, **Not updated for
+N days**, **No data collected yet**, **Paused**, **Disconnected: reconnect to resume**, or
+**Analytics not supported by** the platform, plus **Data for N of the last 7 days**. A channel that
+needs to be reconnected shows **Reconnect**; other channels with analytics show **Refresh now**,
+which requires `analytics:update`.
 
 ### 5. Links
 
@@ -114,11 +137,19 @@ Competitor tracking, integrated into the dashboard as a tab. Watched accounts ar
 daily sweep; the tab lists them and charts each one's follower growth against your own. See
 [Watchlist](watchlist.md) for setup and configuration.
 
+### 7. Usage
+
+Plan usage for the current billing cycle (with a **Manage plan** link) and AI spend (with a
+**Set budgets** link), including spend by scope and **Spend by Provider**. AI spend covers the
+current month to date and today, in UTC. Without billing access the tab asks you to get it from
+an admin.
+
 ## Filters
 
 The filter bar at the top of the dashboard narrows every tab at once:
 
-- **Date range** — pick the period to analyze.
+- **Date range** — pick the period to analyze. The bar always shows the selected range and, when
+  comparison is on, the previous range it is compared with.
 - **Channels** — restrict to one or more connected channels (empty = all).
 - **Campaign** — scope the dashboard to a single campaign's posts. This is a true server-side
   scope: metrics are aggregated only from the posts that belong to the selected campaign.
@@ -168,4 +199,4 @@ Competitor tracking integrates with the analytics dashboard. Watched accounts ar
 the analytics collection sweep, and their follower metrics appear on the **Watchlist** tab, charted
 against your own. See [Watchlist](watchlist.md) for setup and configuration.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

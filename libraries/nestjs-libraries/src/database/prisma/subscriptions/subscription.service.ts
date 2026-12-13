@@ -291,8 +291,20 @@ export class SubscriptionService {
     return this._subscriptionRepository.setCancelAt(organizationId, cancelAt);
   }
 
-  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit?: number) {
-    return this._subscriptionRepository.findReminderCandidates(now, trialBefore, renewalBefore, limit);
+  findReminderCandidates(
+    now: Date,
+    trialBefore: Date,
+    renewalBefore: Date,
+    limit?: number,
+    afterId?: string
+  ) {
+    return this._subscriptionRepository.findReminderCandidates(
+      now,
+      trialBefore,
+      renewalBefore,
+      limit,
+      afterId
+    );
   }
 
   findSubscriptionsMissingSchedule(now: Date, limit?: number) {
