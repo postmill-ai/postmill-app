@@ -23,7 +23,8 @@ import {
 import { parseQualified } from '@postmill-ai/provider-kernel';
 import { Throttle } from '@nestjs/throttler';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
@@ -421,6 +422,7 @@ export class PublicIntegrationsController {
   @Post('/generate-video')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoDto
   ): Promise<GenerateVideoJobResponse> {
     Sentry.metrics.count('public_api-request', 1);
@@ -435,15 +437,17 @@ export class PublicIntegrationsController {
           org.id,
           prompt,
           params.imageUrl as string,
+          user?.id,
         );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
         artifact = await this._aiDefaults.videoToVideo(
           org.id,
           prompt,
           params.videoUrl as string,
+          user?.id,
         );
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, user?.id);
       }
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
