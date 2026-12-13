@@ -1,0 +1,5 @@
+export const TEMPLATE_STORE_SUBMISSION_FUNCTION_ID = 'template-store-submission';
+
+export const REQUIRED_INNGEST_FUNCTION_IDS = [
+  TEMPLATE_STORE_SUBMISSION_FUNCTION_ID,
+] as const;

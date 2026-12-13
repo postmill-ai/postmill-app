@@ -97,6 +97,16 @@ export function requireRead(context?: any): void {
   throw new Error(`Read access denied: unrecognized mode '${access.mode}'`);
 }
 
+export function normalizeTimezone(tz?: string): string {
+  if (!tz) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch {
+    return 'UTC';
+  }
+}
+
 export async function guardOutbound(
   guardrailService: GuardrailService,
   content: string,

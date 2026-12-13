@@ -4,22 +4,13 @@ Google My Business (Business Profile) social provider (`social/gmb@v1`).
 
 ## SSRF / VPN egress posture
 
-OAuth token calls use the official `googleapis` SDK (`google.auth.OAuth2`). The
-SDK creates its own Gaxios HTTP client and does not expose a hook that accepts a
-custom undici `Dispatcher`. Therefore these calls cannot ride
-`SocialAbstract.fetch()` and the per-channel VPN dispatcher (`getVpnDispatcher()`)
-is not applied. The posting/analytics paths in this adapter already use
-`SocialAbstract.fetch()` directly for the GMB REST endpoints and **do** pick up
-the SSRF dispatcher and per-channel VPN egress.
+The official `googleapis` OAuth2 client is configured with a Gaxios
+`fetchImplementation` that delegates to the channel-aware raw transport. OAuth
+token exchange and refresh, token-info calls, and identity lookups all use that
+transport.
 
-### Known proxy gap
-
-- `clientAndGmb()` → `google.auth.OAuth2` token exchange (`getToken`,
-  `refreshAccessToken`, `getTokenInfo`).
-- `oauth2.userinfo.get`.
-
-SSRF protection for the fixed `*.googleapis.com` endpoints is still provided by
-normal TCP routing and the public nature of the hosts. The gap is specifically
-per-channel VPN egress on the OAuth leg. Closing it would require a custom
-Gaxios adapter/fetchImplementation that translates `GaxiosOptions` into undici
-requests with the active dispatcher.
+The raw transport applies the SSRF-safe dispatcher, request timeout, and active
+per-channel VPN dispatcher while returning non-2xx responses to Gaxios for its
+normal API error handling. Business Profile posting, account, location, media,
+and analytics REST calls already use `SocialAbstract.fetch()` directly and retain
+the same egress behavior.
