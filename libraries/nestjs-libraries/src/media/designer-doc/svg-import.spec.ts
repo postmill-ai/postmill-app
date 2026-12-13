@@ -168,6 +168,46 @@ describe('parseSvgDocument', () => {
     }
   });
 
+  it('matches namespaced wrappers, shapes and the root by their local name', () => {
+    // A prefix bound to the SVG namespace is legal and changes nothing about
+    // how the element should be treated; the tokenizer must compare the local
+    // name, not the qualified `prefix:name`.
+    const svg = `<svg:svg xmlns:svg="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+      <svg:foreignObject width="9" height="9"><rect width="9" height="9"/></svg:foreignObject>
+      <svg:text x="0" y="0">hi</svg:text>
+      <svg:defs><circle cx="5" cy="5" r="4"/></svg:defs>
+      <svg:rect width="5" height="5"/>
+    </svg:svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.viewBox).toEqual({ minX: 0, minY: 0, width: 10, height: 10 });
+    // Only the sibling rect: the foreignObject/text subtrees and defs content
+    // must not leak in as artwork.
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+    expect(result.skipped.sort()).toEqual(['foreignobject', 'text']);
+  });
+
+  it('recognises any namespace prefix, not just the conventional svg one', () => {
+    const svg = `<s:svg xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+      <s:foreignObject><rect width="9" height="9"/></s:foreignObject>
+      <s:rect width="5" height="5"/>
+    </s:svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+    expect(result.skipped).toEqual(['foreignobject']);
+  });
+
   it('does not end a tag at a > inside a quoted attribute value', () => {
     const [shape] = parseSvgDocument(
       '<svg><rect width="9" height="9" data-label="a > b"/></svg>'
