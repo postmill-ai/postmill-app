@@ -61,8 +61,8 @@ describe('Toaster', () => {
       vi.advanceTimersByTime(60_000);
     });
 
-    // Still on screen a minute later: this is the durable failure surface,
-    // not the 4.2s confirmation toast.
+    // Still on screen a minute later, while this tree stays mounted: not the
+    // 4.2s confirmation toast.
     expect(screen.getByText('These files could not be saved')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
