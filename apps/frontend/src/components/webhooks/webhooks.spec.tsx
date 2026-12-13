@@ -67,6 +67,21 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
+// The app-wide SWRConfig uses errorRetryCount: 3; a handled 402 must not be
+// retried, or the dismissed payment dialog re-opens on every backoff.
+const retryWrapper = ({ children }: { children: ReactNode }) => (
+  <SWRConfig
+    value={{
+      provider: () => new Map(),
+      dedupingInterval: 0,
+      errorRetryCount: 3,
+      errorRetryInterval: 1,
+    }}
+  >
+    {children}
+  </SWRConfig>
+);
+
 let listRequests = 0;
 
 const mockBackend = (saveResponse: () => Promise<Response>) => {
@@ -194,5 +209,28 @@ describe('Webhooks list — a failed read renders the error state', () => {
 
     expect(await screen.findByText('Failed to load webhooks')).toBeTruthy();
     expect(screen.queryByText('No webhooks configured yet')).toBeNull();
+  });
+
+  it('does not re-request a handled 402 under the app-wide retry budget', async () => {
+    let requests = 0;
+    mocks.fetchFn.mockImplementation((url: string) => {
+      if (url === '/webhooks') {
+        requests += 1;
+        return Promise.resolve(
+          response(402, {
+            statusCode: 402,
+            error: 'Payment Required',
+            message: WEBHOOK_CAP_MESSAGE,
+          })
+        );
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    render(<Webhooks />, { wrapper: retryWrapper });
+
+    expect(await screen.findByText('Failed to load webhooks')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(requests).toBe(1);
   });
 });

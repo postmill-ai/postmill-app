@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Slider } from '@postmill-ai/react/form/slider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
@@ -236,7 +237,11 @@ export const Autopost: FC = () => {
     }
     return res.json();
   }, [fetch, t]);
-  const { data, mutate, isLoading, error } = useSWR('autopost', list);
+  const { data, mutate, isLoading, error } = useSWR('autopost', list, {
+    // 4xx refusals are final; retrying a handled 402 would re-open the payment
+    // dialog on every backoff. 5xx and network errors still retry.
+    shouldRetryOnError: shouldRetryReadError,
+  });
 
   const filtered = useMemo(() => {
     if (!data) return [];

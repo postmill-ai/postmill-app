@@ -93,6 +93,25 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 
 const renderTeamList = () => render(<TeamsComponent />, { wrapper });
 
+// The app-wide SWRConfig uses errorRetryCount: 3 (layout.context.tsx). A loader
+// error that re-opens the handled 402 payment dialog must not be retried; a
+// transient 5xx still should be.
+const retryWrapper = ({ children }: { children: ReactNode }) => (
+  <SWRConfig
+    value={{
+      provider: () => new Map(),
+      dedupingInterval: 0,
+      errorRetryCount: 3,
+      errorRetryInterval: 1,
+    }}
+  >
+    {children}
+  </SWRConfig>
+);
+
+const renderTeamListWithRetries = () =>
+  render(<TeamsComponent />, { wrapper: retryWrapper });
+
 const openInviteForm = async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Invite Member' }));
   await waitFor(() => expect(mocks.openModal).toHaveBeenCalled());
@@ -233,5 +252,48 @@ describe('InviteMemberForm — a refused invite is not reported as sent', () => 
     );
     expect(mocks.copy).not.toHaveBeenCalled();
     expect(mocks.toasterShow).not.toHaveBeenCalledWith('Link copied to clipboard', 'success');
+  });
+});
+
+describe('TeamsComponent — retry policy', () => {
+  it('does not re-request a handled 402, so the dismissed paywall is not re-opened', async () => {
+    let teamRequests = 0;
+    mocks.fetchFn.mockImplementation((url: string) => {
+      if (url === '/settings/team') {
+        teamRequests += 1;
+        return Promise.resolve(
+          response(402, {
+            statusCode: 402,
+            error: 'Payment Required',
+            message: TEAM_CAP_MESSAGE,
+          })
+        );
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    renderTeamListWithRetries();
+
+    expect(await screen.findByText('Failed to load team')).toBeTruthy();
+    // Give SWR's retry budget time to fire if the loader were retryable.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(teamRequests).toBe(1);
+  });
+
+  it('keeps the app-wide retry for a transient 5xx read', async () => {
+    let teamRequests = 0;
+    mocks.fetchFn.mockImplementation((url: string) => {
+      if (url === '/settings/team') {
+        teamRequests += 1;
+        return Promise.resolve(response(500, { message: 'boom' }));
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    renderTeamListWithRetries();
+
+    // Initial request + the three retries from errorRetryCount: 3.
+    await waitFor(() => expect(teamRequests).toBe(4), { timeout: 2000 });
+    expect(await screen.findByText('Failed to load team')).toBeTruthy();
   });
 });

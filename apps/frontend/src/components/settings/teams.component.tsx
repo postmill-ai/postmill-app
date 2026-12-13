@@ -26,6 +26,7 @@ import {
   getTeamMemberStatus,
   type TeamMemberStatus,
 } from '@postmill-ai/frontend/components/settings/team-status';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const PAGE_SIZE = 25;
 
@@ -193,8 +194,9 @@ export const TeamsComponent = () => {
     // yielded `undefined`, which rendered "No team members yet". Throw so SWR
     // lands in its error state and the list shows the failure with a retry.
     if (!res.ok) {
-      // Tag the status so a 402 stays recognisable as the already-handled
-      // paywall (a `status`-tagged loader error is not retried).
+      // Tag the status so the hook's shouldRetryOnError can skip the retry: a
+      // 402 was already handled by the payment dialog, and re-requesting a final
+      // refusal would re-open that dismissed dialog on every backoff.
       throw Object.assign(
         new Error(t('failed_loading_team', 'Failed to load team')),
         { status: res.status }
@@ -214,6 +216,9 @@ export const TeamsComponent = () => {
 
   const { data, mutate, isLoading, error } = useSWR('/api/teams', loadTeam, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
+    // The app-wide budget retries three times; skip it for final 4xx refusals
+    // (the handled 402 paywall must not re-open) while keeping 5xx retries.
+    shouldRetryOnError: shouldRetryReadError,
   });
 
   const { members, totalMembers, currentPage } = useMemo(() => {

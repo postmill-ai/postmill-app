@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const PAGE_SIZE = 25;
 
@@ -222,7 +223,11 @@ export const Webhooks: FC = () => {
     }
     return res.json();
   }, [fetch, t]);
-  const { data, mutate, isLoading, error } = useSWR('webhooks', list);
+  const { data, mutate, isLoading, error } = useSWR('webhooks', list, {
+    // 4xx refusals are final; retrying a handled 402 would re-open the payment
+    // dialog on every backoff. 5xx and network errors still retry.
+    shouldRetryOnError: shouldRetryReadError,
+  });
 
   const filtered = useMemo(() => {
     if (!data) return [];
