@@ -196,6 +196,24 @@ describe('parseSvgDocument', () => {
     expect(titled.shapes).toHaveLength(1);
   });
 
+  it('keeps visible siblings when non-rendered text has < = and an unmatched quote', () => {
+    // A prose `<` followed by `=` and an opening quote must stay text even when
+    // the `<` is immediately followed by a name. Treating the quote as an
+    // attribute value runs the tag scan to EOF, so the container never closes
+    // and every later sibling is dropped without a `skipped` entry.
+    for (const text of ['a < b = "c', 'a <b = "c', 'a <b c = "d']) {
+      const svg = `<svg viewBox="0 0 10 10">
+        <rect width="5" height="5"/>
+        <desc>${text}</desc>
+        <circle cx="5" cy="5" r="4"/>
+      </svg>`;
+      const result = parseSvgDocument(svg);
+      expect(result.shapes).toHaveLength(2);
+      // Nothing visible was dropped, so there is nothing to disclose.
+      expect(result.skipped).toEqual([]);
+    }
+  });
+
   it('still hides a shape that follows a bare < in non-rendered text', () => {
     const svg = `<svg viewBox="0 0 10 10">
       <desc>2 <rect width="9" height="9"/></desc>
