@@ -78,6 +78,55 @@ const normalizeRunFontFamily = (value: string | undefined): string | undefined =
     : undefined;
 };
 
+/**
+ * Values below are interpolated into a RAW `style` attribute, so they are
+ * validated against the forms the Designer itself writes before they get
+ * there. A stored document is not trusted: without this, a crafted run fill
+ * such as `red"><img src=x onerror=...>` closes the attribute and becomes live
+ * markup when the editor assigns its HTML. `runsToHtml` also escapes each
+ * surviving value as a second line of defence.
+ */
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNCTIONAL_COLOR =
+  /^(?:rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\)|hsla?\(\s*(?:-?\d{1,3}(?:\.\d+)?(?:deg|rad|turn)?|0?\.\d+(?:deg|rad|turn)?)\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\))$/i;
+const NAMED_COLOR = /^[a-z]+$/i;
+const SAFE_FONT_FAMILY = /^-?[a-z0-9][a-z0-9 ._-]*$/i;
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif',
+  'sans-serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-serif',
+  'ui-sans-serif',
+  'ui-monospace',
+  'ui-rounded',
+  'emoji',
+  'math',
+  'fangsong',
+]);
+
+const safeRunColor = (value: string | undefined): string | undefined => {
+  const color = value?.trim();
+  if (!color || color.length > MAX_COLOR_LEN) return undefined;
+  if (HEX_COLOR.test(color) || FUNCTIONAL_COLOR.test(color)) return color;
+  // Named colours and keywords such as `currentColor` cannot carry a quote,
+  // semicolon, or function call.
+  if (NAMED_COLOR.test(color)) return color;
+  return undefined;
+};
+
+const safeRunFontFamily = (value: string | undefined): string | undefined => {
+  const family = normalizeRunFontFamily(value);
+  if (!family) return undefined;
+  if (GENERIC_FONT_FAMILIES.has(family.toLowerCase())) return family;
+  // Catalog/system families and user-supplied family names share this grammar;
+  // it permits spaces, periods, underscores, and hyphens, but no quotes,
+  // parentheses, backslashes, or declaration separators.
+  return SAFE_FONT_FAMILY.test(family) ? family : undefined;
+};
+
 const capTextRuns = (
   runs: TextRun[]
 ): { runs: TextRun[]; truncated: boolean; coalesced: boolean } => {
@@ -138,14 +187,30 @@ export const styleStringToRun = (
 
 const runStyleToCss = (run: TextRun, el: DesignerElement): React.CSSProperties => {
   const css: React.CSSProperties = {};
-  if (run.fill && run.fill !== el.fill) css.color = run.fill;
-  if (run.fontFamily && run.fontFamily !== el.fontFamily) css.fontFamily = run.fontFamily;
-  if (run.fontSize && run.fontSize !== el.fontSize) css.fontSize = `${run.fontSize}px`;
-  if (run.fontWeight && run.fontWeight !== el.fontWeight) css.fontWeight = run.fontWeight;
-  if (run.fontStyle && run.fontStyle !== el.fontStyle) css.fontStyle = run.fontStyle;
+  const fill = safeRunColor(run.fill);
+  const fontFamily = safeRunFontFamily(run.fontFamily);
+  if (fill && fill !== el.fill) css.color = fill;
+  if (fontFamily && fontFamily !== el.fontFamily) css.fontFamily = fontFamily;
+  if (
+    typeof run.fontSize === 'number' &&
+    Number.isFinite(run.fontSize) &&
+    run.fontSize !== el.fontSize
+  ) {
+    css.fontSize = `${run.fontSize}px`;
+  }
+  if (
+    typeof run.fontWeight === 'number' &&
+    Number.isFinite(run.fontWeight) &&
+    run.fontWeight !== el.fontWeight
+  ) {
+    css.fontWeight = run.fontWeight;
+  }
+  if ((run.fontStyle === 'italic' || run.fontStyle === 'normal') && run.fontStyle !== el.fontStyle) {
+    css.fontStyle = run.fontStyle;
+  }
   const decoration = [
-    run.underline ? 'underline' : '',
-    run.lineThrough ? 'line-through' : '',
+    run.underline === true ? 'underline' : '',
+    run.lineThrough === true ? 'line-through' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -171,7 +236,10 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
       // React keys such as `fontWeight` are dropped by the CSS parser, which
       // both hid run styling inside the editor and lost it on serialize.
       const style = Object.entries(css)
-        .map(([k, v]) => `${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}:${v}`)
+        .map(
+          ([k, v]) =>
+            `${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}:${escapeHtml(String(v))}`
+        )
         .join(';');
       return style ? `<span style="${style}">${text}</span>` : text;
     })
