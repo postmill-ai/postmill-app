@@ -26,6 +26,7 @@ import {
   PostmillFontEntry,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
 /**
@@ -180,6 +181,30 @@ export class DesignExportService {
     private _designPreviewService: DesignPreviewService,
   ) {}
 
+  /**
+   * Persist a File row for an object the caller just wrote. `saveGeneratedMedia`
+   * runs the hosted-quota gate while persisting the row, so a refusal can arrive
+   * after the bytes are already in tenant storage — remove the just-written
+   * object in that case so the bucket keeps no unreferenced paid artifact.
+   * A cleanup failure is warn-only and never masks the original refusal.
+   */
+  async #saveOrDiscard<T>(
+    adapter: IStorageAdapter,
+    path: string,
+    save: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await save();
+    } catch (err) {
+      await adapter.removeFile(path).catch((cleanupErr: Error) => {
+        this._logger.warn(
+          `Could not remove orphaned export object ${path}: ${cleanupErr.message}`,
+        );
+      });
+      throw err;
+    }
+  }
+
   /** Org-scoped status read (mirrors VideoRenderService.getJob). */
   async getJob(orgId: string, jobId: string) {
     const job = await this._aiSettings.getMediaJobById(orgId, jobId);
@@ -326,19 +351,21 @@ export class DesignExportService {
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
       const path = await adapter.writeBuffer(bytes, 'application/zip');
-      const created = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${sanitizeDownloadName(name)}.pdesign`,
-        path,
-        type: 'document',
-        fileSize: bytes.length,
-        metadata: {
-          source: 'design-export',
-          mime: 'application/zip',
-          kind: payload.kind,
-          [`${payload.kind}Id`]: payload.sourceId,
-          ...metadata,
-        },
-      });
+      const created = await this.#saveOrDiscard(adapter, path, () =>
+        this._fileService.saveGeneratedMedia(orgId, {
+          name: `${sanitizeDownloadName(name)}.pdesign`,
+          path,
+          type: 'document',
+          fileSize: bytes.length,
+          metadata: {
+            source: 'design-export',
+            mime: 'application/zip',
+            kind: payload.kind,
+            [`${payload.kind}Id`]: payload.sourceId,
+            ...metadata,
+          },
+        })
+      );
 
       // COPY the source preview as the artifact thumbnail — never reference
       // the preview file itself: DesignService._cleanupReplacedFile
@@ -352,12 +379,14 @@ export class DesignExportService {
             previewBytes,
             ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png'
           );
-          await this._fileService.saveMediaInformation(orgId, {
-            id: created.id,
-            thumbnail: copiedPath,
-            alt: '',
-            thumbnailTimestamp: 0,
-          });
+          await this.#saveOrDiscard(adapter, copiedPath, () =>
+            this._fileService.saveMediaInformation(orgId, {
+              id: created.id,
+              thumbnail: copiedPath,
+              alt: '',
+              thumbnailTimestamp: 0,
+            })
+          );
         } catch (err) {
           this._logger.warn(
             `Design export ${jobId}: preview thumbnail copy failed: ${(err as Error)?.message}`

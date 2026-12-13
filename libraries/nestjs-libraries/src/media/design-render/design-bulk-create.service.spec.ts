@@ -145,6 +145,7 @@ const makeService = () => {
     writeFileStream: vi.fn(async (path: string, mime: string) =>
       localAdapter.writeBuffer(await readDiskFile(path), mime)
     ),
+    removeFile: vi.fn(async () => undefined),
   };
   const storageService = {
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
@@ -1041,5 +1042,71 @@ describe('DesignBulkCreateService processing', () => {
     expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', expect.objectContaining({
       status: 'failed', error: expect.stringMatching(/expired/),
     }));
+  });
+});
+
+// KAN-1701: the File-row save runs the hosted-quota gate after the bytes are
+// already in tenant storage. A refusal must remove the just-written object
+// instead of leaving an unmetered artifact with no Files row.
+describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
+  const quotaRefusal = () =>
+    new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.');
+
+  it('removes the just-written row image when the save is refused', async () => {
+    const { service, fileService, localAdapter } = makeService();
+    fileService.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+
+    await expect(
+      (service as any)._saveBuffer('org-1', {
+        name: 'row.png',
+        bytes: PNG_BYTES,
+        folderId: 'batch-folder',
+        jobId: 'job-1',
+      }),
+    ).rejects.toThrow('Hosted storage limit reached.');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalled();
+    expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
+  });
+
+  it('removes the just-written document when the save is refused', async () => {
+    const { service, fileService, localAdapter } = makeService();
+    fileService.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+
+    await expect(
+      (service as any)._saveDocument('org-1', {
+        name: 'Campaign source data.csv',
+        bytes: Buffer.from('a,b\n1,2'),
+        folderId: 'batch-folder',
+        jobId: 'job-1',
+      }),
+    ).rejects.toThrow('Hosted storage limit reached.');
+
+    expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
+  });
+
+  it('removes the final batch zip when its save is refused', async () => {
+    const { service, aiSettings, fileService, localAdapter } = makeService();
+    seedPayload();
+    const save = fileService.saveGeneratedMedia.getMockImplementation()!;
+    fileService.saveGeneratedMedia.mockImplementation(async (org: string, data: any) => {
+      if (data.name === 'Campaign.zip') throw quotaRefusal();
+      return save(org, data);
+    });
+
+    await service.processBulkCreate('job-1');
+
+    // The artifact write is the ZIP stream write; its save refusal cleans up.
+    const artifactWrite = localAdapter.writeBuffer.mock.calls.at(-1)!;
+    expect(artifactWrite[1]).toBe('application/zip');
+    const writtenPaths = await Promise.all(
+      localAdapter.writeBuffer.mock.results.map((result) => result.value),
+    );
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(writtenPaths.at(-1));
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
   });
 });

@@ -87,6 +87,7 @@ const makeService = (over: {
   payload?: any;
   claimed?: boolean;
   designRenderService?: any;
+  designPreviewService?: any;
 } = {}) => {
   const lifecycle = { createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })) };
   const aiSettings = {
@@ -108,6 +109,7 @@ const makeService = (over: {
   const localAdapter = {
     readFile: vi.fn(async () => TTF_BYTES),
     writeBuffer: vi.fn(async () => 'https://host.test/uploads/org-1/artifact.zip'),
+    removeFile: vi.fn(async () => undefined),
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => assetAdapter),
@@ -116,7 +118,7 @@ const makeService = (over: {
   const brandsService = {
     getCustomFonts: vi.fn(async () => over.customFonts ?? []),
   };
-  const designPreviewService = {
+  const designPreviewService = over.designPreviewService ?? {
     renderPreviewBuffer: vi.fn(async () => {
       throw new Error('No preview fixture');
     }),
@@ -337,6 +339,68 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: expect.stringMatching(/over the 1 GB export ceiling/),
     });
+  });
+
+  // KAN-1701: saveGeneratedMedia runs the hosted-quota gate while persisting the
+  // row, after the .pdesign zip is already in tenant storage. A refusal there
+  // must not leave the written object behind.
+  it('removes the just-written export artifact when the save is refused', async () => {
+    const { service, aiSettings, localAdapter, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    fileService.saveGeneratedMedia.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalled();
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(
+      'https://host.test/uploads/org-1/artifact.zip',
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({
+        status: 'failed',
+        error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      }),
+    );
+  });
+
+  it('removes the copied thumbnail when its metadata save fails', async () => {
+    const designPreviewService = { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) };
+    const { service, aiSettings, localAdapter, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+      designPreviewService,
+    });
+    let writeNumber = 0;
+    localAdapter.writeBuffer.mockImplementation(async () =>
+      ++writeNumber === 1
+        ? 'https://host.test/uploads/org-1/artifact.zip'
+        : 'https://host.test/uploads/org-1/thumb.png',
+    );
+    fileService.saveMediaInformation.mockRejectedValue(new Error('metadata down'));
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(
+      'https://host.test/uploads/org-1/thumb.png',
+    );
+    // The thumbnail is best-effort: the export itself still completes.
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' }),
+    );
   });
 
   it('skips referenced files that no longer resolve instead of failing', async () => {
