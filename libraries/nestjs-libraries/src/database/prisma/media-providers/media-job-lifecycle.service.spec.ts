@@ -1358,6 +1358,52 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       ).toBeLessThan(ctx.aiSettings.createMediaJob.mock.invocationCallOrder[0]);
       expect(ctx.jobs.get('job-9')!.extraBatchPending).toBe(false);
     });
+
+    it('still sends the aggregate notice when the fallback plan write fails', async () => {
+      const ctx = makeService();
+      const primary = makeJob({
+        id: 'job-9',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'completed',
+        extraArtifactsJson: null,
+        extraBatchPending: false,
+      });
+      ctx.jobs.set('job-9', primary);
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      // A direct caller completed the primary without a plan; persisting the fallback plan fails.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
+      ).resolves.toBe(1);
+
+      // the paid extra still lands, and is announced even though nothing durable was recorded
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch ready',
+          message:
+            '1 extra image file from this batch was saved to the media library, alongside the first.',
+        }),
+      );
+      // nothing was persisted, so there is no CAS to claim and no plan to clear
+      expect(ctx.aiSettings.claimExtraArtifactBatchState).not.toHaveBeenCalled();
+      expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
+      expect(ctx.jobs.get('job-9')!.extraArtifactsJson).toBeNull();
+      expect(ctx.jobs.get('job-9')!.extraBatchPending).toBe(false);
+    });
   });
 
   describe('processJob atomic completion claim (§3.1)', () => {

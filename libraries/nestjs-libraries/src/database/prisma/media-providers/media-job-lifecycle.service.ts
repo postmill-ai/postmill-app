@@ -483,9 +483,14 @@ export class MediaJobLifecycleService {
     // caller's `primary` object predates that write. A caller that completed the primary without
     // passing `extraArtifactUrls` (or a direct call) records the plan here, before any sibling.
     let plan: ExtraArtifactBatchPlan | null = null;
+    // Provenance of the plan above: only a plan the database actually holds may be CAS'd and
+    // cleared. A locally built plan whose best-effort write failed still has to notify — see
+    // `_notifyExtraArtifactBatch`.
+    let durable = false;
     try {
       const current = await this.getJob(primary.id, primary.organizationId);
       plan = parseExtraArtifactBatch(current?.extraArtifactsJson);
+      durable = !!plan;
     } catch (err) {
       this._logger.warn(
         `Could not read the extra-artifact plan for job ${primary.id}: ${(err as Error).message}`,
@@ -502,15 +507,18 @@ export class MediaJobLifecycleService {
           extraArtifactsJson: JSON.stringify(plan),
           extraBatchPending: true,
         });
+        durable = true;
       } catch (err) {
         // Best-effort durability: the fan-out still runs (the artifacts are paid for), it just
-        // cannot be resumed if this process dies before finishing.
+        // cannot be resumed if this process dies before finishing. The aggregate notice below
+        // must still fire: a fan-out that landed paid extras without a durable plan would
+        // otherwise strand them with no notice and nothing for the sweep to discover.
         this._logger.warn(
           `Could not persist the extra-artifact plan for job ${primary.id}: ${(err as Error).message}`,
         );
       }
     }
-    return this._landExtraArtifactBatch(primary, plan);
+    return this._landExtraArtifactBatch(primary, plan, durable);
   }
 
   // §6.2 crash-recovery: finish every outstanding batch whose fan-out never completed. Called by
@@ -532,7 +540,7 @@ export class MediaJobLifecycleService {
         continue;
       }
       try {
-        await this._landExtraArtifactBatch(primary, plan);
+        await this._landExtraArtifactBatch(primary, plan, true);
         resumed++;
       } catch (err) {
         // One broken batch never fails the sweep; its plan stays for the next pass.
@@ -551,20 +559,26 @@ export class MediaJobLifecycleService {
   // then elect exactly one notifier. A sibling still in flight (another worker mid-completion,
   // or one waiting for the stale-`landing` reclaim) keeps the plan outstanding for the next
   // sweep rather than being reported as lost.
+  //
+  // `durable` says whether `plan` is the database's copy: false only when this call built the
+  // plan locally and could not persist it. A durable plan is finalized through the CAS/clear
+  // path; a non-durable one has nothing to claim or clear, but the extras it landed still need
+  // the aggregate notice.
   private async _landExtraArtifactBatch(
     primary: AIMediaJob,
     plan: ExtraArtifactBatchPlan,
+    durable: boolean,
   ): Promise<number> {
     if (plan.finalizing) {
       // A previous finalizer claimed the notice and died before clearing the plan: send it from
       // the persisted sibling rows instead of leaving the batch silently unnotified.
       const outcome = await this._tallyExtraArtifactBatch(primary, plan);
       if (outcome.pending > 0) return outcome.saved;
-      return this._notifyExtraArtifactBatch(primary, plan, outcome);
+      return this._notifyExtraArtifactBatch(primary, plan, outcome, true);
     }
     const outcome = await this._landAttemptableExtraArtifacts(primary, plan);
     if (outcome.pending > 0) return outcome.saved;
-    return this._notifyExtraArtifactBatch(primary, plan, outcome);
+    return this._notifyExtraArtifactBatch(primary, plan, outcome, durable);
   }
 
   // Create/complete each attemptable sibling exactly once. Sibling ids are derived from the
@@ -693,12 +707,22 @@ export class MediaJobLifecycleService {
   // notice; it is cleared only after `notify()` reports success, so a crashed/failed notification
   // is retried by the sweep instead of vanishing. At-least-once: a crash between the notification
   // insert and the clear can re-send the same notice — losing it is the failure mode this fixes.
+  //
+  // `durable` false means this pass built the plan locally and its best-effort persistence write
+  // failed. There is no persisted state to CAS or clear (and the sweep cannot discover the
+  // batch), yet the extras already landed — so send the aggregate notice directly rather than
+  // leaving paid files reachable only by browsing the library.
   private async _notifyExtraArtifactBatch(
     primary: AIMediaJob,
     plan: ExtraArtifactBatchPlan,
     outcome: { saved: number; reasons: string[]; pending: number },
+    durable: boolean,
   ): Promise<number> {
     if (!plan.finalizing) {
+      if (!durable) {
+        await this._sendExtraArtifactBatchNotice(primary, plan, outcome);
+        return outcome.saved;
+      }
       const current = await this.getJob(primary.id, primary.organizationId).catch(() => null);
       const expected = current?.extraArtifactsJson;
       if (!expected) return outcome.saved;

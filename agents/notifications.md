@@ -90,7 +90,9 @@ sent only after every attemptable sibling is terminal. The notice is cleared fro
 after `notify()` succeeds, so a failed notification is retried instead of lost; the CAS that elects
 the notifier prevents a live fan-out racing the sweep from sending a duplicate. A sibling that is
 still in flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never
-reported as lost.
+reported as lost. The durable plan governs resumability, not whether the live fan-out notifies: a
+direct caller whose best-effort plan write fails still sends the aggregate notice for the extras it
+landed (there is no persisted state to claim or clear, and the sweep cannot discover that batch).
 
 ## The 10 categories — three lockstep places
 
