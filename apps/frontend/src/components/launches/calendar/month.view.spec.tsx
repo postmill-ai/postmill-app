@@ -63,6 +63,31 @@ describe('MonthView', () => {
     expect(days[41].getAttribute('data-date')).toBe('2026-07-12');
   });
 
+  it('starts August 2026 on the Monday before the 1st', () => {
+    state.start = '2026-08-01';
+    state.timezone = 'America/Los_Angeles';
+    vi.stubGlobal('localStorage', {
+      getItem: () => 'America/Los_Angeles',
+    });
+
+    render(<MonthView />);
+
+    const dates = screen
+      .getAllByTestId('calendar-day')
+      .map((day) => day.getAttribute('data-date'))
+      .filter((date): date is string => date !== null);
+    expect(dates).toHaveLength(42);
+    expect(dates[0]).toBe('2026-07-27');
+    expect(dates[41]).toBe('2026-09-06');
+
+    // Every cell is the next calendar day, with no repeats or gaps.
+    for (let i = 1; i < dates.length; i++) {
+      expect(dayjs(dates[i - 1]).add(1, 'day').format('YYYY-MM-DD')).toBe(
+        dates[i]
+      );
+    }
+  });
+
   it.each([
     ['America/Los_Angeles', '2026-11-01', '2026-10-26', '2026-12-06'],
     ['Europe/Berlin', '2026-10-01', '2026-09-28', '2026-11-08'],
