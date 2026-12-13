@@ -26,6 +26,12 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  /**
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -70,15 +76,14 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
-    }
+    // `afterRequest` may already have acted on the response (payment dialog,
+    // finish-trial prompt, workspace redirect) and returned false. Returning a
+    // never-settling promise there left every awaiting caller — upload
+    // batches, spinners, disabled submit buttons — pending until a reload.
+    // Always settle: the caller receives the response and must check `ok`.
+    await params?.afterRequest?.(url, options, fetchRequest);
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    return fetchRequest;
   };
 };
 
