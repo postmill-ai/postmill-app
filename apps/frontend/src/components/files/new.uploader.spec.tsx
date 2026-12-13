@@ -92,7 +92,16 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (
+    _key: string,
+    fallback: string,
+    params?: Record<string, unknown>
+  ) =>
+    params
+      ? fallback.replace(/{{(\w+)}}/g, (match, name) =>
+          name in params ? String(params[name]) : match
+        )
+      : fallback,
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -111,25 +120,41 @@ const saveMediaResponse = (status: number, body: Record<string, unknown>) => ({
   json: async () => body,
 });
 
-const transloaditComplete = (id: string, name: string, order = 0) => ({
-  successful: [
-    { id, meta: { addedOrder: String(order) }, response: { body: {} } },
-  ],
+const transloaditBatch = (
+  files: { id: string; name: string; order: number }[]
+) => ({
+  successful: files.map(({ id, order }) => ({
+    id,
+    meta: { addedOrder: String(order) },
+    response: { body: {} },
+  })),
   failed: [],
   transloadit: [
     {
       results: {
-        ':original': [
-          {
-            url: `https://cdn.test/${name}`,
-            name,
-            user_meta: { addedOrder: String(order) },
-          },
-        ],
+        ':original': files.map(({ name, order }) => ({
+          url: `https://cdn.test/${name}`,
+          name,
+          user_meta: { addedOrder: String(order) },
+        })),
       },
     },
   ],
 });
+
+const transloaditComplete = (id: string, name: string, order = 0) =>
+  transloaditBatch([{ id, name, order }]);
+
+const saveByName = (
+  handler: (name: string) => ReturnType<typeof saveMediaResponse>
+) =>
+  vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/files/limits') {
+      return { json: async () => limits };
+    }
+    const { name } = JSON.parse(String(init?.body));
+    return handler(name);
+  });
 
 const savedMedia = (id: string, name: string) => ({
   id,
@@ -187,6 +212,65 @@ describe('useUppyUploader Transloadit save-media handling', () => {
     ]);
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('confirms the files saved before a later file fails', async () => {
+    h.fetch = saveByName((name) =>
+      name === 'b.png'
+        ? saveMediaResponse(500, { message: 'Storage unavailable' })
+        : saveMediaResponse(200, savedMedia(`media-${name}`, name))
+    );
+    const { onUploadSuccess } = renderUploader();
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditBatch([
+          { id: 'file-1', name: 'a.png', order: 0 },
+          { id: 'file-2', name: 'b.png', order: 1 },
+          { id: 'file-3', name: 'c.png', order: 2 },
+        ])
+      );
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-c.png' }),
+    ]);
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 2 of 3 files. Could not save: b.png',
+      'warning'
+    );
+  });
+
+  it('reports every file when no file in the batch could be saved', async () => {
+    h.fetch = saveByName(() =>
+      saveMediaResponse(500, { message: 'Storage unavailable' })
+    );
+    const { onUploadSuccess } = renderUploader();
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditBatch([
+          { id: 'file-1', name: 'a.png', order: 0 },
+          { id: 'file-2', name: 'b.png', order: 1 },
+          { id: 'file-3', name: 'c.png', order: 2 },
+        ])
+      );
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 3 files. Could not save: a.png, b.png, c.png',
+      'warning'
+    );
   });
 
   it('does not pass a 402 error envelope to onUploadSuccess', async () => {

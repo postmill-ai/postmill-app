@@ -13,20 +13,34 @@ const readCatalog = (locale: string) =>
   ) as Record<string, string>;
 
 describe('uploader save-failure translation', () => {
-  it('resolves upload_save_failed in every UI locale', () => {
+  const assertLocalized = (key: string) => {
     const english = readCatalog('en');
-    expect(english.upload_save_failed).toBe(
-      'Could not save the uploaded media.',
-    );
+    expect(english[key]).toBeTruthy();
 
     for (const locale of fs.readdirSync(localeRoot)) {
       const catalog = readCatalog(locale);
-      expect(catalog.upload_save_failed, `${locale} upload_save_failed`).toBeTruthy();
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
       if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(
+          english[key],
+        );
+      }
+    }
+  };
+
+  it('resolves the save-failure keys in every UI locale', () => {
+    assertLocalized('upload_save_failed');
+    assertLocalized('upload_save_partial');
+  });
+
+  it('keeps the partial-save placeholders in every locale', () => {
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      for (const placeholder of ['{{saved}}', '{{total}}', '{{files}}']) {
         expect(
-          catalog.upload_save_failed,
-          `${locale} upload_save_failed is translated`,
-        ).not.toBe(english.upload_save_failed);
+          catalog.upload_save_partial,
+          `${locale} upload_save_partial ${placeholder}`,
+        ).toContain(placeholder);
       }
     }
   });

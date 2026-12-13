@@ -4163,6 +4163,7 @@
   "file_size_mb": "{{size}} Mo",
   "upload_max_size_toast": "Taille maximale autorisée : {{size}} Mo.",
   "upload_save_failed": "Impossible d'enregistrer le média téléversé.",
+  "upload_save_partial": "{{saved}} fichier(s) sur {{total}} enregistré(s). Impossible d'enregistrer : {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "Image IA",
   "ai_video": "Vidéo IA",
