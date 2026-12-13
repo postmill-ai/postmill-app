@@ -186,7 +186,7 @@ export const SelectCurrent: FC<{
                   <span
                     aria-hidden="true"
                     data-validation-indicator={item.key}
-                    className="absolute -bottom-[3px] inset-s-[-3px] h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
+                    className="absolute bottom-0 inset-s-0 h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
                   />
                 )}
               </div>
@@ -227,7 +227,7 @@ export const IsGlobal: FC<{ id: string }> = ({ id }) => {
         'no_longer_global_mode',
         'No longer in global mode',
       )}
-      className="absolute -top-[3px] inset-e-[-3px] h-[10px] w-[10px] rounded-full bg-btnPrimary"
+      className="absolute top-0 inset-e-0 h-[10px] w-[10px] rounded-full bg-btnPrimary"
     />
   );
 };
