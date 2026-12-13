@@ -274,4 +274,65 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
     });
   });
+
+  describe('StorageService.assertStorageHeadroom', () => {
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    });
+
+    it('admits an org with any hosted headroom left', async () => {
+      const { service, fileRepository } = buildStorageService();
+      const gb = 1024 * 1024 * 1024;
+      // One byte below the STARTER cap is still admitted; the artifact-size
+      // check runs again at save time.
+      fileRepository.getStorageBytes.mockResolvedValue(gb - 1);
+
+      await expect(service.assertStorageHeadroom('org-1')).resolves.toBeUndefined();
+    });
+
+    it('refuses an org exactly at its hosted cap (the STORAGE policy boundary)', async () => {
+      const { service, fileRepository } = buildStorageService();
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(gb);
+
+      await expect(service.assertStorageHeadroom('org-1')).rejects.toThrow(
+        HttpException
+      );
+      await expect(service.assertStorageHeadroom('org-1')).rejects.toThrow(
+        'Hosted storage limit reached'
+      );
+    });
+
+    it('refuses an org above its hosted cap', async () => {
+      const { service, fileRepository } = buildStorageService();
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(gb + 1);
+
+      await expect(service.assertStorageHeadroom('org-1')).rejects.toMatchObject({
+        status: 402,
+      });
+    });
+
+    it('is waived for a BYO-entitled mounted org and in self-host mode', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findMountedByOrg.mockResolvedValue([
+        { type: StorageProviderType.S3 },
+      ]);
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+
+      await expect(service.assertStorageHeadroom('org-1')).resolves.toBeUndefined();
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const selfHost = buildStorageService();
+      selfHost.fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+      await expect(selfHost.service.assertStorageHeadroom('org-1')).resolves.toBeUndefined();
+    });
+  });
 });
