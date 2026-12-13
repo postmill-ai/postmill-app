@@ -599,6 +599,25 @@ describe('FileManager file deep links', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('clears a deep link that resolves to no file without opening a preview', async () => {
+    navigation.search = '?fileId=missing';
+    window.history.replaceState(null, '', '/files?fileId=missing');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: [] }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(mockOpenModal).not.toHaveBeenCalled();
+  });
+
   it('ignores a deep link when the grid is not url-synced', async () => {
     navigation.search = '?fileId=f1';
     window.history.replaceState(null, '', '/files?fileId=f1');
