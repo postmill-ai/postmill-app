@@ -1,6 +1,13 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readNoWorkspaceSavedMedia } from '@postmill-ai/frontend/components/layout/no.workspace';
+import {
+  beginNoWorkspaceSaveBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceSaveBatch,
+  isNoWorkspaceSaveBatchActive,
+  markNoWorkspaceRedirectPending,
+  readNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const h = vi.hoisted(() => ({
   instances: [] as any[],
@@ -213,6 +220,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  while (isNoWorkspaceSaveBatchActive()) {
+    endNoWorkspaceSaveBatch();
+  }
+  consumeNoWorkspaceRedirectPending();
   window.sessionStorage.clear();
 });
 
@@ -301,5 +312,136 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       method: 'POST',
       deferNoWorkspaceRedirect: true,
     });
+  });
+
+  it('holds the redirect for every request while the batch is in flight', async () => {
+    const activeDuringSave: boolean[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      activeDuringSave.push(isNoWorkspaceSaveBatchActive());
+      const { name } = JSON.parse(String(init?.body));
+      return name === 'b.png'
+        ? noWorkspaceResponse()
+        : saveMediaResponse(200, savedMedia(`media-${name}`, name));
+    });
+
+    await completeWith(fetch, [
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    // An app-wide poll's unmarked 403 is deferred too (the flag is active for
+    // the whole batch), then released once the uploader owns the redirect.
+    expect(activeDuringSave).toEqual([true, true]);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+  });
+
+  it('releases the batch when a save rejects so the redirect is not stuck', async () => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      const { name } = JSON.parse(String(init?.body));
+      if (name === 'b.png') {
+        throw new Error('network down');
+      }
+      return saveMediaResponse(200, savedMedia(`media-${name}`, name));
+    });
+
+    const { onUploadSuccess } = await completeWith(fetch, [
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+  });
+
+  it('routes when only another request saw the lost workspace', async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      // Model the unread-count poll: its 403 is handled by the layout, which
+      // records the pending redirect because this batch is still saving.
+      markNoWorkspaceRedirectPending();
+      return saveMediaResponse(200, savedMedia('media-a', 'a.png'));
+    });
+
+    const { onUploadSuccess } = await completeWith(fetch, [
+      { id: 'file-1', name: 'a.png', order: 0 },
+    ]);
+
+    // Every save succeeded, but the workspace is gone; the batch stashes its
+    // rows and owns the redirect the deferred poll never performed.
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('records its rows when a poll saw the lost workspace during another batch', async () => {
+    // A second media-save batch (another post editor or the Files uploader) is
+    // still saving. A poll/other request already answered NO_WORKSPACE and the
+    // layout recorded the deferred redirect.
+    beginNoWorkspaceSaveBatch();
+    try {
+      markNoWorkspaceRedirectPending();
+
+      const fetch = saveByName((name) =>
+        saveMediaResponse(200, savedMedia(`media-${name}`, name)),
+      );
+
+      const { onUploadSuccess } = await completeWith(fetch, [
+        { id: 'file-1', name: 'a.png', order: 0 },
+      ]);
+
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ name: 'a.png' }),
+      ]);
+      // The other batch is still in flight, so this one must not unload the
+      // tab before that batch can report its own rows.
+      expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+      // Its persisted row still belongs in the notice, even though none of its
+      // own save calls reported NO_WORKSPACE.
+      expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    } finally {
+      endNoWorkspaceSaveBatch();
+    }
+
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+
+  it('leaves the redirect to the last batch when another is in flight', async () => {
+    beginNoWorkspaceSaveBatch();
+    try {
+      const fetch = saveByName((name) =>
+        name === 'b.png'
+          ? noWorkspaceResponse()
+          : saveMediaResponse(200, savedMedia(`media-${name}`, name)),
+      );
+
+      await completeWith(fetch, [
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+      ]);
+
+      // This batch stashed its row but must not unload the tab before the
+      // other in-flight batch can report what it saved.
+      expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+      expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    } finally {
+      endNoWorkspaceSaveBatch();
+    }
+
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
   });
 });

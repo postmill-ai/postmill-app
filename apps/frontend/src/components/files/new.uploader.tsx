@@ -18,6 +18,11 @@ import {
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
+  beginNoWorkspaceSaveBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceSaveBatch,
+  isNoWorkspaceRedirectPending,
+  markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -319,32 +324,42 @@ export function useUppyUploader(props: {
         // rows when a later call answers 403 NO_WORKSPACE. Settle every call
         // independently, confirm the rows that did land, and keep the tab open
         // long enough to report them: the layout defers the redirect for these
-        // requests, so the uploader owns the route out of the tab.
-        const settled = await Promise.allSettled(
-          toSave.map(async ({ name, path, originalName, order }) => {
-            const init: DeferredNoWorkspaceRedirectInit = {
-              method: 'POST',
-              deferNoWorkspaceRedirect: true,
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
-            };
-            const response = await fetchRef.current(
-              '/files/save-media',
-              init
+        // requests, so the uploader owns the route out of the tab. The batch
+        // flag also holds off an app-wide poll that loses the workspace at the
+        // same moment, which would otherwise unload the tab before the notice
+        // below is stashed.
+        const settled = await (async () => {
+          const saveBatch = beginNoWorkspaceSaveBatch();
+          try {
+            return await Promise.allSettled(
+              toSave.map(async ({ name, path, originalName, order }) => {
+                const init: DeferredNoWorkspaceRedirectInit = {
+                  method: 'POST',
+                  deferNoWorkspaceRedirect: true,
+                  body: JSON.stringify({
+                    name,
+                    originalName,
+                    path,
+                  }),
+                };
+                const response = await fetchRef.current(
+                  '/files/save-media',
+                  init
+                );
+                const body = await response.json().catch(() => null);
+                if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
+                  return { noWorkspace: true as const, order };
+                }
+                if (body == null) {
+                  throw new Error('save-media returned an unreadable response');
+                }
+                return { file: body, order };
+              })
             );
-            const body = await response.json().catch(() => null);
-            if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
-              return { noWorkspace: true as const, order };
-            }
-            if (body == null) {
-              throw new Error('save-media returned an unreadable response');
-            }
-            return { file: body, order };
-          })
-        );
+          } finally {
+            endNoWorkspaceSaveBatch(saveBatch);
+          }
+        })();
 
         const outcomes = settled.flatMap((result) =>
           result.status === 'fulfilled' ? [result.value] : []
@@ -353,9 +368,13 @@ export function useUppyUploader(props: {
           .flatMap((outcome) => ('file' in outcome ? [outcome] : []))
           .sort((a, b) => a.order - b.order)
           .map((outcome) => outcome.file);
-        const lostWorkspace = outcomes.some(
-          (outcome) => 'noWorkspace' in outcome
-        );
+        const lostWorkspace =
+          // A poll or another request may have recorded the lost workspace
+          // while this batch was saving. Read it without consuming: an
+          // overlapping batch still in flight has to perform the redirect, but
+          // this batch's rows still belong in the notice.
+          isNoWorkspaceRedirectPending() ||
+          outcomes.some((outcome) => 'noWorkspace' in outcome);
 
         setLockedRef.current(false);
         fileOrderIndex = 0;
@@ -374,9 +393,14 @@ export function useUppyUploader(props: {
         }
 
         if (lostWorkspace) {
-          // The layout skipped its redirect for this batch; route now so the
-          // notice on /no-workspace reports how many rows were saved.
-          navigateToNoWorkspace();
+          // The layout skipped its redirect for this batch (and every other
+          // request that lost the workspace meanwhile). Route only once no
+          // other save batch is still in flight, so its rows can be reported
+          // too; the last batch out owns the redirect.
+          markNoWorkspaceRedirectPending();
+          if (consumeNoWorkspaceRedirectPending()) {
+            navigateToNoWorkspace();
+          }
         }
         return;
       }
