@@ -174,6 +174,51 @@ test('a non-ASCII dollar-quote tag keeps non-executed body text data', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+// A tag is scanned byte by byte, so PostgreSQL accepts symbols, emoji,
+// combining marks and non-ASCII digits, not just letters and numbers. Each of
+// these tags used to fail the tag pattern, leaving the `'` in the body to open a
+// string that hid every later statement.
+const NON_ASCII_TAGS = [
+  ['symbol', '$©$'],
+  ['emoji', '$😀$'],
+  ['combining mark', '$e\u0301$'],
+  ['non-ASCII digit', '$٣$'],
+];
+
+test('every non-ASCII dollar-quote tag form does not hide a later DROP', () => {
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `COMMENT ON TABLE "X" IS ${tag}it's${tag};\nDROP TABLE "Gone";`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/, `${kind} tag`);
+  }
+});
+
+test('every non-ASCII dollar-quote tag form does not hide a later unsafe clause', () => {
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT ${tag}it's${tag}, ADD COLUMN "b" TEXT NOT NULL;`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/, `${kind} tag`);
+    assert.match(result.stderr, /"b" TEXT NOT NULL/, `${kind} tag`);
+  }
+});
+
+test('every non-ASCII dollar-quote tag form does not hide a later rename', () => {
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `COMMENT ON TABLE "X" IS ${tag}it's${tag};\nALTER TABLE "Y" RENAME "a" TO "b";`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/, `${kind} tag`);
+  }
+});
+
 test('a real DEFAULT followed by a dollar-quoted literal still passes', () => {
   const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL DEFAULT $$it's$$;`;
 
