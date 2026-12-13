@@ -360,8 +360,10 @@ export const analyzeDesignerPreflight = (
     let overflowX = false;
     let overflowY = false;
     let contentWidth = 0;
-    let contentHeight = 0;
-    const assess = (styled: { word: string; scale?: number; weight?: number }[]) => {
+    let paintedTop = 0;
+    let paintedBottom = 0;
+    const strokeWidth = clip.textStroke?.width || 0;
+    const assess = (styled: { word: string; scale?: number; weight?: number; background?: boolean }[]) => {
       let available = true;
       const layout = layoutCaptionWords(styled, width, height, fontSize, (text, size, weight) => {
         const wordMeasure = measureAt(weight);
@@ -370,26 +372,30 @@ export const analyzeDesignerPreflight = (
           return 0;
         }
         return wordMeasure(text, size);
-      });
+      }, { strokeWidth });
       if (!available) return false;
       overflowX ||= layout.overflowX;
       overflowY ||= layout.overflowY;
       contentWidth = Math.max(contentWidth, layout.contentWidth);
-      contentHeight = Math.max(contentHeight, layout.contentHeight);
+      paintedTop = Math.min(paintedTop, layout.paintedTop);
+      paintedBottom = Math.max(paintedBottom, layout.paintedBottom);
       return true;
     };
 
     // Captions only change size/weight for the word being spoken, so assess
-    // every distinct frame (plus a frame with no active word). Very long word
-    // lists take the conservative maximum instead of an O(n²) sweep.
+    // every frame where the active word can change (each start and end, plus a
+    // frame with no active word — overlapping timings activate a later word
+    // only once the earlier one ends). Very long word lists take the
+    // conservative maximum instead of an O(n²) sweep.
     if (words.length <= 64) {
-      const frames = [-1, ...words.map((word) => word.startMs)];
+      const frames = [-1, ...words.flatMap((word) => [word.startMs, word.endMs])];
       for (const relativeMs of frames) {
         const states = captionWordStates(words, relativeMs, clip.captionStyle, clip.fill || '#ffffff');
         if (!assess(words.map((word, index) => ({
           word: word.word,
           scale: states[index]?.scale ?? 1,
           weight: states[index]?.weight || undefined,
+          background: Boolean(states[index]?.background),
         })))) return null;
       }
     } else {
@@ -398,15 +404,19 @@ export const analyzeDesignerPreflight = (
         word: word.word,
         scale: preset.id === 'word-pop' ? WORD_POP_SCALE : 1,
         weight: preset.id === 'bold-highlight' ? 900 : undefined,
+        background: preset.id === 'box-highlight',
       })))) return null;
     }
 
+    // A word-pop word rises above its line, so extend the measured box up to
+    // the topmost painted ink; box/canvas checks and overlap then see it.
+    const top = Math.min(0, paintedTop);
     return {
       box: {
         x: clip.x || 0,
-        y: clip.y || 0,
+        y: (clip.y || 0) + top,
         width: contentWidth,
-        height: contentHeight,
+        height: paintedBottom - top,
         pivotX: clip.x,
         pivotY: clip.y,
       },

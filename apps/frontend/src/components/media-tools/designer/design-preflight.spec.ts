@@ -488,6 +488,61 @@ describe('analyzeDesignerPreflight', () => {
     ]));
   });
 
+  it('flags a word-pop word painted above the authored caption box', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'hello',
+          words: [{ word: 'hello', startMs: 0, endMs: 1000 }],
+          captionStyle: { preset: 'word-pop' as const },
+          x: 500, y: 400, width: 300, height: 100, fontSize: 100, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+  });
+
+  it('assesses a word that becomes active after an overlapping word ends', () => {
+    // Bold Highlight widens the active word, and this transcript overlaps, so
+    // the second word is only active once the first one's window ends.
+    measureForElement.mockImplementation((element: { fontWeight?: number }) =>
+      (value: string, size: number) =>
+        value.length * size * ((element.fontWeight || 700) >= 900 ? 1 : 0.5)
+    );
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'caption-track', type: 'caption', clips: [{
+          id: 'caption-clip', text: 'a bbbbbbbbbb',
+          words: [
+            { word: 'a', startMs: 0, endMs: 1000 },
+            { word: 'bbbbbbbbbb', startMs: 500, endMs: 1500 },
+          ],
+          captionStyle: { preset: 'bold-highlight' as const },
+          x: 100, y: 100, width: 500, height: 400, fontSize: 100, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overflow',
+        clip: { trackId: 'caption-track', clipId: 'caption-clip' },
+      }),
+    ]));
+  });
+
   it('skips hidden video tracks', () => {
     const fixture = {
       mode: 'video' as const,

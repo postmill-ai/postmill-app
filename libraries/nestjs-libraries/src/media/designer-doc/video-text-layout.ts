@@ -14,6 +14,8 @@ export interface CaptionLayoutWord {
   scale?: number;
   /** Font weight for this word; omitted uses the measure callback's default. */
   weight?: number;
+  /** The renderers paint a padded background box behind this word. */
+  background?: boolean;
 }
 
 export interface CaptionWordPlacement {
@@ -22,15 +24,28 @@ export interface CaptionWordPlacement {
   y: number;
   width: number;
   fontSize: number;
+  /** Topmost painted ink, relative to the layout origin. Negative when a scaled word rises above it. */
+  paintedTop: number;
+  /** Bottommost painted ink, relative to the layout origin. */
+  paintedBottom: number;
+}
+
+export interface CaptionWordsLayoutOptions {
+  /** Stroke width in px; the renderers scale it with the word, so it adds ink around the glyph. */
+  strokeWidth?: number;
 }
 
 export interface CaptionWordsLayout {
   words: CaptionWordPlacement[];
   contentWidth: number;
   contentHeight: number;
+  /** Topmost painted ink across all words, relative to the layout origin. */
+  paintedTop: number;
+  /** Bottommost painted ink across all words, relative to the layout origin. */
+  paintedBottom: number;
   /** An unsplittable word is wider than the caption box. */
   overflowX: boolean;
-  /** A line falls below the caption box. */
+  /** Painted ink falls above or below the caption box. */
   overflowY: boolean;
 }
 
@@ -157,40 +172,63 @@ export const layoutVideoText = (
  * instead of being folded into extra lines the way `layoutVideoText` would.
  * Line height is 1.35 × fontSize, and a word's own scale/weight is supplied by
  * the caller so karaoke and word-pop styling measure the way they paint.
+ *
+ * Both renderers grow a scaled word from its baseline: its top is
+ * `y + fontSize - scaled`, so word-pop paints above the line. The painted
+ * extent also includes each word's background box and the stroke ink, so
+ * overflow is measured from what is actually drawn rather than the line box.
  */
 export const layoutCaptionWords = (
   words: CaptionLayoutWord[],
   maxWidth: number,
   maxHeight: number,
   fontSize: number,
-  measure: (text: string, fontSize: number, weight?: number) => number
+  measure: (text: string, fontSize: number, weight?: number) => number,
+  options: CaptionWordsLayoutOptions = {}
 ): CaptionWordsLayout => {
   const lineHeight = fontSize * 1.35;
   const spaceWidth = measure(' ', fontSize);
+  const strokeWidth = options.strokeWidth ?? 0;
   const placements: CaptionWordPlacement[] = [];
   let x = 0;
   let y = 0;
   let contentWidth = 0;
   let contentHeight = 0;
+  let paintedTop = 0;
+  let paintedBottom = 0;
   let overflowX = false;
   let overflowY = false;
 
   for (const item of words) {
-    const scaledSize = fontSize * (item.scale ?? 1);
+    const scale = item.scale ?? 1;
+    const scaledSize = fontSize * scale;
     const width = measure(item.word, scaledSize, item.weight);
     if (x + width > maxWidth && x > 0) {
       x = 0;
       y += lineHeight;
     }
-    placements.push({ word: item.word, x, y, width, fontSize: scaledSize });
+    // The glyph sits on the line's baseline; a scaled word grows upward, while
+    // the background rect (fillRect(x - 2, y - 2, width + 4, scaled + 4)) and
+    // the stroke (lineWidth = strokeWidth × scale, centred on the glyph) add
+    // ink beyond it.
+    const strokePad = (strokeWidth * scale) / 2;
+    const inkTop = Math.min(y + fontSize - scaledSize - strokePad, item.background ? y - 2 : Infinity);
+    const inkBottom = Math.max(y + fontSize + strokePad, item.background ? y + scaledSize + 2 : -Infinity);
+    placements.push({
+      word: item.word, x, y, width, fontSize: scaledSize, paintedTop: inkTop, paintedBottom: inkBottom,
+    });
     contentWidth = Math.max(contentWidth, x + width);
     contentHeight = Math.max(contentHeight, y + fontSize);
+    paintedTop = Math.min(paintedTop, inkTop);
+    paintedBottom = Math.max(paintedBottom, inkBottom);
     if (width > maxWidth + 0.5) overflowX = true;
-    if (y + fontSize > maxHeight + 0.5) overflowY = true;
+    if (inkTop < -0.5 || inkBottom > maxHeight + 0.5) overflowY = true;
     x += width + spaceWidth;
   }
 
-  return { words: placements, contentWidth, contentHeight, overflowX, overflowY };
+  return {
+    words: placements, contentWidth, contentHeight, paintedTop, paintedBottom, overflowX, overflowY,
+  };
 };
 
 /** Draw a layout exactly as Konva Text does: centred baseline and per-character justification. */
