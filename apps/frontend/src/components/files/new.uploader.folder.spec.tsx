@@ -38,6 +38,11 @@ vi.mock('@uppy/core', () => {
       (this.handlers[event] ||= []).push(wrapper);
     }
 
+    // The release uploader removes successful files by iterating its plugins
+    // and waiting for thumbnails when one is still generating. This fake
+    // registers no plugins, so removal is immediate and this is a no-op.
+    iteratePlugins(_callback: (plugin: any) => void) {}
+
     removeFile(id: string) {
       delete this.files[id];
     }
@@ -57,6 +62,8 @@ vi.mock('@uppy/core', () => {
     }
 
     clear() {}
+
+    cancelAll = vi.fn();
 
     log() {}
 
@@ -259,7 +266,53 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     ]);
   });
 
-  it("falls back to the uploader's folder when a result omits folder metadata", async () => {
+  it('uses the add-time folder when a result omits folder metadata after moving', async () => {
+    const { rerender } = renderUploader('folder-a');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', { id: 'file-a' });
+    });
+    rerender({ currentFolderId: 'folder-b' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([transloaditResult('a.png', { order: 0 })])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      expect.objectContaining({ folderId: 'folder-a' }),
+    ]);
+  });
+
+  it('keeps a metadata-less result at the root when it was added there', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', { id: 'file-a' });
+    });
+    rerender({ currentFolderId: 'folder-b' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([transloaditResult('a.png', { order: 0 })])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it("falls back to the uploader's folder when no add-time folder was recorded", async () => {
     renderUploader('folder-1');
     await act(async () => {});
     const uppy = h.instances[0];
