@@ -124,6 +124,11 @@ export function useUppyUploader(props: {
   if (!uppyRef.current) {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
+    // Transloadit keeps the lock after `complete` while `/files/save-media`
+    // runs. A second batch can be dropped in that window, so the lock is
+    // reference-counted by saves and only released when this uploader has
+    // neither a save nor a queued file left.
+    let pendingSaves = 0;
 
     const uppy = new Uppy({
       autoProceed: true,
@@ -131,6 +136,15 @@ export function useUppyUploader(props: {
         maxFileSize: DEFAULT_LIMITS.maxBytes,
       },
     });
+
+    // `uppy.getFiles()` includes a batch that is queued but not yet uploaded,
+    // so a completing batch never releases another batch's lock. Only clear
+    // this file's own progress, and only once nothing is left.
+    const releaseLockIfIdle = () => {
+      if (pendingSaves > 0) return;
+      if (uppy.getFiles().length > 0) return;
+      setLockedRef.current(false);
+    };
 
     // check for valid file types it can be something like this image/*,video/mp4.
     // If it's an image, I need to replace image/* with image/png, image/jpeg, image/jpeg, image/gif (separately)
@@ -273,15 +287,20 @@ export function useUppyUploader(props: {
     });
     uppy.on('error', (result) => {
       uppy.clear();
-      setLockedRef.current(false);
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
+      // A save from an earlier batch may still be running; do not let this
+      // batch's failure release the other batch's lock.
+      releaseLockIfIdle();
     });
     uppy.on('upload-start', () => {
       callbacksRef.current.onStart();
     });
     uppy.on('complete', async (result) => {
-      for (const file of [...result.successful]) {
+      // Remove only this batch's files. A later batch may already be queued
+      // (and uploading) while this batch's media is still being saved; a
+      // blanket `uppy.clear()` would delete it.
+      for (const file of [...result.successful, ...result.failed]) {
         uppy.removeFile(file.id);
       }
 
@@ -309,37 +328,45 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
+        pendingSaves += 1;
+        try {
+          const loadAllMedia = (
+            await Promise.all(
+              toSave.map(async ({ name, path, originalName, order }) => ({
+                file: await (
+                  await fetchRef.current('/files/save-media', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      name,
+                      originalName,
+                      path,
+                    }),
+                  })
+                ).json(),
+                order,
+              }))
+            )
           )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+            .sort((a, b) => {
+              return a.order - b.order;
+            })
+            .map((p) => p.file);
 
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+          callbacksRef.current.onUploadSuccess(loadAllMedia);
+        } finally {
+          pendingSaves -= 1;
+          fileOrderIndex = 0;
+          // Releasing here (rather than before the request) keeps the lock on
+          // until the completed batch's rows are attached. A second batch that
+          // is queued or saving keeps it locked for its own completion.
+          releaseLockIfIdle();
+        }
         return;
       }
 
-      setLockedRef.current(false);
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      releaseLockIfIdle();
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

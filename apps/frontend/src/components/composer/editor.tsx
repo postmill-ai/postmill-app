@@ -613,7 +613,8 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       appendImages(result);
-      uppy.clear();
+      // The uploader removes only the completed batch's files. Clearing the
+      // whole queue here would delete a second batch that is still uploading.
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},
