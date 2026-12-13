@@ -254,10 +254,12 @@ export class FilesController {
   }
 
   @Post('/save-media')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.MEDIA],
-    [AuthorizationActions.Create, Sections.STORAGE]
-  )
+  // STORAGE intentionally stays out of the policy list: the guard refuses at
+  // the hosted cap before the handler runs, which would strand the paid
+  // Transloadit export with no chance to discard it. FileService's quota
+  // checks (importFromPath/saveFile) enforce the same cap inside the handler,
+  // so a refusal can still clean up the already-stored object.
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async saveMedia(
     @GetOrgFromRequest() org: Organization,
