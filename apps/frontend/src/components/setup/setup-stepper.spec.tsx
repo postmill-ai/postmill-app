@@ -85,6 +85,23 @@ describe('SetupStepper', () => {
     expect(skipped.querySelector('svg')).toBeNull();
   });
 
+  it('keeps the active step active when it is also marked skipped and completed', () => {
+    render(
+      <SetupStepper
+        steps={steps}
+        currentStep={1}
+        completedSteps={new Set([0, 1])}
+        skippedSteps={new Set([0, 1])}
+        onStepClick={vi.fn()}
+      />
+    );
+
+    const active = screen.getAllByRole('button')[1];
+    expect(active.className).toContain('bg-btnPrimary/15');
+    expect(active.className).not.toContain('text-newTableText');
+    expect((active as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('calls onStepClick only for completed/visited steps', () => {
     const onClick = vi.fn();
     render(
