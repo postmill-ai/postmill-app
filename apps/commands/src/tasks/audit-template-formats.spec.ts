@@ -76,6 +76,32 @@ describe('AuditTemplateFormats', () => {
     });
   });
 
+  it('flags a stored LinkedIn Banner safe-zone collision without exposing content', async () => {
+    await withReportDirectory(async (directory) => {
+      const banner = {
+        ...output('linkedin-banner', [text('headline', { y: 200 })]),
+        width: 1584,
+        height: 396,
+      };
+      const { command } = setup([{
+        id: 'template-banner',
+        name: 'Travel Holiday Design',
+        doc: { version: 17, mode: 'image', outputs: [banner] },
+      }]);
+
+      const result = await command.run(join(directory, 'report.json'));
+
+      expect(result.summary.flagged).toBe(1);
+      expect(result.templates[0]).toMatchObject({
+        status: 'flagged',
+        safeZoneOverlaps: [expect.objectContaining({
+          elementId: 'headline', zone: 'Profile Photo', outputIndex: 0,
+        })],
+      });
+      expect(JSON.stringify(result)).not.toContain('Headline');
+    });
+  });
+
   it('optionally includes an organization and reports unsupported video documents', async () => {
     await withReportDirectory(async (directory) => {
       const video = { ...sourceDoc(), mode: 'video' };

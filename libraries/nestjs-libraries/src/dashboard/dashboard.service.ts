@@ -26,6 +26,7 @@ import {
   SubscriptionLimitColumns,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { PlanInterface } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -45,6 +46,7 @@ export interface DashboardSummaryResponse {
     publishDate: Date;
     channelName: string | null;
     providerIdentifier: string | null;
+    providerName: string | null;
   }>;
   commentUnreadCount: number;
   aiProviderActive: boolean;
@@ -159,6 +161,7 @@ export class DashboardService {
     private _webhooksService: WebhooksService,
     private _brandsRepository: BrandsRepository,
     private _watchlistRepository: WatchlistRepository,
+    private _integrationManager: IntegrationManager,
   ) {}
 
   private _summaryCacheKey(orgId: string, userId: string) {
@@ -253,6 +256,11 @@ export class DashboardService {
         publishDate: p.publishDate,
         channelName: p.integration?.name ?? null,
         providerIdentifier: p.integration?.providerIdentifier ?? null,
+        providerName: p.integration?.providerIdentifier
+          ? this._integrationManager.getSocialProviderName(
+              p.integration.providerIdentifier
+            )
+          : null,
       })),
       commentUnreadCount: commentUnread?.unreadCount ?? 0,
       aiProviderActive: !!aiConfig,
@@ -514,6 +522,11 @@ export class DashboardService {
                   error: p.error,
                   channelName: p.integration?.name,
                   providerIdentifier: p.integration?.providerIdentifier,
+                  providerName: p.integration?.providerIdentifier
+                    ? this._integrationManager.getSocialProviderName(
+                        p.integration.providerIdentifier
+                      )
+                    : null,
                 })),
               },
             },
