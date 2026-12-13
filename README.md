@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/License-AGPL%203.0-blue.svg" alt="License: AGPL-3.0">
   </a>
   <a href="https://postmill.ai">
-    <img src="https://img.shields.io/badge/version-v1.6.0-2B5CD3.svg" alt="Version v1.6.0">
+    <img src="https://img.shields.io/badge/version-v1.7.0-2B5CD3.svg" alt="Version v1.7.0">
   </a>
   <a href="https://docs.postmill.ai">
     <img src="https://img.shields.io/badge/docs-docs.postmill.ai-2B5CD3.svg" alt="Documentation">
@@ -109,7 +109,7 @@ Prefer to describe the design than draw it? The **AI Designer** drives the same 
 
 ## 📅 Visual publishing calendar
 
-Month, week, and day views of scheduled, published, draft, and failed posts across every channel. Filter by channel, open a post to review its content and performance, or drag it within the week view to reschedule. Times follow each user's timezone.
+Month, week, and day views of scheduled, published, draft, and failed posts across every channel. Filter by channel, open a post to review its content and performance, or drag it within the week view to reschedule. Times follow each user's timezone. Undated drafts wait in a tray until you drag them onto a date, and a revocable client link shares a read-only calendar for one campaign, one brand, or the whole organization — optionally letting the client approve or request changes on campaign drafts.
 
 ## 📢 45+ channels, one composer
 
@@ -149,7 +149,7 @@ Metrics are snapshotted daily and persisted, so you get real period-over-period 
 
 ## 💬 Cross-channel comment inbox
 
-Every reply on everything you publish, synced into one inbox. Reply directly, like or acknowledge, assign conversations to teammates, and draft responses with AI in the selected brand voice. Filter by unread, workflow state, sentiment, channel, or assignee, and bulk-mark-read — without bouncing between platform dashboards.
+Every reply on everything you publish, synced into one inbox and grouped under the post it belongs to. Reply directly or from saved replies, like or acknowledge, mark threads done, assign conversations to teammates, and draft responses with AI in the selected brand voice. Filter by unread, workflow state, sentiment, channel, brand, or assignee, and bulk-mark-read — without bouncing between platform dashboards.
 
 ## 🗂️ Campaign Hub
 

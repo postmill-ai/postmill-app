@@ -28,4 +28,10 @@ describe('GetFilesQueryDto', () => {
 
     expect(errors.map((error) => error.property)).toContain('page');
   });
+
+  it('accepts the usage sort fields and still rejects unknown fields', () => {
+    expect(validate({ sort: 'lastUsedAt', order: 'desc' }).errors).toHaveLength(0);
+    expect(validate({ sort: 'usageCount', order: 'desc' }).errors).toHaveLength(0);
+    expect(validate({ sort: 'views' }).errors.map((error) => error.property)).toContain('sort');
+  });
 });

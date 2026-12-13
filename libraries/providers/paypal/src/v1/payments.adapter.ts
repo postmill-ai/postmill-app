@@ -96,6 +96,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
   /** plan name → id and the reverse, both memoised per process. */
   private readonly _planIds = new Map<string, string>();
   private readonly _planNames = new Map<string, string>();
+  private readonly _planPricing = new Map<string, { amountCents: number; currency: string }>();
   private readonly _productIds = new Map<string, string>();
 
   constructor(private readonly _fetch: SafeFetchPort) {}
@@ -279,6 +280,10 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     }
     this._planIds.set(name, found.id);
     this._planNames.set(found.id, name);
+    this._planPricing.set(found.id, {
+      amountCents: planUnitAmountCents(plan, period),
+      currency: plan.currency,
+    });
     return found.id;
   }
 
@@ -287,18 +292,45 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
    * A failed fetch throws (the webhook answers 500 and PayPal redelivers);
    * only a plan that is genuinely not a Postmill plan yields null.
    */
-  private async _planTier(planId: string): Promise<{ tier: PaymentsTier; period: PaymentsPeriod } | null> {
+  private async _planTier(
+    planId: string,
+  ): Promise<{
+    tier: PaymentsTier;
+    period: PaymentsPeriod;
+    amountCents?: number;
+    currency?: string;
+  } | null> {
     let name = this._planNames.get(planId);
     if (!name) {
-      const plan = await this._api<{ id: string; name: string }>('GET', `/v1/billing/plans/${planId}`);
+      const plan = await this._api<{
+        id: string;
+        name: string;
+        billing_cycles?: Array<{
+          tenure_type?: string;
+          pricing_scheme?: { fixed_price?: { value?: string; currency_code?: string } };
+        }>;
+      }>('GET', `/v1/billing/plans/${planId}`);
       name = plan.name;
       this._planNames.set(planId, name);
+      const regular = plan.billing_cycles?.find((cycle) => cycle.tenure_type === 'REGULAR');
+      const price = regular?.pricing_scheme?.fixed_price;
+      const amount = Number(price?.value);
+      if (price?.currency_code && Number.isFinite(amount)) {
+        this._planPricing.set(planId, {
+          amountCents: Math.round(amount * 100),
+          currency: price.currency_code.toLowerCase(),
+        });
+      }
     }
     const m = /^Postmill (\w+) (MONTHLY|YEARLY)/.exec(name);
     if (!m || !TIERS.includes(m[1] as PaymentsTier) || !PERIODS.includes(m[2] as PaymentsPeriod)) {
       return null;
     }
-    return { tier: m[1] as PaymentsTier, period: m[2] as PaymentsPeriod };
+    return {
+      tier: m[1] as PaymentsTier,
+      period: m[2] as PaymentsPeriod,
+      ...this._planPricing.get(planId),
+    };
   }
 
   // ---------------------------------------------------------------- checkout
@@ -551,6 +583,9 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     const isTrialing = !!sub.billing_info?.cycle_executions?.some(
       (c) => c.tenure_type === 'TRIAL' && (c.cycles_remaining ?? 0) > 0,
     );
+    const nextBillingAt = sub.billing_info?.next_billing_time
+      ? new Date(sub.billing_info.next_billing_time)
+      : null;
     return {
       tier: plan.tier,
       period: plan.period,
@@ -560,6 +595,10 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       isTrialing,
       cancelAt,
       pendingTier: null,
+      trialEndsAt: isTrialing ? nextBillingAt : null,
+      currentPeriodEnd: nextBillingAt,
+      ...(plan.amountCents !== undefined ? { upcomingAmountCents: plan.amountCents } : {}),
+      ...(plan.currency ? { upcomingCurrency: plan.currency } : {}),
     };
   }
 

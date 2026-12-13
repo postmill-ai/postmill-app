@@ -1,5 +1,6 @@
 import striptags from 'striptags';
 import DOMPurify from 'isomorphic-dompurify';
+import { sanitizeTextStyleAttributes } from './text.style';
 
 /**
  * Normalize an HTML fragment. isomorphic-dompurify runs in both Node and the
@@ -22,12 +23,20 @@ const normalizeHtml = (html: string): string => {
       'p',
       'span',
       'strong',
+      'em',
+      's',
+      'code',
       'u',
       'ul',
     ],
-    ALLOWED_ATTR: ['href', 'data-mention-id', 'data-mention-name'],
+    ALLOWED_ATTR: [
+      'href',
+      'data-mention-id',
+      'data-mention-name',
+      'data-text-style',
+    ],
   };
-  return String(DOMPurify.sanitize(html, config));
+  return sanitizeTextStyleAttributes(String(DOMPurify.sanitize(html, config)));
 };
 
 const bold = {
@@ -160,6 +169,87 @@ const underlineMap = {
   '0': '0̲',
 };
 
+const createUnicodeMap = (
+  uppercaseStart: number,
+  lowercaseStart: number,
+  digitStart?: number
+): Record<string, string> => {
+  const entries: Array<[string, string]> = [];
+  for (let index = 0; index < 26; index += 1) {
+    entries.push([
+      String.fromCharCode(65 + index),
+      String.fromCodePoint(uppercaseStart + index),
+    ]);
+    entries.push([
+      String.fromCharCode(97 + index),
+      String.fromCodePoint(lowercaseStart + index),
+    ]);
+  }
+  if (digitStart !== undefined) {
+    for (let index = 0; index < 10; index += 1) {
+      entries.push([
+        String.fromCharCode(48 + index),
+        String.fromCodePoint(digitStart + index),
+      ]);
+    }
+  }
+  return Object.fromEntries(entries);
+};
+
+const italic = createUnicodeMap(0x1d608, 0x1d622);
+const boldItalic = createUnicodeMap(0x1d63c, 0x1d656);
+const monospace = createUnicodeMap(0x1d670, 0x1d68a, 0x1d7f6);
+const script = {
+  ...createUnicodeMap(0x1d49c, 0x1d4b6),
+  B: 'ℬ',
+  E: 'ℰ',
+  F: 'ℱ',
+  H: 'ℋ',
+  I: 'ℐ',
+  L: 'ℒ',
+  M: 'ℳ',
+  R: 'ℛ',
+  e: 'ℯ',
+  g: 'ℊ',
+  o: 'ℴ',
+};
+const smallCaps: Record<string, string> = {
+  a: 'ᴀ',
+  b: 'ʙ',
+  c: 'ᴄ',
+  d: 'ᴅ',
+  e: 'ᴇ',
+  f: 'ꜰ',
+  g: 'ɢ',
+  h: 'ʜ',
+  i: 'ɪ',
+  j: 'ᴊ',
+  k: 'ᴋ',
+  l: 'ʟ',
+  m: 'ᴍ',
+  n: 'ɴ',
+  o: 'ᴏ',
+  p: 'ᴘ',
+  q: 'ꞯ',
+  r: 'ʀ',
+  s: 'ꜱ',
+  t: 'ᴛ',
+  u: 'ᴜ',
+  v: 'ᴠ',
+  w: 'ᴡ',
+  y: 'ʏ',
+  z: 'ᴢ',
+};
+
+const alphabetMaps: Record<string, Record<string, string>> = {
+  bold,
+  italic,
+  boldItalic,
+  script,
+  smallCaps,
+  monospace,
+};
+
 export const stripHtmlValidation = (
   type: 'none' | 'normal' | 'markdown' | 'html',
   val: string,
@@ -193,6 +283,9 @@ export const stripHtmlValidation = (
       'h3',
       'p',
       'strong',
+      'em',
+      's',
+      'code',
       'u',
       'a',
     ])
@@ -227,6 +320,15 @@ export const stripHtmlValidation = (
           .replace(/<strong>([.\s\S]*?)<\/strong>/g, (match, p1) => {
             return `<strong>**${p1}**</strong>`;
           })
+          .replace(/<em>([.\s\S]*?)<\/em>/g, (match, p1) => {
+            return `<em>*${p1}*</em>`;
+          })
+          .replace(/<s>([.\s\S]*?)<\/s>/g, (match, p1) => {
+            return `<s>~~${p1}~~</s>`;
+          })
+          .replace(/<code>([.\s\S]*?)<\/code>/g, (match, p1) => {
+            return `<code>\`${p1}\`</code>`;
+          })
           .replace(/<li.*?>([.\s\S]*?)<\/li.*?>/gm, (match, p1) => {
             return `<li>- ${p1.replace(/\n/gm, '')}</li>`;
           })
@@ -255,6 +357,7 @@ export const stripHtmlValidation = (
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/&amp;/gi, '&')
+    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/^<p[^>]*>/i, '')
     .replace(/<p[^>]*>/gi, '\n')
     .replace(/<\/p>/gi, '');
@@ -313,22 +416,200 @@ export const convertMention = (
   );
 };
 
+type ActiveTextMark = {
+  tag: string;
+  styles: string[];
+};
+
+const stylesForOpeningTag = (tag: string): ActiveTextMark | null => {
+  const tagName = tag.match(/^<([a-z0-9]+)\b/i)?.[1]?.toLowerCase();
+  if (!tagName) {
+    return null;
+  }
+
+  const styles =
+    tagName === 'strong'
+      ? ['bold']
+      : tagName === 'em'
+        ? ['italic']
+        : tagName === 'u'
+          ? ['underline']
+          : tagName === 's'
+            ? ['strikethrough']
+            : tagName === 'code'
+              ? ['monospace']
+              : tagName === 'span'
+                ? [
+                    tag.match(
+                      /data-text-style\s*=\s*(["'])(script|small-caps)\1/i
+                    )?.[2] || '',
+                  ].filter(Boolean)
+                : [];
+
+  return styles.length ? { tag: tagName, styles } : null;
+};
+
+const convertStyledCharacter = (char: string, styles: Set<string>): string => {
+  const alphabetStyle = styles.has('script')
+    ? 'script'
+    : styles.has('small-caps')
+      ? 'smallCaps'
+      : styles.has('monospace')
+        ? 'monospace'
+        : styles.has('bold') && styles.has('italic')
+          ? 'boldItalic'
+          : styles.has('bold')
+            ? 'bold'
+            : styles.has('italic')
+              ? 'italic'
+              : undefined;
+
+  let converted = alphabetStyle
+    ? alphabetMaps[alphabetStyle][char] || char
+    : char;
+  if (underlineMap[char as keyof typeof underlineMap]) {
+    if (styles.has('underline')) {
+      converted += '̲';
+    }
+    if (styles.has('strikethrough')) {
+      converted += '̶';
+    }
+  }
+  return converted;
+};
+
+const UNCONVERTED_TEXT_TOKENS =
+  /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}_.@/-])www\.[^\s<>"']+|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+|(?<![\p{L}\p{N}_@])@[\p{L}\p{N}._-]+|(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+/giu;
+
+const INLINE_TEXT_TAGS = new Set([
+  'a',
+  'code',
+  'em',
+  's',
+  'span',
+  'strong',
+  'u',
+]);
+
+type ProtectedTextRange = {
+  start: number;
+  end: number;
+};
+
+type ParsedHtmlToken = {
+  value: string;
+  styles: Set<string> | null;
+  inline: boolean;
+};
+
+const convertStyledCharacters = (value: string, styles: Set<string>): string =>
+  Array.from(value, (char) => convertStyledCharacter(char, styles)).join('');
+
+const convertStyledText = (
+  value: string,
+  styles: Set<string>,
+  protectedRanges: ProtectedTextRange[]
+): string => {
+  let converted = '';
+  let lastIndex = 0;
+
+  for (const range of protectedRanges) {
+    converted += convertStyledCharacters(
+      value.slice(lastIndex, range.start),
+      styles
+    );
+    converted += value.slice(range.start, range.end);
+    lastIndex = range.end;
+  }
+
+  return (
+    converted + convertStyledCharacters(value.slice(lastIndex), styles)
+  );
+};
+
 export const convertToAscii = (value: string): string => {
-  return value
-    .replace(/<strong>(.+?)<\/strong>/gi, (match, p1) => {
-      const replacer = p1.split('').map((char: string) => {
-        // @ts-ignore
-        return bold?.[char] || char;
-      });
+  const activeMarks: ActiveTextMark[] = [];
+  const tokens = value.match(/<\/?[a-z][^>]*>|[^<]+/gi) || [];
+  const parsedTokens: ParsedHtmlToken[] = tokens.map((token) => {
+    if (!token.startsWith('<')) {
+      return {
+        value: token,
+        styles: new Set(activeMarks.flatMap((mark) => mark.styles)),
+        inline: true,
+      };
+    }
 
-      return match.replace(p1, replacer.join(''));
-    })
-    .replace(/<u>(.+?)<\/u>/gi, (match, p1) => {
-      const replacer = p1.split('').map((char: string) => {
-        // @ts-ignore
-        return underlineMap?.[char] || char;
-      });
+    const closingTag = token.match(/^<\/([a-z0-9]+)\s*>/i);
+    if (closingTag) {
+      const tagName = closingTag[1].toLowerCase();
+      const index = activeMarks.map((mark) => mark.tag).lastIndexOf(tagName);
+      if (index !== -1) {
+        activeMarks.splice(index, 1);
+      }
+      return { value: token, styles: null, inline: INLINE_TEXT_TAGS.has(tagName) };
+    }
 
-      return match.replace(p1, replacer.join(''));
-    });
+    const tagName = token.match(/^<([a-z0-9]+)\b/i)?.[1]?.toLowerCase() || '';
+    const activeMark = stylesForOpeningTag(token);
+    if (activeMark && !token.endsWith('/>')) {
+      activeMarks.push(activeMark);
+    }
+    return { value: token, styles: null, inline: INLINE_TEXT_TAGS.has(tagName) };
+  });
+
+  const convertedTokens = parsedTokens.map((token) => token.value);
+  let inlineRun: Array<{
+    index: number;
+    value: string;
+    styles: Set<string>;
+  }> = [];
+
+  const flushInlineRun = () => {
+    if (!inlineRun.length) {
+      return;
+    }
+
+    const text = inlineRun.map((token) => token.value).join('');
+    const protectedRanges = Array.from(
+      text.matchAll(UNCONVERTED_TEXT_TOKENS),
+      (match) => ({
+        start: match.index,
+        end: match.index + match[0].length,
+      })
+    );
+    let textOffset = 0;
+
+    for (const token of inlineRun) {
+      const tokenStart = textOffset;
+      const tokenEnd = tokenStart + token.value.length;
+      const tokenRanges = protectedRanges.flatMap((range) => {
+        const start = Math.max(range.start, tokenStart);
+        const end = Math.min(range.end, tokenEnd);
+        return start < end
+          ? [{ start: start - tokenStart, end: end - tokenStart }]
+          : [];
+      });
+      convertedTokens[token.index] = convertStyledText(
+        token.value,
+        token.styles,
+        tokenRanges
+      );
+      textOffset = tokenEnd;
+    }
+
+    inlineRun = [];
+  };
+
+  parsedTokens.forEach((token, index) => {
+    if (token.styles) {
+      inlineRun.push({ index, value: token.value, styles: token.styles });
+      return;
+    }
+    if (!token.inline) {
+      flushInlineRun();
+    }
+  });
+  flushInlineRun();
+
+  return convertedTokens.join('');
 };

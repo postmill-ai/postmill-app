@@ -9,6 +9,7 @@ interface OpenInDesignerArgs {
   // artifact (e.g. a Reel.Farm slideshow completed without a video export), and
   // an image must land on the static canvas, not the video timeline.
   fileType?: string | null;
+  initialTool?: 'crop';
   metadata?: GeneratedMediaMetadata | null;
   // Optional metadata forwarded for the static-canvas (image) path so attribution,
   // source, and natural dimensions are preserved.
@@ -47,6 +48,7 @@ export function openInDesigner(
     artifactUrl,
     fileId,
     fileType,
+    initialTool,
     metadata,
     source,
     author,
@@ -77,6 +79,7 @@ export function openInDesigner(
   const safeDurationMs = positiveNumber(metadata?.durationMs);
   if (kind === 'image') {
     const params = new URLSearchParams({ url: artifactUrl, type: 'photo' });
+    if (initialTool === 'crop') params.set('tool', 'crop');
     if (source) params.set('source', source);
     if (author) params.set('author', author);
     if (authorUrl) params.set('authorUrl', authorUrl);
