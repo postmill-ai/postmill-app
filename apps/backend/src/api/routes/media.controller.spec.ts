@@ -13,6 +13,7 @@ import { MediaController } from './media.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 
 const org = { id: 'org-1' } as any;
+const user = { id: 'user-1' } as any;
 
 function build(
   defaultsOverride: Record<string, any> = {},
@@ -282,7 +283,7 @@ describe('MediaController — Designer AI-media routes', () => {
           background: { url: '/uploads/org/background.png', fileId: 'background-file' },
         }),
       });
-      const res = await controller.magicGrab(org, {
+      const res = await controller.magicGrab(org, user, {
         imageUrl: 'https://x/original.png',
         cutoutUrl: 'https://x/cutout.png',
         maskUrl: '/uploads/org/mask.png',
@@ -291,7 +292,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'https://x/original.png',
         'https://x/cutout.png',
         '/uploads/org/mask.png',
-        { orgId: 'org-1' }
+        { orgId: 'org-1', userId: 'user-1' }
       );
       expect(res).toEqual({
         background: { url: '/uploads/org/background.png', fileId: 'background-file' },

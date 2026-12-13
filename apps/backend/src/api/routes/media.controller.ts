@@ -17,7 +17,8 @@ import {
 import { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiTags } from '@nestjs/swagger';
@@ -347,13 +348,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async magicGrab(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: MagicGrabImageDto
   ) {
     return this._aiMediaService.magicGrab(
       body.imageUrl,
       body.cutoutUrl,
       body.maskUrl,
-      { orgId: org.id }
+      { orgId: org.id, userId: user?.id }
     );
   }
 
