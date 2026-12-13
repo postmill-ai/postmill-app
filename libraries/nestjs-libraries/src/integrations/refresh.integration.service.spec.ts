@@ -4,6 +4,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const mockAuthTokenDetails = {
   id: 'auth-1',
@@ -32,6 +33,7 @@ const mockIntegration = {
 let mockRefreshToken: ReturnType<typeof vi.fn>;
 let mockIntegrationManager: any;
 let mockIntegrationService: any;
+let mockVpnConfigService: any;
 
 vi.mock('./integration.manager', () => ({
   IntegrationManager: vi.fn(() => mockIntegrationManager),
@@ -73,14 +75,37 @@ describe('RefreshIntegrationService', () => {
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(mockProvider),
       requireClientInformation: vi.fn().mockResolvedValue({ client_id: 'mock-id', client_secret: 'mock-secret', instanceUrl: '' }),
     };
+    mockVpnConfigService = {
+      resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+    };
     vi.mocked(inngest.send).mockResolvedValue(undefined);
     service = new RefreshIntegrationService(
       mockIntegrationManager as any,
       mockIntegrationService as any,
+      mockVpnConfigService as any,
     );
   });
 
   describe('refresh', () => {
+    it('runs the provider token refresh through the channel VPN dispatcher', async () => {
+      const dispatcher = { tag: 'vpn' } as any;
+      let seen: unknown;
+      mockVpnConfigService.resolveDispatcherForIntegration.mockResolvedValue(
+        dispatcher,
+      );
+      mockRefreshToken.mockImplementation(async () => {
+        seen = getVpnDispatcher();
+        return mockAuthTokenDetails;
+      });
+
+      await service.refresh(mockIntegration as any);
+
+      expect(seen).toBe(dispatcher);
+      expect(
+        mockVpnConfigService.resolveDispatcherForIntegration,
+      ).toHaveBeenCalledWith('org-1', undefined, 'x');
+    });
+
     it('successfully refreshes token and updates integration', async () => {
       const result = await service.refresh(mockIntegration as any);
       // 4.13: the refresh path now pins the row's stored version.

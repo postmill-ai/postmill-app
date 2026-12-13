@@ -6,6 +6,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const redis = vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -587,6 +588,61 @@ describe('IntegrationService.checkAnalytics', () => {
 
     // The following ordinary read must recover immediately from the marker.
     await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
+  });
+});
+
+describe('IntegrationService.checkAnalytics VPN egress', () => {
+  it('runs the live channel analytics fetch through the channel dispatcher', async () => {
+    const dispatcher = { tag: 'vpn' } as any;
+    let seen: unknown;
+    const provider = {
+      analytics: vi.fn(async () => {
+        seen = getVpnDispatcher();
+        return [];
+      }),
+    };
+    const repository = {
+      getIntegrationById: vi.fn().mockResolvedValue({
+        id: 'int-1',
+        type: 'social',
+        organizationId: 'org-1',
+        providerIdentifier: 'x',
+        providerConfigId: 'cfg-1',
+        providerVersion: 'v1',
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      }),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      mergeExternalInstanceDetails: vi.fn((_i: any, info: any) => info),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const vpnConfigService = {
+      resolveDispatcherForIntegration: vi.fn().mockResolvedValue(dispatcher),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      vpnConfigService
+    );
+
+    await service.checkAnalytics(
+      { id: 'org-1' } as any,
+      'int-1',
+      String(Date.now())
+    );
+
+    expect(seen).toBe(dispatcher);
+    expect(
+      vpnConfigService.resolveDispatcherForIntegration
+    ).toHaveBeenCalledWith('org-1', 'cfg-1', 'x');
   });
 });
 

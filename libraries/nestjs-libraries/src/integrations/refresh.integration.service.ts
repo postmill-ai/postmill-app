@@ -16,6 +16,8 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 @Injectable()
 export class RefreshIntegrationService {
@@ -23,7 +25,8 @@ export class RefreshIntegrationService {
     @Inject(forwardRef(() => IntegrationManager))
     private _integrationManager: IntegrationManager,
     @Inject(forwardRef(() => IntegrationService))
-    private _integrationService: IntegrationService
+    private _integrationService: IntegrationService,
+    private _orgVpnConfigService: OrgVpnConfigService
   ) {}
   async refresh(
     integration: Integration,
@@ -63,10 +66,20 @@ export class RefreshIntegrationService {
       return false as const;
     }
 
-    const refresh = await this.refreshProcess(
-      integration,
-      socialProvider,
-      cause
+    // The provider's refreshToken() is an outbound API call. Scheduled refreshes
+    // and the refresh paths of analytics, comment sync and inbox replies run
+    // outside publish, so they must enter the channel's VPN dispatcher here —
+    // the single chokepoint every token refresh goes through. Non-fatal
+    // resolution (undefined = direct egress) keeps a VPN misconfig from blocking
+    // the refresh.
+    const vpnDispatcher =
+      await this._orgVpnConfigService.resolveDispatcherForIntegration(
+        integration.organizationId,
+        integration.providerConfigId,
+        integration.providerIdentifier
+      );
+    const refresh = await runWithVpnDispatcher(vpnDispatcher, () =>
+      this.refreshProcess(integration, socialProvider, cause)
     );
 
     if (!refresh) {

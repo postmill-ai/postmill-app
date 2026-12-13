@@ -14,6 +14,7 @@ import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 describe('SocialCommentsService — controller-moved logic', () => {
   let service: SocialCommentsService;
@@ -53,6 +54,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
       {},
       {},
       {},
+      {
+        resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+      },
       guardrails as any,
       { getBrand: vi.fn() } as any,
       undefined,
@@ -713,6 +717,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         {},
+        {
+          resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+        },
         guardrails as any,
         { getBrand: vi.fn() } as any,
         defaultsResolution,
@@ -921,6 +928,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationService,
         syncWebhooksService,
         {},
+        {
+          resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+        },
         guardrails as any,
         { getBrand: vi.fn() } as any,
         undefined,
@@ -1583,5 +1593,145 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments.mock.calls[0][0]).toBe('guild-1');
     });
+  });
+});
+
+describe('SocialCommentsService — channel VPN egress', () => {
+  const dispatcher = { tag: 'vpn' } as any;
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerConfigId: 'cfg-1',
+    providerVersion: 'v1',
+    internalId: 'internal-1',
+    token: 'token',
+    tokenExpiration: null as Date | null,
+  };
+  const post = {
+    id: 'post-1',
+    releaseId: 'release-1',
+    integrationId: 'int-1',
+    integration,
+  } as any;
+  const comment = {
+    postId: 'post-1',
+    integrationId: 'int-1',
+    platformCommentId: 'comment-1',
+    authorId: 'author-1',
+    authorName: 'Author',
+    authorUsername: 'author',
+    authorPicture: null,
+    content: 'hello',
+    likeCount: 0,
+    likedByMe: false,
+    platformCreatedAt: new Date(),
+  };
+
+  const build = (provider: any) => {
+    const repository = {
+      getCommentById: vi.fn().mockResolvedValue(comment),
+      upsertComment: vi.fn().mockResolvedValue(comment),
+      getActiveCommentIds: vi.fn().mockResolvedValue([]),
+      countComments: vi.fn().mockResolvedValue(0),
+      softDeleteCommentsByIds: vi.fn(),
+    };
+    const postsService = {
+      getPostById: vi.fn().mockResolvedValue(post),
+      updateCommentCount: vi.fn().mockResolvedValue(undefined),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    };
+    const vpnConfigService = {
+      resolveDispatcherForIntegration: vi.fn().mockResolvedValue(dispatcher),
+    };
+    const service = new SocialCommentsService(
+      repository as any,
+      postsService as any,
+      integrationManager as any,
+      { refresh: vi.fn() } as any,
+      { disconnectChannel: vi.fn() } as any,
+      { dispatchEvent: vi.fn().mockResolvedValue(undefined) } as any,
+      {} as any,
+      vpnConfigService as any,
+      { checkOutput: vi.fn(async (m: string) => m) } as any,
+    );
+    return { service, vpnConfigService };
+  };
+
+  const replyDto = {
+    platformCommentId: 'reply-1',
+    author: { id: 'me', name: 'Me', username: 'me' },
+    content: 'reply',
+    likeCount: 0,
+    replyCount: 0,
+    likedByMe: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  it('runs an inbox reply through the channel dispatcher', async () => {
+    let seen: unknown;
+    const provider = {
+      replyToComment: vi.fn(async () => {
+        seen = getVpnDispatcher();
+        return replyDto;
+      }),
+    };
+    const { service, vpnConfigService } = build(provider);
+
+    await service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply');
+
+    expect(seen).toBe(dispatcher);
+    expect(
+      vpnConfigService.resolveDispatcherForIntegration
+    ).toHaveBeenCalledWith('org-1', 'cfg-1', 'x');
+  });
+
+  it('runs an inbox like through the channel dispatcher', async () => {
+    let seen: unknown;
+    const provider = {
+      likeComment: vi.fn(async () => {
+        seen = getVpnDispatcher();
+        return { liked: true, likeCount: 1 };
+      }),
+    };
+    const { service } = build(provider);
+
+    await service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true);
+
+    expect(seen).toBe(dispatcher);
+  });
+
+  it('runs a top-level post reply through the channel dispatcher', async () => {
+    let seen: unknown;
+    const provider = {
+      replyToComment: vi.fn(async () => {
+        seen = getVpnDispatcher();
+        return replyDto;
+      }),
+    };
+    const { service } = build(provider);
+
+    await service.replyToPost('org-1', 'user-1', 'post-1', 'reply');
+
+    expect(seen).toBe(dispatcher);
+  });
+
+  it('runs comment sync through the channel dispatcher', async () => {
+    let seen: unknown;
+    const provider = {
+      commentsCapabilities: { read: true },
+      fetchComments: vi.fn(async () => {
+        seen = getVpnDispatcher();
+        return { comments: [] };
+      }),
+    };
+    const { service } = build(provider);
+
+    await service.syncComments('org-1', post);
+
+    expect(seen).toBe(dispatcher);
   });
 });

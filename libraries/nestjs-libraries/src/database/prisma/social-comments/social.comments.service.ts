@@ -36,6 +36,8 @@ import {
 import { Post, Integration } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const CommentStatus = {
   NEEDS_REPLY: 'needs_reply',
@@ -82,6 +84,7 @@ export class SocialCommentsService {
     private _integrationService: IntegrationService,
     private _webhooksService: WebhooksService,
     private _orgProviderConfigManager: OrgProviderConfigManager,
+    private _orgVpnConfigService: OrgVpnConfigService,
     private _guardrails: GuardrailService,
     private _brands: BrandsService,
     @Optional()
@@ -89,6 +92,26 @@ export class SocialCommentsService {
     @Optional()
     private _aiModelProvider?: AIModelProvider,
   ) {}
+
+  // Scope an out-of-publish provider call (inbox replies/likes, comment sync) to
+  // the channel's VPN exit when one is configured. Non-VPN channels resolve to
+  // `undefined` and keep direct egress.
+  private async _withChannelVpn<T>(
+    integration: {
+      organizationId: string;
+      providerConfigId?: string | null;
+      providerIdentifier: string;
+    },
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const dispatcher =
+      await this._orgVpnConfigService.resolveDispatcherForIntegration(
+        integration.organizationId,
+        integration.providerConfigId,
+        integration.providerIdentifier,
+      );
+    return runWithVpnDispatcher(dispatcher, fn);
+  }
 
   // The org's output guardrail is ALWAYS enforced on outward replies — enforcement
   // decided by the caller is not enforcement. It is a no-op for orgs with no output
@@ -441,14 +464,16 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        this._commentTargetId(post, comment),
-        token,
-        post.releaseId,
-        comment.platformCommentId,
-        message,
-        post.integration,
-        clientInformation,
+      const result = await this._withChannelVpn(post.integration, () =>
+        provider.replyToComment(
+          this._commentTargetId(post, comment),
+          token,
+          post.releaseId,
+          comment.platformCommentId,
+          message,
+          post.integration,
+          clientInformation,
+        )
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -517,14 +542,16 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
-      const result = await provider.likeComment(
-        this._commentTargetId(post, comment),
-        token,
-        post.releaseId,
-        comment.platformCommentId,
-        like,
-        post.integration,
-        clientInformation,
+      const result = await this._withChannelVpn(post.integration, () =>
+        provider.likeComment(
+          this._commentTargetId(post, comment),
+          token,
+          post.releaseId,
+          comment.platformCommentId,
+          like,
+          post.integration,
+          clientInformation,
+        )
       );
 
       await this._socialCommentsRepository.upsertComment({
@@ -727,16 +754,29 @@ export class SocialCommentsService {
       post.integration.providerConfigId
     ).catch(() => undefined);
 
+    // Comment sync must use the channel's VPN exit too; otherwise a VPN-pinned
+    // channel leaks the server IP on every inbox refresh. The expired-token
+    // branch above refreshes through RefreshIntegrationService, which applies
+    // the same dispatcher.
+    const vpnDispatcher =
+      await this._orgVpnConfigService.resolveDispatcherForIntegration(
+        post.integration.organizationId,
+        post.integration.providerConfigId,
+        post.integration.providerIdentifier,
+      );
+
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
-        const result = await provider.fetchComments(
-          this._commentTargetId(post),
-          token,
-          post.releaseId,
-          cursor,
-          post.integration,
-          clientInformation,
+        const result = await runWithVpnDispatcher(vpnDispatcher, () =>
+          provider.fetchComments(
+            this._commentTargetId(post),
+            token,
+            post.releaseId,
+            cursor,
+            post.integration,
+            clientInformation,
+          )
         );
 
         const comments = result.comments ?? [];
@@ -1215,14 +1255,16 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        this._commentTargetId(post),
-        token,
-        post.releaseId,
-        post.releaseId,
-        message,
-        post.integration,
-        clientInformation,
+      const result = await this._withChannelVpn(post.integration, () =>
+        provider.replyToComment(
+          this._commentTargetId(post),
+          token,
+          post.releaseId,
+          post.releaseId,
+          message,
+          post.integration,
+          clientInformation,
+        )
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call

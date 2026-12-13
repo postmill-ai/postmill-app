@@ -95,7 +95,10 @@ describe('OrgVpnConfigService', () => {
           : [],
     } as unknown as ProviderKernel;
 
-    dispatcher = { invalidate: vi.fn() } as unknown as VpnDispatcherService;
+    dispatcher = {
+      invalidate: vi.fn(),
+      get: vi.fn().mockReturnValue({ tag: 'vpn' }),
+    } as unknown as VpnDispatcherService;
 
     resolution = {
       resolveVpn: vi.fn((identifier: string, options?: { version?: string; credentials?: Record<string, string>; orgId?: string }) => {
@@ -328,6 +331,111 @@ describe('OrgVpnConfigService', () => {
     it('invalidates pooled dispatchers on upsert', async () => {
       await service.upsert('org-1', 'nordvpn', { regions: ['us-atlanta'] });
       expect(dispatcher.invalidate).toHaveBeenCalledWith('org-1', 'nordvpn');
+    });
+  });
+
+  describe('resolveDispatcherForIntegration', () => {
+    const enabledSelection = JSON.stringify({
+      enabled: true,
+      identifier: 'nordvpn',
+      regionId: 'us-atlanta',
+      vpnVersion: 'v1',
+    });
+
+    it('resolves the selection of the bound channel config and builds a dispatcher', async () => {
+      const channelRow = { id: 'ch-1', vpnSelection: enabledSelection };
+      (channelConfigRepository as any).getById = vi
+        .fn()
+        .mockResolvedValue(channelRow);
+      const resolvedProxy = {
+        region: { id: 'us-atlanta', host: 'us-atlanta.nordvpn.example', port: 1080, protocol: 'socks5' },
+        auth: { username: 'user', password: 'pass' },
+        credsFingerprint: 'fp',
+        version: 'v1',
+      };
+      vi.spyOn(service, 'resolveProxyForChannel').mockResolvedValue(
+        resolvedProxy as any,
+      );
+
+      const result = await service.resolveDispatcherForIntegration(
+        'org-1',
+        'cfg-1',
+        'x',
+      );
+
+      expect(channelConfigRepository.getById).toHaveBeenCalledWith(
+        'org-1',
+        'cfg-1',
+      );
+      expect(service.resolveProxyForChannel).toHaveBeenCalledWith(
+        'org-1',
+        'nordvpn',
+        'us-atlanta',
+        'v1',
+      );
+      expect(dispatcher.get).toHaveBeenCalledWith(
+        'org-1',
+        'nordvpn',
+        resolvedProxy,
+      );
+      expect(result).toEqual({ tag: 'vpn' });
+    });
+
+    it('falls back to the provider-identifier config when no config id is bound', async () => {
+      (channelConfigRepository as any).getByIdentifier = vi
+        .fn()
+        .mockResolvedValue({ id: 'ch-1', vpnSelection: enabledSelection });
+      vi.spyOn(service, 'resolveProxyForChannel').mockResolvedValue({
+        region: { id: 'us-atlanta', host: 'h', port: 1, protocol: 'socks5' },
+        auth: { username: 'u', password: 'p' },
+        credsFingerprint: 'fp',
+        version: 'v1',
+      } as any);
+
+      await service.resolveDispatcherForIntegration('org-1', null, 'x');
+
+      expect(channelConfigRepository.getByIdentifier).toHaveBeenCalledWith(
+        'org-1',
+        'x',
+      );
+    });
+
+    it('returns undefined when the channel has no enabled VPN selection', async () => {
+      (channelConfigRepository as any).getById = vi.fn().mockResolvedValue({
+        id: 'ch-1',
+        vpnSelection: JSON.stringify({ enabled: false, identifier: 'nordvpn', regionId: 'us-atlanta' }),
+      });
+
+      const result = await service.resolveDispatcherForIntegration(
+        'org-1',
+        'cfg-1',
+        'x',
+      );
+
+      expect(result).toBeUndefined();
+      expect(dispatcher.get).not.toHaveBeenCalled();
+    });
+
+    it('returns undefined when the proxy no longer resolves', async () => {
+      (channelConfigRepository as any).getById = vi.fn().mockResolvedValue({
+        id: 'ch-1',
+        vpnSelection: enabledSelection,
+      });
+      vi.spyOn(service, 'resolveProxyForChannel').mockResolvedValue(null);
+
+      expect(
+        await service.resolveDispatcherForIntegration('org-1', 'cfg-1', 'x'),
+      ).toBeUndefined();
+    });
+
+    it('falls back to direct egress when resolution throws', async () => {
+      (channelConfigRepository as any).getById = vi
+        .fn()
+        .mockRejectedValue(new Error('db down'));
+
+      expect(
+        await service.resolveDispatcherForIntegration('org-1', 'cfg-1', 'x'),
+      ).toBeUndefined();
     });
   });
 

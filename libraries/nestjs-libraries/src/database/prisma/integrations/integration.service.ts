@@ -33,6 +33,8 @@ import {
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 dayjs.extend(utc);
 
@@ -50,6 +52,7 @@ export class IntegrationService {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _storageService: StorageService,
     private _auditService: AuditService,
+    private _orgVpnConfigService: OrgVpnConfigService,
     private _channelEgressService?: ChannelEgressService
   ) {}
 
@@ -690,11 +693,22 @@ export class IntegrationService {
           ).catch(() => undefined)
         );
 
-        const loadAnalytics = await integrationProvider.analytics(
-          getIntegration.internalId,
-          getIntegration.token,
-          +date,
-          clientInformation
+        // Live channel analytics is an out-of-publish provider call; scope the
+        // fetch (and the conditional refresh above, wrapped in
+        // RefreshIntegrationService) to the channel's VPN exit.
+        const vpnDispatcher =
+          await this._orgVpnConfigService.resolveDispatcherForIntegration(
+            getIntegration.organizationId,
+            getIntegration.providerConfigId,
+            getIntegration.providerIdentifier
+          );
+        const loadAnalytics = await runWithVpnDispatcher(vpnDispatcher, () =>
+          integrationProvider.analytics(
+            getIntegration.internalId,
+            getIntegration.token,
+            +date,
+            clientInformation
+          )
         );
         await ioRedis.set(
           `integration:${org.id}:${integration}:${date}`,
