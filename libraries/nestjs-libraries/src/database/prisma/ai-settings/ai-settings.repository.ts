@@ -292,38 +292,45 @@ export class AiSettingsRepository {
         : opts.status
           ? { status: opts.status }
           : {};
-    const query = {
-      where: {
-        organizationId,
-        ...statusWhere,
-        ...(opts.provider ? { provider: opts.provider } : {}),
-      },
+    const where: Record<string, any> = {
+      organizationId,
+      ...statusWhere,
+      ...(opts.provider ? { provider: opts.provider } : {}),
+    };
+
+    if (opts.cursor) {
+      // Page with a keyset, not Prisma `cursor` + `skip`. The cursor row is
+      // located by its *filtered* position, so if a worker moves the last job
+      // of the previous page out of the filter (e.g. pending → processing),
+      // `cursor` + `skip: 1` drops one more matching job and can end
+      // pagination early. Resolve the cursor row first and anchor on its
+      // (createdAt, id) tuple instead: it remains a valid boundary even after
+      // its status changes, and a stale/forged/other-tenant id falls back to
+      // the first page.
+      const cursorJob = await this._aiMediaJob.model.aIMediaJob.findUnique({
+        where: { id: opts.cursor, organizationId },
+        select: { createdAt: true },
+      });
+      if (cursorJob) {
+        where.AND = [
+          {
+            OR: [
+              { createdAt: { lt: cursorJob.createdAt } },
+              { createdAt: cursorJob.createdAt, id: { lt: opts.cursor } },
+            ],
+          },
+        ];
+      }
+    }
+
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where,
       // createdAt ties are real (a burst of jobs lands in the same ms), and an
       // unstable order makes cursor pagination skip/repeat rows — break them
       // with the id so every row has a fixed position.
       orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
       take: limit,
-      // Skip the cursor row itself so pages don't repeat their boundary job.
-      ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
-    };
-    try {
-      return await this._aiMediaJob.model.aIMediaJob.findMany(query);
-    } catch (err) {
-      // A stale or forged cursor id makes Prisma throw P2025 (the anchor row no
-      // longer exists); serve the first page instead of 500-ing the endpoint.
-      // Any OTHER error is a real failure — retrying it without the cursor
-      // would mask it behind a successful-looking first page.
-      if (
-        opts.cursor &&
-        (err as { code?: string })?.code === 'P2025'
-      ) {
-        return this.getMediaJobs(organizationId, limit, {
-          ...opts,
-          cursor: undefined,
-        });
-      }
-      throw err;
-    }
+    });
   }
 
   async getMediaJobStatusCounts(organizationId: string) {
