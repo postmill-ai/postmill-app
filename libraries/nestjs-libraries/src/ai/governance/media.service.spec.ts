@@ -1260,10 +1260,21 @@ describe('AiMediaService', () => {
       const saveError = new Error('db down');
       saveFile.mockRejectedValue(saveError);
       removeFile.mockRejectedValue(new Error('storage down'));
+      const warn = vi.spyOn((service as any)._logger, 'warn').mockImplementation(() => {});
 
       await expect(
         service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
       ).rejects.toBe(saveError);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('/uploads/org/image.png'));
+    });
+
+    it('keeps the written object when the file row is persisted', async () => {
+      const service = bareService();
+      const { removeFile } = configureStorage(service);
+
+      await service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated');
+
+      expect(removeFile).not.toHaveBeenCalled();
     });
   });
 
