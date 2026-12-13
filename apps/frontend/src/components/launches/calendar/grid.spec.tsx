@@ -278,8 +278,11 @@ describe('CalendarColumn grouped drag', () => {
 
   it('preserves the representative time of day in month view', async () => {
     mocks.display = 'month';
+    // Month cells are wall dates in the calendar zone. A local wall time keeps
+    // the cell on 2030-01-03 for every host zone; a Z instant is already the
+    // next local day on hosts east of UTC.
     render(
-      <CalendarColumn getDate={dayjs('2030-01-03T23:59:59.000Z')} />
+      <CalendarColumn getDate={dayjs('2030-01-03T23:00:00')} />
     );
 
     await mocks.dropOptions.drop(groupItem);
