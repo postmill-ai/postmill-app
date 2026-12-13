@@ -1079,38 +1079,59 @@ export class MediaJobLifecycleService {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const mime = detected?.mime || params.mime;
     const mediaType = classifyStoredMedia(mime, params.operation);
+
+    // KAN-1696: gate the hosted meter BEFORE the paid write. saveGeneratedMedia
+    // re-checks the quota while persisting the File row, so a near-cap org used to
+    // find its bytes already sitting in the tenant bucket when the save-time
+    // check threw — an unreferenced, unmetered object with no library row.
+    await this._storageService.assertWithinQuota(params.organizationId, params.buffer.length);
+
     const path = await adapter.writeBuffer(params.buffer, mime);
 
-    // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-    // only honour it when the caller's org owns it, else fall through to the
-    // org's standard folder resolution below.
-    const ownedFolderId = await this._fileService.resolveOwnedFolderId(
-      params.organizationId,
-      params.folderId,
-    );
+    try {
+      // 1.3: the folderId originates from a client (studio/heygen generate DTO);
+      // only honour it when the caller's org owns it, else fall through to the
+      // org's standard folder resolution below.
+      const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+        params.organizationId,
+        params.folderId,
+      );
 
-    const folderName = OPERATION_FOLDER[mediaType] || 'other';
-    const folderId =
-      ownedFolderId ??
-      (config?.storageRootFolderId
-        ? await this._orgMediaProviderSettings.getStandardFolderId(
-            params.organizationId,
-            config.storageRootFolderId,
-            folderName,
-          )
-        : null);
+      const folderName = OPERATION_FOLDER[mediaType] || 'other';
+      const folderId =
+        ownedFolderId ??
+        (config?.storageRootFolderId
+          ? await this._orgMediaProviderSettings.getStandardFolderId(
+              params.organizationId,
+              config.storageRootFolderId,
+              folderName,
+            )
+          : null);
 
-    const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
-    const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
-      name: `${params.baseName}.${ext}`,
-      path,
-      type: mediaType,
-      folderId,
-      fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
-    });
+      const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
+      const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
+        name: `${params.baseName}.${ext}`,
+        path,
+        type: mediaType,
+        folderId,
+        fileSize: params.buffer.length,
+        metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
+      });
 
-    return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+      return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+    } catch (err) {
+      // A refusal can still land after the write — a concurrent job in the same
+      // org can consume the headroom between the gate above and the save, and the
+      // row insert can fail on its own. Remove the just-written object so the
+      // tenant bucket never keeps an unreferenced paid artifact; a cleanup
+      // failure is warn-only and must not mask the original refusal.
+      await adapter.removeFile(path).catch((cleanupErr: Error) => {
+        this._logger.warn(
+          `Could not remove orphaned artifact ${path}: ${cleanupErr.message}`,
+        );
+      });
+      throw err;
+    }
   }
 
   private async _notify(
