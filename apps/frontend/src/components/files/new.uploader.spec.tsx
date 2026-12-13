@@ -14,13 +14,42 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 
+const mockTransloadit: string[] = [];
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: '',
     disableImageCompression: true,
-    transloadit: [],
+    transloadit: mockTransloadit,
   }),
 }));
+
+// Transloadit itself talks to a remote assembly; the overlapping-batch tests
+// drive Uppy's `complete` event directly and only need a harmless plugin that
+// keeps files queued until the test emits that event.
+vi.mock('@postmill-ai/react/helpers/uppy.upload', async (importOriginal) => {
+  const actual = await importOriginal<{
+    getUppyUploadPlugin: (
+      provider: string,
+      ...args: unknown[]
+    ) => unknown;
+  }>();
+  class FakeTransloaditUploader {
+    id = 'Transloadit';
+    type = 'acquirer';
+    constructor(_uppy: unknown, _opts: unknown) {}
+    install() {}
+    uninstall() {}
+    update() {}
+    afterUpdate() {}
+  }
+  return {
+    ...actual,
+    getUppyUploadPlugin: (provider: string, ...args: unknown[]) =>
+      provider === 'transloadit'
+        ? { plugin: FakeTransloaditUploader, options: {} }
+        : actual.getUppyUploadPlugin(provider, ...args),
+  };
+});
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: { setLocked: (locked: boolean) => void }) => unknown) =>
@@ -149,6 +178,44 @@ const requestNamed = (name: string, occurrence = 0) =>
     (request) => (request.body?.get('file') as File | null)?.name === name
   )[occurrence];
 
+const transloaditComplete = (id: string, name: string, order = 0) => ({
+  successful: [
+    {
+      id,
+      meta: { addedOrder: String(order) },
+      response: { body: {} },
+    },
+  ],
+  failed: [],
+  transloadit: [
+    {
+      results: {
+        ':original': [
+          {
+            url: `https://cdn.test/${name}`,
+            name,
+            user_meta: { addedOrder: String(order) },
+          },
+        ],
+      },
+    },
+  ],
+});
+
+const deferredSaveMedia = () => {
+  const saves: Array<(value: unknown) => void> = [];
+  mockFetch.mockImplementation((url: string) => {
+    if (url === '/files/limits') {
+      return Promise.resolve({ ok: true, json: async () => limits });
+    }
+    if (url === '/files/save-media') {
+      return new Promise((resolve) => saves.push(resolve));
+    }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  });
+  return saves;
+};
+
 const setup = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
@@ -182,6 +249,7 @@ const setup = (props: Record<string, unknown> = {}) => {
 
 beforeEach(() => {
   FakeXMLHttpRequest.requests = [];
+  mockTransloadit.length = 0;
   mockToast.mockClear();
   mockSetLocked.mockClear();
   mockFetch.mockReset();
@@ -495,5 +563,152 @@ describe('useUppyUploader', () => {
         savedFile('saved-mounted', 'mounted.png'),
       ])
     );
+  });
+
+  it('keeps a second batch queued and the composer locked while the first batch saves', async () => {
+    mockTransloadit.push('transloadit-key', 'template-id');
+    const { uppy, onUploadSuccess } = setup();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    // Drive Uppy's `complete` event manually; an automatic upload would emit
+    // its own completion without the Transloadit payload this batch has.
+    (uppy as unknown as { setOptions: (options: object) => void }).setOptions({
+      autoProceed: false,
+    });
+    const saves = deferredSaveMedia();
+
+    const firstId = uppy.addFile(makeFile('a.png', 'image/png'));
+    await act(async () => {
+      uppy.emit('complete', transloaditComplete(firstId, 'a.png'));
+      await Promise.resolve();
+    });
+    expect(saves).toHaveLength(1);
+    expect(uppy.getState().files[firstId]).toBeUndefined();
+
+    // Drop a second batch while the first batch's save-media is pending.
+    const secondId = uppy.addFile(makeFile('b.png', 'image/png'));
+    expect(uppy.getState().files[secondId]).toBeDefined();
+
+    await act(async () => {
+      saves[0]({ ok: true, json: async () => savedFile('saved-a', 'a.png') });
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'saved-a' }),
+      ])
+    );
+    expect(uppy.getState().files[secondId]).toBeDefined();
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+    expect(mockSetLocked).not.toHaveBeenCalledWith(false);
+  });
+
+  it('releases the lock only after every overlapping save resolves, whichever finishes first', async () => {
+    mockTransloadit.push('transloadit-key', 'template-id');
+    const { uppy, onUploadSuccess } = setup();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    (uppy as unknown as { setOptions: (options: object) => void }).setOptions({
+      autoProceed: false,
+    });
+    const saves = deferredSaveMedia();
+
+    const firstId = uppy.addFile(makeFile('a.png', 'image/png'));
+    const secondId = uppy.addFile(makeFile('b.png', 'image/png'));
+    await act(async () => {
+      uppy.emit('complete', transloaditComplete(firstId, 'a.png', 0));
+      uppy.emit('complete', transloaditComplete(secondId, 'b.png', 1));
+      await Promise.resolve();
+    });
+    expect(saves).toHaveLength(2);
+
+    // The second batch's save resolves first; the first save still holds it.
+    await act(async () => {
+      saves[1]({ ok: true, json: async () => savedFile('saved-b', 'b.png') });
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenLastCalledWith([
+        expect.objectContaining({ id: 'saved-b' }),
+      ])
+    );
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+
+    await act(async () => {
+      saves[0]({ ok: true, json: async () => savedFile('saved-a', 'a.png') });
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenLastCalledWith([
+        expect.objectContaining({ id: 'saved-a' }),
+      ])
+    );
+    expect(onUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not unlock a pending save when an upload error clears another batch', async () => {
+    mockTransloadit.push('transloadit-key', 'template-id');
+    const { uppy } = setup();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    (uppy as unknown as { setOptions: (options: object) => void }).setOptions({
+      autoProceed: false,
+    });
+    const saves = deferredSaveMedia();
+
+    const firstId = uppy.addFile(makeFile('a.png', 'image/png'));
+    await act(async () => {
+      uppy.emit('complete', transloaditComplete(firstId, 'a.png'));
+      await Promise.resolve();
+    });
+    expect(saves).toHaveLength(1);
+    uppy.addFile(makeFile('b.png', 'image/png'));
+
+    // The default error path clears the queue asynchronously. The first
+    // batch's save is still running, so the composer must stay locked.
+    act(() => {
+      uppy.emit('error', new Error('upload failed'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+    expect(mockSetLocked).not.toHaveBeenCalledWith(false);
+
+    await act(async () => {
+      saves[0]({ ok: true, json: async () => savedFile('saved-a', 'a.png') });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+  });
+
+  it('removes only the completed local batch and keeps a queued file', async () => {
+    const { uppy, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    (uppy as unknown as { setOptions: (options: object) => void }).setOptions({
+      autoProceed: false,
+    });
+
+    const firstId = uppy.addFile(makeFile('a.png', 'image/png'));
+    const secondId = uppy.addFile(makeFile('b.png', 'image/png'));
+    await act(async () => {
+      uppy.emit('complete', {
+        successful: [
+          {
+            id: firstId,
+            meta: { addedOrder: '0' },
+            response: { body: savedFile('saved-a', 'a.png') },
+          },
+        ],
+        failed: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(uppy.getState().files[firstId]).toBeUndefined();
+    expect(uppy.getState().files[secondId]).toBeDefined();
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'saved-a' }),
+    ]);
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+    expect(mockSetLocked).not.toHaveBeenCalledWith(false);
   });
 });
