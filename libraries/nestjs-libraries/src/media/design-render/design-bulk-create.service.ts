@@ -890,7 +890,17 @@ export class DesignBulkCreateService extends DesignBulkService {
         inputJson: JSON.stringify(results),
         error: null,
       });
-      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length);
+      // The Bulk Create dialog only polls while it is mounted; closing it (or
+      // the tab) loses the only in-product signal that the batch finished.
+      // Persist an initiator-targeted notice so the designs and ZIP remain
+      // discoverable after a stopped poll.
+      await this.notifyBulkCreateCompleted(
+        job,
+        payload.userId,
+        designIds.length,
+        payload,
+        artifactPath,
+      );
     } catch (error) {
       await this._rollbackBulkCreate(
         orgId,
@@ -921,19 +931,40 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
   }
 
+  /**
+   * Persist a completion notice for the member who started the batch. The
+   * dialog's status poll dies with the dialog, so closing it mid-run would
+   * otherwise leave the finished designs and ZIP discoverable only by browsing
+   * Files or the batches list. Best-effort: a notification failure never
+   * changes the recorded completion, and delivery is restricted to the
+   * initiator instead of fanning out to the whole organization.
+   */
   private async notifyBulkCreateCompleted(
     job: { id: string; organizationId: string; userId?: string | null },
     userId: string | undefined,
-    created: number
+    created: number,
+    payload: DesignBulkCreatePayload,
+    artifactUrl: string,
   ): Promise<void> {
+    const link = payload.batchId
+      ? `/media/designer?batchId=${encodeURIComponent(payload.batchId)}`
+      : '/files';
+    const designs = `${created} design${created === 1 ? '' : 's'}`;
     await this._notifyBulkCreate({
       orgId: job.organizationId,
       userId: userId ?? job.userId ?? undefined,
       jobId: job.id,
       title: 'Bulk Create finished',
-      message: `${created} ${created === 1 ? 'design' : 'designs'} and the batch ZIP are ready in Files.`,
-      link: '/files',
-      metadata: { exportOutcome: 'completed', created },
+      message: `Bulk Create "${payload.nameBase}" finished: ${designs} and the batch ZIP are ready. The ZIP is in the batch folder in Files.`,
+      link,
+      metadata: {
+        exportOutcome: 'completed',
+        created,
+        designCount: created,
+        batchId: payload.batchId,
+        folderId: payload.folderId,
+        artifactUrl,
+      },
     });
   }
 

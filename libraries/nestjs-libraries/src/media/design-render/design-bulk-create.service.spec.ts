@@ -616,6 +616,60 @@ describe('DesignBulkCreateService processing', () => {
     expect(redis.has('design-bulk:payload:job-1')).toBe(false);
   });
 
+  it('persists an initiator-targeted completion notice for the finished batch', async () => {
+    const { service, notificationService } = makeService();
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(notificationService.notify).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Bulk Create finished',
+      message: expect.stringContaining('Campaign'),
+      link: '/media/designer?batchId=batch-1',
+      metadata: expect.objectContaining({
+        mediaJobId: 'job-1',
+        batchId: 'batch-1',
+        designCount: 2,
+        artifactUrl: '/uploads/org/artifact-9',
+      }),
+      targetUserIds: ['user-1'],
+      channels: { email: false, push: false, inApp: true },
+    });
+    const { message } = notificationService.notify.mock.calls[0][0];
+    expect(message).toContain('2 designs');
+    expect(message).toContain('ZIP');
+  });
+
+  it('keeps the completed batch when the completion notice cannot be delivered', async () => {
+    const { service, notificationService, aiSettings } = makeService();
+    seedPayload();
+    notificationService.notify.mockRejectedValueOnce(new Error('notification transport down'));
+
+    await expect(service.processBulkCreate('job-1')).resolves.toBeUndefined();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
+      status: 'completed',
+    }));
+    expect(redis.has('design-bulk:payload:job-1')).toBe(false);
+  });
+
+  it('sends a failure notice instead of a completion notice for a failed batch', async () => {
+    const { service, designService, notificationService } = makeService();
+    designService.createDesign.mockRejectedValue(new Error('Invalid row'));
+    seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Bulk Create failed',
+      metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+    }));
+  });
+
   it('keeps auto-fit settings and authored boxes stable for long flat and rich values', async () => {
     const { service, designService, renderService } = makeService();
     const doc = makeDoc();
@@ -1039,7 +1093,7 @@ describe('DesignBulkCreateService processing', () => {
         category: 'media',
         title: 'Bulk Create finished',
         message: expect.stringContaining('2 designs'),
-        link: '/files',
+        link: '/media/designer?batchId=batch-1',
         targetUserIds: ['user-1'],
         channels: { email: false, push: false, inApp: true },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
