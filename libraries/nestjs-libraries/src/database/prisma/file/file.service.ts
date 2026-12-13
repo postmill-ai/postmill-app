@@ -682,7 +682,10 @@ export class FileService {
     org: string,
     items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
   ) {
-    return Promise.all(
+    // Settle every item instead of rejecting on the first failure. The caller
+    // removes the objects that never got a row; that cleanup is only safe once
+    // no save can still commit under it.
+    const results = await Promise.allSettled(
       items.map(async (item) => {
         await this._storageService.assertWithinQuota(org, item.fileSize ?? 0);
         const ownedFolderId = await this.resolveOwnedFolderId(org, item.folderId);
@@ -695,6 +698,17 @@ export class FileService {
           item.fileSize
         );
       })
+    );
+
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failed) {
+      throw failed.reason;
+    }
+
+    return results.map(
+      (result) => (result as PromiseFulfilledResult<Awaited<ReturnType<FileRepository['saveFile']>>>).value
     );
   }
 

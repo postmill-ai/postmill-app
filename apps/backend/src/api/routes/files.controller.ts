@@ -77,6 +77,32 @@ export class FilesController {
     }
   }
 
+  /**
+   * Best-effort removal of already-exported objects whose save was refused.
+   * The service keeps any path a File row still references and never throws;
+   * this wrapper only makes sure a cleanup failure cannot replace the refusal.
+   */
+  private async _discardUntrackedObjects(
+    orgId: string,
+    items: Array<{ path: string; folderId?: string | null }>
+  ) {
+    await Promise.all(
+      items.map(async (item) => {
+        try {
+          await this._fileService.discardUntrackedStorageObject(
+            orgId,
+            item.path,
+            item.folderId
+          );
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to discard stored object ${item.path} after save failure: ${(cleanupErr as Error).message}`
+          );
+        }
+      })
+    );
+  }
+
   // ── File CRUD ────────────────────────────────────────────
 
   @Get('/by-ids')
@@ -277,13 +303,7 @@ export class FilesController {
       // The export is already written to storage when this route runs: a
       // refused save (quota, folder ownership, DB) must not leave an untracked
       // object consuming quota. Cleanup is best-effort — the refusal surfaces.
-      try {
-        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
-      } catch (cleanupErr) {
-        this._logger.warn(
-          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
-        );
-      }
+      await this._discardUntrackedObjects(org.id, [body]);
       throw err;
     }
   }
@@ -479,13 +499,21 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
-      body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
-      })
-    );
-    return this._fileService.bulkSave(org.id, items);
+    try {
+      const items = await Promise.all(
+        body.items.map(async (item) => {
+          const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+          return { ...item, fileSize };
+        })
+      );
+      return await this._fileService.bulkSave(org.id, items);
+    } catch (err) {
+      // The exports are already in storage: on a refused batch remove the
+      // objects that got no row. bulkSave settles every save before it
+      // rejects, so no row can commit after this cleanup runs.
+      await this._discardUntrackedObjects(org.id, body.items);
+      throw err;
+    }
   }
 
   @Post('/:id/usage')

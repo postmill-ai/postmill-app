@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { FileService } from './file.service';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -798,5 +798,48 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+});
+
+describe('FileService — bulkSave settling', () => {
+  it('settles every save before rejecting so no object is removed under an in-flight save', async () => {
+    let secondSettled = false;
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => {
+        if (name === 'a.png') {
+          throw new HttpException('Hosted storage limit reached', 402);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        secondSettled = true;
+        return { id: 'file-2' };
+      }),
+    };
+    const storage = { assertWithinQuota: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+      ]),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(secondSettled).toBe(true);
+    expect(repository.saveFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the saved rows in item order when every save succeeds', async () => {
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => ({ id: `id-${name}` })),
+    };
+    const storage = { assertWithinQuota: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+      ]),
+    ).resolves.toEqual([{ id: 'id-a.png' }, { id: 'id-b.png' }]);
   });
 });
