@@ -264,7 +264,14 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize, path } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+    const { fileSize, path } = await this._fileService.importFromPath(
+      org.id,
+      body.path,
+      body.folderId,
+      // The original name carries the true extension for text documents,
+      // whose type cannot be sniffed from magic bytes.
+      body.originalName || body.name
+    );
     return this._fileService.saveFile(
       org.id,
       body.name,
@@ -468,7 +475,12 @@ export class FilesController {
   ) {
     const items = await Promise.all(
       body.items.map(async (item) => {
-        const { fileSize, path } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+        const { fileSize, path } = await this._fileService.importFromPath(
+          org.id,
+          item.path,
+          item.folderId,
+          item.originalName || item.name
+        );
         return { ...item, path, fileSize };
       })
     );

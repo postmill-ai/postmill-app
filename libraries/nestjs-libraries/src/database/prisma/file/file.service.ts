@@ -12,6 +12,7 @@ import {
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { UploadValidationError } from '@postmill-ai/provider-kernel';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
@@ -798,12 +799,19 @@ export class FileService {
    * in base storage while the chosen folder is mounted on another provider.
    * When the folder's provider differs from the owner, the bytes are copied to
    * the folder's provider and the returned `path` points at that copy, so the
-   * saved row is consistent with its folder.
+   * saved row is consistent with its folder. The copy goes through the
+   * provider's upload capability (the same path a user upload takes), not
+   * `writeBuffer`: save-media handles user uploads — PDFs and text documents
+   * included — while `writeBuffer` admits only provider artifacts.
+   *
+   * `fileName` is the display name of the object; only its extension is used,
+   * to recognise text documents that carry no magic bytes.
    */
   async importFromPath(
     orgId: string,
     filePath: string,
     folderId?: string | null,
+    fileName?: string,
   ): Promise<ImportFromPathResult> {
     const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
     const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
@@ -879,7 +887,27 @@ export class FileService {
         read.buffer.length,
         destination.configId,
       );
-      const copiedPath = await destination.adapter.writeBuffer(read.buffer);
+      const copyName =
+        (fileName || filePath.split('/').pop() || 'upload').split('?')[0];
+      let copiedPath: string;
+      try {
+        const copied = await destination.adapter.uploadFile({
+          buffer: read.buffer,
+          size: read.buffer.length,
+          originalname: copyName,
+        } as Express.Multer.File);
+        copiedPath = copied?.path;
+      } catch (err) {
+        if (err instanceof UploadValidationError) {
+          // The upload allowlist is the bound here; do not widen the provider
+          // artifact allowlist to make arbitrary types copyable.
+          throw new HttpException('Unsupported file type', 400);
+        }
+        throw err;
+      }
+      if (!copiedPath) {
+        throw new HttpException('Failed to copy the file into the folder', 502);
+      }
       return {
         buffer: read.buffer,
         fileSize: read.buffer.length,

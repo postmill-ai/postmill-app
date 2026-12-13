@@ -13,6 +13,7 @@ import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { UploadValidationError } from '@postmill-ai/provider-kernel';
 import { strToU8, zipSync } from 'fflate';
 
 function makeModel() {
@@ -1036,6 +1037,9 @@ describe('FileService — folder storage binding (KAN-1435)', () => {
 describe('FileService — save-media path import', () => {
   const makeAdapter = (buffer = Buffer.from('bytes')) => ({
     readFile: vi.fn().mockResolvedValue(buffer),
+    uploadFile: vi
+      .fn()
+      .mockResolvedValue({ path: 'https://mount.test/uploads/copied.png' }),
     writeBuffer: vi.fn().mockResolvedValue('https://mount.test/uploads/copied.png'),
     removeFile: vi.fn(),
   });
@@ -1080,6 +1084,7 @@ describe('FileService — save-media path import', () => {
     expect(destination.adapter.readFile).toHaveBeenCalledWith(
       'https://base.test/uploads/x.png',
     );
+    expect(destination.adapter.uploadFile).not.toHaveBeenCalled();
     expect(destination.adapter.writeBuffer).not.toHaveBeenCalled();
   });
 
@@ -1103,6 +1108,7 @@ describe('FileService — save-media path import', () => {
       path: 'https://mount.test/uploads/x.png',
     });
     expect(ownerAdapter.readFile).toHaveBeenCalledTimes(1);
+    expect(ownerAdapter.uploadFile).not.toHaveBeenCalled();
     expect(ownerAdapter.writeBuffer).not.toHaveBeenCalled();
   });
 
@@ -1119,6 +1125,7 @@ describe('FileService — save-media path import', () => {
         'org-1',
         'https://base.test/uploads/x.png',
         'folder-1',
+        'x.png',
       ),
     ).resolves.toEqual({
       buffer: Buffer.from('bytes'),
@@ -1133,7 +1140,86 @@ describe('FileService — save-media path import', () => {
       5,
       'mount-1',
     );
-    expect(mounted.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    // The copy lands through the upload capability so its allowlist (which
+    // admits PDFs and text documents) applies — not writeBuffer's artifact set.
+    expect(mounted.uploadFile).toHaveBeenCalledWith({
+      buffer: Buffer.from('bytes'),
+      size: 5,
+      originalname: 'x.png',
+    });
+    expect(mounted.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('copies a PDF result into a mounted folder instead of rejecting it as an artifact', async () => {
+    // A PDF is an accepted user upload but not a provider artifact, so the
+    // artifact allowlist behind writeBuffer rejects it. The copy must not use
+    // that path.
+    const pdf = Buffer.from('%PDF-1.7\n');
+    const base = makeAdapter(pdf);
+    const mounted = makeAdapter();
+    mounted.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    mounted.writeBuffer.mockRejectedValue(
+      new Error('Unsupported stored artifact type: application/pdf'),
+    );
+    const destination = { adapter: mounted, configId: 'mount-1' };
+    const storage = makeStorage(destination, null, base);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://base.test/uploads/report.pdf',
+        'folder-1',
+        'report.pdf',
+      ),
+    ).resolves.toMatchObject({
+      path: 'https://mount.test/uploads/copied.png',
+    });
+    expect(mounted.uploadFile).toHaveBeenCalledWith({
+      buffer: pdf,
+      size: pdf.length,
+      originalname: 'report.pdf',
+    });
+    expect(mounted.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the path name when the caller supplies no file name', async () => {
+    const base = makeAdapter();
+    const mounted = makeAdapter();
+    mounted.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    const destination = { adapter: mounted, configId: 'mount-1' };
+    const storage = makeStorage(destination, null, base);
+    const service = new FileService({} as any, storage as any);
+
+    await service.importFromPath(
+      'org-1',
+      'https://base.test/uploads/notes.md?token=abc',
+      'folder-1',
+    );
+
+    expect(mounted.uploadFile).toHaveBeenCalledWith(
+      expect.objectContaining({ originalname: 'notes.md' }),
+    );
+  });
+
+  it('reports a bounded 400 when the copy type is outside the upload allowlist', async () => {
+    const mounted = makeAdapter();
+    mounted.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    mounted.uploadFile.mockRejectedValue(
+      new UploadValidationError('Unsupported file type.'),
+    );
+    const destination = { adapter: mounted, configId: 'mount-1' };
+    const storage = makeStorage(destination, null, makeAdapter());
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://base.test/uploads/page.html',
+        'folder-1',
+        'page.html',
+      ),
+    ).rejects.toMatchObject({ status: 400, message: 'Unsupported file type' });
   });
 
   it('copies an object from an owning mount into base storage for a base folder', async () => {
@@ -1157,7 +1243,12 @@ describe('FileService — save-media path import', () => {
       path: 'https://mount.test/uploads/copied.png',
     });
     expect(ownerAdapter.readFile).toHaveBeenCalledTimes(1);
-    expect(base.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(base.uploadFile).toHaveBeenCalledWith({
+      buffer: Buffer.from('bytes'),
+      size: 5,
+      originalname: 'x.png',
+    });
+    expect(base.writeBuffer).not.toHaveBeenCalled();
   });
 
   it('reports 404 when no provider can read the path', async () => {

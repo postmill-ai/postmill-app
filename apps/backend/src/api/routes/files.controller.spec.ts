@@ -366,6 +366,7 @@ describe('FilesController', () => {
         'org-1',
         'https://cdn.example.com/uploads/asset.png',
         'folder-1',
+        'asset.png',
       );
       expect(mockSaveFile).toHaveBeenCalledWith(
         'org-1',
@@ -376,6 +377,30 @@ describe('FilesController', () => {
         4,
       );
       expect(result).toEqual({ id: 'file-1' });
+    });
+
+    it('passes the original name so text-document copies keep their extension', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://cdn.example.com/uploads/export',
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      await controller.saveMedia(org, {
+        name: 'export',
+        originalName: 'notes.md',
+        path: 'https://cdn.example.com/uploads/export',
+        folderId: 'folder-1',
+      } as any);
+
+      expect(mockImportFromPath).toHaveBeenCalledWith(
+        'org-1',
+        'https://cdn.example.com/uploads/export',
+        'folder-1',
+        'notes.md',
+      );
     });
 
     it('returns false when name is missing', async () => {
@@ -412,12 +437,14 @@ describe('FilesController', () => {
         'org-1',
         'https://cdn.example.com/a.png',
         undefined,
+        'a.png',
       );
       expect(mockImportFromPath).toHaveBeenNthCalledWith(
         2,
         'org-1',
         'https://cdn.example.com/b.png',
         'f-1',
+        'b.png',
       );
       expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
         expect.objectContaining({ name: 'a.png', fileSize: 1 }),
