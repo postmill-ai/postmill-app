@@ -796,6 +796,39 @@ describe('AiMediaService', () => {
       // hides the transcript actions for it.
       expect(mockCreateMediaJob.mock.calls[0][0].artifactUrl).toBeUndefined();
     });
+
+    it('does not retry another provider or store a duplicate transcript when the job row write fails', async () => {
+      const deepgram = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('first transcript'),
+      });
+      const openai = makeAdapter('openai', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('second transcript'),
+      });
+      const { service, lifecycle } = setup([deepgram, openai]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      // The provider already produced (and charged for) the text: a failed
+      // history write is non-fatal, so the first result is returned unchanged.
+      expect(result).toBe('first transcript');
+      expect(deepgram.speechToText).toHaveBeenCalledTimes(1);
+      expect(openai.speechToText).not.toHaveBeenCalled();
+      expect(lifecycle.storeTranscript).toHaveBeenCalledTimes(1);
+      expect(mockCreateMediaJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns the transcript when the job row write fails and no fallback provider exists', async () => {
+      const deepgram = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('only transcript'),
+      });
+      const { service } = setup([deepgram]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result).toBe('only transcript');
+    });
   });
 
   // ── Image edits ──

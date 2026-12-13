@@ -1467,13 +1467,24 @@ export class AiMediaService {
           }
         }
 
-        await this._persistJob({
-          operation: 'stt',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          userId: options?.userId,
-          artifactUrl: transcriptPath,
-        });
+        // A job-history write failure must not look like a provider failure: the
+        // shared catch below would call the next STT candidate (another charge)
+        // and store a second transcript. Once the provider has produced the
+        // text, log the failed row write and return it — the transcript is still
+        // in Files; only the queue card is missing.
+        try {
+          await this._persistJob({
+            operation: 'stt',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            artifactUrl: transcriptPath,
+          });
+        } catch (err) {
+          this._logger.warn(
+            `Media job history write failed for ${candidate.adapter.identifier} STT (non-fatal): ${(err as Error).message}`,
+          );
+        }
 
         return text;
       } catch (err) {
