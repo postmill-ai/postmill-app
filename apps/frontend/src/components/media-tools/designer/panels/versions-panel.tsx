@@ -1,7 +1,7 @@
 'use client';
 
 import React, { FC, useCallback, useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useDecisionModal, useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -22,9 +22,10 @@ import { VersionCompareDialog, type DesignVersionMeta } from './version-compare-
 
 interface VersionsPanelProps {
   store: ReturnType<typeof import('../designer.store').createDesignerStore>;
+  onSaveVersion: () => void;
 }
 
-export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
+export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) => {
   const fetch = useFetch();
   const t = useT();
   const toaster = useToaster();
@@ -41,6 +42,18 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
       return res.json() as Promise<DesignVersionMeta[]>;
     },
     { keepPreviousData: true }
+  );
+
+  const saveAction = (
+    <div className="p-2 border-b border-studioBorder/50">
+      <button
+        type="button"
+        onClick={onSaveVersion}
+        className="w-full px-3 py-1.5 rounded-md text-[12px] bg-designerAccent text-white hover:bg-designerAccent/80 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+      >
+        {t('designer_save_version', 'Save version')}
+      </button>
+    </div>
   );
 
   const handleRestore = useCallback(
@@ -64,11 +77,15 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
         });
         if (!res.ok) throw new Error('restore failed');
         const updated = await res.json();
+        const hasPendingRename = store.getState().designName !== updated.name;
         // New history entry (undoable in-session), NOT loadDesign: a store
         // reset would wipe the undo stack and bypass the collab Yjs sync,
         // which watches store doc changes.
         store.getState().replaceDocTrusted(updated.doc);
-        store.getState().pushHistory('Restore version');
+        store.getState().pushHistory('restore_version');
+        // Restore persists only the doc; leave a differing local name dirty so
+        // the autosave triggered above still writes it.
+        if (!hasPendingRename) store.getState().markSaved();
         toaster.show(t('designer_version_restored', 'Version restored'), 'success');
         mutate();
         return true;
@@ -111,6 +128,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
         ),
         approveLabel: t('delete', 'Delete'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!approved || !designId) return;
       setBusyId(version.id);
@@ -126,32 +144,45 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
 
   if (!designId) {
     return (
-      <div className="p-4 text-[12px] text-newTextColor/60 text-center">
-        {t('designer_save_version_first', 'Save the design first to keep versions')}
+      <div className="flex flex-col">
+        {saveAction}
+        <div className="p-4 text-[12px] text-newTextColor/60 text-center">
+          {t('designer_no_versions', 'No versions yet. Save a version to keep a named snapshot.')}
+        </div>
       </div>
     );
   }
 
   if (isLoading && !data) {
-    return <PanelSkeletonGrid count={4} columnsClassName="grid-cols-1" aspectClassName="aspect-video" />;
+    return (
+      <div className="flex flex-col">
+        {saveAction}
+        <PanelSkeletonGrid count={4} columnsClassName="grid-cols-1" aspectClassName="aspect-video" />
+      </div>
+    );
   }
 
   if (error && !data) {
     return (
-      <PanelError
-        message={t('designer_versions_failed', 'Failed to load versions')}
-        onRetry={() => mutate()}
-      />
+      <div className="flex flex-col">
+        {saveAction}
+        <PanelError
+          message={t('designer_versions_failed', 'Failed to load versions')}
+          onRetry={() => mutate()}
+        />
+      </div>
     );
   }
 
   const versions: DesignVersionMeta[] = data || [];
 
   return (
-    <div className="flex flex-col max-h-[360px] overflow-y-auto p-2 gap-1" role="list" aria-label={t('designer_versions', 'Versions')}>
+    <div className="flex flex-col">
+      {saveAction}
+      <div className="flex flex-col max-h-[360px] overflow-y-auto p-2 gap-1" role="list" aria-label={t('designer_versions', 'Versions')}>
       {versions.length === 0 && (
         <div className="text-[12px] text-newTextColor/60 text-center py-6">
-          {t('designer_no_versions', 'No versions yet. Use File ▸ Save Version… to snapshot this design.')}
+          {t('designer_no_versions', 'No versions yet. Save a version to keep a named snapshot.')}
         </div>
       )}
       {versions.map((v) => (
@@ -171,6 +202,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
               {v.name ||
                 t('designer_version_untitled', 'Version {{date}}', {
                   date: new Date(v.createdAt).toLocaleString(),
+                  interpolation: { escapeValue: false },
                 })}
             </div>
             <div className="text-[10px] text-newTextColor/60">
@@ -209,23 +241,24 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store }) => {
           </button>
         </div>
       ))}
+      </div>
     </div>
   );
 };
 
 /**
- * The File ▸ Save Version… dialog: optional name + the stage thumbnail as the
- * version's preview. Ensures the design exists first (unsaved designs have no
- * id to hang a version on) by running the normal save flow.
+ * Save Version dialog: optional name plus the current design snapshot. The
+ * normal save flow creates an unsaved design first so the version has an id.
  */
 export const SaveVersionDialog: FC<{
   store: VersionsPanelProps['store'];
   onClose: () => void;
-  saveDesign: () => Promise<void>;
+  saveDesign: () => Promise<boolean>;
 }> = ({ store, onClose, saveDesign }) => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const { mutate } = useSWRConfig();
   const [name, setName] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -233,7 +266,8 @@ export const SaveVersionDialog: FC<{
     setSaving(true);
     try {
       // A first save mints the design id; versions attach to it.
-      await saveDesign();
+      const saved = await saveDesign();
+      if (!saved) return;
       const designId = store.getState().designId;
       if (!designId) throw new Error('no design');
       const res = await fetch(`/media/designs/${designId}/versions`, {
@@ -241,6 +275,7 @@ export const SaveVersionDialog: FC<{
         body: JSON.stringify({ name: name.trim() || undefined }),
       });
       if (!res.ok) throw new Error('save failed');
+      void mutate(`design-versions-${designId}`).catch(() => undefined);
       toaster.show(t('designer_version_saved', 'Version saved'), 'success');
       onClose();
     } catch {
@@ -248,7 +283,7 @@ export const SaveVersionDialog: FC<{
     } finally {
       setSaving(false);
     }
-  }, [saveDesign, store, fetch, name, toaster, t, onClose]);
+  }, [saveDesign, store, fetch, name, mutate, toaster, t, onClose]);
 
   return (
     <div className="flex flex-col gap-3 w-[320px] max-w-full">
@@ -277,7 +312,7 @@ export const SaveVersionDialog: FC<{
           onClick={save}
           className="px-3 py-1.5 rounded-md text-[12px] bg-designerAccent text-white hover:bg-designerAccent/80 disabled:opacity-50"
         >
-          {t('designer_save_version', 'Save Version')}
+          {t('designer_save_version', 'Save version')}
         </button>
       </div>
     </div>

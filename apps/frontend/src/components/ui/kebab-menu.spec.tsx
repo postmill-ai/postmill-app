@@ -59,6 +59,31 @@ describe('KebabMenu', () => {
     expect(within(menu).getAllByRole('menuitem')).toHaveLength(2);
   });
 
+  it('gives same-label items distinct keys', () => {
+    // Grouped menus can repeat an entry name under two headers; content-derived
+    // keys would collide and React would warn about duplicate children.
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(
+      <KebabMenu
+        ariaLabel="More tools"
+        items={[
+          { header: 'AI Media' },
+          { label: 'OpenAI', onClick: vi.fn() },
+          { header: 'Content Pack' },
+          { label: 'OpenAI', onClick: vi.fn() },
+        ]}
+      />
+    );
+
+    open('More tools');
+    expect(within(screen.getByRole('menu')).getAllByRole('menuitem')).toHaveLength(2);
+    const duplicateKeyWarnings = error.mock.calls.filter((args) =>
+      String(args[0]).includes('same key')
+    );
+    error.mockRestore();
+    expect(duplicateKeyWarnings).toHaveLength(0);
+  });
+
   it('caps its height so a long grouped menu cannot run off a phone', () => {
     render(
       <KebabMenu
@@ -166,5 +191,12 @@ describe('KebabMenu', () => {
   it('accepts a labelled trigger in place of the dots', () => {
     render(<KebabMenu ariaLabel="New design" trigger={<span>+ New Design</span>} items={[{ label: 'Designer' }]} />);
     expect(screen.getByRole('button', { name: 'New design' }).textContent).toBe('+ New Design');
+  });
+
+  it('opens above the trigger when pinned to the bottom', () => {
+    render(<KebabMenu ariaLabel="More" openDirection="up" items={[{ label: 'Tags' }]} />);
+    open('More');
+    expect(screen.getByRole('menu').className).toContain('bottom-[calc(100%+4px)]');
+    expect(screen.getByRole('menu').className).not.toContain('top-[calc(100%+4px)]');
   });
 });

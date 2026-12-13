@@ -16,10 +16,13 @@ import { useProviderSurface } from './use-provider-surface';
 import { ProviderSearchToolbar } from './provider-search-toolbar';
 import { CapabilityBadges } from './capabilities';
 import { ProviderConfigForm } from './provider-config-form';
+import { ProviderSetupGuide } from './provider-setup-guide';
+import { Button } from '@postmill-ai/react/form/button';
 
 /**
  * Top-level surface component (plan Step 1.7). Composes the surface hook + sort
- * (configured → primary → alpha) + filter (search + capability chips) +
+ * (setup recommendation first, otherwise configured → primary → featured → alpha)
+ * + filter (search + capability chips) +
  * toolbar + ProviderListShell + the generic config form. The list actions row
  * is uniform: On/Off toggle + Make Primary (when enabled & not primary) +
  * Remove, with a Primary badge replacing the old "Active" pill.
@@ -36,6 +39,10 @@ export interface ProviderSettingsPanelProps<Meta = any> {
   hideHeader?: boolean;
   /** Initial search query (e.g. a `?search=` deep-link prefill). */
   initialSearch?: string;
+  /** Beginner-oriented presentation used only by workspace setup. */
+  presentation?: 'settings' | 'setup';
+  /** Free-tier provider promoted in setup; the catalog must confirm eligibility. */
+  recommendedProviderId?: string;
   /** Fired whenever a provider is saved / removed / activated / toggled — lets a
    *  parent (e.g. the setup wizard) react without polling. */
   onChange?: () => void;
@@ -46,6 +53,8 @@ export function ProviderSettingsPanel<Meta = any>({
   children,
   hideHeader,
   initialSearch,
+  presentation = 'settings',
+  recommendedProviderId,
   onChange,
 }: ProviderSettingsPanelProps<Meta>) {
   const t = useT();
@@ -80,6 +89,8 @@ export function ProviderSettingsPanel<Meta = any>({
 
   const [search, setSearch] = useState(initialSearch ?? '');
   const [selectedCaps, setSelectedCaps] = useState<string[]>([]);
+  const [showOtherProviders, setShowOtherProviders] = useState(false);
+  const isSetup = presentation === 'setup';
 
   const rows = useMemo(() => data?.rows ?? [], [data]);
 
@@ -103,6 +114,27 @@ export function ProviderSettingsPanel<Meta = any>({
     return s;
   }, [catalog]);
 
+  const isRecommended = useCallback(
+    (provider: { identifier: string }) =>
+      isSetup &&
+      provider.identifier === recommendedProviderId &&
+      freeTierById.has(provider.identifier),
+    [isSetup, recommendedProviderId, freeTierById],
+  );
+
+  const recommendedEntry = useMemo(
+    () =>
+      isSetup
+        ? catalog?.find(
+            (entry) =>
+              entry.providerId === recommendedProviderId &&
+              entry.status === 'active' &&
+              entry.freeTier,
+          )
+        : undefined,
+    [catalog, isSetup, recommendedProviderId],
+  );
+
   const matchesCap = useCallback(
     (row: ProviderRow<Meta>, key: string) =>
       descriptor.rowMatchesCapability
@@ -115,6 +147,8 @@ export function ProviderSettingsPanel<Meta = any>({
   const sorted = useMemo(
     () =>
       [...rows].sort((a, b) => {
+        const recommended = isRecommended(a) !== isRecommended(b);
+        if (recommended) return isRecommended(a) ? -1 : 1;
         if (a.isConfigured !== b.isConfigured) return a.isConfigured ? -1 : 1;
         if (a.isConfigured) {
           if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
@@ -128,7 +162,7 @@ export function ProviderSettingsPanel<Meta = any>({
         }
         return a.name.localeCompare(b.name);
       }),
-    [rows, featuredById],
+    [rows, featuredById, isRecommended],
   );
 
   const filtered = useMemo(() => {
@@ -170,8 +204,9 @@ export function ProviderSettingsPanel<Meta = any>({
         const tier = tierOf(p);
         const prevTier = i > 0 ? tierOf(filtered[i - 1]) : undefined;
         const separatorBefore =
-          (tier === 'featured' && prevTier === 'configured') ||
-          (tier === 'rest' && prevTier === 'featured');
+          !isSetup &&
+          ((tier === 'featured' && prevTier === 'configured') ||
+            (tier === 'rest' && prevTier === 'featured'));
         return {
           id: p.id,
           identifier: p.identifier,
@@ -185,14 +220,33 @@ export function ProviderSettingsPanel<Meta = any>({
           versionStatus: p.versionStatus ?? catalogEntry?.status ?? 'active',
           // Beta badge (workstream E24): false = built without a live key.
           verified: catalogEntry?.verified,
-          // Featured badge (gold star) on the name line — platform curation.
-          featured: featuredById.has(p.identifier),
+          // Setup replaces platform curation with its single free-tier recommendation.
+          featured: !isSetup && featuredById.has(p.identifier),
           separatorBefore,
           sunsetAt: p.sunsetAt ?? catalogEntry?.sunsetAt,
           meta: p,
         };
       }),
-    [filtered, catalog, featuredById, tierOf],
+    [filtered, catalog, featuredById, tierOf, isSetup],
+  );
+
+  const visibleShellItems = useMemo(
+    () =>
+      isSetup && !showOtherProviders
+        ? shellItems.filter((item) =>
+            catalog === undefined
+              ? item.identifier === recommendedProviderId
+              : isRecommended(item),
+          )
+        : shellItems,
+    [
+      isSetup,
+      showOtherProviders,
+      shellItems,
+      catalog,
+      recommendedProviderId,
+      isRecommended,
+    ],
   );
 
   const rowByIdentifier = useCallback(
@@ -243,6 +297,7 @@ export function ProviderSettingsPanel<Meta = any>({
             docsUrl={configEntry?.docsUrl ?? undefined}
             keysUrl={configEntry?.keysUrl ?? undefined}
             description={providerDescription}
+            costNote={isSetup ? (configEntry?.costNote ?? undefined) : undefined}
             updatedAt={(row?.meta as any)?.updatedAt ?? null}
             onClose={close}
             onSaved={() => {
@@ -260,7 +315,7 @@ export function ProviderSettingsPanel<Meta = any>({
         ),
       });
     },
-    [rowByIdentifier, catalog, openModal, descriptor, refresh, save, test, remove],
+    [rowByIdentifier, catalog, openModal, descriptor, refresh, save, test, remove, isSetup],
   );
 
   if (error) {
@@ -286,125 +341,180 @@ export function ProviderSettingsPanel<Meta = any>({
   return (
     <div className="flex flex-col gap-[16px]">
       {children}
-      <ProviderListShell
-        title={
-          hideHeader
-            ? ''
-            : descriptor.titleKey
-              ? t(descriptor.titleKey, descriptor.title)
-              : t(`provider_title_${descriptor.key}`, descriptor.title)
-        }
-        description={
-          hideHeader
-            ? undefined
-            : descriptor.descriptionKey
-              ? t(descriptor.descriptionKey, descriptor.description ?? '')
-              : t(
-                  `provider_description_${descriptor.key}`,
-                  descriptor.description ?? '',
-                )
-        }
-        toolbar={
-          descriptor.filter.search ? (
-            <ProviderSearchToolbar
-              search={search}
-              onSearch={setSearch}
-              chips={descriptor.filter.capabilityChips}
-              selected={selectedCaps}
-              onToggleChip={toggleChip}
-            />
-          ) : undefined
-        }
-        providers={shellItems}
-        onConfigure={openConfig}
-        onRemove={(id) => remove(id).then((ok) => ok && refresh())}
-        ProviderIconComponent={ProviderIcon}
-        getProviderHref={
-          descriptor.getProviderHref
-            ? (item) =>
-                descriptor.getProviderHref!((item.meta as ProviderRow<Meta>) ?? (item as any))
+      {isSetup && (
+        <h3 className="text-[15px] font-semibold text-textColor">
+          {t('setup_ai_use_own_key', 'Use my own AI key')}
+        </h3>
+      )}
+      <div
+        className={
+          isSetup
+            ? 'grid gap-[16px] min-[1200px]:grid-cols-[minmax(0,1fr)_300px]'
             : undefined
         }
-        onProviderNameClick={openProviderInfo}
-        // The whole row opens the config modal — no Edit/Configure links.
-        onRowClick={(item) => openConfig(item.identifier)}
-        renderBadges={(item) => {
-          const row = item.meta as ProviderRow<Meta>;
-          // Beginner guidance: nudge first-timers toward the curated featured
-          // providers and the ones with a free tier (manifest flag).
-          const showEasiest = !row?.isConfigured && featuredById.has(item.identifier);
-          const showFreeTier = freeTierById.has(item.identifier);
-          return (
-            <CapabilityBadges
-              keys={item.capabilities ?? []}
-              meta={descriptor.capabilityMeta}
-              leading={
+      >
+        <div
+          id={isSetup ? 'setup-provider-list' : undefined}
+          className="flex min-w-0 flex-col gap-[12px]"
+        >
+          <ProviderListShell
+            title={
+              hideHeader
+                ? ''
+                : descriptor.titleKey
+                  ? t(descriptor.titleKey, descriptor.title)
+                  : t(`provider_title_${descriptor.key}`, descriptor.title)
+            }
+            description={
+              hideHeader
+                ? undefined
+                : descriptor.descriptionKey
+                  ? t(descriptor.descriptionKey, descriptor.description ?? '')
+                  : t(
+                      `provider_description_${descriptor.key}`,
+                      descriptor.description ?? '',
+                    )
+            }
+            toolbar={
+              descriptor.filter.search && (!isSetup || showOtherProviders) ? (
+                <ProviderSearchToolbar
+                  search={search}
+                  onSearch={setSearch}
+                  chips={descriptor.filter.capabilityChips}
+                  selected={selectedCaps}
+                  onToggleChip={toggleChip}
+                />
+              ) : undefined
+            }
+            providers={visibleShellItems}
+            onConfigure={openConfig}
+            onRemove={(id) => remove(id).then((ok) => ok && refresh())}
+            ProviderIconComponent={ProviderIcon}
+            getProviderHref={
+              descriptor.getProviderHref
+                ? (item) =>
+                    descriptor.getProviderHref!((item.meta as ProviderRow<Meta>) ?? (item as any))
+                : undefined
+            }
+            onProviderNameClick={openProviderInfo}
+            // The whole row opens the config modal — no Edit/Configure links.
+            onRowClick={(item) => openConfig(item.identifier)}
+            renderBadges={(item) => {
+              const row = item.meta as ProviderRow<Meta>;
+              const showStart = isRecommended(item);
+              const showEasiest =
+                !isSetup && !row?.isConfigured && featuredById.has(item.identifier);
+              const showFreeTier = freeTierById.has(item.identifier);
+              const setupMeta = descriptor.setupCapabilityMeta ?? {};
+              return (
+                <CapabilityBadges
+                  keys={
+                    isSetup
+                      ? (item.capabilities ?? []).filter((key) => setupMeta[key])
+                      : (item.capabilities ?? [])
+                  }
+                  meta={isSetup ? setupMeta : descriptor.capabilityMeta}
+                  translationPrefix={
+                    isSetup ? 'setup_provider_capability_' : 'provider_capability_'
+                  }
+                  leading={
+                    <>
+                      {primaryEnabled && row?.isPrimary && (
+                        <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-green-900/20 text-green-900 dark:text-green-400">
+                          {t('primary', 'Primary')}
+                        </span>
+                      )}
+                      {showStart && (
+                        <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-btnPrimary/15 text-btnPrimaryAccent">
+                          {t('badge_start_here', 'Not sure? Start here')}
+                        </span>
+                      )}
+                      {showEasiest && (
+                        <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-amber-500/20 text-amber-800 dark:text-amber-400">
+                          {t('badge_easiest_start', 'Easiest to start')}
+                        </span>
+                      )}
+                      {showFreeTier && (
+                        <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-emerald-500/20 text-emerald-800 dark:text-emerald-400">
+                          {t('badge_free_tier', 'Free tier available')}
+                        </span>
+                      )}
+                    </>
+                  }
+                />
+              );
+            }}
+            renderDetails={
+              isSetup
+                ? (item) => (
+                    <CapabilityBadges
+                      keys={item.capabilities ?? []}
+                      meta={descriptor.capabilityMeta}
+                    />
+                  )
+                : undefined
+            }
+            renderActions={(item) => {
+              const row = item.meta as ProviderRow<Meta>;
+              return (
                 <>
-                  {primaryEnabled && row?.isPrimary && (
-                    <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-green-900/20 text-green-900 dark:text-green-400">
-                      {t('primary', 'Primary')}
-                    </span>
-                  )}
-                  {showEasiest && (
-                    <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-amber-500/20 text-amber-800 dark:text-amber-400">
-                      {t('badge_easiest_start', 'Easiest to start')}
-                    </span>
-                  )}
-                  {showFreeTier && (
-                    <span className="text-[10px] rounded-[4px] px-[6px] py-[2px] bg-emerald-500/20 text-emerald-800 dark:text-emerald-400">
-                      {t('badge_free_tier', 'Free tier available')}
-                    </span>
+                  {primaryEnabled &&
+                    row?.isConfigured &&
+                    row?.enabled &&
+                    !row?.isPrimary && (
+                      <button
+                        className="text-[12px] text-btnPrimaryAccent hover:underline"
+                        onClick={() =>
+                          setPrimary(item.identifier, row?.version).then(
+                            (ok) => ok && onChange?.(),
+                          )
+                        }
+                      >
+                        {t('make_primary', 'Make Primary')}
+                      </button>
+                    )}
+                  {descriptor.renderExtraActions?.(row, {
+                    configure: openConfig,
+                  })}
+                  {toggleEnabled && row?.isConfigured && (
+                    <label className="flex items-center gap-[4px] cursor-pointer">
+                      <span className="text-[11px] text-newTableText">
+                        {row.enabled
+                          ? toggleLabel?.on ?? t('on', 'On')
+                          : toggleLabel?.off ?? t('off', 'Off')}
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="accent-btnPrimary w-[14px] h-[14px]"
+                        checked={row.enabled}
+                        onChange={(e) =>
+                          toggle(item.identifier, e.target.checked).then(
+                            (ok) => ok && onChange?.(),
+                          )
+                        }
+                      />
+                    </label>
                   )}
                 </>
-              }
-            />
-          );
-        }}
-        renderActions={(item) => {
-          const row = item.meta as ProviderRow<Meta>;
-          return (
-            <>
-              {primaryEnabled &&
-                row?.isConfigured &&
-                row?.enabled &&
-                !row?.isPrimary && (
-                  <button
-                    className="text-[12px] text-btnPrimaryAccent hover:underline"
-                    onClick={() =>
-                      setPrimary(item.identifier, row?.version).then(
-                        (ok) => ok && onChange?.(),
-                      )
-                    }
-                  >
-                    {t('make_primary', 'Make Primary')}
-                  </button>
-                )}
-              {descriptor.renderExtraActions?.(row, {
-                configure: openConfig,
-              })}
-              {toggleEnabled && row?.isConfigured && (
-                <label className="flex items-center gap-[4px] cursor-pointer">
-                  <span className="text-[11px] text-newTableText">
-                    {row.enabled
-                      ? toggleLabel?.on ?? t('on', 'On')
-                      : toggleLabel?.off ?? t('off', 'Off')}
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="accent-btnPrimary w-[14px] h-[14px]"
-                    checked={row.enabled}
-                    onChange={(e) =>
-                      toggle(item.identifier, e.target.checked).then(
-                        (ok) => ok && onChange?.(),
-                      )
-                    }
-                  />
-                </label>
-              )}
-            </>
-          );
-        }}
-      />
+              );
+            }}
+          />
+          {isSetup && (
+            <Button
+              secondary
+              aria-expanded={showOtherProviders}
+              aria-controls="setup-provider-list"
+              className="self-start"
+              onClick={() => setShowOtherProviders((visible) => !visible)}
+            >
+              {showOtherProviders
+                ? t('setup_ai_hide_other_providers', 'Hide other providers')
+                : t('setup_ai_other_providers', 'Other providers')}
+            </Button>
+          )}
+        </div>
+        {isSetup && <ProviderSetupGuide entry={recommendedEntry} />}
+      </div>
     </div>
   );
 }

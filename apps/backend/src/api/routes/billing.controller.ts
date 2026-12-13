@@ -18,7 +18,8 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { ApiTags } from '@nestjs/swagger';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { BillingCancellationService } from '@postmill-ai/nestjs-libraries/payments/billing-cancellation.service';
+import { CancellationFeedbackDto } from '@postmill-ai/nestjs-libraries/dtos/billing/cancellation-feedback.dto';
 import { Request } from 'express';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
@@ -31,7 +32,7 @@ export class BillingController {
   constructor(
     private _subscriptionService: SubscriptionService,
     private _payments: PaymentsService,
-    private _notificationService: NotificationService
+    private _cancellation: BillingCancellationService
   ) {}
 
   /** Deployment + org payment configuration the billing UI branches on (no secrets). */
@@ -132,19 +133,28 @@ export class BillingController {
 
   @Post('/cancel')
   @RequirePermission('billing', 'manage')
-  async cancel(
+  cancel(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Body() body: CancelSubscriptionDto
   ) {
-    await this._notificationService.sendEmail(
-      process.env.EMAIL_FROM_ADDRESS,
-      'Subscription Cancelled',
-      `Organization ${org.name} has cancelled their subscription because: ${body.feedback}`,
-      user.email
-    );
+    return this._cancellation.cancel(org, user, body);
+  }
 
-    return this._payments.setToCancel(org.id);
+  @Post('/resume')
+  @RequirePermission('billing', 'manage')
+  resume(@GetOrgFromRequest() org: Organization) {
+    return this._cancellation.resume(org.id);
+  }
+
+  @Post('/cancellation-feedback')
+  @RequirePermission('billing', 'manage')
+  submitCancellationFeedback(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+    @Body() body: CancellationFeedbackDto
+  ) {
+    return this._cancellation.submitFeedback(org.id, user.id, body);
   }
 
   @Post('/prorate')

@@ -35,7 +35,7 @@ export const AiToolCard: FC<AiToolCardProps> = ({
     </h4>
     {expanded && (
       <div id={`ai-tool-${id}`} role="region" aria-label={title} className="px-3 pb-3 space-y-3 border-t border-studioBorder">
-        <p className="pt-2 text-[11px] leading-relaxed text-textColor/50">{description}</p>
+        <p className="pt-2 text-[11px] leading-relaxed text-newTableText">{description}</p>
         {children}
       </div>
     )}
@@ -46,7 +46,10 @@ export const AiGenerateButton: FC<{
   busy?: boolean;
   disabled?: boolean;
   onClick: () => void;
-}> = ({ busy = false, disabled = false, onClick }) => {
+  /** Overrides the busy label for one-click tools (e.g. "Detecting…"). */
+  busyLabelKey?: string;
+  busyLabel?: string;
+}> = ({ busy = false, disabled = false, onClick, busyLabelKey = 'designer_generating_ellipsis', busyLabel = 'Generating…' }) => {
   const t = useT();
   return (
     <button
@@ -55,7 +58,7 @@ export const AiGenerateButton: FC<{
       onClick={onClick}
       disabled={disabled || busy}
     >
-      {busy ? t('designer_generating_ellipsis', 'Generating…') : t('generate', 'Generate')}
+      {busy ? t(busyLabelKey, busyLabel) : t('generate', 'Generate')}
     </button>
   );
 };
