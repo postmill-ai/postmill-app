@@ -11,6 +11,11 @@ import { BadRequestException, HttpStatus } from '@nestjs/common';
 import { MediaController } from './media.controller';
 // Import from the SAME module the controller catches against so `instanceof` holds.
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const org = { id: 'org-1' } as any;
 
@@ -375,6 +380,22 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );
+    });
+  });
+
+  describe('generate-image-with-prompt quota gate', () => {
+    it('gates on hosted storage so a full org is refused before the provider runs', () => {
+      const policies = Reflect.getMetadata(
+        CHECK_POLICIES_KEY,
+        MediaController.prototype.generateImageFromText
+      );
+
+      // The hosted-storage policy must be checked first: a full org gets a
+      // storage-specific 402 instead of paying for an image it cannot save.
+      expect(policies).toEqual([
+        [AuthorizationActions.Create, Sections.STORAGE],
+        [AuthorizationActions.Create, Sections.MEDIA],
+      ]);
     });
   });
 
