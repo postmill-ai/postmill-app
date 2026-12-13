@@ -1471,7 +1471,7 @@ export class AiMediaService {
 
   async speechToText(
     audio: Buffer,
-    options?: { orgId?: string; userId?: string },
+    options?: { orgId?: string; userId?: string; persistTranscript?: boolean },
   ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'stt');
 
@@ -1485,14 +1485,17 @@ export class AiMediaService {
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        // §11.1: persist the transcript as a document under documents/ (best-effort)
-        // BEFORE writing the job row, so the completed row references its stored
-        // transcript. The media queue's Copy / To composer actions fetch
-        // `artifactUrl`; a row written without it renders actions that always fail
-        // ("Could not load transcript"). A failed store leaves the row artifact-less
-        // and the queue hides those actions for it.
+        // §11.1: persist the transcript as a document under documents/ only when the
+        // caller explicitly asks for it (best-effort) BEFORE writing the job row, so
+        // the completed row references its stored transcript. The media queue's Copy /
+        // To composer actions fetch `artifactUrl`; a row written without it renders
+        // actions that always fail ("Could not load transcript"). Sync STT is also the
+        // auto-caption fallback when no word-capable adapter resolves; storing a
+        // transcript file on that path litters Files with a document the user never
+        // requested. A failed store leaves the row artifact-less and the queue hides
+        // those actions for it.
         let transcriptPath: string | undefined;
-        if (options?.orgId && this._lifecycle) {
+        if (options?.persistTranscript && options.orgId && this._lifecycle) {
           try {
             const stored = await this._lifecycle.storeTranscript({
               organizationId: options.orgId,
@@ -1575,8 +1578,10 @@ export class AiMediaService {
       }
     }
 
-    // Fallback: use plain STT and split heuristically by duration if word timestamps unavailable.
-    const text = await this.speechToText(audio, options);
+    // Fallback: use plain STT and split heuristically by duration if word timestamps
+    // unavailable. This path is caption generation, not a request for a transcript
+    // file, so it must never persist the result into Files.
+    const text = await this.speechToText(audio, { ...options, persistTranscript: false });
     const words = text.split(/\s+/).filter(Boolean).map((word, i, arr) => ({
       word,
       start: i / arr.length,
