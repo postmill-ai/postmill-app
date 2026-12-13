@@ -263,15 +263,31 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-    return this._fileService.saveFile(
+    const imported = await this._fileService.importFromPath(
       org.id,
-      body.name,
       body.path,
-      body.originalName || undefined,
-      body.folderId,
-      fileSize
+      body.folderId
     );
+    // A failed cross-provider copy keeps the row at the owning provider's root
+    // and returns the destination folder (null = library root) plus a notice.
+    const folderId =
+      imported.folderId !== undefined ? imported.folderId : body.folderId;
+    try {
+      const saved = await this._fileService.saveFile(
+        org.id,
+        body.name,
+        imported.path ?? body.path,
+        body.originalName || undefined,
+        folderId ?? undefined,
+        imported.fileSize
+      );
+      return imported.notice ? { ...saved, notice: imported.notice } : saved;
+    } catch (err) {
+      // A cross-provider import copied the bytes into the folder's provider;
+      // if the row cannot be written, do not leave the copy behind.
+      await imported.cleanup?.();
+      throw err;
+    }
   }
 
   @Delete('/:id')
@@ -465,12 +481,36 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
-      body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
-      })
-    );
+    const pending = body.items.map(async (item) => {
+      const result = await this._fileService.importFromPath(
+        org.id,
+        item.path,
+        item.folderId
+      );
+      return {
+        ...item,
+        path: result.path ?? item.path,
+        fileSize: result.fileSize,
+        ...(result.folderId !== undefined
+          ? { folderId: result.folderId }
+          : {}),
+        ...(result.notice ? { notice: result.notice } : {}),
+        ...(result.cleanup ? { cleanup: result.cleanup } : {}),
+      };
+    });
+    let items;
+    try {
+      items = await Promise.all(pending);
+    } catch (err) {
+      // A cross-provider import may already have copied bytes for a sibling
+      // item; drop those copies so a rejected batch leaves nothing behind.
+      await Promise.all(
+        pending.map((entry) =>
+          entry.then((item) => item.cleanup?.()).catch(() => undefined)
+        )
+      );
+      throw err;
+    }
     return this._fileService.bulkSave(org.id, items);
   }
 

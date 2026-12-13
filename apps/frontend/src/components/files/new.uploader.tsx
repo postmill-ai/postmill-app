@@ -284,6 +284,11 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+    // Folder open when each file was added, keyed by add order. Transloadit
+    // echoes it back as `user_meta.folderId`, but derived results may omit it,
+    // so this keeps the save batch filed where the user added the file even if
+    // they navigate to another folder before it finishes.
+    const folderIdByAddedOrder = new Map<number, string>();
 
     const uppy = new Uppy({
       autoProceed: true,
@@ -370,18 +375,21 @@ export function useUppyUploader(props: {
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
       setLockedRef.current(true);
+      const addedOrder = fileOrderIndex++;
+      const folderId = folderIdRef.current ?? '';
+      folderIdByAddedOrder.set(addedOrder, folderId);
       uppy.setFileMeta(file.id, {
-        addedOrder: fileOrderIndex++, // Track original order for sorting after upload
+        addedOrder, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
         // `undefined` would be sent as the literal string "undefined".
-        folderId: folderIdRef.current ?? '',
+        folderId,
       });
     });
     uppy.on('error', () => {
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
-        fileOrderIndex = 0;
+        folderIdByAddedOrder.clear();
       }
       callbacksRef.current.onEnd();
     });
@@ -413,6 +421,18 @@ export function useUppyUploader(props: {
       callbacksRef.current.onFileUploadError?.(file, message);
     });
     uppy.on('complete', async (result) => {
+      // Capture the add orders settled by this completion before any await.
+      // A second batch can start while this batch's /files/save-media calls are
+      // in flight; clearing the whole shared map would lose its add-time folder.
+      const batchOrders = new Set<number>();
+      for (const file of [
+        ...result.successful,
+        ...(((result as any).failed as UppyFile<any, any>[] | undefined) ?? []),
+      ]) {
+        const order = +((file.meta as any)?.addedOrder);
+        if (Number.isFinite(order)) batchOrders.add(order);
+      }
+
       removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
       callbacksRef.current.onEnd();
@@ -426,43 +446,97 @@ export function useUppyUploader(props: {
       if (transloaditRef.current.length > 0) {
         // @ts-ignore
         const allRes = result.transloadit[0].results;
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        const currentFolderId = folderIdRef.current ?? '';
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              order: +item.user_meta.addedOrder,
-            }));
+            return p.flatMap((item) => {
+              const order = +item.user_meta.addedOrder;
+              // Prefer the add-time folder Transloadit echoes back; derived
+              // results can omit it, so fall back to the folder recorded for
+              // that add order, then to the folder open at completion.
+              const metaFolderId = item.user_meta?.folderId;
+              const folderId =
+                typeof metaFolderId === 'string'
+                  ? metaFolderId
+                  : folderIdByAddedOrder.get(order) ?? currentFolderId;
+              return {
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                order,
+                folderId,
+              };
+            });
           }),
           (item) => item.name
         );
 
-        const loadAllMedia = (
+        for (const item of toSave) {
+          if (Number.isFinite(item.order)) batchOrders.add(item.order);
+        }
+        // `toSave` already holds every folder this batch needs. Release only
+        // this batch's add-time records before awaiting saves that may span
+        // another batch's start.
+        for (const order of batchOrders) {
+          folderIdByAddedOrder.delete(order);
+        }
+
+        const saved: Array<{ order: number; file?: any; error?: string }> =
           await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+            toSave.map(async ({ name, path, originalName, order, folderId }) => {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                  // A root upload sends no field so the server keeps its
+                  // existing library-root default.
+                  ...(folderId ? { folderId } : {}),
+                }),
+              });
+              const payload = await response.json().catch(() => null);
+              if (!response.ok) {
+                return {
+                  order,
+                  error:
+                    (payload && (payload.message || payload.error)) ||
+                    'Could not save the file to the selected folder.',
+                };
+              }
+              // The server falls back to the owning provider's root when it
+              // cannot copy an export into the selected folder; surface its
+              // notice instead of silently filing the row elsewhere.
+              if (payload?.notice) {
+                toastRef.current.show(payload.notice, 'warning');
+              }
+              return { order, file: payload };
+            })
+          );
+
+        const loadAllMedia = saved
+          .filter((entry) => entry.file)
+          .sort((a, b) => a.order - b.order)
+          .map((entry) => entry.file);
+
+        const failed = saved.filter((entry) => entry.error);
+        if (failed.length) {
+          toastRef.current.show(
+            failed.length === 1
+              ? String(failed[0].error)
+              : `${failed.length} files could not be saved to the selected folder.`,
+            'warning'
+          );
+        }
 
         setLockedRef.current(false);
-        fileOrderIndex = 0;
         for (const savedFile of loadAllMedia) {
           callbacksRef.current.onFileUploadSuccess?.(savedFile);
         }
@@ -471,7 +545,9 @@ export function useUppyUploader(props: {
       }
 
       setLockedRef.current(false);
-      fileOrderIndex = 0;
+      for (const order of batchOrders) {
+        folderIdByAddedOrder.delete(order);
+      }
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
