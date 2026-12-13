@@ -964,6 +964,34 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('names two distinct storage failures without inventing a cap reason', async () => {
+      const { ctx, primary } = imagePrimary();
+      // Three extras, none over the §6.2 cap: the bounded reason list must keep quoting the
+      // first two real failures and must not append the cap text.
+      ctx.storageAdapter.writeBuffer
+        .mockRejectedValueOnce(new Error('disk A down'))
+        .mockRejectedValueOnce(new Error('disk B down'))
+        .mockResolvedValue('/uploads/org-1/extra.png');
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, [
+          'https://cdn.test/a.png',
+          'https://cdn.test/b.png',
+          'https://cdn.test/c.png',
+        ]),
+      ).resolves.toBe(1);
+
+      const notice = ctx.notificationService.notify.mock.calls[0][0];
+      expect(notice.message).toBe(
+        '1 of 3 extra image files from this batch was saved to the media library. ' +
+          '2 were not saved: disk A down; disk B down',
+      );
+      expect(notice.message).not.toContain('8-extra-artifact limit');
+      expect(notice.metadata).toEqual(
+        expect.objectContaining({ savedExtras: 1, droppedExtras: 2, overCapExtras: 0 }),
+      );
+    });
+
     it('is a no-op for an empty url list', async () => {
       const { ctx, primary } = imagePrimary();
       await expect(ctx.service.landExtraArtifacts(primary, [])).resolves.toBe(0);

@@ -75,7 +75,7 @@ or failure behavior.
 of one generation as a sibling completed job with `notify: false` (no per-extra notice), then emits
 one aggregate `media` in-app notice. A fully saved batch names how many extras were saved and links
 to `/files`; a partly saved or fully failed batch names the landed and not-saved counts with a
-redacted reason and links to the failed rows in `/media/queue`. The §6.2 eight-sibling fan-out cap is
+redacted reason and links to `/media/queue` at the primary job. The §6.2 eight-sibling fan-out cap is
 carried as a not-saved count, so artifacts the provider returned and billed for beyond the cap are
 never silently absent from the notice. The aggregate notice is sent once per primary job — the
 completion claim short-circuits re-runs.
