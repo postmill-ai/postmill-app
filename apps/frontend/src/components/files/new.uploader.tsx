@@ -18,6 +18,7 @@ import {
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
@@ -328,8 +329,29 @@ export function useUppyUploader(props: {
         // flag also holds off an app-wide poll that loses the workspace at the
         // same moment, which would otherwise unload the tab before the notice
         // below is stashed.
+        //
+        // Count each persisted row as its call lands and register that counter
+        // as the batch's notice flusher. A batch whose sibling call never
+        // settles outlives its deferral bound and the layout redirects before
+        // the settle-time stash below can run; the flusher then reports the
+        // rows that already reached the Files library. Only the unreported
+        // delta is stashed, so a cap-triggered flush followed by a late
+        // settlement cannot report the same row twice.
+        let savedCount = 0;
+        let reportedCount = 0;
+        const reportSavedMedia = () => {
+          const delta = savedCount - reportedCount;
+          if (delta <= 0) {
+            return;
+          }
+          stashNoWorkspaceSavedMedia(delta);
+          reportedCount = savedCount;
+        };
         const settled = await (async () => {
-          const batch = beginNoWorkspaceBatch();
+          const batch = beginNoWorkspaceBatch(
+            NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+            reportSavedMedia
+          );
           try {
             return await Promise.allSettled(
               toSave.map(async ({ name, path, originalName, order }) => {
@@ -353,11 +375,12 @@ export function useUppyUploader(props: {
                 if (body == null) {
                   throw new Error('save-media returned an unreadable response');
                 }
+                savedCount += 1;
                 return { file: body, order };
               })
             );
           } finally {
-            endNoWorkspaceBatch(undefined, batch);
+            endNoWorkspaceBatch(reportSavedMedia, batch);
           }
         })();
 
@@ -381,8 +404,11 @@ export function useUppyUploader(props: {
 
         if (lostWorkspace && savedFiles.length > 0) {
           // Record the notice before any callback runs, so a host that
-          // navigates in `onUploadSuccess` cannot lose it.
-          stashNoWorkspaceSavedMedia(savedFiles.length);
+          // navigates in `onUploadSuccess` cannot lose it. The delta also
+          // covers a batch whose bound lapsed: the layout may already have
+          // flushed the rows saved before this call settled, in which case
+          // only the rest is still owed.
+          reportSavedMedia();
         }
 
         if (
