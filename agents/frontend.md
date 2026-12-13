@@ -71,17 +71,19 @@ What the fetch wrapper does automatically:
   already persisted; the caller then stashes the saved count, routes to `/no-workspace`, and the
   page shows a persistent notice. Do not use it for ordinary reads.
 - While a media-save batch is in flight the uploader also calls `beginNoWorkspaceSaveBatch()` (paired
-  with `endNoWorkspaceSaveBatch()` in a `finally`), so **every** request — including app-wide polls
-  such as the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
-  deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
-  request that noticed. A settling batch reads that flag without consuming it
+  with `endNoWorkspaceSaveBatch(handle)` in a `finally`), so **every** request — including app-wide
+  polls such as the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch
+  settles. The deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may
+  be the only request that noticed. A settling batch reads that flag without consuming it
   (`isNoWorkspaceRedirectPending`) so it still records the rows it saved; the last settling batch
   consumes it (`consumeNoWorkspaceRedirectPending`) and routes. Overlapping batches must not navigate
-  before the others finish — the consume returns false while any batch is active. The deferral is
-  capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS`; a save that never settles cannot suppress the
-  redirect forever, and the tab still reaches `/no-workspace`. Without this, an unmarked poll could
-  unload the tab before the saved rows were reported, or a hung save could leave the composer locked
-  on a workspace the user no longer belongs to.
+  before the others finish — the consume returns false while any batch is active. Each batch carries
+  its own start time, and `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` bounds **that batch's** window:
+  an older hung batch losing its cap must never release a younger batch that is still saving. A save
+  that never settles therefore cannot suppress the redirect forever, and the tab still reaches
+  `/no-workspace`. Without this, an unmarked poll could unload the tab before the saved rows were
+  reported, or a hung save could leave the composer locked on a workspace the user no longer belongs
+  to.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

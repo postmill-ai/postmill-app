@@ -16,9 +16,10 @@
  *
  * The uploader also marks the whole batch with `beginNoWorkspaceSaveBatch`, so
  * every other in-flight request (app-wide polls included) defers too. Without
- * that, an unmarked 403 could still unload the tab mid-batch. That deferral is
- * capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save that never
- * settles cannot keep the tab from ever reaching /no-workspace.
+ * that, an unmarked 403 could still unload the tab mid-batch. Each batch's own
+ * deferral is capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save
+ * that never settles cannot keep the tab from ever reaching /no-workspace,
+ * without an older batch's cap releasing a younger batch that is still saving.
  */
 
 /** Session key holding the count of rows saved just before the redirect. */
@@ -47,18 +48,25 @@ export function shouldDeferNoWorkspaceRedirect(
 }
 
 /**
- * Number of save batches currently in flight.
+ * One save batch in flight.
  *
  * A per-request marker alone is not enough: app-wide polls (the unread-count
  * poll revalidates every 30s and on focus) can receive `NO_WORKSPACE` while a
  * batch is still saving and would unload the tab before the uploader stashes
- * what already persisted. While any save batch is active, every request
+ * what already persisted. While any non-expired batch is active, every request
  * defers the redirect, and the uploader owns the route out when the batch
  * settles.
+ *
+ * The start time is per batch rather than shared: a shared start let an older
+ * batch's expiry release a younger batch that had only just begun saving, so an
+ * unmarked 403 could navigate before the younger batch stashed its rows.
  */
-let activeSaveBatches = 0;
+export type NoWorkspaceSaveBatch = {
+  readonly startedAt: number;
+};
+
+const activeSaveBatches = new Set<NoWorkspaceSaveBatch>();
 let pendingRedirect = false;
-let deferralStartedAt = 0;
 
 /**
  * Upper bound on how long a save batch may hold the redirect.
@@ -73,45 +81,59 @@ let deferralStartedAt = 0;
  */
 export const NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS = 60_000;
 
-/**
- * Drop the deferral once the oldest active batch has outlived the cap. A late
- * settlement still stashes its rows, but nothing keeps the redirect deferred.
- */
-function releaseExpiredSaveBatches(): void {
-  if (activeSaveBatches === 0) {
-    return;
+/** Whether any tracked batch is still inside its own deferral window. */
+function hasUnexpiredSaveBatch(now: number): boolean {
+  for (const batch of activeSaveBatches) {
+    if (now - batch.startedAt < NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS) {
+      return true;
+    }
   }
-  if (Date.now() - deferralStartedAt < NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS) {
-    return;
-  }
-  activeSaveBatches = 0;
-  deferralStartedAt = 0;
+  return false;
 }
 
 /**
  * Mark a media-save batch as in flight. Always pair with
- * {@link endNoWorkspaceSaveBatch} in a `finally` block so a failed batch cannot
- * leave the redirect deferred forever.
+ * {@link endNoWorkspaceSaveBatch} in a `finally` block, passing back the
+ * returned handle so a failed batch cannot leave the redirect deferred forever
+ * (and so it never releases a different batch's window).
  */
-export function beginNoWorkspaceSaveBatch(): void {
-  if (activeSaveBatches === 0) {
-    deferralStartedAt = Date.now();
-  }
-  activeSaveBatches += 1;
+export function beginNoWorkspaceSaveBatch(): NoWorkspaceSaveBatch {
+  const batch = { startedAt: Date.now() };
+  activeSaveBatches.add(batch);
+  return batch;
 }
 
-/** Mark a media-save batch as settled. Never goes below zero. */
-export function endNoWorkspaceSaveBatch(): void {
-  activeSaveBatches = Math.max(0, activeSaveBatches - 1);
-  if (activeSaveBatches === 0) {
-    deferralStartedAt = 0;
+/**
+ * Mark a media-save batch as settled.
+ *
+ * Pass the handle from {@link beginNoWorkspaceSaveBatch}. Omitting it releases
+ * the oldest tracked batch, for cleanup paths that did not keep the handle.
+ */
+export function endNoWorkspaceSaveBatch(batch?: NoWorkspaceSaveBatch): void {
+  if (batch) {
+    activeSaveBatches.delete(batch);
+    return;
+  }
+  let oldest: NoWorkspaceSaveBatch | undefined;
+  for (const entry of activeSaveBatches) {
+    if (!oldest || entry.startedAt < oldest.startedAt) {
+      oldest = entry;
+    }
+  }
+  if (oldest) {
+    activeSaveBatches.delete(oldest);
   }
 }
 
-/** Whether a media-save batch is still in flight (within the deferral cap). */
+/**
+ * Whether a media-save batch is still in flight (within its own deferral cap).
+ *
+ * Expired entries stay tracked until their batch settles; they simply stop
+ * counting here. Removing them would make a late no-handle `end` release a
+ * younger batch that is still saving.
+ */
 export function isNoWorkspaceSaveBatchActive(): boolean {
-  releaseExpiredSaveBatches();
-  return activeSaveBatches > 0;
+  return hasUnexpiredSaveBatch(Date.now());
 }
 
 /**
@@ -137,10 +159,10 @@ export function isNoWorkspaceRedirectPending(): boolean {
 
 /** Read and clear the deferred redirect flag, once every batch has settled. */
 export function consumeNoWorkspaceRedirectPending(): boolean {
-  releaseExpiredSaveBatches();
   // Overlapping batches: the first to settle must not unload the tab before
-  // the others can stash the rows they saved.
-  if (activeSaveBatches > 0) {
+  // the others can stash the rows they saved. A batch past its own cap no
+  // longer holds the redirect; a younger one still saving does.
+  if (hasUnexpiredSaveBatch(Date.now())) {
     return false;
   }
   const pending = pendingRedirect;
