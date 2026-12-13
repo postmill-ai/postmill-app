@@ -75,7 +75,8 @@ Convenience senders already on the service — use them when they fit instead of
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
+`notifyGeneratedImageSaved`, `notifyMagicGrabBackgroundNotSaved`,
+`notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
@@ -113,6 +114,15 @@ only completions that returned true; a failed completion whose row cannot be re-
 dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
 aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
 notify.
+
+`notifyMagicGrabBackgroundNotSaved(orgId, userId, reason)` is the durable record for a Magic Grab
+run whose background was reconstructed and billed by the inpainting provider but could not be
+filed: `storage-quota` (hosted cap reached; links to `/billing`) or `save-failed` (links to
+`/files`). It uses the `media` category, is in-app only, and is addressed to the requesting user via
+`targetUserIds` + `inAppTargetUserId` (so the shared row is only visible to that member), with
+`metadata.requestedBy`. `AiMediaService.magicGrab` calls it only when the final
+background save fails — a failure before the paid provider call must not claim a loss. The caller
+treats it as best-effort: the save error is rethrown regardless, so the notice never masks it.
 
 ## The 10 categories — three lockstep places
 

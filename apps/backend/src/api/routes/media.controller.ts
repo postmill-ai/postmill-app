@@ -382,13 +382,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async magicGrab(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: MagicGrabImageDto
   ) {
     return this._aiMediaService.magicGrab(
       body.imageUrl,
       body.cutoutUrl,
       body.maskUrl,
-      { orgId: org.id }
+      { orgId: org.id, userId: user?.id }
     );
   }
 

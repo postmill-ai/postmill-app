@@ -941,6 +941,39 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyMagicGrabBackgroundNotSaved', () => {
+    it('records an in-app-only notice for the requester pointing at billing when storage is full', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMagicGrabBackgroundNotSaved('org-1', 'user-1', 'storage-quota');
+
+      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        link: '/billing',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        metadata: { reason: 'storage-quota', requestedBy: 'user-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      }));
+      const sent = notifySpy.mock.calls[0][0];
+      expect(sent.title).toContain('storage is full');
+      expect(sent.message).toContain('billed');
+    });
+
+    it('points at Files when the background save failed for a non-quota reason', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMagicGrabBackgroundNotSaved('org-1', 'user-1', 'save-failed');
+
+      const sent = notifySpy.mock.calls[0][0];
+      expect(sent.link).toBe('/files');
+      expect(sent.inAppTargetUserId).toBe('user-1');
+      expect(sent.metadata).toEqual({ reason: 'save-failed', requestedBy: 'user-1' });
+      expect(sent.message).toContain('billed');
+    });
+  });
+
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);

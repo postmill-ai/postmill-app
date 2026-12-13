@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { randomBytes } from 'crypto';
 import sharp from 'sharp';
@@ -2200,7 +2207,7 @@ export class AiMediaService {
     imageUrl: string,
     cutoutUrl: string,
     maskUrl: string,
-    options: { orgId: string },
+    options: { orgId: string; userId?: string },
   ): Promise<{
     background: { url: string; fileId: string };
   }> {
@@ -2220,12 +2227,22 @@ export class AiMediaService {
         },
       );
       const backgroundUrl = await this._compositeMagicGrab(imageUrl, generatedUrl, reconstructionMaskUrl, options.orgId);
-      const backgroundFile = await this.saveUrlToFile(
-        options.orgId,
-        backgroundUrl,
-        'magic-grab-background',
-        { internal: 'design-asset' }
-      );
+      let backgroundFile: { id: string; path: string; name: string };
+      try {
+        backgroundFile = await this.saveUrlToFile(
+          options.orgId,
+          backgroundUrl,
+          'magic-grab-background',
+          { internal: 'design-asset' }
+        );
+      } catch (err) {
+        // The inpaint above has already been billed. Without a durable record
+        // the requester only sees the transient error, so leave a notice before
+        // rethrowing. Only this final save is covered: a mask failure happens
+        // before the paid provider call and must not claim a loss.
+        await this._notifyMagicGrabBackgroundNotSaved(options.orgId, options.userId, err);
+        throw err;
+      }
       return {
         background: { url: backgroundFile.path, fileId: backgroundFile.id },
       };
@@ -2239,6 +2256,28 @@ export class AiMediaService {
           await this._fileService?.deleteFile(options.orgId, file.id).catch(() => undefined);
         }
       }));
+    }
+  }
+
+  private async _notifyMagicGrabBackgroundNotSaved(
+    orgId: string,
+    userId: string | undefined,
+    err: unknown,
+  ) {
+    if (!userId || !this._notificationService) return;
+    const quotaRefusal =
+      err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+    try {
+      await this._notificationService.notifyMagicGrabBackgroundNotSaved(
+        orgId,
+        userId,
+        quotaRefusal ? 'storage-quota' : 'save-failed',
+      );
+    } catch (notifyErr) {
+      // Never mask the save failure because the notice failed.
+      this._logger.warn(
+        `Magic Grab background loss notification failed: ${(notifyErr as Error).message}`,
+      );
     }
   }
 

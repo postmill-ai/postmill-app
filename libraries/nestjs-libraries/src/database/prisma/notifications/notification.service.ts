@@ -649,6 +649,37 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A Magic Grab run was billed by the inpainting provider, but the
+   * reconstructed background could not be filed. The object is discarded, so
+   * this in-app row is the only durable record the requester gets. Callers
+   * treat it as best-effort and still surface the original save error.
+   */
+  async notifyMagicGrabBackgroundNotSaved(
+    orgId: string,
+    userId: string,
+    reason: 'storage-quota' | 'save-failed'
+  ) {
+    const overQuota = reason === 'storage-quota';
+    const title = overQuota
+      ? 'Magic Grab background not saved — storage is full'
+      : 'Magic Grab background not saved';
+    const message = overQuota
+      ? 'The background was reconstructed and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then run Magic Grab again.'
+      : 'The background was reconstructed and billed, but saving it to Files failed, so nothing was kept. Run Magic Grab again when storage is available.';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title,
+      message,
+      link: overQuota ? '/billing' : '/files',
+      metadata: { reason, requestedBy: userId },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;
