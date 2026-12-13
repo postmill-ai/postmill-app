@@ -1019,6 +1019,24 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         channels: { email: false, push: false, inApp: true },
       });
     });
+
+    it('reports a dropped extra clip after the primary succeeds (async poll path)', async () => {
+      const ctx = audioCompleteWithExtras();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockResolvedValueOnce({ id: 'media-1', path: '/uploads/org-1/a.mp3' })
+        .mockRejectedValueOnce(
+          new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+        );
+
+      expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+      // primary "ready" + one aggregated dropped-artifact notice for the batched extra clip
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      const droppedNotice = ctx.notificationService.notify.mock.calls[1][0];
+      expect(droppedNotice.title).toBe('1 generated audio clip was not saved');
+      expect(droppedNotice.message).toContain('1 of 2 audio clips from suno');
+      expect(droppedNotice.metadata).toMatchObject({ droppedArtifacts: 1, attemptedArtifacts: 2 });
+    });
   });
 
   describe('landExtraArtifacts (sync fan-out entry point)', () => {
@@ -1113,6 +1131,84 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       await expect(
         ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
       ).resolves.toBe(0);
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('reports an extra image dropped by the storage refusal in one persistent media notification', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockRejectedValueOnce(
+          new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+        )
+        .mockResolvedValue({ id: 'media-2', path: '/uploads/org-1/b.png' });
+
+      await ctx.service.landExtraArtifacts(primary, [
+        'https://cdn.test/a.png',
+        'https://cdn.test/b.png',
+      ]);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload).toMatchObject({
+        orgId: 'org-1',
+        category: 'media',
+        title: '1 generated image was not saved',
+        link: '/media/queue?job=job-1',
+        channels: { email: false, push: false, inApp: true },
+        metadata: {
+          mediaJobId: 'job-1',
+          provider: 'ideogram',
+          operation: 'image',
+          attemptedArtifacts: 3,
+          savedArtifacts: 2,
+          droppedArtifacts: 1,
+        },
+      });
+      expect(payload.message).toContain('2 of 3 images from ideogram');
+      expect(payload.message).toContain('Hosted storage limit reached');
+    });
+
+    it('aggregates every dropped sibling into a single notification', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
+        .mockResolvedValue({ id: 'media-3', path: '/uploads/org-1/c.png' });
+
+      await ctx.service.landExtraArtifacts(primary, [
+        'https://cdn.test/a.png',
+        'https://cdn.test/b.png',
+        'https://cdn.test/c.png',
+        'https://cdn.test/d.png',
+      ]);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('2 generated images were not saved');
+      expect(payload.message).toContain('3 of 5 images from ideogram');
+      expect(payload.metadata).toMatchObject({ droppedArtifacts: 2, savedArtifacts: 3 });
+    });
+
+    it('reports a sibling whose row could not be created at all', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.aiSettings.createMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('1 generated image was not saved');
+      expect(payload.message).toContain('database unavailable');
+    });
+
+    it('does not report a sibling that is only deferred for retry', async () => {
+      const { ctx, primary } = imagePrimary();
+      // Claim loss where the winner is still pending: completeJob returns false without
+      // marking the row failed, so the artifact may still land on the next sweep.
+      ctx.aiSettings.claimMediaJobStatus.mockResolvedValue(0);
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
       expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
   });

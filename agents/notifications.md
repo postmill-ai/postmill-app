@@ -84,6 +84,12 @@ generation keeps siblings silent (`notify: false`) so one batch cannot spam per-
 `{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
 `completeJob` returned true; a fan-out that stores nothing sends no notice.
 
+Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
+aggregates every terminally failed sibling into one in-app-only `media` notification (title/count,
+first failure reason, `/media/queue?job=<primary>` link, `attemptedArtifacts`/`savedArtifacts`/
+`droppedArtifacts` metadata) so a paid batch never silently loses images. Successful siblings and
+still-retryable siblings do not notify.
+
 ## The 10 categories — three lockstep places
 
 Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget`,
