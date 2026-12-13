@@ -114,6 +114,22 @@ describe('InsightsTab', () => {
     expect(onSectionChange).not.toHaveBeenCalled();
   });
 
+  it('only references a mounted tabpanel', () => {
+    render(<InsightsTab section="best-time" onSectionChange={vi.fn()} />);
+
+    for (const tab of screen.getAllByRole('tab')) {
+      const controls = tab.getAttribute('aria-controls');
+      if (controls) {
+        expect(document.getElementById(controls)).not.toBeNull();
+      }
+    }
+    expect(
+      screen
+        .getByRole('tab', { name: 'Recommendations' })
+        .getAttribute('aria-controls'),
+    ).toBeNull();
+  });
+
   it('selects a panel by click and unmounts the previous panel hook', () => {
     const onSectionChange = vi.fn();
     render(<ControlledInsights initialSection="best-time" onChange={onSectionChange} />);
