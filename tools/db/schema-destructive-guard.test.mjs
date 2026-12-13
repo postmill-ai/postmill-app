@@ -585,6 +585,65 @@ test('does not flag commented or string-literal rename text inside a code body',
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('flags renames built by a dynamic EXECUTE expression', () => {
+  // The command string may be wrapped in format(...) or parentheses, or built
+  // from concatenated and dollar-quoted literals; all of them run at migration
+  // time and must be scanned as SQL.
+  const sql =
+    "DO $$ BEGIN EXECUTE format('ALTER TABLE x RENAME TO y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENAME TO y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x ' || 'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE format($fmt$ALTER TABLE x RENAME TO y$fmt$); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(findings.length, 4, result.stderr);
+});
+
+test('does not flag EXECUTE parameters, INTO targets or RAISE messages', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE format('SELECT %I', 't') USING 'ALTER TABLE x RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE format('SELECT %I', 't') INTO rec; END $$;\n" +
+    "DO $$ BEGIN RAISE NOTICE format('ALTER TABLE x RENAME TO y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('reports an E-string body escape on its original line', () => {
+  // `\n` in an E-string decodes to a newline without moving the source line, so
+  // a one-line body must still report line 1 and quote the statement text. The
+  // function AS E'...' form has the same mapping.
+  const sql =
+    "DO E'BEGIN\\nALTER TABLE x RENAME TO y; END';\n" +
+    "CREATE FUNCTION f() RETURNS void AS E'BEGIN\\nALTER TABLE x RENAME TO y; END' LANGUAGE plpgsql;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /\[RENAME TABLE\] \(line 1\): DO E'BEGIN\\nALTER TABLE x RENAME TO y; END';/
+  );
+  assert.match(
+    result.stderr,
+    /\[RENAME TABLE\] \(line 2\): CREATE FUNCTION f\(\) RETURNS void AS E'BEGIN\\nALTER TABLE x RENAME TO y; END' LANGUAGE plpgsql;/
+  );
+});
+
+test('maps an E-string body finding to the original multi-line source', () => {
+  const sql = "DO E'BEGIN\n  ALTER TABLE x RENAME TO y;\nEND';";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\): ALTER TABLE x RENAME TO y;/);
+});
+
 test('detects rename keywords split across lines', () => {
   const sql =
     'ALTER TABLE "X" RENAME\nCOLUMN "a" TO "b";\n' +
