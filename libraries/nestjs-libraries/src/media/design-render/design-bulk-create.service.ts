@@ -154,11 +154,12 @@ export class DesignBulkCreateService extends DesignBulkService {
   }
 
   /**
-   * Persist a File row for an object the caller just wrote. `saveGeneratedMedia`
-   * runs the hosted-quota gate while persisting the row, so a refusal can arrive
-   * after the bytes are already in tenant storage — remove the just-written
-   * object in that case so the bucket keeps no unreferenced paid artifact.
-   * A cleanup failure is warn-only and never masks the original refusal.
+   * Persist a File row for an object the caller just wrote. The caller gates the
+   * hosted meter before writing, but `saveGeneratedMedia` re-checks it while
+   * persisting the row — a concurrent job can consume the headroom in between,
+   * and the row insert can fail on its own. Remove the just-written object so the
+   * bucket keeps no unreferenced paid artifact; a cleanup failure is warn-only
+   * and never masks the original refusal.
    */
   private async _saveOrDiscard<T>(
     adapter: IStorageAdapter,
@@ -505,6 +506,8 @@ export class DesignBulkCreateService extends DesignBulkService {
             owned: false,
           };
         } else {
+          // KAN-1701: gate the hosted meter before the paid write.
+          await this._storageService.assertWithinQuota(orgId, bytes.length);
           const path = await adapter.writeBuffer(
             bytes,
             metadata.format === 'jpeg' ? 'image/jpeg' : `image/${metadata.format || 'png'}`,
@@ -569,6 +572,8 @@ export class DesignBulkCreateService extends DesignBulkService {
     data: { name: string; bytes: Buffer; folderId?: string; jobId: string }
   ): Promise<{ id: string; path: string }> {
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    // KAN-1701: refuse before the paid write; saveGeneratedMedia re-checks after.
+    await this._storageService.assertWithinQuota(orgId, data.bytes.length);
     const path = await adapter.writeBuffer(data.bytes, 'image/png');
     return this._saveOrDiscard(adapter, path, () =>
       this._fileService.saveGeneratedMedia(orgId, {
@@ -587,6 +592,8 @@ export class DesignBulkCreateService extends DesignBulkService {
     data: { name: string; bytes: Buffer; folderId?: string; jobId: string; thumbnail?: string }
   ): Promise<{ id: string; path: string }> {
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    // KAN-1701: same pre-write gate + delete-on-refused-save as _saveBuffer.
+    await this._storageService.assertWithinQuota(orgId, data.bytes.length);
     const path = await adapter.writeBuffer(data.bytes, data.name.endsWith('.csv') ? 'text/csv' : 'application/zip');
     const created = await this._saveOrDiscard(adapter, path, () =>
       this._fileService.saveGeneratedMedia(orgId, {
@@ -851,6 +858,8 @@ export class DesignBulkCreateService extends DesignBulkService {
           },
           ...zipEntries,
         ], zipPath, (path) => adapter.readFileStream(path));
+        // KAN-1701: gate the hosted meter before the paid batch write.
+        await this._storageService.assertWithinQuota(orgId, zipSize);
         artifactPath = await adapter.writeFileStream(zipPath, 'application/zip');
       } finally {
         await rm(temporaryDirectory, { recursive: true, force: true });

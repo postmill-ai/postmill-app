@@ -114,6 +114,7 @@ const makeService = (over: {
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => assetAdapter),
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
+    assertWithinQuota: vi.fn(async () => undefined),
   };
   const brandsService = {
     getCustomFonts: vi.fn(async () => over.customFonts ?? []),
@@ -339,6 +340,59 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: expect.stringMatching(/over the 1 GB export ceiling/),
     });
+  });
+
+  // KAN-1701: the export gates the hosted meter before the paid write, and the
+  // post-write save/discard helper covers the remaining race.
+  it('refuses before writing when the hosted quota is already exhausted', async () => {
+    const { service, aiSettings, localAdapter, fileService, storageService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    storageService.assertWithinQuota.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', expect.any(Number));
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: expect.stringContaining('storage limit'),
+    });
+  });
+
+  it('skips the thumbnail copy when the hosted meter refuses it', async () => {
+    const designPreviewService = { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) };
+    const { service, aiSettings, localAdapter, fileService, storageService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+      designPreviewService,
+    });
+    storageService.assertWithinQuota
+      .mockResolvedValueOnce(undefined) // the .pdesign artifact fits
+      .mockRejectedValueOnce(
+        new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+      );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(localAdapter.removeFile).not.toHaveBeenCalled();
+    expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' }),
+    );
   });
 
   // KAN-1701: saveGeneratedMedia runs the hosted-quota gate while persisting the

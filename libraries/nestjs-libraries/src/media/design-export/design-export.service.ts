@@ -182,11 +182,12 @@ export class DesignExportService {
   ) {}
 
   /**
-   * Persist a File row for an object the caller just wrote. `saveGeneratedMedia`
-   * runs the hosted-quota gate while persisting the row, so a refusal can arrive
-   * after the bytes are already in tenant storage — remove the just-written
-   * object in that case so the bucket keeps no unreferenced paid artifact.
-   * A cleanup failure is warn-only and never masks the original refusal.
+   * Persist a File row for an object the caller just wrote. The caller gates the
+   * hosted meter before writing, but `saveGeneratedMedia` re-checks it while
+   * persisting the row — a concurrent job can consume the headroom in between,
+   * and the row insert can fail on its own. Remove the just-written object so the
+   * bucket keeps no unreferenced paid artifact; a cleanup failure is warn-only
+   * and never masks the original refusal.
    */
   async #saveOrDiscard<T>(
     adapter: IStorageAdapter,
@@ -350,6 +351,12 @@ export class DesignExportService {
       const { name, bytes, previewPath, previewBuffer, metadata } = await this._buildBundle(orgId, jobId, payload);
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+
+      // KAN-1701: refuse BEFORE the paid write. saveGeneratedMedia re-checks the
+      // quota while persisting the File row, so a near-cap org used to find its
+      // .pdesign bytes already in the tenant bucket when that check threw.
+      await this._storageService.assertWithinQuota(orgId, bytes.length);
+
       const path = await adapter.writeBuffer(bytes, 'application/zip');
       const created = await this.#saveOrDiscard(adapter, path, () =>
         this._fileService.saveGeneratedMedia(orgId, {
@@ -375,6 +382,10 @@ export class DesignExportService {
         try {
           const previewBytes = previewBuffer ?? await adapter.readFile(previewPath!);
           const ext = previewPath ? pathExtension(previewPath) : undefined;
+          // The thumbnail copy is paid bytes too: gate it before the write. A
+          // refusal just skips the best-effort thumbnail (the export completes),
+          // and a metadata-save failure below discards the copy.
+          await this._storageService.assertWithinQuota(orgId, previewBytes.length);
           const copiedPath = await adapter.writeBuffer(
             previewBytes,
             ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png'

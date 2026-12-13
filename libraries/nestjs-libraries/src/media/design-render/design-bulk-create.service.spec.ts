@@ -150,6 +150,7 @@ const makeService = () => {
   const storageService = {
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
     resolveAdapterForFolder: vi.fn(async () => ({ readFile })),
+    assertWithinQuota: vi.fn(async () => undefined),
   };
   const aiMediaService = {
     saveUrlToFile: vi.fn(async (_org: string, url: string) => {
@@ -1051,6 +1052,42 @@ describe('DesignBulkCreateService processing', () => {
 describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
   const quotaRefusal = () =>
     new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.');
+
+  it('refuses a row buffer before writing when the hosted quota is exhausted', async () => {
+    const { service, storageService, localAdapter, fileService } = makeService();
+    storageService.assertWithinQuota.mockRejectedValue(quotaRefusal());
+
+    await expect(
+      (service as any)._saveBuffer('org-1', {
+        name: 'row.png',
+        bytes: PNG_BYTES,
+        folderId: 'batch-folder',
+        jobId: 'job-1',
+      }),
+    ).rejects.toThrow('Hosted storage limit reached.');
+
+    // No paid bytes land in the bucket at all.
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', PNG_BYTES.length);
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(localAdapter.removeFile).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('removes the just-written persisted local image when its save is refused', async () => {
+    const { service, aiSettings, localAdapter, fileService } = makeService();
+    fileService.saveGeneratedMedia.mockRejectedValueOnce(quotaRefusal());
+    seedPayload([{ name: 'Only', image: '/uploads/org/uploaded.png' }]);
+
+    await service.processBulkCreate('job-1');
+
+    // The first save is the row image persisted from /uploads/, before any
+    // render or archive is produced; its object is discarded on refusal.
+    expect(fileService.saveGeneratedMedia.mock.calls[0][1].name).toBe('uploaded.png');
+    expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
+      status: 'failed', error: expect.stringContaining('storage limit'),
+    }));
+  });
 
   it('removes the just-written row image when the save is refused', async () => {
     const { service, fileService, localAdapter } = makeService();
