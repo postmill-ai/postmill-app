@@ -52,6 +52,11 @@ const MAX_EXTRA_ARTIFACTS = 8;
 // notice accounts for the full paid set instead of only the attempted prefix.
 const EXTRA_ARTIFACTS_CAP_REASON = `the batch exceeded the ${MAX_EXTRA_ARTIFACTS}-extra-artifact limit.`;
 
+// §6.2 crash-recovery: how many resume passes may treat an unknown-state sibling error (a thrown
+// read/create/claim) as retryable before the batch is reported with that reason and released.
+// Bounds a permanently failing batch so it cannot occupy the sweep forever.
+export const MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS = 5;
+
 function canonicalTerminalMessage(error: string): string {
   return redactError(error, 900)
     .replace(/\{[\s\S]*\}/g, '[provider JSON omitted]')
@@ -104,6 +109,10 @@ interface ExtraArtifactBatchPlan {
   total: number;
   metadata?: MediaArtifactMetadata;
   finalizing?: boolean;
+  // Resume passes that ended on an unknown-state sibling error (a thrown read/create/claim).
+  // Bounded by MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS so a permanently failing batch is eventually
+  // reported instead of being retried forever.
+  attempts?: number;
 }
 
 function serializeExtraArtifactBatch(
@@ -140,6 +149,11 @@ function parseExtraArtifactBatch(raw?: string | null): ExtraArtifactBatchPlan | 
         ? { metadata: parsed.metadata as MediaArtifactMetadata }
         : {}),
       ...(parsed.finalizing === true ? { finalizing: true } : {}),
+      ...(typeof parsed.attempts === 'number' &&
+      Number.isFinite(parsed.attempts) &&
+      parsed.attempts > 0
+        ? { attempts: Math.floor(parsed.attempts) }
+        : {}),
     };
   } catch {
     return null;
@@ -518,7 +532,8 @@ export class MediaJobLifecycleService {
         );
       }
     }
-    return this._landExtraArtifactBatch(primary, plan, durable);
+    const outcome = await this._landExtraArtifactBatch(primary, plan, durable, true);
+    return outcome.saved;
   }
 
   // §6.2 crash-recovery: finish every outstanding batch whose fan-out never completed. Called by
@@ -539,8 +554,18 @@ export class MediaJobLifecycleService {
         await this._clearExtraArtifactBatch(primary);
         continue;
       }
+      // A sibling read/create/claim that throws leaves the sibling in an UNKNOWN state, not a
+      // confirmed loss: its row may already exist and be completed by the next pass. Retry it
+      // (the plan stays outstanding) until the bounded attempt count is reached; only then report
+      // it as dropped, so a paid extra is never cleared away on a transient infrastructure error.
+      const exhausted =
+        !plan.finalizing &&
+        (plan.attempts ?? 0) >= MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS;
       try {
-        await this._landExtraArtifactBatch(primary, plan, true);
+        const outcome = await this._landExtraArtifactBatch(primary, plan, true, !exhausted);
+        if (outcome.retryable > 0 && !exhausted && !plan.finalizing) {
+          await this._recordExtraArtifactAttempt(primary, plan);
+        }
         resumed++;
       } catch (err) {
         // One broken batch never fails the sweep; its plan stays for the next pass.
@@ -564,21 +589,39 @@ export class MediaJobLifecycleService {
   // plan locally and could not persist it. A durable plan is finalized through the CAS/clear
   // path; a non-durable one has nothing to claim or clear, but the extras it landed still need
   // the aggregate notice.
+  //
+  // `retryUnknownErrors` keeps a thrown sibling read/create/claim retryable: the plan stays
+  // outstanding and the next sweep tries that sibling again. It is false for a non-durable live
+  // fan-out (no persisted plan to retry from, so the landed extras must be reported now) and for
+  // a durable batch that has exhausted its bounded attempts (report the unknown state as lost).
   private async _landExtraArtifactBatch(
     primary: AIMediaJob,
     plan: ExtraArtifactBatchPlan,
     durable: boolean,
-  ): Promise<number> {
+    retryUnknownErrors: boolean,
+  ): Promise<{ saved: number; retryable: number }> {
     if (plan.finalizing) {
       // A previous finalizer claimed the notice and died before clearing the plan: send it from
       // the persisted sibling rows instead of leaving the batch silently unnotified.
       const outcome = await this._tallyExtraArtifactBatch(primary, plan);
-      if (outcome.pending > 0) return outcome.saved;
-      return this._notifyExtraArtifactBatch(primary, plan, outcome, true);
+      if (outcome.pending > 0) return { saved: outcome.saved, retryable: 0 };
+      return {
+        saved: await this._notifyExtraArtifactBatch(primary, plan, outcome, true),
+        retryable: 0,
+      };
     }
-    const outcome = await this._landAttemptableExtraArtifacts(primary, plan);
-    if (outcome.pending > 0) return outcome.saved;
-    return this._notifyExtraArtifactBatch(primary, plan, outcome, durable);
+    const outcome = await this._landAttemptableExtraArtifacts(
+      primary,
+      plan,
+      retryUnknownErrors,
+    );
+    if (outcome.pending > 0) {
+      return { saved: outcome.saved, retryable: outcome.retryable };
+    }
+    return {
+      saved: await this._notifyExtraArtifactBatch(primary, plan, outcome, durable),
+      retryable: outcome.retryable,
+    };
   }
 
   // Create/complete each attemptable sibling exactly once. Sibling ids are derived from the
@@ -588,10 +631,12 @@ export class MediaJobLifecycleService {
   private async _landAttemptableExtraArtifacts(
     primary: AIMediaJob,
     plan: ExtraArtifactBatchPlan,
-  ): Promise<{ saved: number; reasons: string[]; pending: number }> {
+    retryUnknownErrors: boolean,
+  ): Promise<{ saved: number; reasons: string[]; pending: number; retryable: number }> {
     let saved = 0;
     const reasons: string[] = [];
     let pending = 0;
+    let retryable = 0;
     for (let index = 0; index < plan.urls.length; index++) {
       const url = plan.urls[index];
       try {
@@ -615,6 +660,8 @@ export class MediaJobLifecycleService {
             reasons.push(extraArtifactFailureReason(after.error));
           } else {
             pending++;
+            // The re-read itself failed: unknown state, so count it as retryable.
+            if (!after) retryable++;
           }
           continue;
         }
@@ -632,15 +679,29 @@ export class MediaJobLifecycleService {
           reasons.push(extraArtifactFailureReason(after.error));
         } else {
           pending++;
+          // The re-read itself failed: unknown state, so count it as retryable.
+          if (!after) retryable++;
         }
       } catch (err) {
-        reasons.push(extraArtifactFailureReason((err as Error).message));
-        this._logger.warn(
-          `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
-        );
+        const message = (err as Error).message;
+        if (retryUnknownErrors) {
+          // Unknown state, not a confirmed loss: the sibling read/create/claim threw, so the row
+          // may exist (and even be completed) by the next pass. Keep the plan outstanding so the
+          // sweep retries the sibling instead of reporting the paid extra as finally dropped.
+          pending++;
+          retryable++;
+          this._logger.warn(
+            `Extra artifact for job ${primary.id} could not be landed yet; will retry: ${message}`,
+          );
+        } else {
+          reasons.push(extraArtifactFailureReason(message));
+          this._logger.warn(
+            `Failed to land extra artifact for job ${primary.id}: ${message}`,
+          );
+        }
       }
     }
-    return { saved, reasons, pending };
+    return { saved, reasons, pending, retryable };
   }
 
   private async _getOrCreateExtraArtifactSibling(
@@ -742,6 +803,38 @@ export class MediaJobLifecycleService {
     const notified = await this._sendExtraArtifactBatchNotice(primary, plan, outcome);
     if (notified) await this._clearExtraArtifactBatch(primary);
     return outcome.saved;
+  }
+
+  // Count an attempt that ended on an unknown-state sibling error. Persisted via CAS from the
+  // current snapshot so a concurrent finalizer (which owns the notice) can never be overwritten;
+  // best-effort because failing to record the attempt must not fail the sweep — the batch simply
+  // gets another retry. Bounded by MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS.
+  private async _recordExtraArtifactAttempt(
+    primary: AIMediaJob,
+    plan: ExtraArtifactBatchPlan,
+  ): Promise<ExtraArtifactBatchPlan | null> {
+    try {
+      const current = await this.getJob(primary.id, primary.organizationId);
+      const expected = current?.extraArtifactsJson;
+      if (!expected) return null;
+      const persisted = parseExtraArtifactBatch(expected);
+      if (!persisted || persisted.finalizing) return null;
+      const attempts =
+        Math.max(persisted.attempts ?? 0, plan.attempts ?? 0) + 1;
+      const next: ExtraArtifactBatchPlan = { ...persisted, attempts };
+      const claimed = await this._aiSettings.claimExtraArtifactBatchState(
+        primary.organizationId,
+        primary.id,
+        expected,
+        JSON.stringify(next),
+      );
+      return claimed ? next : null;
+    } catch (err) {
+      this._logger.warn(
+        `Could not record the extra-artifact attempt for job ${primary.id}: ${(err as Error).message}`,
+      );
+      return null;
+    }
   }
 
   private async _clearExtraArtifactBatch(primary: AIMediaJob): Promise<void> {

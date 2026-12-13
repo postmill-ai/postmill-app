@@ -39,7 +39,10 @@ vi.mock('@postmill-ai/nestjs-libraries/media/reelfarm-slideshow-completion', () 
     mockReelFarmSlideshowOptions(inputJson),
 }));
 
-import { MediaJobLifecycleService } from './media-job-lifecycle.service';
+import {
+  MediaJobLifecycleService,
+  MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS,
+} from './media-job-lifecycle.service';
 import { AIMediaJob } from '@prisma/client';
 
 const tinyJpeg = Buffer.from([
@@ -1403,6 +1406,80 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
       expect(ctx.jobs.get('job-9')!.extraArtifactsJson).toBeNull();
       expect(ctx.jobs.get('job-9')!.extraBatchPending).toBe(false);
+    });
+
+    it('retries an unknown-state sibling read instead of reporting and clearing the batch', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      let failures = 1;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-1-x0' && failures-- > 0) throw new Error('connection pool timeout');
+        return readJob(orgId, id);
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      // The sibling read threw: that is an UNKNOWN state, not a confirmed loss. The plan must
+      // stay outstanding so the next sweep retries the paid extra instead of reporting it lost.
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+      expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+      expect(JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!)).toMatchObject({
+        attempts: 1,
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      // The retry lands the extra and sends the single aggregate notice.
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI image batch ready' }),
+      );
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+    });
+
+    it('reports an unknown-state sibling and releases the plan after the bounded retries', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-1-x0') throw new Error('connection pool timeout');
+        return readJob(orgId, id);
+      });
+
+      // Each pass records one attempt and keeps the plan outstanding.
+      for (let pass = 0; pass < MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS; pass++) {
+        await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+        expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+        expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+      }
+
+      // The bounded guard stops retrying forever: the unknown state is reported once and the
+      // plan is released so the sweep stops selecting the batch.
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch not saved',
+          message:
+            'None of the 1 extra image file from this batch could be saved: connection pool timeout',
+        }),
+      );
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
     });
   });
 

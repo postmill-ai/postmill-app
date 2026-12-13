@@ -90,7 +90,11 @@ sent only after every attemptable sibling is terminal. The notice is cleared fro
 after `notify()` succeeds, so a failed notification is retried instead of lost; the CAS that elects
 the notifier prevents a live fan-out racing the sweep from sending a duplicate. A sibling that is
 still in flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never
-reported as lost. The durable plan governs resumability, not whether the live fan-out notifies: a
+reported as lost. A thrown sibling read/create/claim is an unknown state, not a confirmed loss: the
+plan stays outstanding and the next sweep retries that sibling. Retries are bounded
+(`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS` resume passes), after which the unknown state is reported in the
+aggregate notice and the plan is released, so a permanently failing batch cannot occupy the sweep
+forever. The durable plan governs resumability, not whether the live fan-out notifies: a
 direct caller whose best-effort plan write fails still sends the aggregate notice for the extras it
 landed (there is no persisted state to claim or clear, and the sweep cannot discover that batch).
 
