@@ -74,8 +74,24 @@ class WalletAuthCapability implements AuthCapability {
   }
 
   async getToken(code: string): Promise<string> {
-    const { publicKey, challenge, signature } = parsePayload(code);
+    // A callback payload is attacker-controlled: non-base64, non-JSON,
+    // non-object and malformed hex must fail closed as '' (a recoverable 400
+    // in checkExists), never escape as a SyntaxError/TypeError/500 to Sentry
+    // (KAN-1349).
+    let payload: unknown;
+    try {
+      payload = parsePayload(code);
+    } catch {
+      return '';
+    }
 
+    // JSON.parse accepts `null` and primitives; destructuring those would throw
+    // a TypeError (another 500). Only an object can carry the fields below.
+    if (!payload || typeof payload !== 'object') {
+      return '';
+    }
+
+    const { publicKey, challenge, signature } = payload as Partial<WalletPayload>;
     if (!publicKey || !challenge || !signature) {
       return '';
     }
@@ -85,20 +101,19 @@ class WalletAuthCapability implements AuthCapability {
       return '';
     }
 
-    const publicKeyUint8 = bs58.decode(publicKey);
-    const messageUint8 = new TextEncoder().encode(challenge);
-    const signatureUint8 = hexToUint8Array(signature);
-    const isValid = nacl.sign.detached.verify(
-      messageUint8,
-      signatureUint8,
-      publicKeyUint8,
-    );
-
-    if (!isValid) {
+    let isValid = false;
+    try {
+      isValid = nacl.sign.detached.verify(
+        new TextEncoder().encode(challenge),
+        hexToUint8Array(signature),
+        bs58.decode(publicKey),
+      );
+    } catch {
+      // Odd-length/invalid hex, non-base58 public key, wrong-length inputs.
       return '';
     }
 
-    return code;
+    return isValid ? code : '';
   }
 
   /**
