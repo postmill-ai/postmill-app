@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 import type { DashboardSummary } from '@postmill-ai/frontend/components/dashboard/hooks/useDashboardSummary';
@@ -60,6 +60,21 @@ describe('SettingsIndexComponent', () => {
     expect(hrefs).toContain('/settings/webhooks');
     // The campaigns shortcut deliberately leaves the settings surface.
     expect(hrefs).toContain('/campaigns');
+  });
+
+  it('identifies the Campaigns card as a destination outside Settings', () => {
+    renderIndex();
+
+    const link = screen.getByRole('link', { name: 'Campaigns (leaves Settings)' });
+    expect(link.getAttribute('href')).toBe('/campaigns');
+    expect(link.getAttribute('target')).toBeNull();
+    expect(within(link).getByText('Opens Campaigns')).toBeTruthy();
+    expect(
+      within(link).getByText(
+        'Opens the Campaigns page, where you can organize posts, channels, files, and planning notes.',
+      ),
+    ).toBeTruthy();
+    expect(link.querySelector('[data-slot="settings-nav-external-icon"]')).toBeTruthy();
   });
 
   it('reuses the nav copy verbatim rather than inventing new strings', () => {

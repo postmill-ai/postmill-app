@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -118,6 +118,64 @@ describe('UsageTab', () => {
 
     expect(screen.queryByText('Plan usage this cycle')).toBeNull();
     expect(screen.getByText('AI spend')).toBeTruthy();
+  });
+
+  it('labels both periods and reconciles displayed scope and provider cents', () => {
+    mockedUseUsage.mockReturnValue(ok({ billingEnabled: false }));
+    mockedUseAiUsage.mockReturnValue(
+      ok({
+        ...aiUsage,
+        byScope: [
+          { scope: 'utility', _sum: { costUsd: 0.01 } },
+          { scope: 'generator', _sum: { costUsd: 0 } },
+          { scope: 'media', _sum: { costUsd: 0 } },
+        ],
+        byProvider: [
+          {
+            provider: 'openai',
+            monthlySpendUsd: 0.01,
+            dailySpendUsd: 0,
+            monthlyCap: null,
+            dailyCap: null,
+            remainingMonthly: null,
+            remainingDaily: null,
+          },
+          {
+            provider: '__other__',
+            monthlySpendUsd: 0,
+            dailySpendUsd: 0,
+            monthlyCap: null,
+            dailyCap: null,
+            remainingMonthly: null,
+            remainingDaily: null,
+          },
+        ],
+        totalSpendUsd: 0.01,
+        monthlySpendUsd: 0.01,
+        dailySpendUsd: 0,
+        budget: null,
+      }),
+    );
+
+    render(<UsageTab />);
+
+    expect(screen.getByText('Month to date (UTC)')).toBeTruthy();
+    expect(screen.getByText('Month to date and today (UTC)')).toBeTruthy();
+    expect(screen.getByText('Other / removed providers')).toBeTruthy();
+
+    const scope = screen.getByText('Spend by Scope').parentElement
+      ?.parentElement as HTMLElement;
+    const scopeCents = within(scope)
+      .getAllByText(/^\$\d+\.\d{2}$/)
+      .reduce((sum, value) => sum + Math.round(Number(value.textContent!.slice(1)) * 100), 0);
+    expect(scopeCents).toBe(1);
+
+    const providerPanel = screen.getByText('Spend by Provider').closest('section') as HTMLElement;
+    const providerCents = within(providerPanel)
+      .getAllByText('Monthly cap')
+      .map((label) => label.nextElementSibling?.textContent ?? '')
+      .reduce((sum, value) => sum + Math.round(Number(value.slice(1).split(' ')[0]) * 100), 0);
+    expect(providerCents).toBe(1);
   });
 
   it('explains a permission failure rather than claiming there is no data', () => {

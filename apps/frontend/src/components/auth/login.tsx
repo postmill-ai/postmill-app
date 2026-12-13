@@ -1,4 +1,5 @@
 'use client';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { useForm, SubmitHandler, FormProvider } from 'react-hook-form';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -107,7 +108,7 @@ export function Login() {
       }
       setLoading(false);
     } else {
-      localStorage.setItem('lastLogin', new Date().toISOString());
+      storageSet('local', 'lastLogin', new Date().toISOString());
     }
   };
 
@@ -141,7 +142,11 @@ export function Login() {
 
   return (
     <FormProvider {...form}>
-      <form className="flex-1 flex" onSubmit={form.handleSubmit(onSubmit)}>
+      <form
+        className="flex-1 flex"
+        method="post"
+        onSubmit={form.handleSubmit(onSubmit)}
+      >
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">
