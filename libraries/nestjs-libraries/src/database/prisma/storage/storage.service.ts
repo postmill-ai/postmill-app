@@ -1184,9 +1184,9 @@ export class StorageService {
   }
 
   /**
-   * Return the set of public URL prefixes that storage objects for this org may
-   * have. Used by /files/save-media and /files/bulk/save to validate that a
-   * client-supplied path actually belongs to the org's storage.
+   * Map every public URL prefix an org's storage objects may use to the
+   * provider that owns it. A `null` config means the platform base adapter
+   * (platform S3, or local disk under FRONTEND_URL/uploads).
    *
    * Platform storage is tenant-partitioned (`<publicUrl>/<orgId>/...`), so the
    * shared platform base must be scoped to this org's directory here — a bare
@@ -1194,24 +1194,38 @@ export class StorageService {
    * provider configs stay as configured; their public URL is already scoped to
    * the org.
    */
-  async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
-    const prefixes: string[] = [];
+  private async getOrgStoragePathOwners(
+    orgId: string
+  ): Promise<Array<{ prefix: string; config: StorageConfigRow | null }>> {
+    const owners: Array<{ prefix: string; config: StorageConfigRow | null }> = [];
     const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
-      prefixes.push(`${frontendUrl}/uploads/${orgId}/`);
+      owners.push({
+        prefix: `${frontendUrl}/uploads/${orgId}/`,
+        config: null,
+      });
     }
 
     const platform = getPlatformStorageConfig();
     if (platform.provider === 's3') {
-      prefixes.push(`${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`);
+      owners.push({
+        prefix: `${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`,
+        config: null,
+      });
     } else if (process.env.S3_PUBLIC_URL) {
-      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`);
+      owners.push({
+        prefix: `${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`,
+        config: null,
+      });
     }
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
       if (config.publicUrl) {
-        prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
+        owners.push({
+          prefix: config.publicUrl.replace(/\/$/, '') + '/',
+          config: config as StorageConfigRow,
+        });
         continue;
       }
       if (
@@ -1232,14 +1246,57 @@ export class StorageService {
       try {
         const prefix = this.#buildAdapter(config).getFileUrl('');
         if (/^https?:\/\//i.test(prefix)) {
-          prefixes.push(prefix.endsWith('/') ? prefix : `${prefix}/`);
+          owners.push({
+            prefix: prefix.endsWith('/') ? prefix : `${prefix}/`,
+            config: config as StorageConfigRow,
+          });
         }
       } catch {
         // A config that cannot derive a public reference never persists one.
       }
     }
 
-    return [...new Set(prefixes)];
+    return owners;
+  }
+
+  /**
+   * Return the set of public URL prefixes that storage objects for this org may
+   * have. Used by /files/save-media and /files/bulk/save to validate that a
+   * client-supplied path actually belongs to the org's storage.
+   */
+  async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
+    const owners = await this.getOrgStoragePathOwners(orgId);
+    return [...new Set(owners.map((owner) => owner.prefix))];
+  }
+
+  /**
+   * Resolve the provider that owns a stored object by matching its path/URL
+   * against the org's storage prefixes. Unlike `resolveAdapterForFolder`, this
+   * follows the object's location, not the folder it is being filed into, so a
+   * save can read the bytes before copying them to a folder on another provider.
+   * Returns null for a path outside every org-owned prefix.
+   */
+  async resolveAdapterForPathWithConfigId(
+    filePath: string,
+    orgId: string
+  ): Promise<{ adapter: IStorageAdapter; configId: string | null } | null> {
+    const owners = await this.getOrgStoragePathOwners(orgId);
+    const match = owners
+      .filter((owner) => filePath.startsWith(owner.prefix))
+      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    if (!match) return null;
+
+    if (match.config) {
+      return {
+        adapter: this.#buildAdapter(match.config),
+        configId: match.config.id,
+      };
+    }
+
+    return {
+      adapter: await this.getBaseAdapterForOrg(orgId),
+      configId: null,
+    };
   }
 
   // Resolve the storage adapter for a given folder by walking the parentId

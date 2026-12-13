@@ -267,15 +267,26 @@ export class FilesController {
       return false;
     }
     try {
-      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-      return await this._fileService.saveFile(
+      const imported = await this._fileService.importFromPath(
         org.id,
-        body.name,
         body.path,
-        body.originalName || undefined,
-        body.folderId,
-        fileSize
+        body.folderId
       );
+      try {
+        return await this._fileService.saveFile(
+          org.id,
+          body.name,
+          imported.path ?? body.path,
+          body.originalName || undefined,
+          body.folderId,
+          imported.fileSize
+        );
+      } catch (err) {
+        // A cross-provider import copied the bytes into the folder's provider;
+        // if the row cannot be written, do not leave the copy behind.
+        await imported.cleanup?.();
+        throw err;
+      }
     } catch (err) {
       // The Transloadit export is already written to storage before this route
       // runs. A refused save (quota, folder ownership, DB error) must not leave
@@ -486,8 +497,17 @@ export class FilesController {
   ) {
     const items = await Promise.all(
       body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+        const imported = await this._fileService.importFromPath(
+          org.id,
+          item.path,
+          item.folderId
+        );
+        return {
+          ...item,
+          path: imported.path ?? item.path,
+          fileSize: imported.fileSize,
+          ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+        };
       })
     );
     return this._fileService.bulkSave(org.id, items);

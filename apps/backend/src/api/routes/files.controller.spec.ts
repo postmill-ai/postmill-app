@@ -482,6 +482,36 @@ describe('FilesController', () => {
         expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
       });
     });
+
+    it('saves a cross-provider copy at its new path and cleans it up on failure', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new Error('row write failed'));
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toThrow('row write failed');
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://byo.example.com/copied.png',
+        undefined,
+        'folder-1',
+        4,
+      );
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
   });
 
   // ---------------------------------------------------------------------------
