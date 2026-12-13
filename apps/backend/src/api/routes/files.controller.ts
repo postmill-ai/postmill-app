@@ -495,7 +495,7 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
+    const settled = await Promise.allSettled(
       body.items.map(async (item) => {
         const imported = await this._fileService.importFromPath(
           org.id,
@@ -510,7 +510,27 @@ export class FilesController {
         };
       })
     );
-    return this._fileService.bulkSave(org.id, items);
+    const failure = settled.find((result) => result.status === 'rejected');
+    if (failure) {
+      // A sibling import can fail after another item already copied its bytes
+      // into the destination provider. Those copies have no row to own them,
+      // so remove them before surfacing the error. Cleanup is best-effort:
+      // a removal failure must not mask the import error.
+      await Promise.allSettled(
+        settled.flatMap((result) =>
+          result.status === 'fulfilled' && result.value.cleanup
+            ? [result.value.cleanup()]
+            : []
+        )
+      );
+      throw failure.reason;
+    }
+    return this._fileService.bulkSave(
+      org.id,
+      settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
+      )
+    );
   }
 
   @Post('/:id/usage')
