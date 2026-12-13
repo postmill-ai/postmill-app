@@ -70,8 +70,9 @@ export class RefreshIntegrationService {
     // and the refresh paths of analytics, comment sync and inbox replies run
     // outside publish, so they must enter the channel's VPN dispatcher here —
     // the single chokepoint every token refresh goes through. Non-fatal
-    // resolution (undefined = direct egress) keeps a VPN misconfig from blocking
-    // the refresh.
+    // resolution keeps a VPN misconfig from blocking the refresh: undefined
+    // inherits an already-active dispatcher (a refresh nested inside a
+    // channel-scoped release deletion) and otherwise means direct egress.
     const vpnDispatcher =
       await this._orgVpnConfigService.resolveDispatcherForIntegration(
         integration.organizationId,

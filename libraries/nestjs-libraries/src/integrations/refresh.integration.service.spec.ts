@@ -4,7 +4,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { getVpnDispatcher, runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const mockAuthTokenDetails = {
   id: 'auth-1',
@@ -104,6 +104,29 @@ describe('RefreshIntegrationService', () => {
       expect(
         mockVpnConfigService.resolveDispatcherForIntegration,
       ).toHaveBeenCalledWith('org-1', undefined, 'x');
+    });
+
+    it('keeps an already-active channel dispatcher when re-resolution finds none', async () => {
+      // Release remote-delete resolves the channel dispatcher and calls the
+      // token refresh inside it. If the refresh's own resolution returns
+      // undefined (selection cleared mid-request, transient config read
+      // failure), it must inherit the ambient dispatcher instead of opening an
+      // empty context that would leak the server IP.
+      const ambient = { tag: 'ambient-vpn' } as any;
+      let seen: unknown;
+      mockVpnConfigService.resolveDispatcherForIntegration.mockResolvedValue(
+        undefined,
+      );
+      mockRefreshToken.mockImplementation(async () => {
+        seen = getVpnDispatcher();
+        return mockAuthTokenDetails;
+      });
+
+      await runWithVpnDispatcher(ambient, () =>
+        service.refresh(mockIntegration as any),
+      );
+
+      expect(seen).toBe(ambient);
     });
 
     it('successfully refreshes token and updates integration', async () => {
