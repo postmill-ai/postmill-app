@@ -5054,7 +5054,7 @@
   "setup_step_storage": "Storage",
   "setup_step_shortlinks": "Короткие ссылки",
   "setup_step_vpn": "VPN",
-  "setup_llm_title": "Turn on AI",
+  "setup_llm_title": "Включить ИИ",
   "setup_llm_subtitle": "Подключите собственный ключ API провайдера ИИ, чтобы Postmill помогал писать посты, ответы и описания медиа.",
   "setup_ai_key_help_link": "How do I get a key? (2 min)",
   "setup_ai_chat_subscription_warning": "Heads up: a ChatGPT Plus or Claude Pro chat subscription doesn't include an API key. Keys come from the AI company's developer site and are billed separately there.",
