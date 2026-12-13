@@ -268,7 +268,10 @@ Invariants:
   does not match the configured vector-store dimension indexes text-only instead of failing the job
   (the dimension is checked from the catalog entry before the call and from the returned vectors
   after it, for hubs that do not declare one). Those rows carry a `:text-only` content-hash suffix
-  that no later run reproduces, so a backfill re-indexes them with vectors once a model is available.
+  that also records the embedding configuration that produced them (provider/model id and store
+  dimension, or `none`). An unchanged source under the same configuration is skipped, so a repeated
+  backfill is a no-op that neither rewrites chunks nor calls (pays) the provider; a changed
+  configuration re-indexes it once so it can gain vectors.
   An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
   before any rows or content hash are committed; the job is retried and a later backfill indexes the
   source once the provider is fixed. The Knowledge status reports the embedding model the org's AI

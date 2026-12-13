@@ -300,7 +300,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
     if (
       existing &&
-      existing.contentHash === contentHash &&
+      (await this._isContentUnchanged(params.organizationId, contentHash, existing.contentHash)) &&
       !(await this._hasDeadLetter({
         organizationId: params.organizationId,
         sourceType: params.sourceType,
@@ -382,10 +382,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     let embeddings: number[][] = [];
     // A provider with no embedding capability (or a model whose vectors do not
     // fit the vector store) indexes text-only (BM25 still finds it) instead of
-    // dead-lettering every source. The committed hash gets a suffix that can
-    // never match a later computed hash, so a backfill after an embedding model
-    // is configured (or the store dimension is fixed) re-indexes the source with
-    // vectors.
+    // dead-lettering every source. The committed hash gets a suffix that records
+    // the embedding configuration that produced it, so a backfill skips the
+    // source while that configuration is unchanged and re-indexes it with
+    // vectors once a model/dimension change makes embedding possible.
     let textOnly = false;
     if (pgvectorAvailable || useExternal) {
       // A previous attempt may have paid for embeddings and then failed while
@@ -422,9 +422,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       organizationId,
       sourceType,
       sourceId,
-      // Text-only rows carry a hash no later run can reproduce, so configuring
-      // an embedding model re-indexes them instead of skipping them forever.
-      contentHash: textOnly ? `${contentHash}:text-only` : contentHash,
+      // Text-only rows carry the embedding configuration they were written
+      // under, so an unchanged source is skipped while that configuration still
+      // cannot embed and re-indexed when it changes.
+      contentHash: textOnly
+        ? this._textOnlyContentHash(contentHash, await this._embeddingConfigSignature(organizationId))
+        : contentHash,
       indexVersion,
       chunks,
       embeddings,
@@ -1046,8 +1049,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     return { indexed };
   }
 
-  // Indexes one source for backfill: skips empties, skips unchanged content (contentHash),
-  // and tags embedding spend with scope='backfill' + the initiating admin (userId).
+  // Indexes one source for backfill: skips empties, skips unchanged content
+  // (including an unchanged text-only row under the same embedding
+  // configuration), and tags embedding spend with scope='backfill' + the
+  // initiating admin (userId).
   private async _backfillOne(
     organizationId: string,
     sourceType: string,
@@ -1077,7 +1082,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
-    if (existing && existing.contentHash === contentHash) return 0;
+    if (await this._isContentUnchanged(organizationId, contentHash, existing?.contentHash)) return 0;
 
     const indexVersion = await this._aiRagRepository.allocateSourceVersion(
       organizationId,
@@ -1678,6 +1683,64 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     return createHash('sha256').update(str).digest('hex');
   }
 
+  // A text-only source has no vectors by design, so its committed content hash
+  // also records the embedding configuration that produced it. The suffix can
+  // never be produced from content alone, so no caller mistakes a text-only row
+  // for a vectorized one.
+  private _textOnlyContentHash(contentHash: string, signature: string): string {
+    return `${contentHash}:text-only:${signature}`;
+  }
+
+  // The stored signature for `contentHash`, or null when the stored hash is a
+  // plain (vectorized) hash or belongs to different content.
+  private _storedTextOnlySignature(storedHash: string, contentHash: string): string | null {
+    const prefix = `${contentHash}:text-only`;
+    if (!storedHash.startsWith(prefix)) return null;
+    // Legacy bare `:text-only` rows yield '' and therefore re-index once.
+    return storedHash.slice(prefix.length).replace(/^:/, '');
+  }
+
+  // Cheap (no provider request) identity of the embedding configuration. A
+  // change — a model being configured, the vector-store dimension changing, the
+  // provider switching — is the only reason a text-only source can now gain
+  // vectors.
+  private async _embeddingConfigSignature(organizationId: string): Promise<string> {
+    try {
+      const rag = await this._getRagSettings();
+      const dimension = rag.embeddingDimension || DEFAULT_EMBEDDING_DIMENSION;
+      const resolved = await this._aiModelProvider.resolveEmbeddingModel('utility', organizationId, {
+        modelId: rag.embeddingModel,
+        dimension,
+      });
+      return resolved
+        ? `${resolved.providerId}/${resolved.modelId}@${dimension}`
+        : `none@${dimension}`;
+    } catch {
+      // A failed probe must never make a source look indexed forever: `unknown`
+      // signatures never compare equal, so the next run retries it.
+      return 'unknown';
+    }
+  }
+
+  /**
+   * True when the stored hash still covers this exact content for the current
+   * embedding configuration. A text-only row is unchanged only while the
+   * configuration that produced it is unchanged; otherwise a backfill/save
+   * re-indexes it so it can gain vectors.
+   */
+  private async _isContentUnchanged(
+    organizationId: string,
+    contentHash: string,
+    storedHash: string | null | undefined,
+  ): Promise<boolean> {
+    if (!storedHash) return false;
+    if (storedHash === contentHash) return true;
+
+    const storedSignature = this._storedTextOnlySignature(storedHash, contentHash);
+    if (!storedSignature || storedSignature === 'unknown') return false;
+    return storedSignature === (await this._embeddingConfigSignature(organizationId));
+  }
+
   private async _isRagEnabled(organizationId?: string): Promise<boolean> {
     const ragSettings = await this._getRagSettings();
     if (!ragSettings.enabled) return false;
@@ -1724,7 +1787,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         post.id,
       );
 
-      if (existing && existing.contentHash === contentHash) continue;
+      if (await this._isContentUnchanged(organizationId, contentHash, existing?.contentHash)) continue;
 
       const indexVersion = await this._aiRagRepository.allocateSourceVersion(
         organizationId,
