@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "Bu gönderi, seçili {{count}} kanalda yayınlanmayacak. Hesaplarınız Postmill'e bağlı kalacak.",
   "select_all": "Tümünü seç",
   "using_same_text_as_all_channels": "Tüm kanallarla aynı metin kullanılıyor",
+  "apply_channel_changes_before_saving": "Kaydetmeden önce kanal değişikliklerinizi uygulamak için Tamamlandı’yı seçin",
   "help": "Yardım",
   "replay_this_pages_tour": "Bu sayfanın turunu tekrar oynat",
   "guided_tour_step_count": "{{total}} adımdan {{current}}.",

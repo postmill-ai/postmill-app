@@ -64,6 +64,7 @@
   "clear_channels_from_post_description_other": "لن يُنشر هذا المنشور في {{count}} قناة محددة. ستبقى حساباتك متصلة بـ Postmill.",
   "select_all": "تحديد الكل",
   "using_same_text_as_all_channels": "يستخدم النص نفسه المستخدم في كل القنوات",
+  "apply_channel_changes_before_saving": "اختر تم لتطبيق تغييرات القنوات قبل الحفظ",
   "help": "المساعدة",
   "replay_this_pages_tour": "إعادة جولة هذه الصفحة",
   "guided_tour_step_count": "الخطوة {{current}} من {{total}}",

@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "This post won't go to the {{count}} selected channels. Your accounts stay connected to Postmill.",
   "select_all": "Select all",
   "using_same_text_as_all_channels": "Using the same text as All channels",
+  "apply_channel_changes_before_saving": "Select Done to apply your channel changes before saving",
   "help": "Help",
   "replay_this_pages_tour": "Replay this page's tour",
   "guided_tour_step_count": "Step {{current}} of {{total}}",

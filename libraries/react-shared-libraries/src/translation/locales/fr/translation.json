@@ -58,6 +58,7 @@
   "clear_channels_from_post_description_other": "Ce post ne sera pas publié sur les {{count}} canaux sélectionnés. Vos comptes restent connectés à Postmill.",
   "select_all": "Tout sélectionner",
   "using_same_text_as_all_channels": "Utilise le même texte que Tous les canaux",
+  "apply_channel_changes_before_saving": "Sélectionnez Terminé pour appliquer vos modifications de canaux avant d’enregistrer",
   "help": "Aide",
   "replay_this_pages_tour": "Revoir la visite de cette page",
   "guided_tour_step_count": "Étape {{current}} sur {{total}}",

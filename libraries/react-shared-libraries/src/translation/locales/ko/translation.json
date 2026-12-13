@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "이 게시물은 선택한 채널 {{count}}개에 게시되지 않습니다. 계정은 Postmill에 연결된 상태로 유지됩니다.",
   "select_all": "모두 선택",
   "using_same_text_as_all_channels": "모든 채널과 동일한 텍스트를 사용하는 중입니다",
+  "apply_channel_changes_before_saving": "저장하기 전에 완료를 선택하여 채널 변경 사항을 적용하세요",
   "help": "도움말",
   "replay_this_pages_tour": "이 페이지 둘러보기 다시 보기",
   "guided_tour_step_count": "{{total}}단계 중 {{current}}단계",

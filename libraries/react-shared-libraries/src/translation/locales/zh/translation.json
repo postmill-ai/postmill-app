@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "此帖子不会发布到所选的 {{count}} 个频道。您的帐户仍将连接到 Postmill。",
   "select_all": "全选",
   "using_same_text_as_all_channels": "正在使用与所有频道相同的文本",
+  "apply_channel_changes_before_saving": "保存前请选择“完成”以应用频道更改",
   "help": "帮助",
   "replay_this_pages_tour": "重播此页面导览",
   "guided_tour_step_count": "第 {{current}} 步，共 {{total}} 步",

@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "この投稿は選択した {{count}} 件のチャンネルには投稿されません。アカウントは Postmill に接続されたままです。",
   "select_all": "すべて選択",
   "using_same_text_as_all_channels": "すべてのチャンネルと同じテキストを使用しています",
+  "apply_channel_changes_before_saving": "保存する前に「完了」を選択してチャンネルの変更を適用してください",
   "help": "ヘルプ",
   "replay_this_pages_tour": "このページのツアーを再生",
   "guided_tour_step_count": "{{total}}ステップ中{{current}}ステップ目",

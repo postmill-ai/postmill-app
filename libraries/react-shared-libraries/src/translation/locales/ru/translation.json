@@ -60,6 +60,7 @@
   "clear_channels_from_post_description_other": "Эта публикация не будет отправлена в {{count}} выбранного канала. Ваши аккаунты останутся подключены к Postmill.",
   "select_all": "Выбрать все",
   "using_same_text_as_all_channels": "Используется тот же текст, что и для всех каналов",
+  "apply_channel_changes_before_saving": "Нажмите «Готово», чтобы применить изменения каналов перед сохранением",
   "help": "Помощь",
   "replay_this_pages_tour": "Повторить тур по этой странице",
   "guided_tour_step_count": "Шаг {{current}} из {{total}}",

@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "Postingan ini tidak akan dipublikasikan ke {{count}} saluran yang dipilih. Akun Anda tetap terhubung ke Postmill.",
   "select_all": "Pilih semua",
   "using_same_text_as_all_channels": "Menggunakan teks yang sama dengan Semua saluran",
+  "apply_channel_changes_before_saving": "Pilih Selesai untuk menerapkan perubahan saluran sebelum menyimpan",
   "help": "Bantuan",
   "replay_this_pages_tour": "Putar ulang tur halaman ini",
   "guided_tour_step_count": "Langkah {{current}} dari {{total}}",

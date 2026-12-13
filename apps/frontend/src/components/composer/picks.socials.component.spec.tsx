@@ -251,6 +251,27 @@ describe('PicksSocialsComponent', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('keeps the draft open when a composer submit control is pressed', () => {
+    render(
+      <>
+        <PicksSocialsComponent />
+        <button type="button" data-composer-submit data-testid="composer-submit">
+          Schedule post
+        </button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.mouseDown(screen.getByTestId('composer-submit'));
+
+    expect(screen.queryByRole('listbox')).toBeDefined();
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+  });
+
   it('closes on a click elsewhere inside the dialog that hosts it', () => {
     render(
       <div aria-modal="true">
