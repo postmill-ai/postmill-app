@@ -199,12 +199,13 @@ super-admin branch to the billing path.
   per-operation estimate. A storage failure after provider completion keeps the charge, and a
   refusal on this route answers the same 429 envelope as the dedicated Replicate routes.
 - **Bespoke HeyGen Studio runs are budget-gated too.** `HeyGenService` admits avatar/video,
-  voiceover and each translation language through
+  talking photo, voiceover and each translation language through
   `BudgetService.checkBudget('media', org, 'heygen')` with the media facade's per-operation
-  estimate before creating the job or calling HeyGen. It charges only after HeyGen accepts the
-  submission, under `media-charge-<jobId>`, and writes `AIMediaJob.costUsd`; a rejected
-  submission stays uncharged and the lifecycle reverses a charged job that later fails. A
-  refusal answers the same 429 `BudgetExceeded` envelope as the other media routes.
+  estimate before creating the job or calling HeyGen — including before the talking-photo
+  asset upload. It charges only after HeyGen accepts the submission, under
+  `media-charge-<jobId>`, and writes `AIMediaJob.costUsd`; a rejected submission stays
+  uncharged and the lifecycle reverses a charged job that later fails. A refusal answers the
+  same 429 `BudgetExceeded` envelope as the other media routes.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

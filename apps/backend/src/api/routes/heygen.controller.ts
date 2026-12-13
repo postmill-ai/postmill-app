@@ -8,17 +8,17 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
 import { HeyGenService } from '@postmill-ai/nestjs-libraries/media/heygen/heygen.service';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 import {
   CreateAvatarVideoDto,
   TalkingPhotoVideoDto,
   TextToSpeechDto,
   TranslateVideoDto,
 } from '@postmill-ai/nestjs-libraries/dtos/heygen';
-import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 
 @ApiTags('HeyGen Studio')
 @Controller('/media/heygen')
-// A budget refusal on any paid HeyGen route maps to the standard 429
+// A budget refusal on a paid HeyGen run maps to the standard 429
 // BudgetExceeded envelope (KAN-1635).
 @UseFilters(MediaBudgetFilter)
 export class HeyGenController {
