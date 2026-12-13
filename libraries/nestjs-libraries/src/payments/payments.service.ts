@@ -890,6 +890,10 @@ export class PaymentsService {
         )
         .map((member) => member.user.id);
       if (ownerIds.length === 0) {
+        // Nothing was sent, so the claim must not stand. An owner who becomes
+        // active before the charge date should still get this reminder from a
+        // later webhook retry or daily sweep.
+        await this._paymentEventRepository.release(reminderId);
         return { ok: true, reminded: false };
       }
 
