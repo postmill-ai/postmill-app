@@ -144,9 +144,14 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
     }
 
     // A start or end tag. Scan to the first `>` outside a quoted value, so a
-    // `>` inside an attribute cannot truncate the tag.
+    // `>` inside an attribute cannot truncate the tag. A raw `<` outside a
+    // quoted value cannot occur in a well-formed tag, so it means this `<` was
+    // stray text: drop the segment and resume at the inner `<`. Otherwise a
+    // stray `<` in text (`<desc>2 < 3</desc>`) would swallow the container's
+    // closing tag and silently hide every later sibling.
     let cursor = start + 1;
     let quote: string | null = null;
+    let inner = -1;
     for (; cursor < length; cursor++) {
       const char = svg[cursor];
       if (quote) {
@@ -155,9 +160,18 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
         quote = char;
       } else if (char === '>') {
         break;
+      } else if (char === '<') {
+        inner = cursor;
+        break;
       }
     }
     if (cursor >= length) return; // unterminated tag: no later `<` is markup
+    if (inner !== -1) {
+      // Resume at the inner `<` rather than after the swallowed `>`. Each
+      // character is still visited at most twice, so the scan stays linear.
+      index = inner;
+      continue;
+    }
 
     const raw = svg.slice(start, cursor + 1);
     index = cursor + 1;

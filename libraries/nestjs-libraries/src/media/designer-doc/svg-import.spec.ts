@@ -157,10 +157,63 @@ describe('parseSvgDocument', () => {
     expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
   });
 
+  it('does not treat a < inside a quoted attribute value as markup', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="9" height="9" data-label="a < b"/></svg>'
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
+  });
+
+  it('keeps visible siblings when non-rendered text contains a bare <', () => {
+    // A `<` in title/desc text is not markup. The scanner used to consume the
+    // container's own closing tag, so the hidden frame never closed and every
+    // later sibling was silently dropped (with an empty `skipped` list).
+    for (const text of ['2 < 3', 'use <b here']) {
+      const svg = `<svg viewBox="0 0 10 10">
+        <rect width="5" height="5"/>
+        <desc>${text}</desc>
+        <circle cx="5" cy="5" r="4"/>
+      </svg>`;
+      const result = parseSvgDocument(svg);
+      expect(result.shapes).toHaveLength(2);
+      // Nothing visible was dropped, so there is nothing to disclose.
+      expect(result.skipped).toEqual([]);
+    }
+    const titled = parseSvgDocument(
+      '<svg viewBox="0 0 10 10"><title>a < b</title><rect width="5" height="5"/></svg>'
+    );
+    expect(titled.shapes).toHaveLength(1);
+  });
+
+  it('still hides a shape that follows a bare < in non-rendered text', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <desc>2 <rect width="9" height="9"/></desc>
+      <circle cx="5" cy="5" r="4"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    // Only the visible circle imports; the rect is inside the non-rendered desc.
+    expect(result.shapes).toHaveLength(1);
+    const bounds = pathBounds(result.shapes[0].nodes);
+    expect(bounds?.minX).toBeCloseTo(1, 6);
+    expect(bounds?.minY).toBeCloseTo(1, 6);
+    expect(bounds?.maxX).toBeCloseTo(9, 6);
+    expect(bounds?.maxY).toBeCloseTo(9, 6);
+  });
+
   it('scans a 40k-character unclosed tag in linear time', () => {
     // There is no `>` anywhere after the opening `<svg>`; a scanner that
     // retries from every `<` rescans the tail and takes hundreds of ms.
     const svg = `<svg viewBox="0 0 10 10">${'<rect '.repeat(6_700)}`;
+    expect(svg.length).toBeGreaterThanOrEqual(40_000);
+    const started = performance.now();
+    expect(parseSvgDocument(svg).shapes).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it('scans bare < text in linear time', () => {
+    // Resuming at the inner `<` must not rescan the tail from the original
+    // `<`: each character is visited at most twice.
+    const svg = `<svg viewBox="0 0 10 10">${'<a <'.repeat(10_000)}`;
     expect(svg.length).toBeGreaterThanOrEqual(40_000);
     const started = performance.now();
     expect(parseSvgDocument(svg).shapes).toEqual([]);
