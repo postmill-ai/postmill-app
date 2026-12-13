@@ -462,6 +462,25 @@ export class NotificationService {
     });
   }
 
+  /**
+   * The recurring-series date was committed but the replacement publish dispatch
+   * failed, so the series was re-held. Record an in-app notice: the reschedule
+   * request's error toast is transient, and the series needs a visible recovery
+   * path. Email/push/comms are off because this is not a publish failure.
+   */
+  async notifyPostRescheduleFailure(orgId: string, postId: string) {
+    await this.notify({
+      orgId,
+      category: 'post_failed',
+      title: 'A recurring series could not be rescheduled',
+      message:
+        'The new date was saved, but the recurring series could not be restarted. It is paused, so you can reschedule it again from the calendar.',
+      link: '/posts',
+      metadata: { postId },
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyChannelError(
     orgId: string,
     integrationName: string,
