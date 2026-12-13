@@ -21,6 +21,7 @@ import { DataTable, StatusPill, AvatarCell } from '@postmill-ai/frontend/compone
 import { useRoles, RoleItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ManageRolesModal } from '@postmill-ai/frontend/components/settings/roles/manage-roles.modal';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import {
   getTeamMemberStatus,
   type TeamMemberStatus,
@@ -83,7 +84,7 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
   );
 };
 
-const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
+export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
@@ -100,13 +101,20 @@ const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
         ...(values.roleId ? { roleId: values.roleId } : {}),
       }),
     });
-    const body = await res.json().catch(() => ({} as any));
+    // The shared fetch resolves handled refusals (billing 402, ordinary 403,
+    // 429) with a non-OK Response, so parsing the body unconditionally would
+    // read the error envelope as `{ url }` and claim the invite was sent.
+    // A 429 already gets the shared localized rate-limit notice.
     if (!res.ok) {
-      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      toast.show(msg || t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('failed_to_invite_member', 'Failed to send invitation')),
+          'warning'
+        );
+      }
       return;
     }
-    const { url } = body;
+    const { url } = await res.json();
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
     } else {

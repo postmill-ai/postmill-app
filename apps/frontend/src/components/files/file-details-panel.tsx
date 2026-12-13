@@ -130,6 +130,10 @@ export const FileDetailsPanel: FC<{
     setEditingName(false);
   }, [name, displayName, file, fetch, onRefresh, reportMutationError, t]);
 
+  // `useFetch` resolves a handled refusal (billing 402, ordinary 403, 429) as
+  // a non-OK Response instead of throwing, so every mutation must check
+  // `res.ok` before refreshing or reporting success. A 429 already gets the
+  // shared localized rate-limit notice, so callers skip their own toast there.
   const handleSaveDescription = useCallback(async () => {
     try {
       const res = await fetch(`/files/${file.id}/description`, {
@@ -137,7 +141,12 @@ export const FileDetailsPanel: FC<{
         body: JSON.stringify({ description }),
       });
       if (!res.ok) {
-        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
+        if (res.status !== 429) {
+          toaster.show(
+            await readErrorMessage(res, t('failed_to_save_description', 'Failed to save description')),
+            'warning'
+          );
+        }
         return;
       }
     } catch {
@@ -154,46 +163,46 @@ export const FileDetailsPanel: FC<{
     const newTags = [...tags, trimmed];
     setTags(newTags);
     setTagsInput('');
-    try {
-      const res = await fetch(`/files/${file.id}/tags`, {
-        method: 'PUT',
-        body: JSON.stringify({ tags: newTags }),
-      });
-      if (!res.ok) {
-        setTags(tags);
-        setTagsInput(trimmed);
-        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
-        return;
+    const res = await fetch(`/files/${file.id}/tags`, {
+      method: 'PUT',
+      body: JSON.stringify({ tags: newTags }),
+    });
+    if (!res.ok) {
+      // Roll back only this tag (functional update) so concurrent refusals
+      // cannot resurrect a tag the server rejected, and restore the input so
+      // the user can retry without retyping.
+      setTags((current) => current.filter((t) => t !== trimmed));
+      setTagsInput((current) => current || trimmed);
+      if (res.status !== 429) {
+        toaster.show(
+          await readErrorMessage(res, t('failed_to_add_tag', 'Failed to add tag')),
+          'warning'
+        );
       }
-    } catch {
-      setTags(tags);
-      setTagsInput(trimmed);
-      await reportMutationError(undefined, t('failed_to_save_file', 'Failed to save file'));
       return;
     }
     onRefresh();
-  }, [tags, file, fetch, onRefresh, reportMutationError, t]);
+  }, [tags, file, fetch, onRefresh, toaster, t]);
 
   const handleRemoveTag = useCallback(async (tag: string) => {
     const newTags = tags.filter(t => t !== tag);
     setTags(newTags);
-    try {
-      const res = await fetch(`/files/${file.id}/tags`, {
-        method: 'PUT',
-        body: JSON.stringify({ tags: newTags }),
-      });
-      if (!res.ok) {
-        setTags(tags);
-        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
-        return;
+    const res = await fetch(`/files/${file.id}/tags`, {
+      method: 'PUT',
+      body: JSON.stringify({ tags: newTags }),
+    });
+    if (!res.ok) {
+      setTags((current) => (current.includes(tag) ? current : [...current, tag]));
+      if (res.status !== 429) {
+        toaster.show(
+          await readErrorMessage(res, t('failed_to_remove_tag', 'Failed to remove tag')),
+          'warning'
+        );
       }
-    } catch {
-      setTags(tags);
-      await reportMutationError(undefined, t('failed_to_save_file', 'Failed to save file'));
       return;
     }
     onRefresh();
-  }, [tags, file, fetch, onRefresh, reportMutationError, t]);
+  }, [tags, file, fetch, onRefresh, toaster, t]);
 
   const handleCopyUrl = useCallback(() => {
     navigator.clipboard.writeText(mediaDirectory.set(file.path));
@@ -206,7 +215,12 @@ export const FileDetailsPanel: FC<{
     try {
       const res = await fetch(`/files/${file.id}/trash`, { method: 'POST' });
       if (!res.ok) {
-        await reportMutationError(res, t('failed_to_delete_file', 'Failed to delete file'));
+        if (res.status !== 429) {
+          toaster.show(
+            await readErrorMessage(res, t('failed_to_delete_file', 'Failed to delete file')),
+            'warning'
+          );
+        }
         return;
       }
     } catch {

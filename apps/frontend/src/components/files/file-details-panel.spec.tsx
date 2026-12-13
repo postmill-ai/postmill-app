@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 
 let mediaBase = '';
 const mockFetch = vi.fn();
@@ -265,5 +265,112 @@ describe('FileDetailsPanel — mutation failures', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('File moved to trash', 'success'));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('FileDetailsPanel — refused mutations', () => {
+  const taggedFile: FileItem = { ...file, tags: JSON.stringify(['keep', 'drop']) };
+
+  const renderWithSpies = (target: FileItem = taggedFile) => {
+    const onClose = vi.fn();
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={target} onClose={onClose} onRefresh={onRefresh} />);
+    return { onClose, onRefresh };
+  };
+
+  const refused = (status: number, message: string) => ({
+    ok: false,
+    status,
+    json: async () => ({ message }),
+  });
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockToast.mockReset();
+  });
+
+  afterEach(cleanup);
+
+  it('reports a refused description and keeps the draft and panel state', async () => {
+    mockFetch.mockResolvedValue(refused(403, 'You do not have permission'));
+    const { onRefresh } = renderWithSpies();
+
+    const description = screen.getByPlaceholderText('Add a description...');
+    fireEvent.change(description, { target: { value: 'New note' } });
+    fireEvent.blur(description);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('You do not have permission', 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith('Description saved', 'success');
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('New note')).toBeTruthy();
+  });
+
+  it('leaves the 429 rate-limit notice to the shared fetch handler', async () => {
+    mockFetch.mockResolvedValue(refused(429, 'ThrottlerException: Too Many Requests'));
+    const { onRefresh } = renderWithSpies();
+
+    const description = screen.getByPlaceholderText('Add a description...');
+    fireEvent.change(description, { target: { value: 'New note' } });
+    fireEvent.blur(description);
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('rolls back an optimistically added tag and restores the input', async () => {
+    mockFetch.mockResolvedValue(refused(402, 'Upgrade required'));
+    const { onRefresh } = renderWithSpies();
+
+    const input = screen.getByPlaceholderText('Add tag...');
+    fireEvent.change(input, { target: { value: 'newtag' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Upgrade required', 'warning'));
+    expect(screen.queryByText('newtag')).toBeNull();
+    expect(screen.getByDisplayValue('newtag')).toBeTruthy();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('restores a rejected tag removal instead of dropping it from the panel', async () => {
+    mockFetch.mockResolvedValue(refused(403, 'You do not have permission'));
+    const { onRefresh } = renderWithSpies();
+
+    fireEvent.click(within(screen.getByText('drop')).getByRole('button'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('You do not have permission', 'warning')
+    );
+    expect(screen.getByText('drop')).toBeTruthy();
+    expect(screen.getByText('keep')).toBeTruthy();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps the panel open and the file in place when trashing is refused', async () => {
+    mockFetch.mockResolvedValue(refused(403, 'You do not have permission'));
+    const { onClose, onRefresh } = renderWithSpies();
+
+    fireEvent.click(screen.getByText('Delete'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('You do not have permission', 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith('File moved to trash', 'success');
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('refreshes, closes, and reports success only after the file is trashed', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    const { onClose, onRefresh } = renderWithSpies();
+
+    fireEvent.click(screen.getByText('Delete'));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledWith('File moved to trash', 'success');
+    expect(mockToast).not.toHaveBeenCalledWith('You do not have permission', 'warning');
   });
 });
