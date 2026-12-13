@@ -477,6 +477,7 @@ export function useUppyUploader(props: {
       // files, saving rows, and handing results to the host are all part of
       // this batch. A second completion raises the count again.
       pendingSettlements += 1;
+      let saveWarning: string | null = null;
 
       try {
         removeSuccessfulFiles([...result.successful].map((file) => file.id));
@@ -508,37 +509,80 @@ export function useUppyUploader(props: {
             (item) => item.name
           );
 
-          const loadAllMedia = (
-            await Promise.all(
-              toSave.map(async ({ name, path, originalName, order }) => ({
-                file: await (
-                  await fetchRef.current('/files/save-media', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      name,
-                      originalName,
-                      path,
-                    }),
-                  })
-                ).json(),
-                order,
-              }))
+          // Each /files/save-media call persists its file independently. Settle
+          // them all so one rejected call (a network failure or a 2xx body that
+          // is not JSON) cannot discard the rows that already saved, and so the
+          // host and the user still learn what happened to the batch.
+          const settled = await Promise.allSettled(
+            toSave.map(async ({ name, path, originalName, order }) => ({
+              file: await (
+                await fetchRef.current('/files/save-media', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    name,
+                    originalName,
+                    path,
+                  }),
+                })
+              ).json(),
+              order,
+            }))
+          );
+
+          const loadAllMedia = settled
+            .flatMap((result) =>
+              result.status === 'fulfilled' ? [result.value] : []
             )
-          )
             .sort((a, b) => {
               return a.order - b.order;
             })
             .map((p) => p.file);
 
-          for (const savedFile of loadAllMedia) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          const failedNames = settled.flatMap((result, index) =>
+            result.status === 'rejected' ? [toSave[index].name] : []
+          );
+
+          // Build the notice now, but show it in the `finally` below so host
+          // success callbacks cannot replace it with their own toasts. The
+          // file names are user text, so they are interpolated without HTML
+          // escaping.
+          if (failedNames.length > 0) {
+            saveWarning =
+              toSave.length > 1
+                ? tRef.current(
+                    'upload_save_partial',
+                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                    {
+                      saved: loadAllMedia.length,
+                      total: toSave.length,
+                      files: failedNames.join(', '),
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media.'
+                  );
           }
-          callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+          // Never confirm an empty batch: the host treats a callback as proof
+          // that the batch was delivered.
+          if (loadAllMedia.length > 0) {
+            for (const savedFile of loadAllMedia) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(loadAllMedia);
+          }
           return;
         }
 
         callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
       } finally {
+        // Show the save failure last: the toaster keeps only its most recent
+        // message, and a host may emit per-file success toasts from the
+        // callbacks above. A throwing callback still reaches this `finally`,
+        // so the failure notice is never suppressed.
+        if (saveWarning) toastRef.current.show(saveWarning, 'warning');
         pendingSettlements -= 1;
         fileOrderIndex = 0;
         // Release only after this batch's rows are handed to the host and no
