@@ -18,7 +18,7 @@ function serializeParams(p: OverviewParams): string {
   const params = new URLSearchParams({
     from: p.from,
     to: p.to,
-    integrations: p.integrations.join(','),
+    integrations: [...p.integrations].sort().join(','),
     compare: String(p.compare),
   });
   if (p.campaigns?.length) {

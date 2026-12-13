@@ -53,7 +53,7 @@ PNPM monorepo; workspaces driven by `pnpm --filter`. **pnpm only — never npm/y
 | Path | What it is |
 |---|---|
 | `apps/backend` | Thin NestJS REST API: controllers, middleware, Inngest function definitions + serve handler at `/api/inngest`. Business logic does **not** live here. |
-| `apps/frontend` | Next.js App Router + React, port 4200, Tailwind 3, Sentry-instrumented. |
+| `apps/frontend` | Next.js App Router + React, port 4200, Tailwind 4, Sentry-instrumented. |
 | `apps/extension` | Browser extension. |
 | `apps/commands` | CLI commands. |
 | `apps/sdk` | Published SDK, npm name `@postmill-ai/postmill-sdk`. |

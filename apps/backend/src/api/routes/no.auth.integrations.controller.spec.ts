@@ -45,6 +45,7 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
     getSocialIntegration = getSocialIntegration;
     requireClientInformation = requireClientInformation;
     invalidateIntegrationListCache = invalidateIntegrationListCache;
+    getSocialProviderName = () => 'Test Provider';
   },
 }));
 

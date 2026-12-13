@@ -15,9 +15,9 @@ vi.mock('./post.detail.chart', () => ({
   PostDetailChart: () => <div data-testid="post-detail-chart" />,
 }));
 
-vi.mock('./kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => (
-    <div data-testid="channel-avatar">{name}</div>
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
   ),
 }));
 
@@ -34,7 +34,7 @@ vi.mock('./hooks/usePostShortlinkStats', () => ({
 const postDetail: PostDetail = {
   postId: 'p1',
   content: 'Hello world post',
-  integration: { id: 'i1', name: 'Twitter', identifier: '@tw', picture: '/p.png' },
+  integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/p.png' },
   publishedAt: '2026-01-01T00:00:00.000Z',
   metrics: { likes: 10, comments: 5 },
   series: { likes: [{ date: '2026-01-01', value: 10 }] },
@@ -70,7 +70,7 @@ describe('PostDetailBody', () => {
     );
     // Header shows the post content (not the "Post Detail" fallback).
     expect(screen.getAllByText('Hello world post').length).toBeGreaterThan(0);
-    expect(screen.getByTestId('channel-avatar')).toBeTruthy();
+    expect(screen.getByTestId('channel-identity')).toBeTruthy();
     expect(screen.getByText('likes')).toBeTruthy();
     expect(screen.getByText('10')).toBeTruthy();
     expect(screen.getByText('comments')).toBeTruthy();

@@ -10,9 +10,13 @@ dayjs.extend(utc);
 
 const pushMock = vi.fn();
 const fetchMock = vi.fn();
+const composerPropsMock = vi.fn();
+const addChannelMock = vi.fn();
+const hasPermissionMock = vi.fn(() => true);
 
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'group-1' }),
+  useSearchParams: () => ({ get: () => null }),
   useRouter: () => ({ push: pushMock }),
 }));
 
@@ -25,11 +29,26 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: () => <div data-testid="composer" />,
+  Composer: (props: any) => {
+    composerPropsMock(props);
+    return <div data-testid="composer" />;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
   LoadingComponent: () => <div data-testid="loading" />,
+}));
+
+vi.mock(
+  '@postmill-ai/frontend/components/launches/add.provider.component',
+  () => ({ useAddProvider: () => addChannelMock })
+);
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: hasPermissionMock,
+  }),
 }));
 
 const response = (ok: boolean, body: unknown) =>
@@ -42,10 +61,14 @@ const renderPage = () =>
     </SWRConfig>
   );
 
-const stubGroup = (ok: boolean, body: unknown) => {
+const stubGroup = (
+  ok: boolean,
+  body: unknown,
+  integrations = [{ id: 'channel-1' }]
+) => {
   fetchMock.mockImplementation(async (path: string) => {
     if (path === '/integrations/list') {
-      return response(true, { integrations: [{ id: 'channel-1' }] });
+      return response(true, { integrations });
     }
     if (path === '/posts/group/group-1') {
       return response(ok, body);
@@ -87,6 +110,26 @@ describe('EditPostPage', () => {
     stubGroup(true, validGroup);
     renderPage();
     expect(await screen.findByTestId('composer')).toBeTruthy();
+  });
+
+  it('opens an undated channel-less draft without requiring channels', async () => {
+    stubGroup(
+      true,
+      {
+        ...validGroup,
+        integration: null,
+        posts: [{ ...validGroup.posts[0], publishDate: null }],
+      },
+      []
+    );
+    renderPage();
+
+    expect(await screen.findByTestId('composer')).toBeTruthy();
+    expect(composerPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ date: undefined, integrations: [] })
+    );
+    expect(screen.getByText('No channels connected')).toBeTruthy();
+    expect(screen.getByText('Add Channel')).toBeTruthy();
   });
 
   it('renders Post not found for a non-OK group response', async () => {

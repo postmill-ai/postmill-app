@@ -132,7 +132,7 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
         setTimeout(() => {
           justDraggedRef.current = false;
         }, 0);
-        store.getState().pushHistory(t('designer_retime_keyframe', 'Retime keyframe'));
+        store.getState().pushHistory('retime_keyframe');
       }
       setDrag(null);
     };
@@ -263,7 +263,7 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
             data-testid={`kf-lane-row-${prop}`}
           >
             <div
-              className="shrink-0 border-r border-studioBorder/30 flex items-center gap-1 px-2 text-[9px] text-textColor/50 capitalize"
+              className="shrink-0 border-r border-studioBorder/30 flex items-center gap-1 px-2 text-[9px] text-newTableText capitalize"
               style={{ width: labelWidth }}
             >
               <span
