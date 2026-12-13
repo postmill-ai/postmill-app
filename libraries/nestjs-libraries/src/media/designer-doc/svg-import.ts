@@ -14,7 +14,9 @@
  * a transform the parser cannot represent is disclosed as skipped too.
  * `fill`, `stroke` and `stroke-width` are inherited through the group chain and
  * resolved with inline `style` declarations and simple class/element/id rules
- * from `<style>` blocks, as the SVG cascade specifies.
+ * from `<style>` blocks, as the SVG cascade specifies. Paint hidden behind an
+ * at-rule (`@media`, `@supports`) is disclosed as skipped rather than imported
+ * silently.
  *
  * Parsing is done with a single-pass tokenizer rather than a DOM: this module
  * is imported by the browser and by the server, and the server has no
@@ -435,7 +437,12 @@ const parseDeclarations = (raw: string): CssDeclarations => {
     const rawValue = part.slice(colon + 1);
     const important = /!\s*important\s*$/i.test(rawValue);
     const value = rawValue.replace(/!\s*important\s*$/i, '').trim();
-    if (property && value) declarations.set(property, { value, important });
+    if (!property || !value) continue;
+    // Within one block the cascade ranks importance before source order, so a
+    // later normal declaration must not overwrite an earlier `!important` one.
+    const existing = declarations.get(property);
+    if (existing?.important && !important) continue;
+    declarations.set(property, { value, important });
   }
   return declarations;
 };
@@ -466,9 +473,60 @@ const parseSelector = (raw: string): CssSelector | null => {
   };
 };
 
+/** Index of the `}` matching the block opened at `open`, or -1 when unterminated. */
+const blockEnd = (css: string, open: number): number => {
+  let depth = 1;
+  let quote: string | null = null;
+  for (let cursor = open; cursor < css.length; cursor++) {
+    const char = css[cursor];
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '{') {
+      depth += 1;
+    } else if (char === '}' && --depth === 0) {
+      return cursor;
+    }
+  }
+  return -1;
+};
+
 /**
- * Rules from `<style>` elements. Comments and CDATA wrappers are stripped;
- * at-rules (`@media`, `@font-face`, …) are not evaluated.
+ * The first `{` or `;` outside strings and brackets — the end of a rule prelude
+ * or of a blockless at-rule statement. A `;` inside `url(...)` or a quoted
+ * `@charset`/`@import` argument must not end the statement early.
+ */
+const preludeBoundary = (css: string, start: number): { index: number; char: '{' | ';' | null } => {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let cursor = start; cursor < css.length; cursor++) {
+    const char = css[cursor];
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === '(' || char === '[') {
+      depth += 1;
+    } else if (char === ')' || char === ']') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && (char === '{' || char === ';')) {
+      return { index: cursor, char };
+    }
+  }
+  return { index: css.length, char: null };
+};
+
+/** Whether a block — possibly nested inside an at-rule — declares imported paint. */
+const DECLARES_PAINT = /(?:^|[;{])\s*(?:fill|stroke|stroke-width)\s*:/i;
+
+/**
+ * Rules from a `<style>` element. Comments and CDATA wrappers are stripped
+ * before this runs. Blockless at-rules (`@charset`, `@import`) are skipped as a
+ * statement so the rule after them still parses. A block at-rule (`@media`,
+ * `@supports`, …) can paint the static image, but its condition cannot be
+ * evaluated here: when its body declares paint it is disclosed as
+ * `style-class` instead of importing black silently.
  */
 const compileStyleSheet = (svg: string): CompiledStyleSheet => {
   const result: CompiledStyleSheet = { rules: [], unsupported: [] };
@@ -488,26 +546,28 @@ const compileStyleSheet = (svg: string): CompiledStyleSheet => {
   let index = 0;
   let order = 0;
   while (index < css.length) {
-    const open = css.indexOf('{', index);
-    if (open === -1) break;
-    const prelude = css.slice(index, open).trim();
-    let depth = 1;
-    let cursor = open + 1;
-    let quote: string | null = null;
-    for (; cursor < css.length; cursor++) {
-      const char = css[cursor];
-      if (quote) {
-        if (char === quote) quote = null;
-      } else if (char === '"' || char === "'") quote = char;
-      else if (char === '{') depth += 1;
-      else if (char === '}' && --depth === 0) break;
+    const boundary = preludeBoundary(css, index);
+    if (!boundary.char) break;
+    const prelude = css.slice(index, boundary.index).trim();
+
+    if (boundary.char === ';') {
+      // A blockless at-rule only carries metadata; advance past its terminator
+      // rather than treating the next selector as part of the at-rule.
+      index = boundary.index + 1;
+      continue;
     }
-    if (depth !== 0) break;
-    const declarations = parseDeclarations(css.slice(open + 1, cursor));
-    index = cursor + 1;
-    // At-rules wrap conditions/vendor blocks; evaluating their body as if
-    // unconditional would be wrong, and none of them is a simple class rule.
-    if (!prelude || prelude.startsWith('@')) continue;
+
+    const close = blockEnd(css, boundary.index + 1);
+    if (close === -1) break;
+    const body = css.slice(boundary.index + 1, close);
+    index = close + 1;
+    if (!prelude) continue;
+    if (prelude.startsWith('@')) {
+      if (DECLARES_PAINT.test(body)) result.unsupported.push('style-class');
+      continue;
+    }
+
+    const declarations = parseDeclarations(body);
     for (const part of splitCss(prelude, ',')) {
       const selector = parseSelector(part);
       if (selector) {

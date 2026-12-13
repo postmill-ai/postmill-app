@@ -169,6 +169,21 @@ describe('parseSvgDocument', () => {
     expect(shape.fill).toBe('#ff0000');
   });
 
+  it('keeps an important declaration when a normal one follows in the same block', () => {
+    // Importance outranks source order, so the later normal declaration must
+    // not overwrite the earlier important one — in a rule or an inline style.
+    const [classRule] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000 !important; fill:#0000ff}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(classRule.fill).toBe('#ff0000');
+
+    const [inline] = parseSvgDocument(
+      '<svg><rect width="10" height="10" style="fill:#ff0000 !important; fill:#0000ff"/></svg>'
+    ).shapes;
+    expect(inline.fill).toBe('#ff0000');
+  });
+
   it('inherits class paint from a group and stops it when the class does not match', () => {
     const shapes = parseSvgDocument(`<svg>
       <style>.a{fill:#ff0000}</style>
@@ -203,6 +218,57 @@ describe('parseSvgDocument', () => {
     </svg>`);
     expect(result.shapes[0].fill).toBe('#000000');
     expect(result.skipped).toEqual([]);
+  });
+
+  it('resolves a class rule that follows a blockless at-rule', () => {
+    // `@charset`/`@import` are statements, not selectors: they must not swallow
+    // the rule that follows them.
+    const charset = parseSvgDocument(`<svg>
+      <style>@charset "UTF-8"; .a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(charset.shapes[0].fill).toBe('#ff0000');
+    expect(charset.skipped).toEqual([]);
+
+    const imported = parseSvgDocument(`<svg>
+      <style>@import url("theme.css"); .a{stroke:#0000ff}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(imported.shapes[0].stroke).toBe('#0000ff');
+    expect(imported.skipped).toEqual([]);
+  });
+
+  it('discloses paint inside an at-rule it cannot evaluate', () => {
+    // The conditional paint is not imported, but the import must not be
+    // silently black instead.
+    const media = parseSvgDocument(`<svg>
+      <style>@media all{.a{fill:#ff0000}}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(media.shapes[0].fill).toBe('#000000');
+    expect(media.skipped).toContain('style-class');
+
+    const supports = parseSvgDocument(`<svg>
+      <style>@supports (fill:red){.a{fill:#ff0000}}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(supports.shapes[0].fill).toBe('#000000');
+    expect(supports.skipped).toContain('style-class');
+  });
+
+  it('does not disclose an at-rule without paint and still reads the rule after it', () => {
+    const result = parseSvgDocument(`<svg>
+      <style>@font-face{font-family:Brand} .a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(result.shapes[0].fill).toBe('#ff0000');
+    expect(result.skipped).toEqual([]);
+
+    const afterBlock = parseSvgDocument(`<svg>
+      <style>@media print{.a{fill:#00ff00}}.a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(afterBlock.shapes[0].fill).toBe('#ff0000');
   });
 
   it('does not treat a commented-out <style> element as a stylesheet', () => {
