@@ -175,16 +175,23 @@ const renderUploader = (folderId?: string | null) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
-  renderHook(() =>
-    useUppyUploader({
-      onUploadSuccess,
-      onStart,
-      onEnd,
-      allowedFileTypes: 'image/*',
-      folderId,
-    })
+  const { rerender } = renderHook(
+    ({ folder }: { folder?: string | null }) =>
+      useUppyUploader({
+        onUploadSuccess,
+        onStart,
+        onEnd,
+        allowedFileTypes: 'image/*',
+        folderId: folder,
+      }),
+    { initialProps: { folder: folderId } }
   );
-  return { onUploadSuccess, onStart, onEnd };
+  return {
+    onUploadSuccess,
+    onStart,
+    onEnd,
+    rerender: (folder?: string | null) => rerender({ folder }),
+  };
 };
 
 const saveMediaBodies = () =>
@@ -277,6 +284,57 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
         folderId: 'folder-1',
+      },
+    ]);
+  });
+
+  it('keeps the folder chosen when the file was added even if the uploader moved', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', { id: 'file-1', name: 'a.png' });
+    });
+    await act(async () => {
+      rerender('folder-2');
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
+
+  it('keeps a root-added result at the library root after the uploader moves into a folder', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', { id: 'file-1', name: 'a.png' });
+    });
+    await act(async () => {
+      rerender('folder-2');
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
       },
     ]);
   });

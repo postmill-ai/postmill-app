@@ -349,7 +349,11 @@ describe('FilesController', () => {
   describe('POST /save-media', () => {
     it('uses FileService.importFromPath and saves the file', async () => {
       const controller = makeController();
-      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://cdn.example.com/uploads/asset.png',
+      });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
       const result = await controller.saveMedia(org, {
@@ -388,7 +392,11 @@ describe('FilesController', () => {
   describe('POST /bulk/save', () => {
     it('uses FileService.importFromPath for each item and bulk saves', async () => {
       const controller = makeController();
-      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('x'), fileSize: 1 });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        path: 'https://cdn.example.com/a.png',
+      });
       mockBulkSave.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
 
       const result = await controller.bulkSaveFiles(org, {

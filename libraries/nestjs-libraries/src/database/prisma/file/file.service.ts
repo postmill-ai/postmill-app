@@ -19,6 +19,12 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /**
+   * Object path to persist. Normally the caller's path; when the chosen folder
+   * is mounted on a different provider than the object, the bytes are copied
+   * into the folder's provider and this is the new path there.
+   */
+  path: string;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -786,6 +792,13 @@ export class FileService {
    * Validate a client-supplied storage path belongs to the org and read the object.
    * Throws HttpException(400) when the path does not match an org-owned prefix and
    * HttpException(404) when the object cannot be read.
+   *
+   * The read starts from the provider that owns the path's public prefix, not
+   * blindly from the destination folder's mount: a Transloadit export can land
+   * in base storage while the chosen folder is mounted on another provider.
+   * When the folder's provider differs from the owner, the bytes are copied to
+   * the folder's provider and the returned `path` points at that copy, so the
+   * saved row is consistent with its folder.
    */
   async importFromPath(
     orgId: string,
@@ -798,20 +811,83 @@ export class FileService {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
+    const destination =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
+    const owner = await this._storageService.resolveAdapterForStoredPath(
       orgId,
+      filePath,
     );
-    try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
-    } catch (err) {
+
+    const candidates: Array<{
+      adapter: IStorageAdapter;
+      configId: string | null;
+    }> = [];
+    const seenConfigIds = new Set<string>();
+    const addCandidate = (candidate: {
+      adapter: IStorageAdapter;
+      configId: string | null;
+    }) => {
+      const key = candidate.configId ?? '__base__';
+      if (seenConfigIds.has(key)) return;
+      seenConfigIds.add(key);
+      candidates.push(candidate);
+    };
+    if (owner) addCandidate(owner);
+    addCandidate(destination);
+    if (destination.configId) {
+      addCandidate({
+        adapter: await this._storageService.getBaseAdapterForOrg(orgId, true),
+        configId: null,
+      });
+    }
+
+    let read: {
+      adapter: IStorageAdapter;
+      configId: string | null;
+      buffer: Buffer;
+    } | null = null;
+    let readError: unknown;
+    for (const candidate of candidates) {
+      try {
+        const buffer = await candidate.adapter.readFile(filePath);
+        read = { ...candidate, buffer };
+        break;
+      } catch (err) {
+        readError = err;
+      }
+    }
+
+    if (!read) {
       this._logger.warn(
-        `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
+        `save-media path probe failed for org=${orgId}: ${(readError as Error)?.message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
+
+    await this._storageService.assertWithinQuota(orgId, read.buffer.length);
+
+    // A mounted folder owns the objects filed in it. Move the bytes to that
+    // provider when the object was stored elsewhere so later folder-scoped
+    // reads (thumbnails, attachments, migration) resolve the same adapter.
+    if (folderId && read.configId !== destination.configId) {
+      await this._storageService.assertWithinProviderQuota(
+        destination.adapter,
+        orgId,
+        read.buffer.length,
+        destination.configId,
+      );
+      const copiedPath = await destination.adapter.writeBuffer(read.buffer);
+      return {
+        buffer: read.buffer,
+        fileSize: read.buffer.length,
+        path: copiedPath,
+      };
+    }
+
+    return { buffer: read.buffer, fileSize: read.buffer.length, path: filePath };
   }
 
   // ── Import from URL ──────────────────────────────────────────

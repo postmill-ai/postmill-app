@@ -1032,3 +1032,149 @@ describe('FileService — folder storage binding (KAN-1435)', () => {
     expect(model.fileFolder.create).toHaveBeenCalled();
   });
 });
+
+describe('FileService — save-media path import', () => {
+  const makeAdapter = (buffer = Buffer.from('bytes')) => ({
+    readFile: vi.fn().mockResolvedValue(buffer),
+    writeBuffer: vi.fn().mockResolvedValue('https://mount.test/uploads/copied.png'),
+    removeFile: vi.fn(),
+  });
+
+  const makeStorage = (
+    destination: { adapter: ReturnType<typeof makeAdapter>; configId: string | null },
+    owner: { adapter: ReturnType<typeof makeAdapter>; configId: string } | null,
+    base: ReturnType<typeof makeAdapter> = makeAdapter(),
+    prefixes: string[] = ['https://base.test/uploads/'],
+  ) => ({
+    getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(prefixes),
+    resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue(destination),
+    resolveAdapterForStoredPath: vi.fn().mockResolvedValue(owner),
+    getBaseAdapterForOrg: vi.fn().mockResolvedValue(base),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it('rejects a path outside the org storage prefixes before reading it', async () => {
+    const destination = { adapter: makeAdapter(), configId: null };
+    const storage = makeStorage(destination, null);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://evil.test/uploads/x.png', 'folder-1'),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(destination.adapter.readFile).not.toHaveBeenCalled();
+  });
+
+  it('reads a base-storage object for a root save without copying it', async () => {
+    const destination = { adapter: makeAdapter(), configId: null };
+    const storage = makeStorage(destination, null);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://base.test/uploads/x.png'),
+    ).resolves.toEqual({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: 'https://base.test/uploads/x.png',
+    });
+    expect(destination.adapter.readFile).toHaveBeenCalledWith(
+      'https://base.test/uploads/x.png',
+    );
+    expect(destination.adapter.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('reads a mounted-folder object through its owning provider without copying', async () => {
+    const ownerAdapter = makeAdapter();
+    const owner = { adapter: ownerAdapter, configId: 'mount-1' };
+    const destination = { adapter: ownerAdapter, configId: 'mount-1' };
+    const storage = makeStorage(destination, owner, makeAdapter(), [
+      'https://base.test/uploads/',
+      'https://mount.test/uploads/',
+    ]);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://mount.test/uploads/x.png',
+        'folder-1',
+      ),
+    ).resolves.toMatchObject({
+      path: 'https://mount.test/uploads/x.png',
+    });
+    expect(ownerAdapter.readFile).toHaveBeenCalledTimes(1);
+    expect(ownerAdapter.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('copies a base-storage result into the mounted folder provider', async () => {
+    const base = makeAdapter();
+    const mounted = makeAdapter(Buffer.from('bytes'));
+    mounted.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    const destination = { adapter: mounted, configId: 'mount-1' };
+    const storage = makeStorage(destination, null, base);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://base.test/uploads/x.png',
+        'folder-1',
+      ),
+    ).resolves.toEqual({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: 'https://mount.test/uploads/copied.png',
+    });
+
+    expect(base.readFile).toHaveBeenCalledWith('https://base.test/uploads/x.png');
+    expect(storage.assertWithinProviderQuota).toHaveBeenCalledWith(
+      mounted,
+      'org-1',
+      5,
+      'mount-1',
+    );
+    expect(mounted.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+  });
+
+  it('copies an object from an owning mount into base storage for a base folder', async () => {
+    const base = makeAdapter(Buffer.from('bytes'));
+    const ownerAdapter = makeAdapter();
+    const owner = { adapter: ownerAdapter, configId: 'mount-1' };
+    const destination = { adapter: base, configId: null };
+    const storage = makeStorage(destination, owner, base, [
+      'https://base.test/uploads/',
+      'https://mount.test/uploads/',
+    ]);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://mount.test/uploads/x.png',
+        'folder-1',
+      ),
+    ).resolves.toMatchObject({
+      path: 'https://mount.test/uploads/copied.png',
+    });
+    expect(ownerAdapter.readFile).toHaveBeenCalledTimes(1);
+    expect(base.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+  });
+
+  it('reports 404 when no provider can read the path', async () => {
+    const destination = { adapter: makeAdapter(), configId: 'mount-1' };
+    destination.adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    const base = makeAdapter();
+    base.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    const storage = makeStorage(destination, null, base);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://base.test/uploads/missing.png',
+        'folder-1',
+      ),
+    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+    expect(storage.assertWithinQuota).not.toHaveBeenCalled();
+  });
+});

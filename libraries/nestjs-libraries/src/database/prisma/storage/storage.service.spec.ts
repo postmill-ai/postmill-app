@@ -1778,6 +1778,42 @@ describe('StorageService — operator-selected S3 base', () => {
     ]);
   });
 
+  it('resolves the adapter that owns a public object path', async () => {
+    const mounted = {
+      ...localConfig,
+      id: 'r2-mount',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      publicUrl: 'https://cdn.mount.test',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig, mounted]),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForStoredPath(
+      'org-1',
+      'https://cdn.mount.test/uploads/x.png',
+    );
+
+    expect(result?.configId).toBe('r2-mount');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' }),
+    );
+  });
+
+  it('returns null when no organization mount owns the path', async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.resolveAdapterForStoredPath(
+        'org-1',
+        'https://app.postmill.ai/uploads/x.png',
+      ),
+    ).resolves.toBeNull();
+  });
+
   it('continues accepting direct bucket URLs after rollback to local', async () => {
     process.env.STORAGE_PROVIDER = 'local';
     const service = makeStorageService(makeRepo());

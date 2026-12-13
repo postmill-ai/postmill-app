@@ -264,11 +264,11 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+    const { fileSize, path } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
     return this._fileService.saveFile(
       org.id,
       body.name,
-      body.path,
+      path,
       body.originalName || undefined,
       body.folderId,
       fileSize
@@ -468,8 +468,8 @@ export class FilesController {
   ) {
     const items = await Promise.all(
       body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+        const { fileSize, path } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+        return { ...item, path, fileSize };
       })
     );
     return this._fileService.bulkSave(org.id, items);

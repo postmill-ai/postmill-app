@@ -184,6 +184,26 @@ export class StorageService {
     return type.toLowerCase();
   }
 
+  // Public URL prefix an organization storage config's objects are served
+  // from, or null when the config has no derivable prefix.
+  #configPublicPrefix(config: StorageConfigRow): string | null {
+    if (config.publicUrl) {
+      return config.publicUrl.replace(/\/$/, '') + '/';
+    }
+    if (
+      config.bucket &&
+      config.region &&
+      (config.type === StorageProviderType.S3 ||
+        config.type === StorageProviderType.S3_COMPATIBLE)
+    ) {
+      // Default S3 virtual-hosted URL when no custom publicUrl/CDN is set.
+      // Only do this for true S3-compatible provider types; R2/Wasabi/B2/etc.
+      // have their own endpoint shapes and should rely on publicUrl.
+      return `https://${config.bucket}.s3.${config.region}.amazonaws.com/`;
+    }
+    return null;
+  }
+
   async getProviderConfigs(orgId: string) {
     const configs = await this._storageRepository.findByOrg(orgId);
     const results = configs.map((c) => this.#sanitize(c));
@@ -1097,24 +1117,36 @@ export class StorageService {
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
-      if (config.publicUrl) {
-        prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
-      } else if (
-        config.bucket &&
-        config.region &&
-        (config.type === StorageProviderType.S3 ||
-          config.type === StorageProviderType.S3_COMPATIBLE)
-      ) {
-        // Default S3 virtual-hosted URL when no custom publicUrl/CDN is set.
-        // Only do this for true S3-compatible provider types; R2/Wasabi/B2/etc.
-        // have their own endpoint shapes and should rely on publicUrl.
-        prefixes.push(
-          `https://${config.bucket}.s3.${config.region}.amazonaws.com/`
-        );
-      }
+      const prefix = this.#configPublicPrefix(config as StorageConfigRow);
+      if (prefix) prefixes.push(prefix);
     }
 
     return [...new Set(prefixes)];
+  }
+
+  /**
+   * Resolve the storage config that owns an object path by matching the path
+   * against an organization config's public prefix. Returns null when no
+   * organization mount owns it — the platform base adapter is the owner then.
+   * Used to read objects that were written through a provider other than the
+   * destination folder's mount (e.g. a Transloadit export to base storage that
+   * is being filed into an S3-mounted folder).
+   */
+  async resolveAdapterForStoredPath(
+    orgId: string,
+    filePath: string
+  ): Promise<{ adapter: IStorageAdapter; configId: string } | null> {
+    const configs = await this._storageRepository.findByOrg(orgId);
+    for (const config of configs) {
+      const prefix = this.#configPublicPrefix(config as StorageConfigRow);
+      if (prefix && filePath.startsWith(prefix)) {
+        return {
+          adapter: this.#buildAdapter(config as StorageConfigRow),
+          configId: config.id,
+        };
+      }
+    }
+    return null;
   }
 
   // Resolve the storage adapter for a given folder by walking the parentId
