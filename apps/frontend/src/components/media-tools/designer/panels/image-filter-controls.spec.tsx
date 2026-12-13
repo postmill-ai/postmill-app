@@ -77,7 +77,7 @@ describe('ImageFilterControls', () => {
     fireEvent.pointerUp(brightness);
     fireEvent.blur(brightness);
     expect(pushHistory).toHaveBeenCalledTimes(1);
-    expect(pushHistory).toHaveBeenCalledWith('Adjust image filters');
+    expect(pushHistory).toHaveBeenCalledWith('adjust_image_filters');
   });
 
   it('disables Reset all when the image has no filters', () => {
@@ -114,6 +114,6 @@ describe('ImageFilterControls', () => {
 
     expect(updateElementsSilent).toHaveBeenCalledWith(['image-1'], { filters: ['brightness:1.1'] });
     expect(pushHistory).toHaveBeenCalledTimes(1);
-    expect(pushHistory).toHaveBeenCalledWith('Adjust image filters');
+    expect(pushHistory).toHaveBeenCalledWith('adjust_image_filters');
   });
 });

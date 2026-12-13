@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import * as path from 'path';
 import sharp from 'sharp';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 import {
   isLocalStorageUrl,
   readLocalUpload,
@@ -41,6 +42,7 @@ import { pointsForShape, starPoints } from '../designer-doc/shape-geometry';
 import { warpedOutlines, warpPadding } from '../designer-doc/warp';
 import { cornerRadii, hasCornerRadius } from '../designer-doc/shape-geometry';
 import { arcBaselineY, arcGeometry, arcVerticalOffset } from '../designer-doc/curved-text';
+import { projectTextOrientation } from '../designer-doc/text-orientation';
 import { arrowHeadPoints, strokeEndpoints } from '../designer-doc/stroke-style';
 import { pathContours, tracePathContours } from '../designer-doc/path-geometry';
 import { buildLayerTree, groupBounds, type LayerNode } from '../designer-doc/layer-tree';
@@ -74,12 +76,12 @@ import {
   smartFilterSource,
 } from '../designer-doc/smart-filter-stack';
 
-const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_BYTES = UPLOAD_LIMITS.image.maxBytes;
 
 /**
  * Pixel ceiling for evaluating a smart-filter stack.
  *
- * `MAX_IMAGE_BYTES` bounds the COMPRESSED bytes; a 25 MB JPEG can decode to
+ * `MAX_IMAGE_BYTES` bounds the COMPRESSED bytes; a large JPEG can decode to
  * well over 100 megapixels, and the spatial filters are super-linear in area.
  * Past this ceiling the source is evaluated downscaled and drawn back up, which
  * costs sharpness on an image that is almost certainly being drawn into a much
@@ -2499,7 +2501,8 @@ export class DesignRenderService {
     }
   }
 
-  private drawText(ctx: any, el: DesignerElement): void {
+  private drawText(ctx: any, sourceEl: DesignerElement): void {
+    const el = projectTextOrientation(sourceEl);
     const text = el.text ?? '';
     const rich = el.richText;
     if (!text && !rich?.length) return;

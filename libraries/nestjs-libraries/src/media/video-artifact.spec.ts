@@ -142,7 +142,9 @@ describe('video artifact preparation', () => {
   );
 
   it('cleans a failed remux temp without replacing the original file', async () => {
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-remux-spec-'));
+    const workDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'postmill-remux-spec-'),
+    );
     const filePath = `${workDir}/clip.mp4`;
     fs.writeFileSync(filePath, 'original');
     mockExecFile.mockImplementation((...args: any[]) => {

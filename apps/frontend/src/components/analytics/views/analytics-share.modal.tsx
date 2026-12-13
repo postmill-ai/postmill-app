@@ -6,7 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { useAnalyticsShare } from '../hooks/useAnalyticsShare';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { TabSkeleton } from '../kit/states';
 
 const RANGE_PRESETS: { value: string; labelKey: string; fallback: string }[] = [
@@ -157,8 +157,12 @@ export const AnalyticsShareModal: FC = () => {
                 onChange={() => toggleChannel(i.id)}
                 className="w-[15px] h-[15px] accent-btnPrimary"
               />
-              <ChannelAvatar src={i.picture} name={i.name} identifier={i.identifier} size={22} />
-              <span className="text-[13px] truncate">{i.name}</span>
+              <ChannelIdentity
+                identifier={i.identifier}
+                providerName={i.providerName}
+                accountName={i.name}
+                size={22}
+              />
             </label>
           ))}
         </div>
