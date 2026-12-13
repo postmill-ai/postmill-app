@@ -1,7 +1,7 @@
 'use client';
 import React, { useEffect, useRef, useState } from 'react';
 // @ts-ignore
-import Uppy, { BasePlugin, UploadResult, UppyFile } from '@uppy/core';
+import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { getUppyUploadPlugin } from '@postmill-ai/react/helpers/uppy.upload';
@@ -186,9 +186,16 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   }
 }
 
+/**
+ * The slice of a saved library row the uploader hands back on completion.
+ * A refused response has no `id`, so callers can tell a saved row from an
+ * error envelope without re-reading the HTTP status.
+ */
+export type UploadedFile = { id?: string; folderId?: string | null };
+
 export function useUppyUploader(props: {
-  // @ts-ignore
-  onUploadSuccess: (result: UploadResult) => void;
+  /** Saved file rows for the completed batch (local upload or Transloadit). */
+  onUploadSuccess: (files: UploadedFile[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;

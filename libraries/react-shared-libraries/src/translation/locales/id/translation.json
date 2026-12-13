@@ -8579,5 +8579,9 @@
   "transcript_empty": "Tidak ada ucapan yang terdeteksi",
   "telegram_bot_webhook_conflict": "Bot ini sudah menerima pesan chat di ruang kerja atau penerapan lain. Telegram memungkinkan bot menerima pembaruan chat atau memposting ke saluran, bukan keduanya. Buat bot terpisah dengan @BotFather untuk saluran ini.",
   "telegram_bot_in_use_by_channel": "Bot ini sudah terhubung sebagai saluran posting di ruang kerja atau penerapan lain. Chat memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk chat.",
-  "telegram_bot_in_use_by_comms": "Bot ini sudah menerima pesan chat di ruang kerja ini atau ruang kerja lain. Saluran ini memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk saluran ini."
+  "telegram_bot_in_use_by_comms": "Bot ini sudah menerima pesan chat di ruang kerja ini atau ruang kerja lain. Saluran ini memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk saluran ini.",
+  "files_uploaded_to_folder": "File diunggah ke \"{{folder}}\"",
+  "files_uploaded_to_other_folder": "File diunggah ke folder lain",
+  "open_folder": "Buka folder",
+  "dismiss_upload_notice": "Tutup pemberitahuan unggahan"
 }

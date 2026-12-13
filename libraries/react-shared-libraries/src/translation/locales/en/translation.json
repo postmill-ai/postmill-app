@@ -8579,5 +8579,9 @@
   "transcript_empty": "No speech was detected.",
   "telegram_bot_webhook_conflict": "This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.",
   "telegram_bot_in_use_by_channel": "This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.",
-  "telegram_bot_in_use_by_comms": "This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel."
+  "telegram_bot_in_use_by_comms": "This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.",
+  "files_uploaded_to_folder": "Files uploaded to \"{{folder}}\"",
+  "files_uploaded_to_other_folder": "Files uploaded to another folder",
+  "open_folder": "Open folder",
+  "dismiss_upload_notice": "Dismiss upload notice"
 }

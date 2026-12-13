@@ -8579,5 +8579,9 @@
   "transcript_empty": "음성이 감지되지 않았습니다",
   "telegram_bot_webhook_conflict": "이 봇은 이미 다른 워크스페이스 또는 배포에서 채팅 메시지를 받고 있습니다. Telegram에서는 봇이 채팅 업데이트를 받거나 채널에 게시하는 것 중 하나만 가능합니다. 이 채널용으로 @BotFather에서 별도 봇을 만드세요.",
   "telegram_bot_in_use_by_channel": "이 봇은 이미 다른 워크스페이스 또는 배포에서 게시 채널로 연결되어 있습니다. 채팅에는 전용 봇이 필요합니다. 채팅용으로 @BotFather에서 별도 봇을 만드세요.",
-  "telegram_bot_in_use_by_comms": "이 봇은 이미 이 워크스페이스 또는 다른 워크스페이스에서 채팅 메시지를 받고 있습니다. 이 채널에는 전용 봇이 필요합니다. 이 채널용으로 @BotFather에서 별도 봇을 만드세요."
+  "telegram_bot_in_use_by_comms": "이 봇은 이미 이 워크스페이스 또는 다른 워크스페이스에서 채팅 메시지를 받고 있습니다. 이 채널에는 전용 봇이 필요합니다. 이 채널용으로 @BotFather에서 별도 봇을 만드세요.",
+  "files_uploaded_to_folder": "\"{{folder}}\"에 파일을 업로드했습니다",
+  "files_uploaded_to_other_folder": "다른 폴더에 파일을 업로드했습니다",
+  "open_folder": "폴더 열기",
+  "dismiss_upload_notice": "업로드 알림 닫기"
 }

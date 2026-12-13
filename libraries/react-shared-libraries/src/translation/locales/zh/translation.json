@@ -8579,5 +8579,9 @@
   "transcript_empty": "未检测到语音",
   "telegram_bot_webhook_conflict": "此机器人已在另一个工作区或部署中接收聊天消息。Telegram 只允许机器人接收聊天更新或向频道发帖，不能两者兼顾。请使用 @BotFather 为此频道创建一个单独的机器人。",
   "telegram_bot_in_use_by_channel": "此机器人已在另一个工作区或部署中连接为发布频道。聊天需要自己的机器人。请使用 @BotFather 为聊天创建一个单独的机器人。",
-  "telegram_bot_in_use_by_comms": "此机器人已在此工作区或其他工作区中接收聊天消息。此频道需要自己的机器人。请使用 @BotFather 为此频道创建一个单独的机器人。"
+  "telegram_bot_in_use_by_comms": "此机器人已在此工作区或其他工作区中接收聊天消息。此频道需要自己的机器人。请使用 @BotFather 为此频道创建一个单独的机器人。",
+  "files_uploaded_to_folder": "文件已上传至“{{folder}}”",
+  "files_uploaded_to_other_folder": "文件已上传至其他文件夹",
+  "open_folder": "打开文件夹",
+  "dismiss_upload_notice": "关闭上传通知"
 }

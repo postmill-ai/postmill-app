@@ -11,14 +11,17 @@ import { FileDetailsPanel } from '@postmill-ai/frontend/components/files/file-de
 import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-preview-modal';
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { FileUploader } from '@postmill-ai/frontend/components/files/file-uploader';
+import {
+  FileUploader,
+  type UploadedFile,
+} from '@postmill-ai/frontend/components/files/file-uploader';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
 import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { ancestorsOf, childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -30,7 +33,7 @@ import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
-import { FilterIcon, MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { CheckmarkIcon, CloseIcon, FilterIcon, MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 
@@ -213,6 +216,16 @@ export const FileManager: FC<{
   const browseRef = useRef<HTMLDivElement | null>(null);
   const resolvedHighlightRef = useRef<string | null>(null);
   const scrolledHighlightRef = useRef<string | null>(null);
+  // Where a completed batch actually landed, when that was not the folder on
+  // screen. Kept after the batch finishes so the notice stays put while the
+  // user keeps browsing; the user opens or dismisses it explicitly.
+  const [uploadNotice, setUploadNotice] = useState<{
+    destinations: { folderId: string | null }[];
+  } | null>(null);
+  // An uploader can outlive the folder it was rendered in (the empty-state
+  // uploader unmounts when the user opens a non-empty folder). Its completion
+  // callback is stale, so compare against the folder open at completion time.
+  const selectedFolderIdRef = useRef<string | null>(null);
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -284,6 +297,12 @@ export const FileManager: FC<{
       ? resolveFolderPath(foldersData, urlSegments)
       : null
     : manualFolderId;
+
+  // Completion handlers can be held by an uploader that has already unmounted;
+  // keep the current folder in a ref so they never compare against a stale one.
+  useEffect(() => {
+    selectedFolderIdRef.current = selectedFolderId;
+  }, [selectedFolderId]);
 
   // Whichever way the folder changed — a click, a deep link, Back — the browse
   // state it belonged to is stale. Adjusting during render (rather than in an
@@ -464,6 +483,80 @@ export const FileManager: FC<{
     scrolledHighlightRef.current = highlightedFileId;
     tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [highlightedFileId, data]);
+  /**
+   * An upload is filed into the folder that was open when each file was added,
+   * so a batch can finish after the user has switched folders — or returned to
+   * All Files. Revalidating the open folder alone then leaves the saved rows
+   * outside the view with nothing saying where they went. Keep a notice naming
+   * every destination the open folder cannot show until the user opens or
+   * dismisses it.
+   */
+  const handleUploadComplete = useCallback(
+    (files: UploadedFile[] = []) => {
+      refresh();
+      if (!files.length) return;
+
+      // Read the folder from the ref, not the callback's closure: the
+      // empty-state uploader keeps running after it unmounts, and its captured
+      // callback would otherwise think the add-time folder is still open.
+      const openFolderId = selectedFolderIdRef.current;
+      const destinations = new Set<string | null>();
+      for (const file of files) {
+        // A refused save (402/429/4xx/5xx) returns an error envelope, not a
+        // saved row. Announcing it would claim a destination nothing reached.
+        if (!file?.id) continue;
+
+        const folderId = file.folderId ?? null;
+        // A row in the open folder is already covered by the refresh above.
+        if (folderId === openFolderId) continue;
+        destinations.add(folderId);
+      }
+      if (destinations.size === 0) return;
+
+      setUploadNotice((previous) => {
+        // Auto-proceed can complete batches back to back; merging keeps an
+        // earlier destination from being erased before the user has seen it.
+        const merged = new Map<string | null, { folderId: string | null }>();
+        for (const destination of previous?.destinations ?? []) {
+          merged.set(destination.folderId, destination);
+        }
+        for (const folderId of destinations) {
+          merged.set(folderId, { folderId });
+        }
+        return { destinations: [...merged.values()] };
+      });
+    },
+    [refresh]
+  );
+
+  const openUploadDestination = useCallback(
+    (folderId: string | null) => {
+      handleFolderSelect(folderId);
+      // A mixed batch can have more than one destination; opening one must not
+      // hide the notice for the others.
+      setUploadNotice((previous) => {
+        const remaining = (previous?.destinations ?? []).filter(
+          (destination) => destination.folderId !== folderId
+        );
+        return remaining.length ? { destinations: remaining } : null;
+      });
+    },
+    [handleFolderSelect]
+  );
+
+  // Resolve names on render rather than at completion: the folder tree may
+  // still be revalidating, and a rename or move should show up in a live notice.
+  const uploadDestinations = (uploadNotice?.destinations ?? []).map(
+    (destination) => {
+      const trail = destination.folderId
+        ? ancestorsOf(foldersData || [], destination.folderId)
+        : [];
+      const name = destination.folderId
+        ? trail.map((folder) => folder.name).join(' / ') || null
+        : t('all_files', 'All Files');
+      return { ...destination, name };
+    }
+  );
 
   const moveFileToFolder = useCallback(
     async (fileId: string, folderId: string | null) => {
@@ -764,13 +857,80 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                 />
               ) : undefined
             }
           />
         )}
+
+        {uploadDestinations.length > 0 && (
+          // Persistent by design: a toast is gone before a user who switched
+          // folders notices it. This stays until dismissed or opened.
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-[15px] flex items-start gap-[10px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[12px]"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-positive/15 text-positive"
+            >
+              <CheckmarkIcon className="h-[8px] w-[11px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-[500] text-textColor">
+                {t('upload_complete', 'Upload complete')}
+              </p>
+              <ul className="mt-[2px] flex list-none flex-col gap-[2px]">
+                {uploadDestinations.map((destination) => (
+                  <li
+                    key={destination.folderId ?? 'root'}
+                    className="flex flex-wrap items-center gap-x-[6px] gap-y-[2px] text-[13px] text-newTableText"
+                  >
+                    <span>
+                      {destination.name
+                        ? t(
+                            'files_uploaded_to_folder',
+                            'Files uploaded to "{{folder}}"',
+                            {
+                              folder: destination.name,
+                              // The folder name is user content rendered as
+                              // text, not markup; escaping would show
+                              // apostrophes and ampersands as entities.
+                              interpolation: { escapeValue: false },
+                            }
+                          )
+                        : t(
+                            'files_uploaded_to_other_folder',
+                            'Files uploaded to another folder'
+                          )}
+                    </span>
+                    {destination.name && (
+                      <button
+                        type="button"
+                        onClick={() => openUploadDestination(destination.folderId)}
+                        className="text-btnPrimaryAccent hover:underline"
+                      >
+                        {t('open_folder', 'Open folder')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              aria-label={t('dismiss_upload_notice', 'Dismiss upload notice')}
+              onClick={() => setUploadNotice(null)}
+              className="shrink-0 rounded-[6px] p-[4px] text-newTableText transition-colors hover:bg-boxHover hover:text-textColor"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-[12px] mb-[15px]">
           <div className="flex flex-1 items-center gap-[8px] min-w-0 mobile:flex-none mobile:w-full">
             <div className="flex-1 relative min-w-0">
@@ -932,7 +1092,7 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
                 />

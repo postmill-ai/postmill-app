@@ -8579,5 +8579,9 @@
   "transcript_empty": "Es wurde keine Sprache erkannt",
   "telegram_bot_webhook_conflict": "Dieser Bot empfängt bereits Chatnachrichten in einem anderen Workspace oder einer anderen Bereitstellung. Telegram erlaubt einem Bot entweder Chat-Updates oder das Posten in einen Kanal, nicht beides. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
   "telegram_bot_in_use_by_channel": "Dieser Bot ist bereits als Posting-Kanal in einem anderen Workspace oder einer anderen Bereitstellung verbunden. Chat benötigt einen eigenen Bot. Erstelle für den Chat einen separaten Bot mit @BotFather.",
-  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather."
+  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
+  "files_uploaded_to_folder": "Dateien nach \"{{folder}}\" hochgeladen",
+  "files_uploaded_to_other_folder": "Dateien in einen anderen Ordner hochgeladen",
+  "open_folder": "Ordner öffnen",
+  "dismiss_upload_notice": "Upload-Hinweis schließen"
 }
