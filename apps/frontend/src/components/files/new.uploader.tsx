@@ -486,30 +486,42 @@ export function useUppyUploader(props: {
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
-        const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
-            const response = await fetchRef.current('/files/save-media', {
-              method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
-            });
+        // Settle every save independently: one refused or thrown call must not
+        // withhold the rows that did save, the lock release, or the notice.
+        const saveResults = (
+          await Promise.allSettled(
+            toSave.map(async ({ name, path, originalName, order }) => {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              });
 
-            if (!response.ok) {
-              return { name, order, file: null };
-            }
+              if (!response.ok) {
+                return { name, order, file: null };
+              }
 
-            const file = await response.json();
-            // A saved row always carries an id and a path. Anything else is
-            // not safe for the composer to render or post.
-            if (!file?.id || !file?.path) {
-              return { name, order, file: null };
-            }
+              const file = await response.json();
+              // A saved row always carries an id and a path. Anything else is
+              // not safe for the composer to render or post.
+              if (!file?.id || !file?.path) {
+                return { name, order, file: null };
+              }
 
-            return { name, order, file };
-          })
+              return { name, order, file };
+            })
+          )
+        ).map((result, index) =>
+          result.status === 'fulfilled'
+            ? result.value
+            : {
+                name: toSave[index].name,
+                order: toSave[index].order,
+                file: null,
+              }
         );
 
         const savedRows = saveResults

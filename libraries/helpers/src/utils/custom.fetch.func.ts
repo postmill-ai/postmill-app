@@ -26,6 +26,10 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  // Side-effect hook for handled responses (session/billing/trial). Its return
+  // value is legacy: the response is always passed back to the caller so the
+  // request settles whether or not the hook handled it. Callers must check
+  // `response.ok` before reading a body as a result.
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -70,15 +74,15 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
-    }
+    // Run the hook for its side effects (redirects, billing/trial dialogs) and
+    // always hand the response back. The hook's boolean used to mean "withhold
+    // the response", which returned a promise that never settled: every caller
+    // awaiting a handled 402/406/403 NO_WORKSPACE (the uploader's save batch,
+    // for one) stayed pending forever. A handled refusal is still a response —
+    // callers must check `response.ok` and handle the refusal themselves.
+    await params?.afterRequest?.(url, options, fetchRequest);
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    return fetchRequest;
   };
 };
 
