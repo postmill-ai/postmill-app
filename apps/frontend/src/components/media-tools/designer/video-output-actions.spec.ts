@@ -282,6 +282,45 @@ describe('video output actions', () => {
     expect(getClipVisualState(first, 3800)?.props.opacity).toBeCloseTo(0.25);
   });
 
+  it('leaves no seam transition when a both-edge clip near its end loses the hold', () => {
+    const transitionIn = { type: 'fade' as const, durationMs: 400 };
+    const transitionOut = { type: 'dissolve' as const, durationMs: 400 };
+
+    for (const deleteHold of ['remove', 'ripple'] as const) {
+      const { store, trackId } = videoStore();
+      store.getState().updateClip(0, trackId, 'source', {
+        fadeInMs: 400, fadeOutMs: 400, transitionIn, transitionOut,
+      });
+      store.getState().setPlayhead(3900);
+
+      expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+      const clips = clipsOf(store);
+      expect(clips).toHaveLength(2);
+      const [first, hold] = clips;
+      // The first part keeps the outgoing edge — no resumed half remains to carry it.
+      expect(first).toMatchObject({
+        startMs: 0, endMs: 3900, fadeOutMs: 400, transitionOut,
+      });
+      expect(hold).toMatchObject({ startMs: 3900, endMs: 4000, speed: 0 });
+
+      if (deleteHold === 'ripple') {
+        store.getState().rippleDeleteClip(0, trackId, hold.id);
+      } else {
+        store.getState().removeClip(0, trackId, hold.id);
+      }
+
+      expect(clipsOf(store).map((clip) => clip.id)).toEqual([first.id]);
+      const windows = findTransitionWindows(
+        (store.getState().doc.outputs[0] as VideoOutput).tracks[0]
+      );
+      expect(windows).toEqual([]);
+
+      // The surviving external outgoing edge still fades the first part out.
+      expect(getClipVisualState(first, 3800)?.props.opacity).toBeCloseTo(0.25);
+    }
+  });
+
   it('rejects Freeze Frame on a frozen output without history changes', () => {
     const { store, trackId } = videoStore();
     store.getState().setPlayhead(1500);

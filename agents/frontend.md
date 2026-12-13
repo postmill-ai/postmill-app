@@ -658,7 +658,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   keeps only the incoming edge and the final part only the outgoing edge, so the inserted hold —
   and the seam left when it is deleted — stays a plain cut. Near the clip end, where no resumed
   part is created, the first part keeps its outgoing edge because there is no resumed part to move
-  it onto. Consecutive clips follow the renderer's
+  it onto; the resumed part always drops its inherited incoming edge. Consecutive clips follow the
+  renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
   omit it, but every pair with an existing transition keeps its control. The badge opens the existing

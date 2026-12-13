@@ -96,11 +96,12 @@ export const freezeFrameAt = (
       id: `el-${Date.now()}-${counter + 2}`,
       startMs: resumePoint,
       // Mirror image: the incoming edge stays on the first resumed part. Only
-      // the original outgoing edge survives on this one. With no positive
-      // resumed half there is nothing to move the edge onto.
-      ...(hasResumedHalf
-        ? { fadeInMs: undefined, transitionIn: undefined }
-        : {}),
+      // the original outgoing edge survives on this one. A resumed part only
+      // exists when it has positive duration, and its inherited incoming edge
+      // would pair with the first part's outgoing edge at the seam left when
+      // the hold is deleted.
+      fadeInMs: undefined,
+      transitionIn: undefined,
       trimInMs: resumeSourceSplit.second.trimInMs,
       ...(resumeCurveSplit ? { speedCurve: resumeCurveSplit.second.speedCurve } : {}),
     });
