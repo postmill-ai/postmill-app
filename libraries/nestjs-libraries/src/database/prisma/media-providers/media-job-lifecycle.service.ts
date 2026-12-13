@@ -47,6 +47,11 @@ const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 // unbounded set of sibling downloads + File rows.
 const MAX_EXTRA_ARTIFACTS = 8;
 
+// The cap bounds storage work, not billing: the provider charges for every artifact it
+// returned. Over-cap artifacts are reported as not saved with this reason so the batch
+// notice accounts for the full paid set instead of only the attempted prefix.
+const EXTRA_ARTIFACTS_CAP_REASON = `the batch exceeded the ${MAX_EXTRA_ARTIFACTS}-extra-artifact limit.`;
+
 function canonicalTerminalMessage(error: string): string {
   return redactError(error, 900)
     .replace(/\{[\s\S]*\}/g, '[provider JSON omitted]')
@@ -56,6 +61,32 @@ function canonicalTerminalMessage(error: string): string {
       '$1[REDACTED]',
     )
     .replace(/((?<!invalid\s)(?<!\.)\b(?:prompt|request body)\s*[:=]\s*)[\s\S]*/gi, '$1[REDACTED]');
+}
+
+// Turn a stored sibling error (plain text, or the structured `{ message, kind, settingsUrl }`
+// envelope from a quota failure) into a short sentence safe to show in a notification. The
+// lifecycle records storage failures on the sibling row; without quoting it back the batch
+// notice can only say a paid extra disappeared.
+function extraArtifactFailureReason(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return 'an unexpected storage error';
+  let message = trimmed;
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: unknown };
+    if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+      message = parsed.message;
+    }
+  } catch {
+    // Plain-text error, use as-is.
+  }
+  // Reuse the terminal-failure canonicalizer: it redacts credentials/URL signatures and
+  // strips provider JSON or prompts before the text reaches a notification.
+  const canonical = canonicalTerminalMessage(
+    message.replace(/^Failed to store generated artifact:\s*/i, ''),
+  )
+    .slice(0, 200)
+    .trim();
+  return canonical || 'an unexpected storage error';
 }
 
 // 'stt' jobs are created already-complete (transcript stored inline via
@@ -367,49 +398,96 @@ export class MediaJobLifecycleService {
   // Public entry point shared by the async poll path (extraArtifactUrls) and the sync
   // studio path (a multi-image generateImage returns the full set inline); applies the
   // §6.2 fan-out cap in one place. Returns the number of extras actually saved and sends
-  // one aggregate notice for them — see `_landExtraArtifacts`.
+  // one aggregate notice for the batch — see `_landExtraArtifacts`.
   async landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
   ): Promise<number> {
     if (!urls.length) return 0;
-    const saved = await this._landExtraArtifacts(
-      primary,
-      urls.slice(0, MAX_EXTRA_ARTIFACTS),
-      metadata,
-    );
-    // Siblings land with notify:false so a batch does not fire one notice per extra, but
-    // the primary's single "ready" notice does not mention them either: without this
-    // aggregate notice the paid extras are discoverable only by browsing Files.
-    if (saved > 0) {
-      await this._notify(
-        primary,
-        'success',
-        `AI ${primary.operation} batch ready`,
-        `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
-          saved === 1 ? 'was' : 'were'
-        } saved to the media library, alongside the first.`,
-        {
-          link: '/files',
-          metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
-        },
-      );
+    // Pass the whole batch through: the private fan-out applies the §6.2 cap but still needs
+    // the original length so the notice can account for every artifact the provider returned.
+    const { saved, reasons, overCap } = await this._landExtraArtifacts(primary, urls, metadata);
+    const dropped = reasons.length + overCap;
+    // Siblings land with notify:false so a batch does not fire one notice per extra, but the
+    // primary's single "ready" notice does not mention them either. One aggregate notice tells
+    // the user what landed and — when the cap or a storage failure dropped paid extras — what
+    // did not, instead of leaving the loss discoverable only in Files or the logs.
+    if (dropped === 0) {
+      if (saved > 0) {
+        await this._notify(
+          primary,
+          'success',
+          `AI ${primary.operation} batch ready`,
+          `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
+            saved === 1 ? 'was' : 'were'
+          } saved to the media library, alongside the first.`,
+          {
+            link: '/files',
+            metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
+          },
+        );
+      }
+      return saved;
     }
+
+    const files = `extra ${primary.operation} file${urls.length === 1 ? '' : 's'}`;
+    const message = saved > 0
+      ? `${saved} of ${urls.length} ${files} from this batch ${
+          saved === 1 ? 'was' : 'were'
+        } saved to the media library. ${dropped} ${
+          dropped === 1 ? 'was' : 'were'
+        } not saved: ${this._extraArtifactLossReason(reasons, overCap)}`
+      : `None of the ${urls.length} ${files} from this batch could be saved: ${this._extraArtifactLossReason(
+          reasons,
+          overCap,
+        )}`;
+    await this._notify(
+      primary,
+      'success',
+      `AI ${primary.operation} batch ${saved > 0 ? 'partly saved' : 'not saved'}`,
+      message,
+      {
+        link: `/media/queue?job=${primary.id}`,
+        metadata: {
+          extraCount: saved,
+          batchPrimaryJobId: primary.id,
+          attemptedExtras: urls.length,
+          savedExtras: saved,
+          droppedExtras: dropped,
+          overCapExtras: overCap,
+        },
+      },
+    );
     return saved;
+  }
+
+  // Borrow a bounded, de-duplicated reason for the batch notice. A real storage failure stays
+  // first (it is actionable); the cap is appended as a second reason when both apply. The list
+  // is bounded so a runaway provider response cannot grow the notice.
+  private _extraArtifactLossReason(reasons: string[], overCap: number): string {
+    const unique = [...new Set(reasons)];
+    if (overCap > 0) unique.push(EXTRA_ARTIFACTS_CAP_REASON);
+    return unique.slice(0, 2).join('; ');
   }
 
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
   // takes) as independent sibling jobs, each already completed, so every clip becomes its own
-  // File row + render-queue card. Best-effort: a failed sibling is logged and never fails the
-  // primary job's completion; the count of landed extras is returned for the batch notice.
+  // File row + render-queue card. Best-effort: a dropped sibling is logged and never fails the
+  // primary job's completion, but the batch was billed in full — so the count and redacted
+  // reasons are returned for the aggregate notice rather than disappearing into the logs.
   private async _landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
-  ): Promise<number> {
+  ): Promise<{ saved: number; reasons: string[]; overCap: number }> {
     let saved = 0;
-    for (const url of urls) {
+    const reasons: string[] = [];
+    // §6.2 still bounds downloads + File rows, so only the prefix is attempted; the overflow
+    // is carried as a count so the notice can report the rest of the paid batch.
+    const attemptable = urls.slice(0, MAX_EXTRA_ARTIFACTS);
+    const overCap = urls.length - attemptable.length;
+    for (const url of attemptable) {
       try {
         const sibling = await this.createPendingJob({
           organizationId: primary.organizationId,
@@ -423,14 +501,41 @@ export class MediaJobLifecycleService {
         });
         if (await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false })) {
           saved++;
+          continue;
         }
+        // completeJob records the failure on the sibling row and returns false. Re-read it to
+        // quote the redacted reason; a row still pending/processing/landing is retryable (e.g.
+        // the transient-artifact retry path) and must not be reported as finally lost.
+        const failed = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
+        if (
+          failed?.status === 'pending' ||
+          failed?.status === 'processing' ||
+          failed?.status === 'landing'
+        ) {
+          continue;
+        }
+        const reason =
+          failed?.status === 'failed'
+            ? extraArtifactFailureReason(failed.error)
+            : extraArtifactFailureReason(null);
+        reasons.push(reason);
+        this._logger.warn(
+          `Dropped extra artifact for job ${primary.id} (sibling ${sibling.id}): ${reason}`,
+        );
       } catch (err) {
+        reasons.push(extraArtifactFailureReason((err as Error).message));
         this._logger.warn(
           `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
         );
       }
     }
-    return saved;
+    if (overCap > 0) {
+      this._logger.warn(
+        `Batch for job ${primary.id} returned ${urls.length} extra artifacts; ` +
+          `${overCap} exceeded the ${MAX_EXTRA_ARTIFACTS}-artifact fan-out cap and were not landed`,
+      );
+    }
+    return { saved, reasons, overCap };
   }
 
   // Download the artifact (provider URLs expire), land it in tenant storage under the

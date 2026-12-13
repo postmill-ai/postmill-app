@@ -787,8 +787,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(aiSettings.createMediaJob).toHaveBeenCalledTimes(1);
     });
 
-    it('caps the extra-artifact fan-out at 8 siblings (§6.2)', async () => {
-      const { service, jobs, orgSettings, pollJob, aiSettings } = makeService();
+    it('caps the extra-artifact fan-out at 8 siblings (§6.2) and reports the overflow', async () => {
+      const { service, jobs, orgSettings, pollJob, aiSettings, notificationService } = makeService();
       jobs.set('job-1', makeJob({ provider: 'suno', operation: 'audio' }));
       orgSettings.getConfigForProvider.mockResolvedValue({
         credentials: { apiKey: 'suno-key' },
@@ -811,6 +811,17 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(await service.processJob('job-1')).toBe('completed');
       // 12 extras offered, only 8 siblings created (one createMediaJob per sibling).
       expect(aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      // the primary "ready" notice plus one batch notice that names the four over-cap extras
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(notificationService.notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          title: 'AI audio batch partly saved',
+          message:
+            '8 of 12 extra audio files from this batch were saved to the media library. ' +
+            '4 were not saved: the batch exceeded the 8-extra-artifact limit.',
+          metadata: expect.objectContaining({ savedExtras: 8, droppedExtras: 4 }),
+        }),
+      );
     });
 
     it('notifies once for the primary and once for the batch of extra takes', async () => {
@@ -887,7 +898,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       });
     });
 
-    it('caps the fan-out at 8 siblings (§6.2) when called directly', async () => {
+    it('reports the over-cap extras instead of claiming the capped batch is complete (§6.2)', async () => {
       const { ctx, primary } = imagePrimary();
       await expect(
         ctx.service.landExtraArtifacts(
@@ -898,12 +909,26 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
       // one aggregate notice for the whole batch, not one per extra
       expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: '8 extra image files from this batch were saved to the media library, alongside the first.',
-          metadata: expect.objectContaining({ extraCount: 8 }),
-        }),
-      );
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI image batch partly saved',
+        message:
+          '8 of 12 extra image files from this batch were saved to the media library. ' +
+          '4 were not saved: the batch exceeded the 8-extra-artifact limit.',
+        link: '/media/queue?job=job-1',
+        metadata: {
+          extraCount: 8,
+          batchPrimaryJobId: 'job-1',
+          attemptedExtras: 12,
+          savedExtras: 8,
+          droppedExtras: 4,
+          overCapExtras: 4,
+          mediaJobId: 'job-1',
+          operation: 'image',
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
     });
 
     it('is a no-op for an empty url list', async () => {
@@ -913,29 +938,69 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
 
-    it('a failed sibling is logged and does not abort the rest of the fan-out', async () => {
+    it('reports a failed sibling with the landed/dropped counts and redacted reason', async () => {
       const { ctx, primary } = imagePrimary();
-      ctx.mediaRepository.saveGeneratedMedia
-        .mockRejectedValueOnce(new Error('storage down'))
-        .mockResolvedValue({ id: 'media-2', path: '/uploads/org-1/b.png' });
+      ctx.storageAdapter.writeBuffer
+        .mockRejectedValueOnce(
+          new Error(
+            'hosted storage refused: https://s3.example/x?X-Amz-Signature=topsecret {"error":"provider secret"}',
+          ),
+        )
+        .mockResolvedValue('/uploads/org-1/b.png');
 
       await expect(
         ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']),
       ).resolves.toBe(1);
 
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(2);
-      // only the extra that actually landed is counted in the batch notice
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+      const notice = ctx.notificationService.notify.mock.calls[0][0];
+      expect(notice.title).toBe('AI image batch partly saved');
+      expect(notice.message).toContain(
+        '1 of 2 extra image files from this batch was saved to the media library. ' +
+          '1 was not saved: hosted storage refused: https://s3.example/x?X-Amz-Signature=[REDACTED]',
+      );
+      // provider JSON and signed-token values never reach the notification row
+      expect(notice.message).not.toContain('topsecret');
+      expect(notice.message).not.toContain('provider secret');
+      expect(notice.message).toContain('[provider JSON omitted]');
+      expect(notice.metadata).toEqual(
         expect.objectContaining({
-          message: '1 extra image file from this batch was saved to the media library, alongside the first.',
-          metadata: expect.objectContaining({ extraCount: 1 }),
+          extraCount: 1,
+          attemptedExtras: 2,
+          savedExtras: 1,
+          droppedExtras: 1,
+          overCapExtras: 0,
         }),
       );
     });
 
-    it('sends no batch notice when no extra lands', async () => {
+    it('reports a batch where no extra lands instead of staying silent', async () => {
       const { ctx, primary } = imagePrimary();
       ctx.mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
+      ).resolves.toBe(0);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch not saved',
+          message:
+            'None of the 1 extra image file from this batch could be saved: storage down',
+          metadata: expect.objectContaining({
+            extraCount: 0,
+            savedExtras: 0,
+            droppedExtras: 1,
+          }),
+        }),
+      );
+    });
+
+    it('does not report a sibling that is still retryable', async () => {
+      const { ctx, primary } = imagePrimary();
+      // completeJob false while the row stays pending models the transient-artifact retry path;
+      // it is not a terminal loss, so the batch notice must not fire.
+      vi.spyOn(ctx.service, 'completeJob').mockResolvedValueOnce(false);
 
       await expect(
         ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),

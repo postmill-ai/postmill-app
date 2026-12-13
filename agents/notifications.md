@@ -73,10 +73,12 @@ or failure behavior.
 
 **Multi-artifact batches.** `MediaJobLifecycleService.landExtraArtifacts` lands each extra image/clip
 of one generation as a sibling completed job with `notify: false` (no per-extra notice), then emits
-one aggregate `media` in-app notice naming how many extras were saved, with a `/files` link, for the
-ones that actually landed. Without it the paid extras are discoverable only by browsing Files, and a
-batch that saves nothing sends no batch notice. The aggregate notice is sent once per primary job —
-the completion claim short-circuits re-runs.
+one aggregate `media` in-app notice. A fully saved batch names how many extras were saved and links
+to `/files`; a partly saved or fully failed batch names the landed and not-saved counts with a
+redacted reason and links to the failed rows in `/media/queue`. The §6.2 eight-sibling fan-out cap is
+carried as a not-saved count, so artifacts the provider returned and billed for beyond the cap are
+never silently absent from the notice. The aggregate notice is sent once per primary job — the
+completion claim short-circuits re-runs.
 
 ## The 10 categories — three lockstep places
 
