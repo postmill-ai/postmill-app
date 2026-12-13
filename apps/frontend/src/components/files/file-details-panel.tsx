@@ -137,7 +137,12 @@ export const FileDetailsPanel: FC<{
         body: JSON.stringify({ description }),
       });
       if (!res.ok) {
-        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
+        // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429)
+        // with the raw Response instead of throwing. A 429 already gets the
+        // shared localized rate-limit notice.
+        if (res.status !== 429) {
+          await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
+        }
         return;
       }
     } catch {
@@ -206,7 +211,12 @@ export const FileDetailsPanel: FC<{
     try {
       const res = await fetch(`/files/${file.id}/trash`, { method: 'POST' });
       if (!res.ok) {
-        await reportMutationError(res, t('failed_to_delete_file', 'Failed to delete file'));
+        // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429)
+        // with the raw Response instead of throwing. A 429 already gets the
+        // shared localized rate-limit notice.
+        if (res.status !== 429) {
+          await reportMutationError(res, t('failed_to_delete_file', 'Failed to delete file'));
+        }
         return;
       }
     } catch {

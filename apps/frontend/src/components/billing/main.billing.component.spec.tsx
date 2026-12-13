@@ -285,6 +285,29 @@ describe('MainBillingComponent retention discount', () => {
     warn.mockRestore();
   });
 
+  it('does not duplicate the shared rate-limit notice when the discount is throttled', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: vi.fn().mockResolvedValue({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/apply-discount', { method: 'POST' })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    // The offer stays retryable rather than latching the loading spinner on.
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
   it('shows a generic error and re-enables the action when the request rejects', async () => {
     await openDiscountOffer();
     mockFetch.mockRejectedValueOnce(new Error('Network unavailable'));

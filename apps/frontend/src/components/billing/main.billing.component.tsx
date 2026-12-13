@@ -257,13 +257,19 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
-        if (typeof body?.message === 'string' && body.message) {
-          console.warn(`[billing] apply-discount failed: ${body.message}`);
+        // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429)
+        // with the raw Response instead of throwing. Keep the offer open and
+        // surface the failure instead of confirming a discount the server
+        // refused. A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          if (typeof body?.message === 'string' && body.message) {
+            console.warn(`[billing] apply-discount failed: ${body.message}`);
+          }
+          toaster.show(
+            t('error_occurred', 'An error occurred. Please try again.'),
+            'warning'
+          );
         }
-        toaster.show(
-          t('error_occurred', 'An error occurred. Please try again.'),
-          'warning'
-        );
         return;
       }
 

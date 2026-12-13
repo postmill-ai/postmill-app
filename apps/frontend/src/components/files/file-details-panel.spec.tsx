@@ -230,6 +230,72 @@ describe('FileDetailsPanel — mutation failures', () => {
     expect(mockToast).not.toHaveBeenCalledWith('Description saved', 'success');
   });
 
+  it('does not report a saved description when the server refuses the write', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ message: 'You cannot edit this file' }),
+    });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    const description = screen.getByLabelText('Description');
+    fireEvent.change(description, { target: { value: 'New copy' } });
+    fireEvent.blur(description);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('You cannot edit this file', 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith('Description saved', 'success');
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('does not duplicate the shared rate-limit notice when saving a description is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    const description = screen.getByLabelText('Description');
+    fireEvent.change(description, { target: { value: 'New copy' } });
+    fireEvent.blur(description);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/files/f1/description',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('does not duplicate the shared rate-limit notice when trashing is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    const onClose = vi.fn();
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={onClose} onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByText('Delete'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/f1/trash', { method: 'POST' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
   it('restores tags after failed add and remove requests', async () => {
     mockFetch.mockResolvedValue({ ok: false, json: async () => ({ message: 'Tags are read-only' }) });
     const onRefresh = vi.fn();
