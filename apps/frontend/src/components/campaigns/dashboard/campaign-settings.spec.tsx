@@ -171,6 +171,13 @@ describe('campaign Settings sections', () => {
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
   });
 
+  it('aligns tagged item labels with logical start-edge utilities', () => {
+    render(<TaggedItemsPanels campaignId="c1" items={items} onMutate={vi.fn()} />);
+    const label = screen.getByText('Brand').parentElement;
+    expect(label?.className).toContain('text-start');
+    expect(label?.className).not.toContain('text-left');
+  });
+
   it('uses plain No results wording in empty entity searches', () => {
     render(
       <AddItemsModal campaignId="c1" existingItems={{ brand: [] }} types={['brand']} onDone={vi.fn()} />

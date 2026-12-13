@@ -71,7 +71,7 @@ const FileTile: FC<{
       <button
         type="button"
         onClick={onOpen}
-        className="block w-full text-left"
+        className="block w-full text-start"
         aria-label={file.originalName || file.name}
       >
         <div className="w-full aspect-square overflow-hidden bg-newBgColor flex items-center justify-center text-newTableText">
