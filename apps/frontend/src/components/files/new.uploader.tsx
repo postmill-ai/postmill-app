@@ -165,6 +165,29 @@ const readXhrErrorMessage = async (
   );
 };
 
+type SavedMediaRow = {
+  id?: string;
+  name?: string;
+  folderId?: string | null;
+};
+
+/**
+ * Rows the server accepted but filed at the library root even though the upload
+ * targeted a folder — the folder was deleted or no longer belonged to the org
+ * when the save ran. Those rows are valid and belong in the batch, but the user
+ * must be told where they actually landed.
+ */
+function rootFallbackNames(
+  rows: { file: SavedMediaRow | null | undefined; requestedFolderId?: string | null }[]
+): string[] {
+  return rows
+    .filter(
+      ({ file, requestedFolderId }) =>
+        Boolean(requestedFolderId) && Boolean(file?.id) && !file?.folderId
+    )
+    .map(({ file }) => file?.name || 'file');
+}
+
 export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   override async prepareUpload(fileIDs: string[]) {
     const { files } = this.uppy.getState();
@@ -299,6 +322,27 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+
+    const showRootFallbackNotice = (names: string[]) => {
+      if (!names.length) {
+        return;
+      }
+      const visibleNames = names.slice(0, 3).join(', ');
+      const files =
+        names.length > 3
+          ? `${visibleNames} +${names.length - 3}`
+          : visibleNames;
+      toastRef.current.show(
+        tRef.current(
+          'upload_folder_fallback',
+          'The selected folder is no longer available, so these files were saved to All Files: {{files}}',
+          { files }
+        ),
+        'warning',
+        '/files',
+        tRef.current('all_files', 'All Files')
+      );
+    };
 
     const uppy = new Uppy({
       autoProceed: true,
@@ -461,19 +505,36 @@ export function useUppyUploader(props: {
           );
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId?: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              // Transloadit documents `user_meta` as optional: a derived
-              // result may omit it or send an empty object. Read it
-              // defensively so one unannotated result cannot reject the whole
-              // completion before the other rows are saved.
-              order: +(item.user_meta?.addedOrder ?? 0),
-            }));
+            return p.flatMap((item) => {
+              // The folder open when the file was added — not the one open now,
+              // which may have changed while the batch uploaded. Transloadit
+              // echoes it as user_meta.folderId; a derived result may omit it,
+              // so fall back to the uploader's current folder.
+              const metaFolderId = item.user_meta?.folderId;
+              return {
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                // Transloadit documents `user_meta` as optional: a derived
+                // result may omit it or send an empty object. Read it
+                // defensively so one unannotated result cannot reject the whole
+                // completion before the other rows are saved.
+                order: +(item.user_meta?.addedOrder ?? 0),
+                folderId:
+                  typeof metaFolderId === 'string'
+                    ? metaFolderId || undefined
+                    : folderIdRef.current || undefined,
+              };
+            });
           }),
           (item) => item.name
         );
@@ -487,37 +548,39 @@ export function useUppyUploader(props: {
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
         const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
+          toSave.map(async ({ name, path, originalName, order, folderId }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
               body: JSON.stringify({
                 name,
                 originalName,
                 path,
+                // A root upload sends no field so the server keeps its
+                // existing library-root default.
+                ...(folderId ? { folderId } : {}),
               }),
             });
 
             if (!response.ok) {
-              return { name, order, file: null };
+              return { name, order, file: null, requestedFolderId: folderId };
             }
 
             const file = await response.json();
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { name, order, file: null };
+              return { name, order, file: null, requestedFolderId: folderId };
             }
 
-            return { name, order, file };
+            return { name, order, file, requestedFolderId: folderId };
           })
         );
 
-        const savedRows = saveResults
-          .flatMap((result) =>
-            result.file ? [{ file: result.file, order: result.order }] : []
-          )
-          .sort((a, b) => a.order - b.order)
-          .map((row) => row.file);
+        const orderedResults = saveResults.sort((a, b) => a.order - b.order);
+        const savedRows = orderedResults
+          .map((result) => result.file)
+          .filter((file): file is NonNullable<typeof file> => Boolean(file));
+        const unfiled = rootFallbackNames(orderedResults);
 
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
@@ -562,13 +625,19 @@ export function useUppyUploader(props: {
           }
           callbacksRef.current.onUploadSuccess(savedRows);
         }
+        showRootFallbackNotice(unfiled);
         return;
       }
 
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      const completed = sortedSuccessful.map((p) => ({
+        file: p.response.body as SavedMediaRow,
+        requestedFolderId: (p.meta as any)?.folderId ?? '',
+      }));
+      callbacksRef.current.onUploadSuccess(completed.map((p) => p.file));
+      showRootFallbackNotice(rootFallbackNames(completed));
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

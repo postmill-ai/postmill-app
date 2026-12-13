@@ -69,6 +69,52 @@ describe('FileRepository — getFileById', () => {
   });
 });
 
+describe('FileRepository — folder fallback', () => {
+  it('files a save whose folder is missing or foreign at the root', async () => {
+    const { repo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue(null);
+    model.file.create.mockResolvedValue({ id: 'file-1', folderId: null });
+
+    const result = await repo.saveFile(
+      'org-1',
+      'file.png',
+      'https://cdn.example.com/file.png',
+      'file.png',
+      'folder-from-another-org',
+      1000,
+    );
+
+    // The row is still saved (a deleted/foreign folder must not lose the upload),
+    // and the returned folderId is null so the uploader can tell the user it
+    // landed at the library root instead of silently refreshing an empty folder.
+    expect(model.fileFolder.findFirst).toHaveBeenCalledWith({
+      where: { id: 'folder-from-another-org', organizationId: 'org-1' },
+      select: { id: true },
+    });
+    expect(model.file.create.mock.calls[0][0].data.folder).toBeUndefined();
+    expect(result.folderId).toBeNull();
+  });
+
+  it('connects the folder when it belongs to the organization', async () => {
+    const { repo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'folder-1' });
+    model.file.create.mockResolvedValue({ id: 'file-1', folderId: 'folder-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'file.png',
+      'https://cdn.example.com/file.png',
+      'file.png',
+      'folder-1',
+      1000,
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.folder).toEqual({
+      connect: { id: 'folder-1' },
+    });
+  });
+});
+
 describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   it('finds live page rows stamped with this design id', async () => {
     const { repo, model } = makeRepo();
