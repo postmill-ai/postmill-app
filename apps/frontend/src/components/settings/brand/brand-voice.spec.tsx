@@ -297,6 +297,7 @@ describe('BrandVoice channel fetch errors', () => {
     await waitFor(() =>
       expect(screen.getByText('Failed to load channels')).toBeTruthy(),
     );
+    expect(screen.getByRole('alert').textContent).toContain('Failed to load channels');
     expect(
       screen.queryByRole('combobox', { name: 'Select Channel' }),
     ).toBeNull();
@@ -325,6 +326,33 @@ describe('BrandVoice channel fetch errors', () => {
         name: 'LinkedIn · Postmill AI',
       }),
     ).toBeTruthy();
+  });
+
+  it('keeps the rest of the form usable when channels fail to load', async () => {
+    renderVoiceWithFetch((url: string) =>
+      url === '/integrations/list'
+        ? Promise.resolve(response(undefined, false))
+        : Promise.resolve(response({})),
+    );
+
+    const instructions = await screen.findByPlaceholderText(/Keep a friendly and professional tone/);
+    fireEvent.change(instructions, { target: { value: 'A calmer voice while channels are down' } });
+    expect(instructions).toHaveProperty('value', 'A calmer voice while channels are down');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/brands/brand-1',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    );
+
+    const body = savedBody();
+    expect(body.instructions).toBe('A calmer voice while channels are down');
+    expect(body.languageProfiles.en.instructions).toBe(
+      'A calmer voice while channels are down',
+    );
+    expect(screen.getByText('Failed to load channels')).toBeTruthy();
   });
 
   it('keeps the channel picker for a genuine empty response', async () => {
