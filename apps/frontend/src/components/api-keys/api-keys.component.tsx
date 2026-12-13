@@ -69,7 +69,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
   const decision = useDecisionModal();
   const { mutate } = useSWRConfig();
   const t = useT();
-  const { data: keys, error, isLoading, mutate: reloadKeys } = useApiKeys();
+  const { data: keys, error, isLoading, isValidating, mutate: reloadKeys } = useApiKeys();
   const [creating, setCreating] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyExpiry, setNewKeyExpiry] = useState('');
@@ -254,7 +254,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
               {t('failed_to_load_api_keys_description', 'Check your connection and try again.')}
             </div>
           </div>
-          <Button secondary loading={isLoading} onClick={() => reloadKeys()}>
+          <Button secondary loading={isValidating} onClick={() => reloadKeys()}>
             {t('try_again', 'Try again')}
           </Button>
         </div>

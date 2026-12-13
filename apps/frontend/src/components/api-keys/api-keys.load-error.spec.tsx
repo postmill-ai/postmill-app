@@ -171,6 +171,61 @@ describe('ApiKeysSection list load', () => {
     expect(screen.queryByText('Failed to load API keys')).toBeNull();
   });
 
+  it('shows retry progress when a cached key list revalidation is in flight', async () => {
+    const pendingRetry = deferredResponse();
+    let listCalls = 0;
+    mockFetchFn.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/user/api-keys') {
+        if (init?.method === 'DELETE') {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        }
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [apiKey],
+          });
+        }
+        if (listCalls === 2) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({ statusCode: 500, message: 'Request failed' }),
+          });
+        }
+        return pendingRetry.promise;
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    render(<ApiKeysSection />, { wrapper });
+
+    expect(await screen.findByText('CI key')).toBeTruthy();
+
+    // A failed revalidation keeps the cached keys and shows the alert.
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(await screen.findByText('Failed to load API keys')).toBeTruthy();
+    expect(screen.getByText('CI key')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(listCalls).toBe(3));
+
+    expect(
+      screen.getByRole('button', { name: 'Try again' }).getAttribute('aria-busy')
+    ).toBe('true');
+
+    pendingRetry.resolve({
+      ok: true,
+      status: 200,
+      json: async () => [apiKey],
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByText('Failed to load API keys')).toBeNull()
+    );
+  });
+
   it('keeps the created-key plaintext modal mounted while the post-create list revalidation is pending', async () => {
     const pendingList = deferredResponse();
     let listCalls = 0;
