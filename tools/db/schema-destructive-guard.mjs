@@ -284,7 +284,7 @@ function wordBefore(chars, index) {
   let end = index;
   while (end > 0 && /\s/.test(chars[end - 1])) end--;
   let start = end;
-  while (start > 0 && /[A-Za-z0-9_]/.test(chars[start - 1])) start--;
+  while (start > 0 && /[\p{L}\p{N}_$]/u.test(chars[start - 1])) start--;
   return { word: chars.slice(start, end).join('').toUpperCase(), start };
 }
 
@@ -320,7 +320,8 @@ const NON_COLUMN_OBJECT = new Set(
 // and comments: `"` for a quoted identifier (consumed whole), an upper-cased
 // word, or the next character. Reads the original text because masking blanks
 // quoted identifiers, which would make `ADD "y" "Enum" NOT NULL` look like
-// `ADD NOT NULL`.
+// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII letters, so the
+// word pattern is Unicode-aware (`RENAME café TO …`).
 function tokenAt(sql, index) {
   let i = index;
   for (;;) {
@@ -341,6 +342,7 @@ function tokenAt(sql, index) {
       }
     } else break;
   }
+  const start = i;
   if (sql[i] === '"') {
     // A quoted identifier is one token; return its end so a caller can read the
     // token that follows it (`RENAME "a" TO "b"`).
@@ -356,10 +358,18 @@ function tokenAt(sql, index) {
         j++;
       }
     }
-    return { token: '"', end: j };
+    return { token: '"', start, end: j };
   }
-  const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 64));
-  return word ? { token: word[0].toUpperCase(), end: i + word[0].length } : { token: sql[i] ?? '', end: i + 1 };
+  const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 128));
+  return word
+    ? { token: word[0].toUpperCase(), start, end: i + word[0].length }
+    : { token: sql[i] ?? '', start, end: i + 1 };
+}
+
+// True when `token` is an identifier: a quoted identifier or a word (PostgreSQL
+// keywords are identifiers in the action operand position too).
+function isIdentifierToken(token) {
+  return token === '"' || /^[\p{L}_][\p{L}\p{N}_$]*$/u.test(token);
 }
 
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
@@ -386,30 +396,270 @@ function startsAlterTableAction(masked, index) {
   const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/.exec(head);
   if (!alterTable) return false;
   const rest = head.slice(alterTable.index + alterTable[0].length);
-  return /,\s*$/.test(rest) || /^[\w$\s."*]*$/.test(rest);
+  return /,\s*$/.test(rest) || /^[\p{L}\p{N}_$.\s"*]*$/u.test(rest);
 }
 
-// The kind of in-place rename at `index` of the masked (upper-cased) text, or
-// null. PostgreSQL renames columns (`RENAME [COLUMN] a TO b`), constraints
+// True when the string literal / dollar-quoted body at `index` executes at
+// migration time: a `DO '...'` / function `AS '...'` body, or an `EXECUTE '...'`
+// argument. A `COMMENT ON ... IS $$...$$` or `RAISE NOTICE '...'` literal is
+// data, not SQL, so it must not be scanned as a rename.
+function isExecutableBodyContext(chars, index) {
+  return wordBefore(chars, index).word === 'EXECUTE' || opensCodeBody(chars, index);
+}
+
+// Mask comments and quoted literals for rename parsing. Unlike
+// maskCommentsAndQuotes, quoted identifiers stay visible because their
+// punctuation (a hyphen, say) must not split a statement or action, and only
+// executable bodies are collected. Comments and non-executed strings inside a
+// DO block are data; the body itself and its EXECUTE arguments are code.
+function maskForRenameScan(sql) {
+  const chars = sql.split('');
+  const bodies = [];
+  let i = 0;
+
+  while (i < sql.length) {
+    const char = sql[i];
+    const next = sql[i + 1];
+
+    if (char === '-' && next === '-') {
+      while (i < sql.length && sql[i] !== '\n') {
+        chars[i] = ' ';
+        i++;
+      }
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      let depth = 1;
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql.startsWith('/*', i)) {
+          chars[i] = ' ';
+          chars[i + 1] = ' ';
+          depth++;
+          i += 2;
+        } else if (sql.startsWith('*/', i)) {
+          chars[i] = ' ';
+          chars[i + 1] = ' ';
+          depth--;
+          i += 2;
+        } else {
+          if (sql[i] !== '\n') chars[i] = ' ';
+          i++;
+        }
+      }
+      continue;
+    }
+    if (char === '"') {
+      // Keep the quoted identifier (including punctuation) for tokenization.
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
+      const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(i));
+      if (tag) {
+        const bodyStart = i + tag[0].length;
+        const close = sql.indexOf(tag[0], bodyStart);
+        const bodyEnd = close === -1 ? sql.length : close;
+        const endExclusive = close === -1 ? sql.length : close + tag[0].length;
+        if (isExecutableBodyContext(chars, i)) {
+          bodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
+        }
+        for (let j = i; j < endExclusive; j++) {
+          if (sql[j] !== '\n') chars[j] = ' ';
+        }
+        i = endExclusive;
+        continue;
+      }
+    }
+    if (char === "'") {
+      let escapes = false;
+      let prefixStart = i;
+      if (/[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')) {
+        escapes = true;
+        prefixStart = i - 1;
+      } else if (
+        sql[i - 1] === '&' &&
+        /[Uu]/.test(sql[i - 2] ?? '') &&
+        !/[\p{L}\p{N}_$]/u.test(sql[i - 3] ?? '')
+      ) {
+        prefixStart = i - 2;
+      }
+
+      let j = i + 1;
+      while (j < sql.length) {
+        if (escapes && sql[j] === '\\') {
+          j += 2;
+        } else if (sql[j] === "'" && sql[j + 1] === "'") {
+          j += 2;
+        } else if (sql[j] === "'") {
+          break;
+        } else {
+          j++;
+        }
+      }
+      const bodyEnd = Math.min(j, sql.length);
+      if (isExecutableBodyContext(chars, prefixStart)) {
+        bodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
+      }
+      for (let k = prefixStart; k <= bodyEnd && k < sql.length; k++) {
+        if (sql[k] !== '\n') chars[k] = ' ';
+      }
+      i = bodyEnd + 1;
+      continue;
+    }
+    i++;
+  }
+
+  return { masked: chars.join(''), bodies };
+}
+
+// Mask quoted identifiers in an already masked copy so a quoted identifier that
+// happens to contain `ALTER TABLE` cannot start a statement, while offsets stay
+// aligned with the original text.
+function maskQuotedIdentifiers(text) {
+  const chars = text.split('');
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '"') {
+      i++;
+      continue;
+    }
+    chars[i] = ' ';
+    i++;
+    while (i < text.length) {
+      if (text[i] === '"') {
+        chars[i] = ' ';
+        if (text[i + 1] === '"') {
+          chars[i + 1] = ' ';
+          i += 2;
+        } else {
+          i++;
+          break;
+        }
+      } else {
+        if (text[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+    }
+  }
+  return chars.join('');
+}
+
+// The position of the first action token after the
+// `ALTER TABLE [IF EXISTS] [ONLY] [schema.]name [*]` head at `index`, or null.
+// Parsing the relation name rather than regex-matching a word prevents a table
+// named `rename` from being read as a rename action
+// (`ALTER TABLE rename OWNER TO app`).
+function alterTableActionStart(sql, index) {
+  const head = /^ALTER\s+(?:FOREIGN\s+)?TABLE\b/i.exec(sql.slice(index));
+  if (!head) return null;
+  let token = tokenAt(sql, index + head[0].length);
+  if (token.token === 'IF') {
+    token = tokenAt(sql, token.end);
+    if (token.token === 'NOT') token = tokenAt(sql, token.end);
+    if (token.token !== 'EXISTS') return null;
+    token = tokenAt(sql, token.end);
+  }
+  if (token.token === 'ONLY') token = tokenAt(sql, token.end);
+  if (!isIdentifierToken(token.token)) return null;
+
+  let next = tokenAt(sql, token.end);
+  if (next.token === '*') next = tokenAt(sql, next.end);
+  while (next.token === '.') {
+    const name = tokenAt(sql, next.end);
+    if (!isIdentifierToken(name.token)) return null;
+    next = tokenAt(sql, name.end);
+  }
+  return next.start;
+}
+
+// The kind of rename when the action at `index` starts with RENAME, or null.
+// PostgreSQL renames columns (`RENAME [COLUMN] a TO b`), constraints
 // (`RENAME CONSTRAINT c TO d`) and tables (`RENAME TO z`) in place; a hand-written
 // migration using any of them loses the old object to `migrate deploy`. Renames
 // of other objects (`ALTER INDEX ... RENAME TO`, `ALTER TYPE ... RENAME VALUE`)
-// keep the table data and stay unflagged. Requiring the ALTER TABLE head keeps a
-// `RENAME` word in a DO body or comment from matching on its own.
-function renameKind(sql, masked, index) {
-  if (!startsAlterTableAction(masked, index)) return null;
-  const after = index + 'RENAME'.length;
-  let { token, end } = tokenAt(sql, after);
-  if (token === 'COLUMN') return 'RENAME COLUMN';
-  if (token === 'CONSTRAINT') return 'RENAME CONSTRAINT';
-  if (token === 'TO') return 'RENAME TABLE';
-  if (token === 'ATTRIBUTE' || token === 'VALUE') return null;
-  // `COLUMN` is optional: `ALTER TABLE "X" RENAME "a" TO "b"`. Require a name
-  // followed by `TO`, so `ADD COLUMN rename TEXT` is not read as a rename.
-  const isName = token === '"' || (/^[A-Z_]/.test(token) && !NON_COLUMN_OBJECT.has(token));
-  if (!isName) return null;
-  ({ token } = tokenAt(sql, end));
-  return token === 'TO' ? 'RENAME COLUMN' : null;
+// never reach here because they are not ALTER TABLE actions.
+function renameKindAt(sql, index) {
+  const rename = tokenAt(sql, index);
+  if (rename.token !== 'RENAME') return null;
+  let token = tokenAt(sql, rename.end);
+  if (token.token === 'COLUMN') return 'RENAME COLUMN';
+  if (token.token === 'CONSTRAINT') return 'RENAME CONSTRAINT';
+  if (token.token === 'TO') return 'RENAME TABLE';
+  if (token.token === 'ATTRIBUTE') return null;
+  // `COLUMN` is optional: `ALTER TABLE "X" RENAME "a" TO "b"`, and the column may
+  // be unquoted and named like a keyword (`RENAME type TO kind`). Require a name
+  // followed by `TO`, so another action is not read as a column rename.
+  if (!isIdentifierToken(token.token)) return null;
+  const after = tokenAt(sql, token.end);
+  return after.token === 'TO' ? 'RENAME COLUMN' : null;
+}
+
+// Rename findings relative to `code`, shifted by `baseLineOffset` lines so a
+// finding inside a DO block still reports its line in the original migration.
+function collectRenameFindings(code, baseLineOffset) {
+  const { masked, bodies } = maskForRenameScan(code);
+  const scan = maskQuotedIdentifiers(masked);
+  const findings = [];
+
+  const pattern = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/gi;
+  let match;
+  while ((match = pattern.exec(scan))) {
+    const actionStart = alterTableActionStart(masked, match.index);
+    if (actionStart == null) continue;
+    // Actions are comma-separated up to this statement's semicolon.
+    const statementEnd = match.index + splitTopLevelSpans(masked.slice(match.index), ';')[0].end;
+    if (actionStart >= statementEnd) continue;
+    const actions = masked.slice(actionStart, statementEnd);
+    for (const clause of splitTopLevelSpans(actions, ',')) {
+      const actionIndex = actionStart + clause.start;
+      const kind = renameKindAt(masked, actionIndex);
+      if (!kind) continue;
+      findings.push({ line: baseLineOffset + lineNumberAt(masked, actionIndex), kind });
+    }
+  }
+
+  // Executable bodies are separate SQL scopes: scan each on its own so comments
+  // and non-executed strings inside it stay data, while comments or quoted
+  // punctuation in the surrounding statement do not hide a real rename.
+  for (const body of bodies) {
+    const text = code.slice(body.start, body.end);
+    const bodyCode = body.stringLiteral
+      ? body.escapes
+        ? unescapeE(text)
+        : text.replaceAll("''", "'")
+      : text;
+    const bodyLineOffset = baseLineOffset + lineNumberAt(code, body.start) - 1;
+    findings.push(...collectRenameFindings(bodyCode, bodyLineOffset));
+  }
+
+  return findings;
+}
+
+function findRenameFindings(sql) {
+  const lines = sql.split(/\r?\n/);
+  const seen = new Set();
+  const findings = [];
+  for (const found of collectRenameFindings(sql, 0)) {
+    const key = `${found.line}:${found.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    findings.push({ line: found.line, kind: found.kind, text: lines[found.line - 1]?.trim() ?? '' });
+  }
+  return findings;
 }
 
 // The first match of `pattern` in a clause whose keyword acts on a column.
@@ -461,18 +711,9 @@ function findDestructive(sql) {
 
   // Hand-written in-place renames (Prisma's diff spells a rename as DROP + ADD,
   // so this only applies to raw SQL): RENAME COLUMN, RENAME CONSTRAINT and
-  // RENAME TO (table).
-  const renamePattern = /\bRENAME\b/g;
-  let renameMatch;
-  while ((renameMatch = renamePattern.exec(maskedUpper))) {
-    const kind = renameKind(sql, maskedUpper, renameMatch.index);
-    if (!kind) continue;
-    const line = lineNumberAt(maskedUpper, renameMatch.index);
-    const key = `${line}:${kind}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    findings.push({ line, kind, text: lines[line - 1].trim() });
-  }
+  // RENAME TO (table). Executable bodies are scanned separately by
+  // findRenameFindings so comments and strings inside them stay data.
+  findings.push(...findRenameFindings(sql));
 
   findClauseFindings(sql, findings);
 

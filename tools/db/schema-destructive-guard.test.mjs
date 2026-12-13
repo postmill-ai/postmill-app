@@ -506,6 +506,85 @@ test('flags a column rename without the optional COLUMN keyword', () => {
   assert.match(result.stderr, /RENAME "a" TO "b"/);
 });
 
+test('flags keyword-named and non-ASCII columns in the optional COLUMN form', () => {
+  // The optional-COLUMN fallback must accept any identifier, including unquoted
+  // PostgreSQL keywords used as column names and non-ASCII letters.
+  const sql =
+    'ALTER TABLE "X" RENAME type TO "t";\n' +
+    'ALTER TABLE "X" RENAME value TO "v";\n' +
+    'ALTER TABLE "X" RENAME index TO "i";\n' +
+    'ALTER TABLE "X" RENAME user TO "u";\n' +
+    'ALTER TABLE "X" RENAME table TO "t";\n' +
+    'ALTER TABLE "X" RENAME café TO "c";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[RENAME COLUMN\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
+test('does not treat a table named rename as a rename action', () => {
+  const sql =
+    'ALTER TABLE rename OWNER TO app;\n' +
+    'ALTER TABLE IF EXISTS rename OWNER TO app;\n' +
+    'ALTER TABLE ONLY rename OWNER TO app;\n' +
+    'ALTER TABLE public.rename OWNER TO app;\n' +
+    'ALTER TABLE "rename" OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags a column or table actually named rename exactly once', () => {
+  const sql =
+    'ALTER TABLE x RENAME COLUMN rename TO y;\n' + 'ALTER TABLE rename RENAME TO z;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+});
+
+test('flags renames in commented or punctuated code bodies', () => {
+  // Comments and quoted-identifier punctuation inside a DO block, function body
+  // or EXECUTE string must not hide the executable rename statement.
+  const sql =
+    'DO $$ BEGIN ALTER TABLE x /* note */ RENAME TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE "my-table" RENAME TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE x RENAME TO y; -- trailing ;\nEND $$;\n' +
+    "DO 'BEGIN ALTER TABLE x /* note */ RENAME TO y; END';\n" +
+    'DO $$ BEGIN EXECUTE \'ALTER TABLE "my-table" RENAME TO y\'; END $$;\n' +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE x /* note */ RENAME TO y; END $fn$ LANGUAGE plpgsql;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
+test('does not flag commented or string-literal rename text inside a code body', () => {
+  // A comment or a non-executed literal inside a DO block or function body is
+  // data; only the code around it and EXECUTE arguments run at migration time.
+  const sql =
+    'DO $$ BEGIN /* ALTER TABLE x RENAME TO y; */ END $$;\n' +
+    'DO $$ BEGIN -- ALTER TABLE x RENAME TO y;\nEND $$;\n' +
+    "DO $$ BEGIN RAISE NOTICE 'ALTER TABLE x RENAME TO y'; END $$;\n" +
+    "DO 'BEGIN /* ALTER TABLE x RENAME TO y; */ END';\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN /* ALTER TABLE x RENAME TO y; */ END $fn$ LANGUAGE plpgsql;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('detects rename keywords split across lines', () => {
   const sql =
     'ALTER TABLE "X" RENAME\nCOLUMN "a" TO "b";\n' +
