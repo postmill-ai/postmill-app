@@ -328,6 +328,69 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 });
 
+describe('LayoutContext afterRequest — payment and trial refusals', () => {
+  let openSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    mockDeleteDialog.mockReset();
+    openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reads the 402 message from its copy and opens billing when the user accepts', async () => {
+    mockDeleteDialog.mockResolvedValue(true);
+
+    const result = await capturedAfterRequest(
+      '/files/save-media',
+      {},
+      makeResponse(402, {}, { message: 'Your plan has reached its limit.' })
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'Your plan has reached its limit.',
+      'Move to billing',
+      'Payment Required'
+    );
+    expect(openSpy).toHaveBeenCalledWith('/billing', '_blank');
+    // The wrapper ignores this boolean; the caller still receives the response.
+    expect(result).toBe(false);
+  });
+
+  it('lets the 402 caller read the response when the user declines', async () => {
+    mockDeleteDialog.mockResolvedValue(false);
+
+    const result = await capturedAfterRequest(
+      '/files/save-media',
+      {},
+      makeResponse(402, {}, { message: 'Your plan has reached its limit.' })
+    );
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(result).toBe(true);
+  });
+
+  it('opens the finish-trial flow for a 406 and still settles the caller', async () => {
+    mockDeleteDialog.mockResolvedValue(true);
+
+    const result = await capturedAfterRequest(
+      '/files/save-media',
+      {},
+      makeResponse(406)
+    );
+
+    expect(openSpy).toHaveBeenCalledWith('/billing?finishTrial=true', '_blank');
+    expect(result).toBe(false);
+  });
+});
+
 describe('LayoutContext afterRequest — session expiry keeps the page', () => {
   // window.location is not writable in jsdom; swap in a stub so the navigation
   // the 401 handler performs can be asserted.
