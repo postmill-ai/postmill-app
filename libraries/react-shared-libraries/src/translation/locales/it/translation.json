@@ -4932,6 +4932,7 @@
   "failed_to_load_templates": "Impossibile caricare i modelli",
   "upload_in_progress": "Caricamento in corso, attendere e riprovare.",
   "media_upload_not_available": "Impossibile aggiungere contenuti multimediali a questo campo. Aggiungili al tuo post.",
+  "media_uploaded_to_files_not_attached": "Il contenuto multimediale è stato salvato in File, ma non può essere allegato a questo campo. Riutilizzalo da File invece di caricarlo di nuovo.",
   "invalid_value": "Valore non valido",
   "failed_to_update_plug": "Impossibile aggiornare il plug",
   "plug_updated": "Plug aggiornato",

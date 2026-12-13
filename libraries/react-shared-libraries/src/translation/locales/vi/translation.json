@@ -4927,6 +4927,7 @@
   "failed_to_load_templates": "Không thể tải mẫu",
   "upload_in_progress": "Đang tải lên, vui lòng đợi và thử lại.",
   "media_upload_not_available": "Không thể thêm phương tiện vào trường này. Hãy thêm vào bài đăng của bạn.",
+  "media_uploaded_to_files_not_attached": "Phương tiện đã được lưu vào Tệp nhưng không thể đính kèm vào trường này. Hãy sử dụng lại từ Tệp thay vì tải lên lần nữa.",
   "invalid_value": "Giá trị không hợp lệ",
   "failed_to_update_plug": "Không thể cập nhật plug",
   "plug_updated": "Đã cập nhật plug",

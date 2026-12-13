@@ -39,7 +39,14 @@ vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
   },
 }));
 
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@uppy/react', () => ({
+  Dashboard: () => (
+    <div>
+      <button type="button">browse files</button>
+      <input type="file" aria-label="browse files" className="hidden" />
+    </div>
+  ),
+}));
 
 vi.mock('react-dropzone', () => ({
   useDropzone: (options: any) => {
@@ -76,6 +83,10 @@ vi.mock('@postmill-ai/frontend/components/signature', () => ({
 }));
 
 const file = { name: 'photo.png', size: 12, type: 'image/png' } as File;
+const warning =
+  "Media can't be added to this field. Add it to your post instead.";
+const savedNotice =
+  "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again.";
 
 const renderEditor = (props: React.ComponentProps<typeof Editor>) =>
   render(
@@ -102,16 +113,31 @@ describe('Editor media uploads', () => {
     cleanup();
   });
 
+  it('exposes no local file picker when the field cannot store media', () => {
+    const { container, queryByRole } = renderEditor({ disableMedia: true });
+
+    expect(queryByRole('button', { name: /browse files/i })).toBeNull();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+  });
+
+  it('exposes the local file picker when the field accepts media', () => {
+    const { container, queryByRole } = renderEditor({
+      appendImages: vi.fn(),
+    });
+
+    expect(
+      queryByRole('button', { name: /browse files/i })
+    ).not.toBeNull();
+    expect(container.querySelector('input[type="file"]')).not.toBeNull();
+  });
+
   it('warns instead of uploading when the field cannot store media', () => {
     renderEditor({ disableMedia: true });
 
     act(() => mocks.dropzoneOptions.current.onDrop([file]));
 
     expect(mocks.addFile).not.toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(
-      "Media can't be added to this field. Add it to your post instead.",
-      'warning'
-    );
+    expect(mocks.show).toHaveBeenCalledWith(warning, 'warning');
   });
 
   it('warns instead of uploading when a file is pasted into a field without media', () => {
@@ -127,10 +153,7 @@ describe('Editor media uploads', () => {
     });
 
     expect(mocks.addFile).not.toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(
-      "Media can't be added to this field. Add it to your post instead.",
-      'warning'
-    );
+    expect(mocks.show).toHaveBeenCalledWith(warning, 'warning');
   });
 
   it('warns instead of uploading when a file is dropped without an append handler', () => {
@@ -141,10 +164,7 @@ describe('Editor media uploads', () => {
     act(() => mocks.dropzoneOptions.current.onDrop([file]));
 
     expect(mocks.addFile).not.toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(
-      "Media can't be added to this field. Add it to your post instead.",
-      'warning'
-    );
+    expect(mocks.show).toHaveBeenCalledWith(warning, 'warning');
   });
 
   it('never throws when an upload completes without an append handler', () => {
@@ -156,10 +176,18 @@ describe('Editor media uploads', () => {
       mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }])
     ).not.toThrow();
     expect(mocks.clear).toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(
-      "Media can't be added to this field. Add it to your post instead.",
-      'warning'
-    );
+    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
+  });
+
+  it('says a completed upload was saved to Files when it cannot be attached', () => {
+    const appendImages = vi.fn();
+    renderEditor({ disableMedia: true, appendImages });
+
+    mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }]);
+
+    expect(appendImages).not.toHaveBeenCalled();
+    expect(mocks.clear).toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
   });
 
   it('always clears the uploader even if the append handler throws', () => {

@@ -4927,6 +4927,7 @@
   "failed_to_load_templates": "Sjablonen laden mislukt",
   "upload_in_progress": "Er wordt nog geüpload. Wacht even en probeer het dan opnieuw.",
   "media_upload_not_available": "Media kan niet aan dit veld worden toegevoegd. Voeg ze in plaats daarvan toe aan je bericht.",
+  "media_uploaded_to_files_not_attached": "Media is opgeslagen in Bestanden, maar kan niet aan dit veld worden toegevoegd. Hergebruik het uit Bestanden in plaats van het opnieuw te uploaden.",
   "invalid_value": "Ongeldige waarde",
   "failed_to_update_plug": "Plug bijwerken mislukt",
   "plug_updated": "Plug bijgewerkt",

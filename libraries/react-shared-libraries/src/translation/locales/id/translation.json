@@ -4927,6 +4927,7 @@
   "failed_to_load_templates": "Gagal memuat template",
   "upload_in_progress": "Unggahan sedang berlangsung, harap tunggu lalu coba lagi.",
   "media_upload_not_available": "Media tidak dapat ditambahkan ke kolom ini. Tambahkan ke postingan Anda sebagai gantinya.",
+  "media_uploaded_to_files_not_attached": "Media telah disimpan ke File, tetapi tidak dapat dilampirkan ke kolom ini. Gunakan kembali dari File alih-alih mengunggahnya lagi.",
   "invalid_value": "Nilai tidak valid",
   "failed_to_update_plug": "Gagal memperbarui plug",
   "plug_updated": "Plug diperbarui",

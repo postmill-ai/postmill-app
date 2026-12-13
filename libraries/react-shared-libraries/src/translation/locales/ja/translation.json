@@ -4927,6 +4927,7 @@
   "failed_to_load_templates": "テンプレートの読み込みに失敗しました",
   "upload_in_progress": "アップロード中です。しばらくしてからもう一度お試しください。",
   "media_upload_not_available": "このフィールドにはメディアを追加できません。代わりに投稿に追加してください。",
+  "media_uploaded_to_files_not_attached": "メディアはファイルに保存されましたが、このフィールドには添付できません。再アップロードせず、ファイルから再利用してください。",
   "invalid_value": "無効な値",
   "failed_to_update_plug": "プラグの更新に失敗しました",
   "plug_updated": "プラグを更新しました",
