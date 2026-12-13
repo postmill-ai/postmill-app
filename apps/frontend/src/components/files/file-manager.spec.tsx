@@ -417,6 +417,16 @@ describe('FileManager URL sync', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  it('opens a ?folderId= deep link and rewrites it to the folder name path', async () => {
+    window.history.replaceState(null, '', '/files?folderId=d1a');
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+    const trail = await screen.findByLabelText('Folder path');
+    expect(trail.textContent).toContain('Logos');
+    expect(mockReplace).toHaveBeenCalledWith('/files/Brand%20assets/Logos', { scroll: false });
+  });
+
   it('pushes the folder path without a server navigation', async () => {
     renderManager({ urlSync: true });
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());

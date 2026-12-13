@@ -254,12 +254,14 @@ export class MediaJobsActivity {
         if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
         try {
           const error = 'Export exceeded its wall-clock budget with no live runner';
+          let failed = true;
           if (job.operation === DESIGN_BULK_CREATE_OPERATION) {
             // A Bulk Create runner that died owns designs/files written before
             // the crash and never reaches its own catch. Fail the row and tell
             // the initiator what is left in Files (KAN-1805); the dialog poll
-            // stopped with the runner.
-            await this._designBulkCreateService.failStuckBulkCreate(job, error);
+            // stopped with the runner. A lost claim means it finished (or was
+            // failed) while the sweep was deciding — do not overwrite that.
+            failed = await this._designBulkCreateService.failStuckBulkCreate(job, error);
           } else {
             await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
               status: 'failed',
@@ -267,8 +269,10 @@ export class MediaJobsActivity {
             });
           }
           result.processed++;
-          result.failed++;
-          this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          if (failed) {
+            result.failed++;
+            this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          }
         } catch (err) {
           this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
         }

@@ -293,6 +293,10 @@ export class DesignBulkCreateService extends DesignBulkService {
       folderId ||= (await this._fileService.createFolder(orgId, {
         name: `${nameBase} (${job.id})`,
       })).id;
+      // Persist the folder on the job row as well as the Redis payload: the
+      // dead-runner sweep may run after the payload TTL, and its notice should
+      // still open the batch folder rather than degrading to /files.
+      await this._aiSettings.updateMediaJob(orgId, job.id, { folderId });
       const batch = await this._designService.createBatch(orgId, userId, {
         name: nameBase,
         jobId: job.id,
@@ -995,9 +999,14 @@ export class DesignBulkCreateService extends DesignBulkService {
    * and never changes the recorded failure.
    */
   async failStuckBulkCreate(
-    job: { id: string; organizationId: string; userId?: string | null },
+    job: {
+      id: string;
+      organizationId: string;
+      userId?: string | null;
+      folderId?: string | null;
+    },
     error: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const orgId = job.organizationId;
     let payload: DesignBulkCreatePayload | undefined;
     try {
@@ -1009,13 +1018,26 @@ export class DesignBulkCreateService extends DesignBulkService {
       );
     }
 
-    await this._aiSettings.updateMediaJob(orgId, job.id, { status: 'failed', error });
+    // The sweep samples a snapshot, so the runner may have completed (or a
+    // second sweep may have failed it) in the meantime. Claim processing →
+    // failed atomically and only tell the initiator when this call won: a job
+    // that finished in the meantime keeps its completed outcome.
+    const claimed = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      job.id,
+      ['processing'],
+      'failed',
+    );
+    if (!claimed) return false;
+    await this._aiSettings.updateMediaJob(orgId, job.id, { error });
 
+    let batchId: string | undefined;
     let batchName: string | undefined;
     let designCount = 0;
     try {
       const batch = await this._designService.getBatchByJobId(orgId, job.id);
       if (batch) {
+        batchId = batch.id;
         batchName = batch.name;
         const full = await this._designService.getBatch(orgId, batch.id);
         if (full) {
@@ -1030,17 +1052,32 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
 
     const userId = payload?.userId ?? job.userId ?? undefined;
-    if (!userId) return;
+    if (!userId) return true;
 
-    const folderId = payload?.folderId;
-    const link = folderId ? `/files?folderId=${encodeURIComponent(folderId)}` : '/files';
+    // Prefer the persisted folder: the payload can expire before the sweep
+    // declares a runner dead. Only when neither the folder nor its job row is
+    // known fall back to the Designer batch route, which still shows the
+    // designs the crash left behind.
+    const folderId = payload?.folderId ?? job.folderId ?? undefined;
+    const link = folderId
+      ? `/files?folderId=${encodeURIComponent(folderId)}`
+      : batchId
+        ? `/media/designer?batchId=${encodeURIComponent(batchId)}`
+        : '/files';
+    const destination = folderId
+      ? 'the batch folder in Files'
+      : batchId
+        ? 'the Designer batch'
+        : 'Files';
     const label = batchName ? `Bulk Create "${batchName}"` : 'Bulk Create';
     const artifacts =
       designCount > 0
-        ? ` ${designCount} design${designCount === 1 ? '' : 's'} created before the crash ${
-            designCount === 1 ? 'is' : 'are'
-          } still in Files — review or delete ${designCount === 1 ? 'it' : 'them'}.`
-        : ' No completed designs were left behind.';
+        ? ` ${designCount} design${designCount === 1 ? '' : 's'} created before the crash, with ${
+            designCount === 1 ? 'its files' : 'their files'
+          }, ${designCount === 1 ? 'is' : 'are'} still in ${destination} — review or delete ${
+            designCount === 1 ? 'it' : 'them'
+          }.`
+        : ` No completed designs were left behind in ${destination}.`;
     try {
       await this._notificationService.notify({
         orgId,
@@ -1062,5 +1099,6 @@ export class DesignBulkCreateService extends DesignBulkService {
         `Bulk Create ${job.id}: notification failed: ${(err as Error)?.message}`
       );
     }
+    return true;
   }
 }

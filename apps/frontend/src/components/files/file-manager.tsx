@@ -18,7 +18,7 @@ import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { childrenOf, findFolder, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -193,6 +193,10 @@ export const FileManager: FC<{
   // Only a host without `urlSync` keeps the open folder in state; with it, the
   // URL is the one source of truth (see `selectedFolderId` below).
   const [manualFolderId, setManualFolderId] = useState<string | null>(null);
+  // Deep links from notifications and other surfaces may address a folder by
+  // id (`/files?folderId=…`). The canonical /files URL is a folder *name* path,
+  // so read the query once after mount and rewrite it to that path below.
+  const [requestedFolderId, setRequestedFolderId] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<FileItem[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [sortField, setSortField] = useState('createdAt');
@@ -275,14 +279,37 @@ export const FileManager: FC<{
     [urlSync, pathname]
   );
 
+  // `useSearchParams` would put every FileManager host behind a Suspense
+  // boundary, so read the query from the location after mount instead. A
+  // notification opens `/files?folderId=…` in a new tab, so the initial URL is
+  // the case that matters; popstate covers Back/Forward.
+  useEffect(() => {
+    if (!urlSync) return;
+    const read = () =>
+      setRequestedFolderId(new URLSearchParams(window.location.search).get('folderId'));
+    read();
+    window.addEventListener('popstate', read);
+    return () => window.removeEventListener('popstate', read);
+  }, [urlSync]);
+
   // With `urlSync` the open folder is read straight out of the address bar,
   // which makes deep links and browser Back/Forward work with no state to keep
   // in step. Only the tree can map a path of folder *names* to an id, so until
-  // it has loaded the answer is the root.
+  // it has loaded the answer is the root. A `?folderId=` id wins only on the
+  // bare /files path; once it is rewritten to a name path, the path is truth.
+  const pathFolderId = foldersData
+    ? resolveFolderPath(foldersData, urlSegments)
+    : null;
+  const requestedFolderStillValid =
+    requestedFolderId && foldersData
+      ? findFolder(foldersData, requestedFolderId) !== null
+      : true;
   const selectedFolderId = urlSync
-    ? foldersData
-      ? resolveFolderPath(foldersData, urlSegments)
-      : null
+    ? urlSegments.length
+      ? pathFolderId
+      : requestedFolderId && requestedFolderStillValid
+        ? requestedFolderId
+        : pathFolderId
     : manualFolderId;
 
   // Whichever way the folder changed — a click, a deep link, Back — the browse
@@ -308,6 +335,17 @@ export const FileManager: FC<{
       router.replace(FILES_ROUTE, { scroll: false });
     }
   }, [urlSync, foldersData, urlSegments, router]);
+
+  // A `?folderId=` deep link is only an entry point: rewrite it to the canonical
+  // name path so the breadcrumb, refresh and browser Back all keep working.
+  useEffect(() => {
+    if (!urlSync || !foldersData || !requestedFolderId) return;
+    const segments = folderPathSegments(foldersData, requestedFolderId);
+    const target = segments.length
+      ? `${FILES_ROUTE}/${segments.map(segment => encodeURIComponent(segment)).join('/')}`
+      : FILES_ROUTE;
+    router.replace(target, { scroll: false });
+  }, [urlSync, foldersData, requestedFolderId, router]);
 
   const params = new URLSearchParams({ page: String(page + 1) });
   if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
@@ -392,6 +430,9 @@ export const FileManager: FC<{
         setManualFolderId(folderId);
         return;
       }
+      // Drop any unresolved query deep link so it cannot override the folder
+      // the user just picked (the canonical name path is now the source).
+      setRequestedFolderId(null);
       const segments = folderPathSegments(foldersData || [], folderId).map(f =>
         encodeURIComponent(f)
       );

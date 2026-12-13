@@ -87,6 +87,11 @@ const makeService = () => {
   const aiSettings = {
     getMediaJobById: vi.fn(async () => job.organizationId === 'org-1' ? job : null),
     getMediaJobByIdUnscoped: vi.fn(async () => ({ ...job, status })),
+    claimMediaJobStatus: vi.fn(async (_org: string, _id: string, _from: string[], to: string) => {
+      status = to;
+      job.status = to;
+      return 1;
+    }),
     updateMediaJob: vi.fn(async (_org: string, _id: string, update: any) => {
       status = update.status ?? status;
       Object.assign(job, update);
@@ -252,13 +257,17 @@ describe('DesignBulkCreateService enqueue and status', () => {
   });
 
   it('creates a dedicated batch folder when none was selected', async () => {
-    const { service, fileService } = makeService();
+    const { service, aiSettings, fileService } = makeService();
     await service.enqueueBulkCreate('org-1', 'user-1', {
       doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch',
     });
 
     expect(fileService.createFolder).toHaveBeenCalledWith('org-1', { name: 'Launch (job-1)' });
     expect(JSON.parse(redis.get('design-bulk:payload:job-1')!).folderId).toBe('batch-folder');
+    // The sweep can outlive the Redis payload; the folder must be on the row.
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      folderId: 'batch-folder',
+    });
   });
 
   it('validates source context through org-scoped reads and rejects unavailable sources', async () => {
@@ -1213,22 +1222,22 @@ describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
 describe('DesignBulkCreateService dead-runner recovery', () => {
   const error = 'Export exceeded its wall-clock budget with no live runner';
 
-  it('fails the job and tells the initiator which designs the dead runner left in Files', async () => {
+  it('claims the job, then tells the initiator which designs the dead runner left in Files', async () => {
     const { service, aiSettings, designService, notificationService } = makeService();
     seedPayload();
     designService.getBatch.mockResolvedValue({
       id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }, { id: 'design-2' }],
     });
 
-    await service.failStuckBulkCreate(
+    await expect(service.failStuckBulkCreate(
       { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
       error,
-    );
+    )).resolves.toBe(true);
 
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error,
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', { error });
     const options = notificationService.notify.mock.calls[0][0];
     expect(options).toMatchObject({
       orgId: 'org-1',
@@ -1240,12 +1249,46 @@ describe('DesignBulkCreateService dead-runner recovery', () => {
       metadata: { mediaJobId: 'job-1', exportOutcome: 'failed', partialDesigns: 2 },
     });
     expect(options.message).toContain('Bulk Create "Launch" stopped before it finished');
-    expect(options.message).toContain('2 designs created before the crash are still in Files — review or delete them.');
+    expect(options.message).toContain(
+      '2 designs created before the crash, with their files, are still in the batch folder in Files — review or delete them.',
+    );
   });
 
-  it('still notifies the initiator when the Redis payload is already gone', async () => {
+  it('does not overwrite a job that finished or was failed by another writer', async () => {
+    const { service, aiSettings, designService, notificationService } = makeService();
+    seedPayload();
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(false);
+
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(designService.getBatchByJobId).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('uses the folder persisted on the job when the Redis payload is already gone', async () => {
     const { service, designService, notificationService } = makeService();
     designService.getBatchByJobId.mockResolvedValue(null);
+
+    await service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-9', folderId: 'job-folder' },
+      error,
+    );
+
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      targetUserIds: ['user-9'],
+      link: '/files?folderId=job-folder',
+    }));
+    expect(notificationService.notify.mock.calls[0][0].message).toContain(
+      'No completed designs were left behind in the batch folder in Files.',
+    );
+  });
+
+  it('falls back to the Designer batch route when no folder is known', async () => {
+    const { service, notificationService } = makeService();
 
     await service.failStuckBulkCreate(
       { id: 'job-1', organizationId: 'org-1', userId: 'user-9' },
@@ -1253,11 +1296,10 @@ describe('DesignBulkCreateService dead-runner recovery', () => {
     );
 
     expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
-      targetUserIds: ['user-9'],
-      link: '/files',
+      link: '/media/designer?batchId=batch-1',
     }));
     expect(notificationService.notify.mock.calls[0][0].message).toContain(
-      'No completed designs were left behind.',
+      'still in the Designer batch',
     );
   });
 
@@ -1269,21 +1311,18 @@ describe('DesignBulkCreateService dead-runner recovery', () => {
     await expect(service.failStuckBulkCreate(
       { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
       error,
-    )).resolves.toBeUndefined();
+    )).resolves.toBe(true);
 
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error,
-    });
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', { error });
   });
 
   it('does not fan a failure out to the whole org when no initiator is known', async () => {
     const { service, notificationService } = makeService();
 
-    await service.failStuckBulkCreate(
+    await expect(service.failStuckBulkCreate(
       { id: 'job-1', organizationId: 'org-1' },
       error,
-    );
+    )).resolves.toBe(true);
 
     expect(notificationService.notify).not.toHaveBeenCalled();
   });

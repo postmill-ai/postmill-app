@@ -55,7 +55,7 @@ function makeActivity(opts: {
     }),
   };
   const designBulkCreate = {
-    failStuckBulkCreate: vi.fn(async () => undefined),
+    failStuckBulkCreate: vi.fn(async () => true),
   };
   const activity = new MediaJobsActivity(
     lifecycle as any,
@@ -280,6 +280,29 @@ describe('MediaJobsActivity', () => {
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(result.failed).toBe(1);
+  });
+
+  it('does not count a Bulk Create sweep that lost the claim as failed', async () => {
+    const { activity, designBulkCreate } = makeActivity({
+      pending: [
+        {
+          id: 'b1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          operation: 'design-bulk-create',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+    designBulkCreate.failStuckBulkCreate.mockResolvedValueOnce(false);
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(result.processed).toBe(1);
+    expect(result.failed).toBe(0);
   });
 
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});
