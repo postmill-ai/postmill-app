@@ -10,11 +10,9 @@ import {
   Param,
   Post,
   Query,
-  Req,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
-import { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
@@ -272,7 +270,6 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateImage(
     @GetOrgFromRequest() org: Organization,
-    @Req() req: Request,
     @Body('prompt') prompt: string,
     isPicturePrompt = false
   ) {
@@ -325,45 +322,26 @@ export class MediaController {
   async generateImageFromText(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
-    @Req() req: Request,
     @Body('prompt') prompt: string
   ) {
-    const image = await this.generateImage(org, req, prompt, true);
+    const image = await this.generateImage(org, prompt, true);
     if (!image) {
       return false;
     }
     const output = (image as { output: string }).output;
     const saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
-    await this._notifyImageSaved(org.id, user.id, saved);
-    return saved;
-  }
-
-  /**
-   * Image generation is synchronous: the image is written to Files before this
-   * response returns, so there is no async media-job completion to notify the
-   * user. The composer closes (and locks) before the request finishes and the
-   * Designer panel's toast dies with the unmounted panel, so record a persistent
-   * in-app notice for the requesting user — pointing them at the saved file.
-   */
-  private async _notifyImageSaved(
-    orgId: string,
-    userId: string,
-    saved: { id: string; path: string; name: string }
-  ): Promise<void> {
     try {
-      await this._notificationService.notify({
-        orgId,
-        category: 'media',
-        title: 'AI image ready',
-        message: `Your AI image "${saved.name}" was generated and saved to Files.`,
-        link: '/files',
-        metadata: { fileId: saved.id, path: saved.path, operation: 'image' },
-        targetUserIds: [userId],
-        channels: { email: false, push: false, inApp: true, comms: false },
-      });
+      // The caller may have closed the panel or navigated away while this
+      // synchronous request was still running, so leave a durable in-app row
+      // pointing at the paid output. A failed notification must not fail the
+      // save that already happened.
+      await this._notificationService.notifyGeneratedImageSaved(org.id, user.id, saved);
     } catch (err) {
-      this._logger.warn(`AI image notification failed: ${(err as Error).message}`);
+      this._logger.warn(
+        `Generated image notification failed: ${(err as Error).message}`
+      );
     }
+    return saved;
   }
 
   @Post('/remove-background')

@@ -383,6 +383,35 @@ export const FileManager: FC<{
     [modals, mutate, mutateFolders]
   );
 
+  // `/files?fileId=<id>` is a deep link to one file (notifications about a
+  // generated image link here). The id may not be on the current page of the
+  // grid, so resolve it directly and open its preview. Strip the param once
+  // handled so closing the preview and refreshing does not reopen it.
+  const requestedFileId = urlSync ? searchParams?.get('fileId') : null;
+  const handledFileId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedFileId || handledFileId.current === requestedFileId) return;
+    handledFileId.current = requestedFileId;
+    let cancelled = false;
+    fetch(`/files/by-ids?ids=${encodeURIComponent(requestedFileId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        const file = body?.results?.[0];
+        if (!cancelled && file) handleFileClick(file);
+      })
+      .catch(() => {
+        // A deleted file (or a transient read failure) leaves the grid as-is.
+      });
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('fileId');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedFileId, fetch, handleFileClick]);
+
   // With `urlSync` the navigation IS the state change: pushing the path makes
   // `selectedFolderId` above resolve to the new folder on the next render, and
   // Back gets to walk the same trail in reverse.
