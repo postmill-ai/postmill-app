@@ -98,6 +98,22 @@ describe('Facebook - comment capabilities', () => {
         provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
       ).rejects.toThrow('API error');
     });
+
+    it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        error: { message: '(#190) Invalid OAuth access token.', type: 'OAuthException', code: 190 },
+      }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow('Invalid OAuth access token.');
+    });
+
+    it('throws on a 2xx body without a data array instead of reporting an empty set', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ paging: { cursors: {} } }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow(/malformed response/i);
+    });
   });
 
   describe('replyToComment', () => {
