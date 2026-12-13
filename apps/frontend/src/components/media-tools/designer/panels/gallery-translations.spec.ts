@@ -35,6 +35,7 @@ const keys = [
   'templates_panel_custom_category',
   'templates_panel_ig_post_category',
   'templates_panel_preview_template',
+  'templates_panel_more_actions',
   'template_folder_unfiled',
   ...previewKeys,
 ];

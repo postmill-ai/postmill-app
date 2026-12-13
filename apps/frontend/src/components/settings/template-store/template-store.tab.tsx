@@ -50,6 +50,8 @@ export const TemplateStoreTab = () => {
         'This workspace will no longer submit designs or read its store listings. Existing store listings and purchases are not deleted.'
       ),
       approveLabel: t('template_store_disconnect_action', 'Disconnect store'),
+      cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     setDisconnecting(true);

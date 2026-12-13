@@ -5,7 +5,7 @@ description: Build a new UI page, component, settings tab, form, or feature inte
 
 # New UI (Postmill frontend)
 
-Build UI in `apps/frontend` (Next.js App Router, Tailwind 3, class-based dark/light) using the bespoke design system only.
+Build UI in `apps/frontend` (Next.js App Router, Tailwind 4, class-based dark/light) using the bespoke design system only.
 
 Match the surrounding component's style — token usage, spacing scale, comment density — and check `apps/frontend/src/app/global.scss` plus neighboring components before writing new UI.
 

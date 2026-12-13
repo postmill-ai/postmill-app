@@ -36,7 +36,11 @@ export class CommentsInboxTool implements AgentToolInterface {
         cursor: z
           .string()
           .optional()
-          .describe('Pagination cursor from a previous call'),
+          .describe('Pagination timestamp from a previous call'),
+        cursorId: z
+          .string()
+          .optional()
+          .describe('Pagination comment id from a previous call'),
         unreadOnly: z
           .boolean()
           .optional()
@@ -89,6 +93,7 @@ export class CommentsInboxTool implements AgentToolInterface {
           })
         ),
         nextCursor: z.string().optional(),
+        nextCursorId: z.string().optional(),
       }),
       mcp: {
         annotations: {
@@ -112,13 +117,14 @@ export class CommentsInboxTool implements AgentToolInterface {
           status: inputData.status,
           assigneeId: inputData.assigneeId,
           cursor: inputData.cursor,
+          cursorId: inputData.cursorId,
           unreadOnly: inputData.unreadOnly,
           campaignIds: inputData.campaignIds,
           integrationIds: inputData.integrationIds,
           limit: inputData.limit ?? 25,
         };
 
-        const { comments, nextCursor } =
+        const { comments, nextCursor, nextCursorId } =
           await this._socialCommentsService.getInbox(org.id, user.id, filters);
 
         return {
@@ -165,6 +171,7 @@ export class CommentsInboxTool implements AgentToolInterface {
             },
           })),
           nextCursor,
+          nextCursorId,
         };
       },
     });
