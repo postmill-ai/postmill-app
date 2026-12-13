@@ -73,6 +73,27 @@ describe('PineconeVectorStoreAdapter Brand Kit metadata', () => {
     });
   });
 
+  it('detects whether a source already has vectors', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ matches: [{ id: 'chunk-1', score: 0.9 }] }),
+    });
+    await expect(adapter().hasSourceVectors('org-1', 'post', 'post-1')).resolves.toBe(true);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://index.example.test/query');
+    expect(body.topK).toBe(1);
+    expect(body.filter).toEqual({
+      organizationId: { $eq: 'org-1' },
+      sourceType: { $eq: 'post' },
+      sourceId: { $eq: 'post-1' },
+    });
+    expect(body.vector).toEqual([1, 0, 0]);
+  });
+
+  it('reports no vectors when the source has no matches', async () => {
+    await expect(adapter().hasSourceVectors('org-1', 'post', 'post-1')).resolves.toBe(false);
+  });
+
   it('propagates delete failures so the removal job can retry', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: false,

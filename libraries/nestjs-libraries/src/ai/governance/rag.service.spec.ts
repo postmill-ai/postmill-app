@@ -156,6 +156,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
 const mockRepo = {
   ensurePgvectorTable: vi.fn().mockResolvedValue(undefined),
   findContentHash: vi.fn().mockResolvedValue(null),
+  sourceHasVectors: vi.fn().mockResolvedValue(true),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   sourceRowsStillPresent: vi.fn().mockResolvedValue(true),
@@ -165,6 +166,7 @@ const mockRepo = {
   textSearchTerms: vi.fn().mockResolvedValue([]),
   findPostsForBackfill: vi.fn().mockResolvedValue([]),
   findMediaForBackfill: vi.fn().mockResolvedValue([]),
+  findTopPerformingPosts: vi.fn().mockResolvedValue([]),
   getOrgRagEnabled: vi.fn().mockResolvedValue(null),
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn().mockResolvedValue([]),
@@ -180,12 +182,13 @@ const mockAiSettings = {
 const mockQdrantSearch = vi.fn().mockResolvedValue([]);
 const mockQdrantUpsert = vi.fn().mockResolvedValue(undefined);
 const mockQdrantDelete = vi.fn().mockResolvedValue(undefined);
+const mockQdrantScroll = vi.fn().mockResolvedValue({ points: [{ id: 'chunk-1' }] });
 const mockQdrantInit = vi.fn().mockResolvedValue(undefined);
 const mockQdrantHealth = vi.fn().mockResolvedValue(true);
 vi.mock('@reaatech/hybrid-rag-qdrant', () => ({
   QdrantClientWrapper: class MockQdrant {
     constructor(_cfg?: any) {}
-    client = { delete: mockQdrantDelete };
+    client = { delete: mockQdrantDelete, scroll: mockQdrantScroll };
     initialize = mockQdrantInit;
     healthCheck = mockQdrantHealth;
     upsertBatch = mockQdrantUpsert;
@@ -285,6 +288,7 @@ describe('RagService', () => {
     lockState.held.clear();
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
+    mockRepo.sourceHasVectors.mockResolvedValue(true);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
     mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
@@ -293,6 +297,7 @@ describe('RagService', () => {
     mockRepo.textSearchTerms.mockResolvedValue([]);
     mockRepo.findPostsForBackfill.mockResolvedValue([]);
     mockRepo.findMediaForBackfill.mockResolvedValue([]);
+    mockRepo.findTopPerformingPosts.mockResolvedValue([]);
     mockRepo.getOrgRagEnabled.mockResolvedValue(null);
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
@@ -310,6 +315,7 @@ describe('RagService', () => {
     mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
     mockQdrantUpsert.mockResolvedValue(undefined);
     mockQdrantDelete.mockResolvedValue(undefined);
+    mockQdrantScroll.mockResolvedValue({ points: [{ id: 'chunk-1' }] });
     mockQdrantInit.mockResolvedValue(undefined);
     mockQdrantHealth.mockResolvedValue(true);
     mockBm25Search.mockReturnValue([]);
@@ -466,6 +472,63 @@ describe('RagService', () => {
         sourceId: 'post-1',
         content: 'Stable content here.',
       });
+      expect(ioRedis.lpush).not.toHaveBeenCalled();
+    });
+
+    it('re-enqueues a legacy source with a matching hash but no vectors', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content: 'Legacy knowledge content.',
+      });
+      const queued = JSON.parse(redisList[0]);
+      vi.mocked(ioRedis.lpush).mockClear();
+      // The pre-fix code committed this exact hash alongside zero embedding rows,
+      // so the hash alone cannot distinguish an indexed source from a victim.
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: queued.contentHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content: 'Legacy knowledge content.',
+      });
+
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'text', 'text_1');
+      expect(ioRedis.lpush).toHaveBeenCalledWith(
+        QUEUE_KEY,
+        expect.stringContaining('"sourceId":"text_1"'),
+      );
+    });
+
+    it('keeps the hash skip when the unchanged source already has vectors', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content: 'Already vectorized content.',
+      });
+      const queued = JSON.parse(redisList[0]);
+      vi.mocked(ioRedis.lpush).mockClear();
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: queued.contentHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(true);
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content: 'Already vectorized content.',
+      });
+
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'text', 'text_1');
       expect(ioRedis.lpush).not.toHaveBeenCalled();
     });
 
@@ -1062,6 +1125,106 @@ describe('RagService', () => {
       expect(result.indexed).toBeGreaterThanOrEqual(0);
     });
 
+    it('re-indexes a legacy post with a matching hash but no vectors', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Legacy content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'post', 'p1');
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceType: 'post', sourceId: 'p1' }),
+      );
+    });
+
+    it('still skips a post that has vectors and a matching hash', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Vectorized content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(true);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
+    it('keeps the hash skip when an external store is configured but unreachable', async () => {
+      // The source was indexed into Qdrant while it was healthy, so its local
+      // chunk rows have no embeddings. With the probe failing, _resolveStore()
+      // falls back to local; consulting that side table would re-embed the whole
+      // organization during an outage.
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      mockQdrantHealth.mockResolvedValue(false);
+      const post = { id: 'p1', content: 'Externally indexed content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.sourceHasVectors).not.toHaveBeenCalled();
+      expect(mockEmbeddingModel.doEmbed).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
+    it('re-indexes a legacy source whose external store has no points', async () => {
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      const post = { id: 'p1', content: 'Externally indexed content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockQdrantScroll.mockResolvedValue({ points: [] });
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockQdrantScroll).toHaveBeenCalledWith(
+        'postmill_rag',
+        expect.objectContaining({
+          filter: {
+            must: [
+              { key: 'organizationId', match: { value: 'org-1' } },
+              { key: 'sourceType', match: { value: 'post' } },
+              { key: 'sourceId', match: { value: 'p1' } },
+            ],
+          },
+          limit: 1,
+        }),
+      );
+      expect(mockQdrantUpsert).toHaveBeenCalled();
+    });
+
+    it('keeps the hash skip when the external store already holds the source', async () => {
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      const post = { id: 'p1', content: 'Externally indexed content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockQdrantScroll.mockResolvedValue({ points: [{ id: 'chunk-1' }] });
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
     it('re-indexes the source after a failed embedding once the provider recovers', async () => {
       enableRag();
       mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
@@ -1127,6 +1290,54 @@ describe('RagService', () => {
         expect.objectContaining({ embeddings: [[0.1, 0.2, 0.3]] }),
       );
       expect(storedHash).not.toContain(':text-only');
+    });
+  });
+
+  describe('indexTopPerformingPosts (brand memory)', () => {
+    it('re-indexes a legacy brand-memory source with a matching hash but no vectors', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Legacy brand content.', title: '', description: '' };
+      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+      const service = createService();
+
+      await expect(
+        service.indexTopPerformingPosts('org-1', 10, 'user-1'),
+      ).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'brand_memory', 'p1');
+      expect(mockEmbeddingModel.doEmbed).toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceType: 'brand_memory', sourceId: 'p1' }),
+      );
+    });
+
+    it('still skips a brand-memory source that has vectors and a matching hash', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'Vectorized brand content.', title: '', description: '' };
+      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(true);
+      const service = createService();
+
+      await expect(service.indexTopPerformingPosts('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
+    it('indexes a brand-memory source whose content changed without a presence check', async () => {
+      enableRag();
+      const post = { id: 'p1', content: 'New brand content.', title: '', description: '' };
+      mockRepo.findTopPerformingPosts.mockResolvedValue([post]);
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: 'stale-hash' });
+      const service = createService();
+
+      await expect(service.indexTopPerformingPosts('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockRepo.sourceHasVectors).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceType: 'brand_memory', sourceId: 'p1' }),
+      );
     });
   });
 

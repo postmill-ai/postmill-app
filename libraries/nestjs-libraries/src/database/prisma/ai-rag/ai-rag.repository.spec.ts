@@ -103,6 +103,38 @@ describe('AiRagRepository', () => {
     });
   });
 
+  describe('sourceHasVectors', () => {
+    it('is true when every chunk row has an embedding', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 2, embedded: 2 }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(true);
+      expect(model.$queryRawUnsafe).toHaveBeenCalledWith(
+        expect.stringContaining('LEFT JOIN "AIContentEmbedding"'),
+        'org-1',
+        'post',
+        'p1',
+      );
+    });
+
+    it('is false when the source has chunks but no vectors', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 2, embedded: 0 }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(false);
+    });
+
+    it('is false when only some chunks are embedded', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 3n, embedded: 2n }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(false);
+    });
+
+    it('is false when the source has no chunk rows at all', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 0, embedded: 0 }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(false);
+    });
+  });
+
   describe('sourceRowsStillPresent', () => {
     it('is true only when every org-scoped row id still exists', async () => {
       model.aIContentIndex.findMany.mockResolvedValue([{ id: 'idx-0' }, { id: 'idx-1' }]);

@@ -32,6 +32,14 @@ export interface VectorStoreAdapter {
   probe(): Promise<boolean>;
   search(organizationId: string, vector: number[], limit: number, filter?: Record<string, any>): Promise<RagHit[]>;
   upsertBatch(organizationId: string, points: VectorStorePoint[]): Promise<void>;
+  // True when the source already has vectors in this store. Indexing uses this
+  // to re-embed legacy sources that were committed (and hashed) before
+  // embeddings worked; it must not re-embed sources that are already vectorized.
+  hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean>;
   // Removes a source's points. With a version filter, only points older than the
   // given generation (plus unversioned legacy points) are removed; without one,
   // every point for the source is removed.

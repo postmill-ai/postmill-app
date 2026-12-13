@@ -271,7 +271,14 @@ Invariants:
   that no later run reproduces, so a backfill re-indexes them with vectors once a model is available.
   An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
   before any rows or content hash are committed; the job is retried and a later backfill indexes the
-  source once the provider is fixed. The Knowledge status reports the embedding model the org's AI
+  source once the provider is fixed. A source whose stored hash matches but whose store reports no
+  vectors (legacy rows committed while embedding resolution was broken) is re-embedded by a save
+  through `indexContent`, by the backfill, and by the brand-memory reindex
+  (`indexTopPerformingPosts`); a source that already has vectors still takes the hash skip. That
+  presence check fails open (keeps the hash skip) when the configured external store is unreachable
+  or incompletely configured and resolution falls back to local pgvector: local rows for a source
+  indexed externally have no embeddings by design, so consulting them would re-embed the whole
+  organization into the local store. The Knowledge status reports the embedding model the org's AI
   provider resolves, or none.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
