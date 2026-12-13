@@ -581,7 +581,7 @@ export class NotificationService {
   async notifyGeneratedImageSaved(
     orgId: string,
     userId: string,
-    file: { id: string; name: string }
+    file: { id: string; name: string; path?: string }
   ) {
     await this.notify({
       orgId,
@@ -589,7 +589,12 @@ export class NotificationService {
       title: 'Your generated image is ready',
       message: `${file.name} was saved to Files.`,
       link: `/files?fileId=${encodeURIComponent(file.id)}`,
-      metadata: { fileId: file.id, name: file.name, source: 'generated-image' },
+      metadata: {
+        fileId: file.id,
+        name: file.name,
+        path: file.path,
+        source: 'generated-image',
+      },
       targetUserIds: [userId],
       inAppTargetUserId: userId,
       channels: { email: false, push: false, inApp: true, comms: false },
