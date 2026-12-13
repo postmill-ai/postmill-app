@@ -128,7 +128,22 @@ export const BulkToolbar: FC<{
     // The service reports how many files actually moved and which ones stayed
     // behind (cross-provider byte migration failure, deleted file, quota).
     const result = await res.json().catch(() => null);
-    const moved = typeof result?.count === 'number' ? result.count : selectedFiles.length;
+    if (!result || typeof result.count !== 'number') {
+      // A 2xx whose body we cannot read (proxy error page, truncated response)
+      // says nothing about how many files moved. Never assert a full move:
+      // refresh what may have changed, keep the selection and dialog open, and
+      // let the user verify the folder before retrying.
+      onRefresh();
+      toaster.show(
+        t(
+          'files_move_result_unknown',
+          'Could not confirm the move result. Check the folder before retrying.'
+        ),
+        'warning'
+      );
+      return;
+    }
+    const moved = result.count;
     const failedIds: string[] = Array.isArray(result?.failedIds)
       ? result.failedIds.filter((id: unknown): id is string => typeof id === 'string')
       : [];

@@ -9114,5 +9114,8 @@
   "designer_submenu_sharpen": "Резкость",
   "designer_submenu_stylize": "Стилизация",
   "designer_submenu_video": "Видео",
-"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов."
+"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов.",
+  "files_moved_partial": "Перемещено {{moved}} из {{total}} файлов; {{count}} осталось на месте",
+  "failed_to_move_files": "Не удалось переместить файлы",
+  "files_move_result_unknown": "Не удалось подтвердить результат перемещения. Проверьте папку перед повторной попыткой."
 }

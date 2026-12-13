@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "files_moved_partial": "{{moved}} file su {{total}} spostati; {{count}} sono rimasti al loro posto",
+  "failed_to_move_files": "Impossibile spostare i file",
+  "files_move_result_unknown": "Impossibile confermare l'esito dello spostamento. Controlla la cartella prima di riprovare."
 }

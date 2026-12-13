@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
+"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "files_moved_partial": "Đã di chuyển {{moved}} trong {{total}} tệp; {{count}} tệp vẫn ở lại vị trí cũ",
+  "failed_to_move_files": "Không thể di chuyển tệp",
+  "files_move_result_unknown": "Không thể xác nhận kết quả di chuyển. Hãy kiểm tra thư mục trước khi thử lại."
 }

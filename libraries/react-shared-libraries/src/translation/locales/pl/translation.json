@@ -9122,5 +9122,8 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "files_moved_partial": "Przeniesiono {{moved}} z {{total}} plików; {{count}} pozostało na miejscu",
+  "failed_to_move_files": "Nie udało się przenieść plików",
+  "files_move_result_unknown": "Nie można potwierdzić wyniku przenoszenia. Sprawdź folder przed ponowną próbą."
 }

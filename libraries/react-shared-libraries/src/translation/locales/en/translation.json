@@ -1398,8 +1398,6 @@
   "opening_count_of_total_skipped_audio_documents": "Opening {{designable}} of {{total}} (skipped audio/documents)",
   "files_deleted_count": "{{count}} files deleted",
   "files_moved_count": "{{count}} files moved",
-  "files_moved_partial": "{{moved}} of {{total}} files moved; {{count}} stayed in place",
-  "failed_to_move_files": "Failed to move files",
   "selected_files_count": "{{count}} selected",
   "opening_ellipsis": "Opening…",
   "open_all_in_designer": "Open all in Designer",
@@ -8952,5 +8950,8 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "files_moved_partial": "{{moved}} of {{total}} files moved; {{count}} stayed in place",
+  "failed_to_move_files": "Failed to move files",
+  "files_move_result_unknown": "Could not confirm the move result. Check the folder before retrying."
 }

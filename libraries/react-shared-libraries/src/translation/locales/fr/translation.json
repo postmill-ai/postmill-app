@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
   "designer_submenu_video": "Vidéo",
-"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
+"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai.",
+  "files_moved_partial": "{{moved}} fichiers sur {{total}} déplacés ; {{count}} sont restés en place",
+  "failed_to_move_files": "Impossible de déplacer les fichiers",
+  "files_move_result_unknown": "Impossible de confirmer le résultat du déplacement. Vérifiez le dossier avant de réessayer."
 }

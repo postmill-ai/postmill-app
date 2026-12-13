@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "files_moved_partial": "{{moved}} van {{total}} bestanden verplaatst; {{count}} zijn op hun plaats gebleven",
+  "failed_to_move_files": "Bestanden verplaatsen mislukt",
+  "files_move_result_unknown": "Het resultaat van het verplaatsen kon niet worden bevestigd. Controleer de map voordat je het opnieuw probeert."
 }

@@ -87,6 +87,50 @@ describe('BulkToolbar — bulk move result reporting', () => {
     expect(mockToast).not.toHaveBeenCalledWith('2 files moved', 'success');
   });
 
+  it('keeps the selection and dialog open when a 2xx body cannot be read', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON at position 0');
+      },
+    });
+    const { onClearSelection, onSelectionChange, onRefresh } = renderToolbar();
+
+    openMoveDialog();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Could not confirm the move result. Check the folder before retrying.',
+        'warning'
+      )
+    );
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(mockToast).not.toHaveBeenCalledWith('2 files moved', 'success');
+    // Dialog still rendered so the user can verify and retry.
+    expect(screen.getByText('Root (no folder)')).toBeTruthy();
+  });
+
+  it('treats a 2xx body without a numeric count as an unknown outcome', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ moved: 2 }),
+    });
+    const { onClearSelection, onSelectionChange } = renderToolbar();
+
+    openMoveDialog();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Could not confirm the move result. Check the folder before retrying.',
+        'warning'
+      )
+    );
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
   it('clears the selection and uses the server count when every file moved', async () => {
     mockFetch.mockResolvedValue({
       ok: true,

@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir.",
+  "files_moved_partial": "{{total}} dosyadan {{moved}} tanesi taşındı; {{count}} tanesi yerinde kaldı",
+  "failed_to_move_files": "Dosyalar taşınamadı",
+  "files_move_result_unknown": "Taşıma sonucu doğrulanamadı. Yeniden denemeden önce klasörü kontrol edin."
 }

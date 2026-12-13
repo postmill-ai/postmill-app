@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
+"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "files_moved_partial": "{{total}} 件中 {{moved}} 件のファイルを移動しました。{{count}} 件は元の場所に残っています",
+  "failed_to_move_files": "ファイルを移動できませんでした",
+  "files_move_result_unknown": "移動の結果を確認できませんでした。再試行する前にフォルダーを確認してください。"
 }

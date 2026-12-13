@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
+"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "files_moved_partial": "已移动 {{moved}} 个文件（共 {{total}} 个）；{{count}} 个仍留在原处",
+  "failed_to_move_files": "无法移动文件",
+  "files_move_result_unknown": "无法确认移动结果。请先检查文件夹，然后再重试。"
 }
