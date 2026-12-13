@@ -36,20 +36,32 @@ const foldersData = [
   { id: 'folder-1', name: 'Campaign assets', color: null, parentId: null, children: [], _count: { files: 0, children: 0 } },
 ];
 
-const renderToolbar = () => {
+const renderToolbar = (
+  initial: { selectedFiles?: typeof selectedFiles; folderId?: string | null } = {}
+) => {
   const onClearSelection = vi.fn();
   const onSelectionChange = vi.fn();
   const onRefresh = vi.fn();
-  render(
-    <BulkToolbar
-      selectedFiles={selectedFiles}
-      onClearSelection={onClearSelection}
-      onSelectionChange={onSelectionChange}
-      onRefresh={onRefresh}
-      foldersData={foldersData}
-    />
-  );
-  return { onClearSelection, onSelectionChange, onRefresh };
+  const props = {
+    selectedFiles: initial.selectedFiles ?? selectedFiles,
+    folderId: initial.folderId ?? null,
+    onClearSelection,
+    onSelectionChange,
+    onRefresh,
+    foldersData,
+  };
+  const view = render(<BulkToolbar {...props} />);
+  const rerenderToolbar = (
+    next: { selectedFiles?: typeof selectedFiles; folderId?: string | null } = {}
+  ) =>
+    view.rerender(
+      <BulkToolbar
+        {...props}
+        selectedFiles={next.selectedFiles ?? props.selectedFiles}
+        folderId={next.folderId === undefined ? props.folderId : next.folderId}
+      />
+    );
+  return { onClearSelection, onSelectionChange, onRefresh, rerender: rerenderToolbar };
 };
 
 const openMoveDialog = () => {
@@ -189,5 +201,58 @@ describe('BulkToolbar — bulk move result reporting', () => {
     expect(onSelectionChange).toHaveBeenCalledWith(selectedFiles);
     expect(onClearSelection).not.toHaveBeenCalled();
     expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-select old-folder leftovers after the user opened another folder', async () => {
+    let resolveMove: (value: any) => void = () => {};
+    mockFetch.mockReturnValue(
+      new Promise((resolve) => {
+        resolveMove = resolve;
+      })
+    );
+    const { onClearSelection, onSelectionChange, rerender } = renderToolbar();
+
+    openMoveDialog();
+    // The user dismisses the dialog and opens another folder while the move is
+    // still in flight. The late result must not repopulate the new folder's
+    // selection with files that stayed in the old one.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Close move dialog' }), {
+      key: 'Escape',
+    });
+    rerender({ selectedFiles: [], folderId: 'folder-1' });
+
+    resolveMove({ ok: true, json: async () => ({ count: 1, failedIds: ['file-2'] }) });
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        '1 of 2 files moved; 1 stayed in place',
+        'warning'
+      )
+    );
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(onClearSelection).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a new folder’s selection when a late full-move result arrives', async () => {
+    let resolveMove: (value: any) => void = () => {};
+    mockFetch.mockReturnValue(
+      new Promise((resolve) => {
+        resolveMove = resolve;
+      })
+    );
+    const { onClearSelection, rerender } = renderToolbar();
+
+    openMoveDialog();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Close move dialog' }), {
+      key: 'Escape',
+    });
+    rerender({ selectedFiles: [], folderId: 'folder-1' });
+
+    resolveMove({ ok: true, json: async () => ({ count: 2, failedIds: [] }) });
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('2 files moved', 'success')
+    );
+    expect(onClearSelection).not.toHaveBeenCalled();
   });
 });

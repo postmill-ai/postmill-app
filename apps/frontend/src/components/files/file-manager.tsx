@@ -1096,6 +1096,7 @@ export const FileManager: FC<{
 
         <BulkToolbar
           selectedFiles={selectedFiles}
+          folderId={selectedFolderId}
           onClearSelection={clearSelection}
           onSelectionChange={setSelectedFiles}
           onRefresh={refresh}

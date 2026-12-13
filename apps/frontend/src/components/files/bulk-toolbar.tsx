@@ -1,7 +1,7 @@
 'use client';
 import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
-import React, { FC, useCallback, useState } from 'react';
+import React, { FC, useCallback, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
@@ -33,11 +33,13 @@ type FolderItem = {
 
 export const BulkToolbar: FC<{
   selectedFiles: FileItem[];
+  /** The folder currently open in the grid; selection belongs to this folder. */
+  folderId: string | null;
   onClearSelection: () => void;
   onSelectionChange: (files: FileItem[]) => void;
   onRefresh: () => void;
   foldersData: FolderItem[];
-}> = ({ selectedFiles, onClearSelection, onSelectionChange, onRefresh, foldersData }) => {
+}> = ({ selectedFiles, folderId, onClearSelection, onSelectionChange, onRefresh, foldersData }) => {
   const fetch = useFetch();
   const router = useRouter();
   const mediaDirectory = useMediaDirectory();
@@ -46,6 +48,11 @@ export const BulkToolbar: FC<{
   const [showMoveDialog, setShowMoveDialog] = useState(false);
   const [targetFolderId, setTargetFolderId] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  // Read the *current* folder after an awaited move. The handler's closure keeps
+  // the folder it started in, so a ref is what tells it whether the user has
+  // navigated away while the request was in flight.
+  const folderIdRef = useRef(folderId);
+  folderIdRef.current = folderId;
 
   // Open all selected images/videos together on one Designer canvas as elements.
   // The list is too long for the query string, so hand it off via sessionStorage.
@@ -111,6 +118,7 @@ export const BulkToolbar: FC<{
 
   const handleBulkMove = useCallback(async () => {
     if (selectedFiles.length === 0) return;
+    const sourceFolderId = folderId;
     const res = await fetch('/files/bulk/move', {
       method: 'POST',
       body: JSON.stringify({
@@ -149,13 +157,20 @@ export const BulkToolbar: FC<{
       : [];
     const stayed = selectedFiles.filter((f) => failedIds.includes(f.id));
     const leftBehind = Math.max(0, selectedFiles.length - moved, failedIds.length);
+    // A folder change already cleared the selection and the grid now belongs to
+    // another folder. Applying this result's leftovers would re-select files
+    // the user cannot see (or clear a selection made in the new folder), so
+    // only the folder the move started in may receive the residual selection.
+    const stillInSourceFolder = folderIdRef.current === sourceFolderId;
     setShowMoveDialog(false);
     // Files that did move need the grid refreshed either way.
     onRefresh();
     if (leftBehind > 0) {
       // Keep the leftovers selected so the warning stays actionable: the user
       // can see exactly which files are still in the old folder and retry.
-      onSelectionChange(stayed.length ? stayed : selectedFiles);
+      if (stillInSourceFolder) {
+        onSelectionChange(stayed.length ? stayed : selectedFiles);
+      }
       toaster.show(
         t(
           'files_moved_partial',
@@ -166,9 +181,11 @@ export const BulkToolbar: FC<{
       );
       return;
     }
-    onClearSelection();
+    if (stillInSourceFolder) {
+      onClearSelection();
+    }
     toaster.show(t('files_moved_count', '{{count}} files moved', { count: moved }), 'success');
-  }, [selectedFiles, targetFolderId, fetch, onClearSelection, onSelectionChange, onRefresh, toaster, t]);
+  }, [selectedFiles, folderId, targetFolderId, fetch, onClearSelection, onSelectionChange, onRefresh, toaster, t]);
 
   const collectFolders = (items: FolderItem[], depth = 0): { id: string; name: string; depth: number }[] => {
     const result: { id: string; name: string; depth: number }[] = [];

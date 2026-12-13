@@ -8,6 +8,7 @@ const mockReplace = vi.fn();
 const mockOpenModal = vi.fn();
 let mockPermissionAllowed = true;
 let mockPermissionOverrides: Record<string, boolean> | null = null;
+const mockToast = vi.fn();
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files', search: '' };
 const uploaderProps = vi.hoisted(() => ({ current: null as any, empty: null as any }));
@@ -35,7 +36,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
   default: { resolvedLanguage: 'en' },
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: mockToast }),
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),
@@ -130,6 +131,7 @@ beforeEach(() => {
   mockOpenModal.mockReset();
   mockPermissionAllowed = true;
   mockPermissionOverrides = null;
+  mockToast.mockReset();
   mockPushState.mockClear();
   // The real router notifies Next's router from `pushState`; mirror the part the
   // manager reads — the pathname — so a folder switch re-renders like production.
@@ -553,6 +555,61 @@ describe('FileManager ?highlight= deep link', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
     expect(mockFetch).not.toHaveBeenCalledWith('/files/by-ids?ids=f9');
+  });
+});
+
+describe('FileManager bulk move result races', () => {
+  it('leaves the new folder empty when a late partial result arrives after navigating', async () => {
+    const twoFiles = [
+      { ...FILES[0], id: 'f1', name: 'f1.png', originalName: 'alpha.png' },
+      { ...FILES[0], id: 'f2', name: 'f2.png', originalName: 'beta.png' },
+    ];
+    let resolveMove: (value: any) => void = () => {};
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      if (url === '/files/bulk/move') {
+        return new Promise((resolve) => {
+          resolveMove = resolve;
+        });
+      }
+      if (url.includes('folderId=d1')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: [], pages: 1 }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: twoFiles, pages: 1 }) });
+    });
+    renderManager();
+    await waitFor(() => expect(screen.getByText('alpha.png')).toBeTruthy());
+
+    fireEvent.click(screen.getByText('alpha.png').closest('[role="button"]')!);
+    fireEvent.click(screen.getByText('beta.png').closest('[role="button"]')!);
+    await waitFor(() => expect(screen.getByText('2 selected')).toBeTruthy());
+
+    fireEvent.click(screen.getByText('Move to Folder'));
+    const dialog = screen.getByRole('button', { name: 'Close move dialog' });
+    fireEvent.click(within(dialog).getByText('Brand assets'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move' }));
+
+    // The user dismisses the move dialog and opens another folder while the
+    // request is still pending. Its late leftovers belong to the old folder.
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    resolveMove({ ok: true, json: async () => ({ count: 1, failedIds: ['f2'] }) });
+
+    // Wait for the late result to be applied before asserting the new folder
+    // stayed unselected.
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        '1 of 2 files moved; 1 stayed in place',
+        'warning'
+      )
+    );
+    await waitFor(() => expect(screen.queryByText('1 selected')).toBeNull());
+    expect(screen.queryByText('2 selected')).toBeNull();
+    expect(screen.queryByText('alpha.png')).toBeNull();
   });
 });
 
