@@ -6,29 +6,36 @@ import { render, screen } from '@testing-library/react';
 // monthly post cap. The inbox campaign filter is auxiliary: the envelope must
 // never be treated as the campaign array, or `.map` throws and the whole inbox
 // fails to render instead of showing the upgrade/empty state.
-const paymentRequiredEnvelope = {
-  statusCode: 402,
-  error: 'Payment Required',
-  message: 'You have reached your monthly posts limit',
-};
-
+// Key-aware and referentially stable: the inbox consumes more than one SWR
+// resource (the release branch also renders a brands filter), so every key
+// other than the two under test must resolve to an empty list — never the
+// inbox payload. Fresh objects per render would also spin the inbox's
+// data-keyed page-reset effect.
 vi.mock('swr', () => {
+  const paymentRequiredEnvelope = {
+    statusCode: 402,
+    error: 'Payment Required',
+    message: 'You have reached your monthly posts limit',
+  };
   const inbox = {
     data: { comments: [{ id: 'c1', content: 'first', authorName: 'Ann' }] },
     isLoading: false,
     error: undefined,
     mutate: vi.fn(),
   };
+  const campaigns = {
+    data: paymentRequiredEnvelope,
+    isLoading: false,
+    error: undefined,
+    mutate: vi.fn(),
+  };
+  const empty = { data: [], isLoading: false, error: undefined, mutate: vi.fn() };
   return {
-    default: (key: string) =>
-      key === '/campaigns'
-        ? {
-            data: paymentRequiredEnvelope,
-            isLoading: false,
-            error: undefined,
-            mutate: vi.fn(),
-          }
-        : inbox,
+    default: (key: string | null) => {
+      if (typeof key === 'string' && key.startsWith('/posts/inbox')) return inbox;
+      if (key === '/campaigns') return campaigns;
+      return empty;
+    },
   };
 });
 
