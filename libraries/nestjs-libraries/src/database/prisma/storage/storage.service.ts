@@ -519,6 +519,31 @@ export class StorageService {
 
   // Enforce per-org local storage quota before a local write (#57).
   async assertWithinQuota(orgId: string, incomingBytes: number) {
+    await this.#assertWithinHostedQuota(orgId, incomingBytes);
+  }
+
+  /**
+   * Hosted-cap check for moving an existing `File` row to a new backend.
+   *
+   * A metered row's bytes are already part of the org total; the move removes
+   * them from the source backend as it copies them to the destination, so net
+   * usage is unchanged. Discounting the row makes the comparison reflect
+   * post-move usage — otherwise a file at the cap is refused as if it were a
+   * second write (#KAN-1900).
+   */
+  async assertWithinQuotaForMove(
+    orgId: string,
+    incomingBytes: number,
+    fileId: string,
+  ) {
+    await this.#assertWithinHostedQuota(orgId, incomingBytes, fileId);
+  }
+
+  async #assertWithinHostedQuota(
+    orgId: string,
+    incomingBytes: number,
+    excludeFileId?: string,
+  ) {
     // Self-host deployments are fully unlocked.
     if (!billingEnabled()) {
       return;
@@ -547,7 +572,10 @@ export class StorageService {
       1024 *
       1024 *
       1024;
-    const used = await this._fileRepository.getStorageBytes(orgId);
+    const used = await this._fileRepository.getStorageBytes(
+      orgId,
+      excludeFileId ? { excludeFileId } : undefined,
+    );
 
     if (used + incomingBytes > capBytes) {
       throw new HttpException(
@@ -563,10 +591,17 @@ export class StorageService {
     adapter: IStorageAdapter,
     orgId: string,
     incomingBytes: number,
-    configId?: string | null
+    configId?: string | null,
+    options?: { excludeFileId?: string },
   ) {
     if (!configId || adapter.type === StorageProviderType.LOCAL) {
-      return this.assertWithinQuota(orgId, incomingBytes);
+      return options?.excludeFileId
+        ? this.assertWithinQuotaForMove(
+            orgId,
+            incomingBytes,
+            options.excludeFileId,
+          )
+        : this.assertWithinQuota(orgId, incomingBytes);
     }
 
     const config = (await this._storageRepository.findById(
@@ -675,12 +710,14 @@ export class StorageService {
         // Enforce the destination's applicable quota (BYO config quota or the
         // hosted cap for Postmill Storage) before writing. The rejection is
         // per-file, so over-quota objects stay on the source while the rest of
-        // the batch can still migrate.
+        // the batch can still migrate. The moving row is already metered, so
+        // discount it instead of counting the same file twice.
         await this.assertWithinProviderQuota(
           targetAdapter,
           orgId,
           buffer.length,
-          targetQuotaConfigId
+          targetQuotaConfigId,
+          { excludeFileId: media.id }
         );
 
         const newPath = await targetAdapter.writeBuffer(buffer, media.type);
