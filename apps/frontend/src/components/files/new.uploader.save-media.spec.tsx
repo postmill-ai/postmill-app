@@ -244,7 +244,10 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       expect(onFileUploadSuccess).not.toHaveBeenCalled();
       expect(h.toast).toHaveBeenCalledWith(
         'Could not save the uploaded media "a.png".',
-        'warning'
+        'warning',
+        undefined,
+        undefined,
+        true
       );
       expect(h.locked).toBe(false);
       expect(onEnd).toHaveBeenCalled();
@@ -282,7 +285,10 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     ]);
     expect(h.toast).toHaveBeenCalledWith(
       'Saved 1 of 2 files. Could not save: a.png',
-      'warning'
+      'warning',
+      undefined,
+      undefined,
+      true
     );
     expect(h.locked).toBe(false);
   });
@@ -320,7 +326,10 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     ]);
     expect(h.toast).toHaveBeenCalledWith(
       'Saved 1 of 2 files. Could not save: a.png',
-      'warning'
+      'warning',
+      undefined,
+      undefined,
+      true
     );
   });
 
@@ -354,7 +363,10 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     ).toEqual(['b.png', 'c.png']);
     expect(h.toast).toHaveBeenCalledWith(
       `Saved 2 of 3 files. Could not save: ${tricky}`,
-      'warning'
+      'warning',
+      undefined,
+      undefined,
+      true
     );
   });
 

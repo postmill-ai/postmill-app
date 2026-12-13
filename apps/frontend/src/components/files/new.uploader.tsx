@@ -461,7 +461,13 @@ export function useUppyUploader(props: {
           );
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
             return p.flatMap((item) => ({
@@ -473,6 +479,11 @@ export function useUppyUploader(props: {
               // defensively so one unannotated result cannot reject the whole
               // completion before the other rows are saved.
               order: +(item.user_meta?.addedOrder ?? 0),
+              // The folder that was open when the file was added — not the one
+              // open now, which may have changed while the batch uploaded.
+              // Uppy carries it as file metadata; fall back to the hook's
+              // current folder for results that omit user_meta.folderId.
+              folderId: item.user_meta?.folderId ?? folderIdRef.current ?? '',
             }));
           }),
           (item) => item.name
@@ -481,34 +492,46 @@ export function useUppyUploader(props: {
         // Each result is saved on its own. A handled refusal (a 402 whose
         // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
         // NO_WORKSPACE redirect) settles with the server's JSON error
-        // envelope. Parsing that envelope and forwarding it would append a
-        // media row without `id`/`path` to the composer — previews read
-        // `path` and the post payload requires both, so the post is rejected
-        // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
+        // envelope, an unreadable body rejects, and a dropped connection
+        // throws. None of those is a saved File row, so each result settles
+        // independently: successful rows are still delivered to the host, and
+        // every refusal is named to the user instead of being reported as a
+        // completed upload.
         const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
-            const response = await fetchRef.current('/files/save-media', {
-              method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
-            });
+          toSave.map(async ({ name, path, originalName, order, folderId }) => {
+            try {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                  ...(folderId ? { folderId } : {}),
+                }),
+              });
 
-            if (!response.ok) {
+              if (!response.ok) {
+                return { name, order, file: null };
+              }
+
+              let file: { id?: string; path?: string } | undefined;
+              try {
+                file = await response.json();
+              } catch {
+                file = undefined;
+              }
+              // A saved row always carries an id and a path. Anything else is
+              // not safe for the composer to render or post.
+              if (!file?.id || !file?.path) {
+                return { name, order, file: null };
+              }
+
+              return { name, order, file };
+            } catch {
+              // A dropped connection is a failure for this result only, never
+              // a reason to reject the rest of the batch.
               return { name, order, file: null };
             }
-
-            const file = await response.json();
-            // A saved row always carries an id and a path. Anything else is
-            // not safe for the composer to render or post.
-            if (!file?.id || !file?.path) {
-              return { name, order, file: null };
-            }
-
-            return { name, order, file };
           })
         );
 
@@ -529,7 +552,16 @@ export function useUppyUploader(props: {
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
         if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
+          // Name the first few failures so the toast stays readable; the count
+          // keeps the rest accounted for. Sticky: the paid export is not in the
+          // library, so the notice stays until dismissed instead of vanishing
+          // after 4.2s. The artifact remains in the owning storage provider, so
+          // it is not retried automatically.
+          const visibleNames = refusedNames.slice(0, 3).join(', ');
+          const refused =
+            refusedNames.length > 3
+              ? `${visibleNames} +${refusedNames.length - 3}`
+              : visibleNames;
           toastRef.current.show(
             toSave.length > 1
               ? tRef.current(
@@ -550,7 +582,10 @@ export function useUppyUploader(props: {
                     interpolation: { escapeValue: false },
                   }
                 ),
-            'warning'
+            'warning',
+            undefined,
+            undefined,
+            true
           );
         }
 

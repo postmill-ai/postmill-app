@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { useT } from '../translation/get.transation.service.client';
 
 type ToasterEvent = {
   text: string;
@@ -10,6 +11,12 @@ type ToasterEvent = {
   /** Optional action link rendered after the text (e.g. "Open settings"). */
   href?: string;
   hrefLabel?: string;
+  /**
+   * Keep the toast up until the user dismisses it. Use when the user must be
+   * able to act on the outcome later (a failed save, a finished background
+   * job) and the default 4.2s toast would be gone before they look back.
+   */
+  sticky?: boolean;
 };
 
 class ToasterEmitter extends EventTarget {
@@ -28,30 +35,44 @@ export const Toaster = () => {
   );
   const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
   const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
+  const [toasterSticky, setToasterSticky] = useState(false);
+  const t = useT();
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel } = params;
+      const { text, type, href, hrefLabel, sticky } = params;
       setToasterText(text);
       setToasterType(type || 'success');
       setToasterHref(href);
       setToasterHrefLabel(hrefLabel);
+      setToasterSticky(!!sticky);
       setShowToaster(true);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
-      }
-      timeoutRef.current = setTimeout(() => {
-        setShowToaster(false);
         timeoutRef.current = null;
-      }, 4200);
+      }
+      if (!sticky) {
+        timeoutRef.current = setTimeout(() => {
+          setShowToaster(false);
+          timeoutRef.current = null;
+        }, 4200);
+      }
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
     };
+  }, []);
+  const dismiss = useCallback(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    setShowToaster(false);
   }, []);
   if (!showToaster) {
     return <></>;
@@ -61,8 +82,15 @@ export const Toaster = () => {
   // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
   const toast = (
     <div
+      role="status"
+      aria-live="polite"
       className={clsx(
-        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] h-[56px] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
+        'animate-fadeDown rounded-[8px] gap-[18px] flex overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
+        // A sticky toast carries an outcome worth reading (failed files, a
+        // finished job), so it may wrap instead of clipping at one line.
+        toasterSticky
+          ? 'h-auto min-h-[56px] items-start max-w-[min(560px,calc(100vw-32px))]'
+          : 'h-[56px] items-center',
         toasterType === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : toasterType === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
       )}
     >
@@ -95,13 +123,37 @@ export const Toaster = () => {
           </svg>
         )}
       </div>
-      <div className="flex-1 text-textColor">{toasterText}</div>
+      <div className="flex-1 min-w-0 text-textColor break-words">{toasterText}</div>
       {toasterHref && (
         // Plain <a>: the shared library has no next/link dependency, and a
         // toast action navigating away loses nothing by a full load.
         <a href={toasterHref} className="shrink-0 underline text-textColor">
           {toasterHrefLabel || toasterHref}
         </a>
+      )}
+      {toasterSticky && (
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label={t('dismiss', 'Dismiss')}
+          className="shrink-0 text-textColor/70 hover:text-textColor"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 6l12 12M18 6L6 18"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
       )}
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -152,13 +204,23 @@ export const Toaster = () => {
 };
 export const useToaster = () => {
   return {
-    show: useCallback((text: string, type?: 'success' | 'warning', href?: string, hrefLabel?: string) => {
-      toaster.show({
-        text,
-        type,
-        href,
-        hrefLabel,
-      });
-    }, []),
+    show: useCallback(
+      (
+        text: string,
+        type?: 'success' | 'warning',
+        href?: string,
+        hrefLabel?: string,
+        sticky = false
+      ) => {
+        toaster.show({
+          text,
+          type,
+          href,
+          hrefLabel,
+          sticky,
+        });
+      },
+      []
+    ),
   };
 };
