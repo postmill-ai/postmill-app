@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   saveRequests: [] as Array<{ resolve: (value: any) => void }>,
   locks: [] as boolean[],
   thumbnailsPending: false,
+  clearThrows: false,
   toast: vi.fn(),
 }));
 
@@ -16,7 +17,9 @@ vi.mock('@uppy/core', () => {
     handlers = new Map<string, ((...args: any[]) => any)[]>();
     onceHandlers = new Map<string, ((...args: any[]) => any)[]>();
     files: Record<string, any> = {};
+    currentUploads: Record<string, { fileIDs: string[] }> = {};
     counter = 0;
+    uploadCounter = 0;
 
     constructor() {
       h.instances.push(this);
@@ -30,7 +33,13 @@ vi.mock('@uppy/core', () => {
     info() {}
     setState() {}
     clear() {
+      if (h.clearThrows) {
+        throw new Error(
+          'The installed uploader plugin does not allow removing files during an upload.'
+        );
+      }
       this.files = {};
+      this.currentUploads = {};
     }
 
     on(event: string, handler: (...args: any[]) => any) {
@@ -74,7 +83,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [], currentUploads: this.currentUploads };
     }
 
     addFile(file: any) {
@@ -83,6 +92,21 @@ vi.mock('@uppy/core', () => {
       this.files[id] = stored;
       this.emit('file-added', stored);
       return id;
+    }
+
+    startUpload(fileIDs: string[]) {
+      const uploadID = `upload-${++this.uploadCounter}`;
+      this.currentUploads[uploadID] = { fileIDs: [...fileIDs] };
+      void this.emit(
+        'upload',
+        uploadID,
+        fileIDs.map((id) => this.files[id])
+      );
+      return uploadID;
+    }
+
+    removeUpload(uploadID: string) {
+      delete this.currentUploads[uploadID];
     }
 
     setFileState(id: string, state: any) {
@@ -243,6 +267,7 @@ beforeEach(() => {
   h.saveRequests = [];
   h.locks = [];
   h.thumbnailsPending = false;
+  h.clearThrows = false;
   h.toast.mockClear();
   h.fetch = vi.fn((url: string) => {
     if (url === '/files/limits') {
@@ -561,6 +586,178 @@ describe('useUppyUploader queued batch locking', () => {
       h.saveRequests[0].resolve(okResponse(savedMedia('a.png')));
       await firstCompletion;
     });
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the lock and loading state when the error clear is refused while a second batch is queued', async () => {
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const failedId = addFile(uppy, 'failed.png');
+    const queuedId = addFile(uppy, 'queued.png');
+    expect(lastLock()).toBe(true);
+
+    // With Transloadit driving the upload, `clear()` refuses to remove files
+    // while the assembly upload is in flight. The queued batch therefore stays
+    // in Uppy even though the error handler asked for a queue reset.
+    h.clearThrows = true;
+    act(() => uppy.setFileState(failedId, { error: 'Could not upload failed.png' }));
+    await act(async () => {
+      await uppy.emit('error', new Error('Could not upload failed.png'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(uppy.getState().files[failedId]).toBeDefined();
+    expect(uppy.getState().files[queuedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: queuedId, name: 'queued.png', order: 1 }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('queued.png')));
+      await completion;
+    });
+
+    expect(lastLock()).toBe(false);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not settle a completed batch awaiting thumbnails when an unrelated error arrives', async () => {
+    h.transloadit = [];
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const completedId = addFile(uppy, 'done.png');
+    h.thumbnailsPending = true;
+    const completedUpload = uppy.startUpload([completedId]);
+    // Uppy removes the run from `currentUploads` before emitting `complete`.
+    uppy.removeUpload(completedUpload);
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        localComplete([{ id: completedId, name: 'done.png' }])
+      );
+    });
+    expect(uppy.getState().files[completedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+
+    const inFlightId = addFile(uppy, 'in-flight.png');
+    uppy.startUpload([inFlightId]);
+
+    // The completed batch is still waiting for thumbnail cleanup. An unrelated
+    // batch-level error must not settle it just because it is not in a live run.
+    h.clearThrows = true;
+    await act(async () => {
+      await uppy.emit('error', new Error('Batch rejected'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(uppy.getState().files[completedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+
+    let inFlightCompletion: Promise<unknown> = Promise.resolve();
+    h.thumbnailsPending = false;
+    await act(async () => {
+      inFlightCompletion = uppy.emit(
+        'complete',
+        localComplete([{ id: inFlightId, name: 'in-flight.png' }])
+      );
+      await inFlightCompletion;
+    });
+
+    // The completed batch still holds the lock until its thumbnail cleanup runs.
+    expect(uppy.getState().files[completedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await uppy.emit('thumbnail:all-generated');
+    });
+
+    expect(uppy.getState().files[completedId]).toBeUndefined();
+    expect(lastLock()).toBe(false);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the lock when a batch-level error aborts a mixed batch during another upload', async () => {
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const inFlightId = addFile(uppy, 'in-flight.png');
+    uppy.startUpload([inFlightId]);
+    expect(lastLock()).toBe(true);
+
+    // A second, mixed batch starts and its pre-upload validation rejects the
+    // unsupported file. Transloadit cannot cancel individual files, so the
+    // rejection aborts the run with a global error and no per-file `.error`
+    // flags.
+    const abortedIds = [addFile(uppy, 'good.png'), addFile(uppy, 'bad.xyz')];
+    const abortedUpload = uppy.startUpload(abortedIds);
+    uppy.removeUpload(abortedUpload);
+
+    // A file added after the rejection but before auto-proceed registers its
+    // run must not be mistaken for part of the aborted batch.
+    const justAddedId = addFile(uppy, 'just-added.png');
+
+    h.clearThrows = true;
+    await act(async () => {
+      await uppy.emit('error', new Error('Batch rejected'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(uppy.getState().files[inFlightId]).toBeDefined();
+    expect(uppy.getState().files[abortedIds[0]]).toBeDefined();
+    expect(uppy.getState().files[justAddedId]).toBeDefined();
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    let inFlightCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      inFlightCompletion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: inFlightId, name: 'in-flight.png' }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('in-flight.png')));
+      await inFlightCompletion;
+    });
+
+    // The aborted batch has settled, but the just-added file still holds the
+    // lock until its own run starts and completes.
+    expect(lastLock()).toBe(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    uppy.startUpload([justAddedId]);
+    let justAddedCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      justAddedCompletion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: justAddedId, name: 'just-added.png', order: 1 }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(2);
+
+    await act(async () => {
+      h.saveRequests[1].resolve(okResponse(savedMedia('just-added.png')));
+      await justAddedCompletion;
+    });
+
+    expect(lastLock()).toBe(false);
     expect(onEnd).toHaveBeenCalledTimes(1);
   });
 });

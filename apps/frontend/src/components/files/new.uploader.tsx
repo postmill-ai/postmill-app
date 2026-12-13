@@ -291,6 +291,14 @@ export function useUppyUploader(props: {
     // the transfers that still need to settle explicitly instead of inferring
     // idleness from `getFiles()`.
     const pendingFileIds = new Set<string>();
+    // Files that have been handed to an upload run. A batch-level rejection can
+    // abort a run before any of its files carry an `.error` flag, so keep track
+    // of the ids that were part of a run and settle them when that run is gone.
+    const uploadRunFileIds = new Set<string>();
+    // A run that reaches `complete` is not aborted, even if its files stay
+    // pending for thumbnail cleanup. Track those ids so a later unrelated error
+    // does not settle them.
+    const completedRunFileIds = new Set<string>();
     // A completion keeps this count raised while its `/files/save-media` calls
     // and host callbacks run, so an overlapping batch cannot unlock it.
     let pendingSettlements = 0;
@@ -301,7 +309,11 @@ export function useUppyUploader(props: {
     let awaitingEnd = false;
 
     const settleFiles = (fileIds: Iterable<string>) => {
-      for (const fileId of fileIds) pendingFileIds.delete(fileId);
+      for (const fileId of fileIds) {
+        pendingFileIds.delete(fileId);
+        uploadRunFileIds.delete(fileId);
+        completedRunFileIds.delete(fileId);
+      }
     };
 
     const uppy = new Uppy({
@@ -424,6 +436,15 @@ export function useUppyUploader(props: {
         folderId: folderIdRef.current ?? '',
       });
     });
+    // Remember which files each upload run owns, even if the run later aborts
+    // before any `upload-start`/`upload-error` fires (for example a pre-upload
+    // validation rejection).
+    uppy.on('upload', (_uploadID, files) => {
+      for (const file of files) {
+        uploadRunFileIds.add(file.id);
+        completedRunFileIds.delete(file.id);
+      }
+    });
     uppy.on('file-removed', (file) => {
       settleFiles([file.id]);
       releaseLockIfIdle();
@@ -431,12 +452,42 @@ export function useUppyUploader(props: {
     uppy.on('error', () => {
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => {
-          // `clear()` does not emit `file-removed`, so the tracked queue has
-          // to be emptied explicitly before releasing the lock.
-          pendingFileIds.clear();
           fileOrderIndex = 0;
+          // The file that failed no longer holds the composer lock. Settle just
+          // those ids: a second batch that is still queued or uploading is not
+          // part of this failure and must keep the lock and the host's loading
+          // state raised until it settles itself.
+          settleFiles(
+            Object.values(uppy.getState().files)
+              .filter((file) => file.error)
+              .map((file) => file.id)
+          );
+          // A batch-level rejection (for example a mixed batch rejected during
+          // pre-upload validation) has no per-file `.error` flags. Settle the
+          // files that belonged to a run that is no longer live and never
+          // completed, otherwise the aborted batch keeps its ids tracked
+          // forever while `clear()` is refused for another in-flight batch.
+          // Files added in the few milliseconds before auto-proceed registers
+          // their run stay tracked.
+          const liveUploadFileIds = new Set(
+            Object.values(uppy.getState().currentUploads ?? {}).flatMap(
+              (upload) => upload.fileIDs as string[]
+            )
+          );
+          settleFiles(
+            [...pendingFileIds].filter(
+              (fileId) =>
+                uploadRunFileIds.has(fileId) &&
+                !completedRunFileIds.has(fileId) &&
+                !liveUploadFileIds.has(fileId)
+            )
+          );
           try {
             uppy.clear();
+          } catch {
+            // Transloadit refuses `clear()` while an assembly upload is in
+            // flight. Its files stay in Uppy, so the queued batch stays tracked
+            // and `releaseLockIfIdle` reconciles only what is actually gone.
           } finally {
             releaseLockIfIdle();
           }
@@ -483,6 +534,11 @@ export function useUppyUploader(props: {
       }
     });
     uppy.on('complete', async (result) => {
+      // This run reached completion, so its files are not an aborted batch even
+      // if a later error arrives while they wait for thumbnail cleanup.
+      for (const file of [...result.successful, ...(result.failed ?? [])]) {
+        completedRunFileIds.add(file.id);
+      }
       // Keep the lock raised for the whole settlement: removing successful
       // files, saving rows, and handing results to the host are all part of
       // this batch. A second completion raises the count again.
