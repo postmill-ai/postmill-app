@@ -31,6 +31,7 @@ describe('history push discipline', () => {
 
     store.getState().addElement(rect());
     expect(store.getState().history.length).toBe(before + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('add_shape');
 
     store.getState().undo();
     expect(
@@ -47,6 +48,7 @@ describe('history push discipline', () => {
 
     store.getState().addClip(0, track.id, { id: '', startMs: 0, endMs: 1000 });
     expect(store.getState().history.length).toBe(before + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('add_video_clip');
 
     store.getState().undo();
     expect(
@@ -70,5 +72,39 @@ describe('history push discipline', () => {
     expect(
       (store.getState().doc.outputs[0] as { children: DesignerElement[] }).children[0].x
     ).toBe(10);
+  });
+
+  it('labels color, grouping, and format commits without adding duplicate entries', () => {
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addElement(rect({ id: 'shape-1' }));
+
+    let before = store.getState().history.length;
+    store.getState().updateElements(['shape-1'], { fill: '#ff0000' });
+    expect(store.getState().history.length).toBe(before + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('change_fill_color');
+
+    before = store.getState().history.length;
+    store.getState().groupSelection(['shape-1']);
+    expect(store.getState().history.length).toBe(before + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('group_layers');
+
+    before = store.getState().history.length;
+    store.getState().duplicateOutput(0);
+    expect(store.getState().history.length).toBe(before + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('duplicate_format');
+  });
+
+  it('labels clip edits while keeping one snapshot per update', () => {
+    const store = createDesignerStore(1080, 1080);
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    store.getState().addClip(0, output.tracks[0].id, {
+      id: 'clip-1', startMs: 0, endMs: 1000,
+    });
+
+    const before = store.getState().history.length;
+    store.getState().updateClip(0, output.tracks[0].id, 'clip-1', { startMs: 100 });
+    expect(store.getState().history.length).toBe(before + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('edit_clip_timing');
   });
 });

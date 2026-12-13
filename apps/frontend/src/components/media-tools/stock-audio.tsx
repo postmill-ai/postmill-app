@@ -165,7 +165,7 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
         <div className="flex flex-col items-center justify-center h-[320px] gap-[10px] text-center px-[20px]">
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_audio_for_query', 'No audio for "{{query}}"', { query: debouncedQuery })
+              ? t('no_audio_for_query', 'No audio for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_track', 'Find the perfect track')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">

@@ -102,7 +102,7 @@ export const TagsComponentInner: FC<{
   const addTag = useCallback(async () => {
     const val: string | undefined = await new Promise((resolve) => {
       modals.openModal({
-        title: t('add_new_tag', 'Add New Tag'),
+        title: t('new_tag', 'New tag'),
         children: (close) => (
           <ShowModal tag="" close={close} resolve={resolve} />
         ),
@@ -189,7 +189,7 @@ export const TagsComponentInner: FC<{
         <TagIcon />
         <div className="flex gap-[4px]">
           {tagValue.length === 0 ? (
-            t('add_new_tag', 'Add New Tag')
+            t('add_tag', 'Add tag')
           ) : (
             <>
               <div
@@ -265,7 +265,7 @@ export const TagsComponentInner: FC<{
           >
             <PlusIcon />
             <span className="text-[13px] font-[600]">
-              {t('add_new_tag', 'Add New Tag')}
+              {t('create_new_tag', 'Create new tag')}
             </span>
           </button>
         </div>
@@ -493,6 +493,7 @@ const ConfirmDeleteModal: FC<{
       </p>
       <div className="flex gap-[8px] justify-end">
         <Button
+          secondary={true}
           onClick={() => {
             resolve(false);
             close();
@@ -501,11 +502,11 @@ const ConfirmDeleteModal: FC<{
           {t('cancel', 'Cancel')}
         </Button>
         <Button
+          danger={true}
           onClick={() => {
             resolve(true);
             close();
           }}
-          className="bg-red-500 hover:bg-red-600"
         >
           {t('delete', 'Delete')}
         </Button>

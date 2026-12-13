@@ -243,6 +243,7 @@ jobs:
           # Reuse the already-booted backend to assert the Inngest handler is served.
           # GET /api/inngest returns 200 (introspection) in dev mode (INNGEST_DEV=1).
           inngest_status=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/inngest || true)
+          inngest_health=$(curl -s http://localhost:3000/health || true)
           kill "$BACKEND_PID" 2>/dev/null || true
 
           echo "Inngest endpoint responded with HTTP $inngest_status"
@@ -251,7 +252,14 @@ jobs:
             cat backend-boot.log
             exit 1
           fi
-          echo "Inngest OK: /api/inngest served HTTP 200."
+          INNGEST_HEALTH="$inngest_health" node -e '
+            const health = JSON.parse(process.env.INNGEST_HEALTH);
+            const missing = health.inngest?.missingRequiredFunctions;
+            if (!Array.isArray(missing) || missing.length > 0) {
+              throw new Error(`Required Inngest functions missing: ${JSON.stringify(missing)}`);
+            }
+          '
+          echo "Inngest OK: /api/inngest served HTTP 200 and the built backend includes template-store-submission."
 
       - name: Upload boot log on failure
         if: failure()

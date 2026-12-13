@@ -10,6 +10,7 @@ export interface ProviderCapability {
   linkPreview: boolean;
   refreshToken: boolean;
   watchlist: boolean;
+  deletePost?: boolean;
   // Whether the provider's markdown/html editor supports rich-text block/link
   // constructs (links, bullets, headings). Optional: absent means supported —
   // only set `false` for a provider whose editor lacks them (e.g. telegram's
@@ -17,8 +18,44 @@ export interface ProviderCapability {
   richText?: boolean;
 }
 
+// Scheduled thread comments use SocialMediaIntegration.comment. This is separate
+// from the comments surface, which can support reading and replying without it.
+export const SCHEDULED_COMMENT_PROVIDERS = new Set([
+  'x',
+  'linkedin',
+  'linkedin-page',
+  'reddit',
+  'facebook',
+  'instagram',
+  'instagram-standalone',
+  'threads',
+  'discord',
+  'slack',
+  'kick',
+  'twitch',
+  'mastodon',
+  'gotosocial',
+  'akkoma',
+  'friendica',
+  'misskey',
+  'sharkey',
+  'discourse',
+  'bluesky',
+  'lemmy',
+  'wrapcast',
+  'telegram',
+  'nostr',
+  'vk',
+  'moltbook',
+  'skool',
+  'whop',
+  'pixelfed',
+  'peertube',
+]);
+
 export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   'x': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -32,6 +69,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'linkedin': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -45,6 +83,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'linkedin-page': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -58,6 +97,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'reddit': {
+    deletePost: true,
     // `analytics: true` here means "the provider feeds the analytics surface"
     // — post-level only (score / upvote ratio / comments via postAnalytics());
     // Reddit exposes no per-account channel analytics() (see the adapter's own
@@ -102,6 +142,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'facebook': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -115,6 +156,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'threads': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -128,6 +170,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'youtube': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: false,
@@ -141,6 +184,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'gmb': {
+    deletePost: true,
     analytics: true,
     comments: false,
     firstComment: false,
@@ -167,6 +211,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'pinterest': {
+    deletePost: true,
     analytics: true,
     comments: false,
     firstComment: false,
@@ -193,6 +238,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'discord': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -206,6 +252,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'slack': {
+    deletePost: true,
     analytics: false,
     comments: true,
     firstComment: true,
@@ -245,6 +292,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'mastodon': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -259,6 +307,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   },
   // Mastodon-API family subclasses share the base's media/comment surface.
   'gotosocial': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -272,6 +321,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'akkoma': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -285,6 +335,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'friendica': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -301,6 +352,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   // maxMedia 16 = notes/create fileIds maxItems; alt text rides on the drive
   // file's `comment` field. Reactions replace likes (comments: read+reply).
   'misskey': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -314,6 +366,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'sharkey': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -379,6 +432,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'bluesky': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -392,6 +446,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'lemmy': {
+    deletePost: true,
     analytics: false,
     comments: false,
     firstComment: true,
@@ -418,6 +473,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'telegram': {
+    deletePost: true,
     analytics: true,
     comments: true,
     firstComment: true,
@@ -446,6 +502,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'vk': {
+    deletePost: true,
     analytics: false,
     comments: false,
     firstComment: true,
@@ -498,6 +555,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'wordpress': {
+    deletePost: true,
     analytics: false,
     comments: true,
     firstComment: false,
@@ -576,6 +634,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'tumblr': {
+    deletePost: true,
     analytics: false,
     comments: false,
     firstComment: false,
@@ -589,6 +648,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'pixelfed': {
+    deletePost: true,
     analytics: false,
     comments: false,
     firstComment: true,
@@ -602,6 +662,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'peertube': {
+    deletePost: true,
     analytics: false,
     comments: false,
     firstComment: true,

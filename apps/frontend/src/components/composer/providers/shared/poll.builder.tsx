@@ -21,6 +21,15 @@ interface PollBuilderProps {
   maxDuration?: number;
 }
 
+const makePollOptionId = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {}
+  return `poll-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
+
 export const PollBuilder: FC<PollBuilderProps> = ({
   value,
   onChange,
@@ -33,7 +42,7 @@ export const PollBuilder: FC<PollBuilderProps> = ({
   const [options, setOptions] = useState<PollOption[]>(() => {
     const initial = value?.options || ['', ''];
     return initial.map((value) => ({
-      id: crypto.randomUUID(),
+      id: makePollOptionId(),
       value,
     }));
   });
@@ -68,7 +77,7 @@ export const PollBuilder: FC<PollBuilderProps> = ({
 
   const addOption = useCallback(() => {
     if (options.length < maxOptions) {
-      setOptions((prev) => [...prev, { id: crypto.randomUUID(), value: '' }]);
+      setOptions((prev) => [...prev, { id: makePollOptionId(), value: '' }]);
     }
   }, [options.length, maxOptions]);
 

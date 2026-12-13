@@ -75,7 +75,7 @@ describe('arrangeVideoClips store action', () => {
     ]);
     expect(tracks[2].clips[0]).toEqual(selected);
     expect(store.getState().history).toHaveLength(historyBefore + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Bring clip forward');
+    expect(store.getState().historyLabels.at(-1)).toBe('bring_clip_forward');
     const destination = store.getState().selectedClips[0].trackId;
     expect(store.getState().selectedClip).toEqual({
       outputIndex: 0,
