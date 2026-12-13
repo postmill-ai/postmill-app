@@ -270,6 +270,10 @@ export class AiSettingsService {
   }
 
   async getUsageSummary(organizationId: string) {
+    // Keep these windows in UTC so the Usage headline and breakdowns reset with
+    // the budget guard (`ai/governance/budget.service.ts`, which uses server
+    // time; production runs with TZ=UTC). Do not switch one side to an
+    // org/viewer time zone without changing the other in the same release.
     const now = dayjs.utc();
     const startOfMonth = now.startOf('month').toDate();
     const startOfDay = now.startOf('day').toDate();
