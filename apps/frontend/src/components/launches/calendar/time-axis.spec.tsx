@@ -64,4 +64,32 @@ describe('TimeAxisLabel', () => {
     expect(screen.getByText('Fri: 06:00 PM')).toBeTruthy();
     expect(screen.getByText('Sun: 07:00 PM')).toBeTruthy();
   });
+
+  it('labels the spring-forward hour in wall time', () => {
+    // Los Angeles skips 02:00 on 8 March 2026, so the 03:00 row is 10:00 UTC
+    // (06:00 in New York). Adding three hours to midnight would show 07:00.
+    renderLabel(['2026-03-08'], 180, 'America/Los_Angeles', 'America/New_York');
+
+    expect(screen.getByText('3:00 AM')).toBeTruthy();
+    expect(screen.getByText('06:00 AM your time')).toBeTruthy();
+  });
+
+  it('labels the repeated fall-back hours in wall time', () => {
+    // Los Angeles repeats 01:00 on 1 November 2026. The 01:00 row addresses the
+    // second occurrence (09:00 UTC), which is 05:00 in Manila; adding an hour to
+    // midnight would show the first occurrence and read 04:00.
+    renderLabel(['2026-11-01'], 60, 'America/Los_Angeles', 'Asia/Manila');
+
+    expect(screen.getByText('1:00 AM')).toBeTruthy();
+    expect(screen.getByText('05:00 PM your time')).toBeTruthy();
+  });
+
+  it('labels every hour after the fall-back transition in wall time', () => {
+    // 02:00 PST is 10:00 UTC (06:00 in Manila). Instant arithmetic from
+    // midnight lands on 01:00 PST and would read 05:00.
+    renderLabel(['2026-11-01'], 120, 'America/Los_Angeles', 'Asia/Manila');
+
+    expect(screen.getByText('2:00 AM')).toBeTruthy();
+    expect(screen.getByText('06:00 PM your time')).toBeTruthy();
+  });
 });

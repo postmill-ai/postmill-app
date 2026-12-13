@@ -6,6 +6,8 @@ import { useCalendar } from './context';
 import { convertTimeFormatBasedOnLocality } from './helpers';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { wallTimeDate } from './hour-date';
 
 const formatTime = (date: dayjs.Dayjs) =>
   date.format(isUSCitizen() ? 'hh:mm A' : 'HH:mm');
@@ -19,7 +21,11 @@ export const TimeAxisLabel = ({
 }) => {
   const t = useT();
   const { timezone, userTimezone } = useCalendar();
-  const primaryDate = dates[0].startOf('day').add(minutes, 'minute');
+  // The axis label is a wall time in the calendar zone. Adding minutes to
+  // midnight is instant arithmetic, so on a DST transition day every later
+  // label would be an hour off (and the repeated hour would show the wrong
+  // offset). Rebuild the wall time in the calendar zone instead.
+  const primaryDate = wallTimeDate(dates[0], minutes, timezone);
   const primary =
     minutes % 60 === 0
       ? convertTimeFormatBasedOnLocality(minutes / 60)
@@ -30,8 +36,10 @@ export const TimeAxisLabel = ({
   }
 
   const secondary = dates.map((date) => {
-    const clientTime = date.startOf('day').add(minutes, 'minute');
-    const userTime = clientTime.tz(userTimezone);
+    const clientTime = wallTimeDate(date, minutes, timezone);
+    // Convert the exact instant through newDayjs rather than dayjs's tz()
+    // plugin, which reads/re-applies the runtime offset in the repeated hour.
+    const userTime = newDayjs(clientTime.valueOf(), userTimezone);
     return {
       label: formatTime(userTime),
       day: userTime.format('ddd'),

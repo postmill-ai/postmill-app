@@ -10,6 +10,17 @@ import i18next from 'i18next';
 import { TimeAxisLabel } from './time-axis';
 import { NowLine, useCurrentMinute } from './now-line';
 
+// The axis label is a wall time in the calendar zone, while a slot's `time` is
+// the elapsed distance from the day's first instant (the day view groups and
+// places rows by instant). On a DST day those differ, so convert the slot's
+// actual date back to wall minutes before handing it to TimeAxisLabel.
+const wallMinutesFrom = (date: dayjs.Dayjs, day: dayjs.Dayjs) => {
+  const dayOffset = dayjs
+    .utc(date.format('YYYY-MM-DD'))
+    .diff(dayjs.utc(day.format('YYYY-MM-DD')), 'day');
+  return dayOffset * 24 * 60 + date.hour() * 60 + date.minute();
+};
+
 export const DayView = () => {
   const calendar = useCalendar();
   const { integrations, posts, startDate, timezone } = calendar;
@@ -85,7 +96,17 @@ export const DayView = () => {
         {options.map((option) => (
           <Fragment key={option[0].time}>
             <div className="text-center text-[14px] min-h-[21px]">
-              <TimeAxisLabel dates={[currentDay]} minutes={option[0].time} />
+              <TimeAxisLabel
+                dates={[currentDay]}
+                minutes={wallMinutesFrom(
+                  option[0].date ??
+                    currentDay
+                      .startOf('day')
+                      .add(option[0].time, 'minute')
+                      .local(),
+                  currentDay
+                )}
+              />
             </div>
             <div
               key={option[0].time}
