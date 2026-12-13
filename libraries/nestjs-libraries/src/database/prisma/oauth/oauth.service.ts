@@ -298,7 +298,13 @@ export class OAuthService {
       );
     }
 
-    if (auth.revokedAt || (auth.refreshTokenExpiresAt && new Date() > auth.refreshTokenExpiresAt)) {
+    // Fail closed on a missing expiry, like findByAccessToken: a row with a
+    // refresh token but no refreshTokenExpiresAt must not refresh forever.
+    if (
+      auth.revokedAt ||
+      !auth.refreshTokenExpiresAt ||
+      new Date() > auth.refreshTokenExpiresAt
+    ) {
       throw new HttpException(
         { error: 'invalid_grant', error_description: 'Refresh token expired or revoked' },
         HttpStatus.BAD_REQUEST
