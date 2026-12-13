@@ -27,6 +27,7 @@ const h = vi.hoisted(() => {
       commands: { focus: () => undefined, insertContent: () => undefined },
       isFocused: false,
       getHTML: () => '',
+      setEditable: () => undefined,
     },
   };
 });
