@@ -29,6 +29,7 @@ import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/ke
 export interface OverflowTabItem {
   key: string;
   label: ReactNode;
+  ariaLabel?: string;
   /** Stable tab id, used by a tabpanel's aria-labelledby. */
   id?: string;
   /** Associated tabpanel id. */
@@ -92,6 +93,8 @@ export interface OverflowTabsProps {
    * instead of prefixing five tabs with it.
    */
   showSectionLabels?: boolean;
+  /** Cap desktop inline items; mobile keeps its independent three-item limit. */
+  maxVisible?: number;
   className?: string;
 }
 
@@ -105,19 +108,20 @@ export const VISIBLE_ON_MOBILE = 3;
  */
 export const splitOverflowItems = (
   items: OverflowTabItem[],
-  activeKey?: string
+  activeKey?: string,
+  visibleCount = VISIBLE_ON_MOBILE,
 ): { visible: OverflowTabItem[]; overflow: OverflowTabItem[] } => {
-  if (items.length <= VISIBLE_ON_MOBILE) return { visible: items, overflow: [] };
+  if (items.length <= visibleCount) return { visible: items, overflow: [] };
 
-  const head = items.slice(0, VISIBLE_ON_MOBILE);
-  const tail = items.slice(VISIBLE_ON_MOBILE);
+  const head = items.slice(0, visibleCount);
+  const tail = items.slice(visibleCount);
   const activeIsHidden = !!activeKey && tail.some((i) => i.key === activeKey);
   if (!activeIsHidden) return { visible: head, overflow: tail };
 
   const active = tail.find((i) => i.key === activeKey)!;
   return {
-    visible: [...head.slice(0, VISIBLE_ON_MOBILE - 1), active],
-    overflow: items.filter((i) => i.key !== active.key).slice(VISIBLE_ON_MOBILE - 1),
+    visible: [...head.slice(0, visibleCount - 1), active],
+    overflow: items.filter((i) => i.key !== active.key).slice(visibleCount - 1),
   };
 };
 
@@ -128,8 +132,8 @@ const toMenuItems = (
 ): KebabMenuItem[] =>
   items.flatMap((item, i) => {
     const entry: KebabMenuItem = item.href
-      ? { label: item.label, href: item.href }
-      : { label: item.label, onClick: () => select(item) };
+      ? { label: item.label, ariaLabel: item.ariaLabel, href: item.href }
+      : { label: item.label, ariaLabel: item.ariaLabel, onClick: () => select(item) };
     const startsSection = !!item.section && item.section !== items[i - 1]?.section;
     return startsSection ? [{ header: item.section }, entry] : [entry];
   });
@@ -147,11 +151,15 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
   containerAware = false,
   wrap = false,
   showSectionLabels,
+  maxVisible,
   className,
 }) => {
   const { visible, overflow } = splitOverflowItems(items, activeKey);
+  const desktop = splitOverflowItems(items, activeKey, maxVisible);
+  const collapseOnDesktop =
+    maxVisible !== undefined && desktop.overflow.length > 0;
   const visibleKeys = new Set(visible.map((i) => i.key));
-  const hiddenItemClass = containerAware ? '@max-[1025px]:hidden' : 'mobile:hidden';
+  const desktopVisibleKeys = new Set(desktop.visible.map((i) => i.key));
   const overflowMenuClass = containerAware
     ? 'hidden @max-[1025px]:flex'
     : 'hidden mobile:flex';
@@ -228,14 +236,35 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
       'flex items-center gap-[8px] shrink-0 px-[14px] py-[8px] rounded-full text-[13px] font-[600] whitespace-nowrap transition-colors border',
       focusRing,
       active
-        ? 'bg-btnPrimary text-btnText border-btnPrimary'
+        ? 'bg-btnPrimary text-white border-btnPrimary'
         : 'bg-transparent text-textColor/70 border-newTableBorder hover:text-textColor'
     );
   };
 
-  const renderOne = (item: OverflowTabItem, hideOnOverflow: boolean) => {
+  const hiddenClass = (item: OverflowTabItem) => {
+    const hideOnMobile = !visibleKeys.has(item.key);
+    const hideOnDesktop =
+      collapseOnDesktop && !desktopVisibleKeys.has(item.key);
+    const mobileHiddenClass = containerAware
+      ? '@max-[1025px]:hidden'
+      : 'mobile:hidden';
+    const desktopHiddenClass = containerAware
+      ? 'hidden @max-[1025px]:flex'
+      : 'hidden mobile:flex';
+    return hideOnMobile && hideOnDesktop
+      ? 'hidden'
+      : hideOnMobile
+        ? mobileHiddenClass
+        : hideOnDesktop
+          ? desktopHiddenClass
+          : '';
+  };
+
+  const renderOne = (item: OverflowTabItem) => {
     const active = item.key === activeKey;
-    const cls = clsx(itemClass(active), hideOnOverflow && hiddenItemClass);
+    const hideOnOverflow = !visibleKeys.has(item.key);
+    const itemHiddenClass = hiddenClass(item);
+    const cls = clsx(itemClass(active), itemHiddenClass);
     if (renderItem) {
       return (
         <Fragment key={item.key}>
@@ -245,7 +274,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
             hiddenOnOverflow: hideOnOverflow,
             slotProps: {
               'data-overflow-slot': hideOnOverflow ? 'desktop-only' : 'inline',
-              className: hideOnOverflow ? hiddenItemClass : '',
+              className: itemHiddenClass,
             },
           })}
         </Fragment>
@@ -277,7 +306,14 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     const slot = { 'data-overflow-slot': hideOnOverflow ? 'desktop-only' : 'inline' };
 
     return item.href ? (
-      <Link key={item.key} href={item.href} className={cls} {...a11y} {...slot}>
+      <Link
+        key={item.key}
+        href={item.href}
+        aria-label={item.ariaLabel}
+        className={cls}
+        {...a11y}
+        {...slot}
+      >
         {inner}
       </Link>
     ) : (
@@ -288,6 +324,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           else tabRefs.current.delete(item.key);
         }}
         type="button"
+        aria-label={item.ariaLabel}
         onClick={() => select(item)}
         onKeyDown={semantics === 'tabs' ? (event) => onTabKeyDown(event, item) : undefined}
         tabIndex={semantics === 'tabs' ? (item.key === tabbableKey ? 0 : -1) : undefined}
@@ -350,7 +387,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
             // repeating it. Mirrors what `toMenuItems` does for the ⋮ menu.
             const startsSection =
               !!showSectionLabels && !!item.section && item.section !== list[i - 1]?.section;
-            const tab = renderOne(item, !visibleKeys.has(item.key));
+            const tab = renderOne(item);
             if (!startsSection) return tab;
             return (
               <Fragment key={`section-${item.section}-${item.key}`}>
@@ -361,7 +398,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
                     'shrink-0 whitespace-nowrap text-[12px] font-[600] text-newTextColor/50 ps-[10px] pe-[4px]',
                     // The label belongs to the items after it; when they are all
                     // desktop-only it must hide with them.
-                    !visibleKeys.has(item.key) && hiddenItemClass
+                    hiddenClass(item)
                   )}
                 >
                   {item.section}:
@@ -372,12 +409,30 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           })}
         </div>
       </div>
-      {overflow.length > 0 && (
+      {!collapseOnDesktop && overflow.length > 0 && (
         <div className={clsx(overflowMenuClass, 'items-center shrink-0 ps-[8px]')}>
           {/* No `active` tint and no radio semantics: the active item is always
               pulled into the visible three, so the menu never holds it. */}
           <KebabMenu ariaLabel={ariaLabel} align="right" items={toMenuItems(overflow, select)} />
         </div>
+      )}
+      {collapseOnDesktop && (
+        <>
+          {overflow.length > 0 && (
+            <div className="hidden mobile:flex items-center shrink-0 ps-[8px]">
+              <KebabMenu ariaLabel={ariaLabel} align="right" items={toMenuItems(overflow, select)} />
+            </div>
+          )}
+          {desktop.overflow.length > 0 && (
+            <div className="flex mobile:hidden items-center shrink-0 ps-[8px]">
+              <KebabMenu
+                ariaLabel={ariaLabel}
+                align="right"
+                items={toMenuItems(desktop.overflow, select)}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -7,16 +7,18 @@ import { MonthView } from './month.view';
 
 dayjs.extend(isoWeek);
 
-const state = { start: '2026-06-01' };
+const state = { start: '2026-06-01', timezone: 'America/Los_Angeles' };
+const capturedDates: dayjs.Dayjs[] = [];
 
 vi.mock('./context', () => ({
-  useCalendar: () => ({ startDate: state.start }),
+  useCalendar: () => ({ startDate: state.start, timezone: state.timezone }),
 }));
 
 vi.mock('./grid', () => ({
-  CalendarColumn: ({ getDate }: { getDate: dayjs.Dayjs }) => (
-    <div data-testid="calendar-day" data-date={getDate.format('YYYY-MM-DD')} />
-  ),
+  CalendarColumn: ({ getDate }: { getDate: dayjs.Dayjs }) => {
+    capturedDates.push(getDate);
+    return <div data-testid="calendar-day" data-date={getDate.format('YYYY-MM-DD')} />;
+  },
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -25,6 +27,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 describe('MonthView', () => {
   beforeEach(() => {
+    capturedDates.length = 0;
+    state.start = '2026-06-01';
+    state.timezone = 'America/Los_Angeles';
     vi.stubGlobal('localStorage', {
       getItem: () => 'America/Los_Angeles',
     });
@@ -32,7 +37,6 @@ describe('MonthView', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    state.start = '2026-06-01';
   });
 
   it('builds the 42-day grid in the configured zone instead of the browser zone', () => {
@@ -46,6 +50,7 @@ describe('MonthView', () => {
 
   it('starts June 2026 on June 1 when the user zone is behind the browser', () => {
     state.start = '2026-06-01';
+    state.timezone = 'Pacific/Pago_Pago';
     vi.stubGlobal('localStorage', {
       getItem: () => 'Pacific/Pago_Pago',
     });
@@ -66,6 +71,7 @@ describe('MonthView', () => {
     '%s %s shows 42 distinct days across the DST change',
     (zone, start, first, last) => {
       state.start = start;
+      state.timezone = zone;
       vi.stubGlobal('localStorage', {
         getItem: () => zone,
       });
@@ -79,4 +85,27 @@ describe('MonthView', () => {
       expect(dates[41]).toBe(last);
     }
   );
+
+  it('saves month-view drops in the calendar zone, not the user zone', () => {
+    state.start = '2026-12-01';
+    state.timezone = 'Australia/Sydney';
+    vi.stubGlobal('localStorage', {
+      getItem: () => 'Asia/Manila',
+    });
+
+    render(<MonthView />);
+
+    const days = screen.getAllByTestId('calendar-day');
+    const index = days.findIndex(
+      (day) => day.getAttribute('data-date') === '2026-12-15'
+    );
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(
+      capturedDates[index]
+        .startOf('day')
+        .hour(9)
+        .minute(0)
+        .toISOString()
+    ).toBe('2026-12-14T22:00:00.000Z');
+  });
 });

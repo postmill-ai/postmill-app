@@ -60,7 +60,7 @@ Convenience senders already on the service — use them when they fit instead of
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
-`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566). Also `broadcast(orgId,
+`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
@@ -131,6 +131,10 @@ Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDR
 `EMAIL_FROM_NAME`. Recipient addresses are never logged — only a truncated sha256
 (`_redactedId`, :174-176).
 
+### Transactional cancellation email
+
+`notifySubscriptionCancellation(orgId, plan, cancelAt)` targets each active organization owner separately so the subject/body use that owner's `UserProfile.preferredLanguage` and the access-end date uses their valid timezone (English/UTC fallback). Each call uses `category: 'budget'` only to satisfy the existing envelope type, `override: true`, no digest, and `channels: { email: true, push: false, inApp: false, comms: false }`. This is deliberate transactional billing mail, not a new preference category. `PaymentsService` invokes it only for a null-to-set `cancelAt` transition and treats delivery failure as non-fatal; duplicate snapshots and resume do not send it.
+
 ### One-time operator campaigns
 
 `NotificationService.sendCampaignEmail` is the chokepoint for explicitly operator-triggered announcement campaigns. It calls `EmailService.sendEmailSync` directly with a campaign id, plain-text alternative, and notification-footer content; no digest, push, in-app, or comms delivery is involved. This path deliberately has broadcast-style preference override semantics and must only be used by an explicit operator command, not ordinary feature notifications.
@@ -192,7 +196,7 @@ rows merge over the new default automatically (`toData`).
 - [ ] Feature code calls `NotificationService.notify` (or a convenience sender) — never `EmailService` directly.
 - [ ] Category used is one of the 10 declared in `NOTIFICATION_CATEGORIES`.
 - [ ] `channels` cap set deliberately (e.g. push off for high-frequency categories).
-- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts.
+- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts and the dedicated transactional cancellation sender.
 - [ ] User-controlled strings escaped before entering email HTML.
 - [ ] New category added in all three lockstep places (DTO, `DEFAULT_CATEGORY_TOGGLES`, frontend panel).
 - [ ] No quiet-hours/per-user-timezone behavior assumed — digests run on the fixed server cron.

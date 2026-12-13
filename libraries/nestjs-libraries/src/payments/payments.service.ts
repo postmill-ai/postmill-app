@@ -461,22 +461,37 @@ export class PaymentsService {
 
   // ---------------------------------------------------------------- lifecycle
 
-  /** `/billing/cancel` — toggles the period-end cancel (or resumes). */
-  async setToCancel(organizationId: string) {
+  cancelAtPeriodEnd(organizationId: string) {
+    return this._setCancellation(organizationId, true);
+  }
+
+  resumeSubscription(organizationId: string) {
+    return this._setCancellation(organizationId, false);
+  }
+
+  private async _setCancellation(organizationId: string, cancel: boolean) {
     const id = makeId(10);
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
     const customerRef = await this._ensureCustomer(org, binding);
-    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, 'toggle');
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, cancel);
     if (result.canceledNow) {
       // The vendor already tore it down (payment had failed) — drop our row too.
+      const accessEndsAt = result.cancelAt ?? new Date();
       await this._subscriptionService.deleteSubscription(customerRef!, binding.providerId);
-      return { id, cancel_at: new Date() };
+      if (cancel && current && !current.cancelAt) {
+        await this._notifyCancellation(organizationId, current.subscriptionTier, accessEndsAt);
+      }
+      return { id, cancel_at: accessEndsAt };
     }
     if (!binding.capability.capabilities.periodEndCancel) {
       // The vendor cancelled immediately but access runs to the period end: keep
       // the row with `cancelAt` so the expiry cron tears it down later.
       await this._subscriptionService.setCancelAt(organizationId, result.cancelAt);
+      if (cancel && current && !current.cancelAt && result.cancelAt) {
+        await this._notifyCancellation(organizationId, current.subscriptionTier, result.cancelAt);
+      }
     }
     return { id, cancel_at: result.cancelAt ?? undefined };
   }
@@ -754,6 +769,9 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
+        const previousCancelAt = state.cancelAt
+          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
+          : null;
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -773,6 +791,9 @@ export class PaymentsService {
         );
         if (state.pendingTier && state.pendingTier !== state.tier) {
           await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
+        }
+        if (state.cancelAt && !previousCancelAt) {
+          await this._notifyCancellation(org.id, state.tier, state.cancelAt);
         }
         return result;
       }
@@ -960,77 +981,89 @@ export class PaymentsService {
       }
     }
 
-    const candidates = (await this._subscriptionService.findReminderCandidates(
-      now,
-      trialBefore,
-      renewalBefore,
-    )) as ReminderSubscription[];
+    const pageSize = 200;
+    let checked = 0;
     let reminded = 0;
-    for (const subscription of candidates) {
-      try {
-        const live = await this._liveReminderState(subscription);
-        const state = live?.state;
-        if (
-          !live ||
-          !state ||
-          state.cancelAt ||
-          (state.status !== 'active' && state.status !== 'trialing')
-        ) {
-          continue;
-        }
-        const trialEndsAt = state.trialEndsAt ?? null;
-        const currentPeriodEnd = state.currentPeriodEnd ?? state.expiresAt ?? null;
-        await this._subscriptionService.updateSchedule(subscription.organizationId, {
-          trialEndsAt,
-          currentPeriodEnd,
-        });
+    let afterId: string | undefined;
+    while (true) {
+      const candidates = (await this._subscriptionService.findReminderCandidates(
+        now,
+        trialBefore,
+        renewalBefore,
+        pageSize,
+        afterId,
+      )) as ReminderSubscription[];
+      checked += candidates.length;
+      for (const subscription of candidates) {
+        try {
+          const live = await this._liveReminderState(subscription);
+          const state = live?.state;
+          if (
+            !live ||
+            !state ||
+            state.cancelAt ||
+            (state.status !== 'active' && state.status !== 'trialing')
+          ) {
+            continue;
+          }
+          const trialEndsAt = state.trialEndsAt ?? null;
+          const currentPeriodEnd = state.currentPeriodEnd ?? state.expiresAt ?? null;
+          await this._subscriptionService.updateSchedule(subscription.organizationId, {
+            trialEndsAt,
+            currentPeriodEnd,
+          });
 
-        const trialDue =
-          state.isTrialing &&
-          trialEndsAt &&
-          trialEndsAt.getTime() >= now.getTime() &&
-          trialEndsAt.getTime() <= trialBefore.getTime();
-        const renewalDue =
-          state.period === 'YEARLY' &&
-          currentPeriodEnd &&
-          currentPeriodEnd.getTime() >= now.getTime() &&
-          currentPeriodEnd.getTime() <= renewalBefore.getTime();
-        const kind = trialDue ? 'trial_end' : renewalDue ? 'renewal' : null;
-        const chargeDate = trialDue ? trialEndsAt : renewalDue ? currentPeriodEnd : null;
-        if (!kind || !chargeDate) {
-          continue;
-        }
+          const trialDue =
+            state.isTrialing &&
+            trialEndsAt &&
+            trialEndsAt.getTime() >= now.getTime() &&
+            trialEndsAt.getTime() <= trialBefore.getTime();
+          const renewalDue =
+            state.period === 'YEARLY' &&
+            currentPeriodEnd &&
+            currentPeriodEnd.getTime() >= now.getTime() &&
+            currentPeriodEnd.getTime() <= renewalBefore.getTime();
+          const kind = trialDue ? 'trial_end' : renewalDue ? 'renewal' : null;
+          const chargeDate = trialDue ? trialEndsAt : renewalDue ? currentPeriodEnd : null;
+          if (!kind || !chargeDate) {
+            continue;
+          }
 
-        const plan = this._plan(state.tier);
-        const result = await this.applyEvent(
-          subscription.provider,
-          {
-            type: 'subscription.renewal_upcoming',
-            customerRef: subscription.organization.paymentId!,
-            providerSubscriptionRef: state.providerSubscriptionRef,
-            kind,
-            amountCents:
-              state.upcomingAmountCents ?? planUnitAmountCents(plan, state.period),
-            currency: state.upcomingCurrency ?? plan.currency,
-            chargeDate,
-            tier: state.tier,
-            period: state.period,
-          },
-          live.capability,
-        );
-        if (
-          result &&
-          typeof result === 'object' &&
-          'reminded' in result &&
-          result.reminded
-        ) {
-          reminded += 1;
+          const plan = this._plan(state.tier);
+          const result = await this.applyEvent(
+            subscription.provider,
+            {
+              type: 'subscription.renewal_upcoming',
+              customerRef: subscription.organization.paymentId!,
+              providerSubscriptionRef: state.providerSubscriptionRef,
+              kind,
+              amountCents:
+                state.upcomingAmountCents ?? planUnitAmountCents(plan, state.period),
+              currency: state.upcomingCurrency ?? plan.currency,
+              chargeDate,
+              tier: state.tier,
+              period: state.period,
+            },
+            live.capability,
+          );
+          if (
+            result &&
+            typeof result === 'object' &&
+            'reminded' in result &&
+            result.reminded
+          ) {
+            reminded += 1;
+          }
+        } catch {
+          failed += 1;
         }
-      } catch {
-        failed += 1;
       }
+      if (candidates.length < pageSize) {
+        break;
+      }
+      afterId = candidates[candidates.length - 1].id;
     }
-    return { checked: candidates.length, synced, reminded, failed };
+    return { checked, synced, reminded, failed };
   }
 
   /**
@@ -1097,6 +1130,25 @@ export class PaymentsService {
       org: { ...hinted, paymentId: event.customerRef, paymentProvider: providerId } as Organization,
       rebound: true,
     };
+  }
+
+  private async _notifyCancellation(
+    organizationId: string,
+    plan: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
+    cancelAt: Date
+  ) {
+    if (!this._config.billingEnabled()) return;
+    try {
+      await this._notificationService.notifySubscriptionCancellation(
+        organizationId,
+        plan,
+        cancelAt
+      );
+    } catch (error) {
+      this._logger.warn(
+        `Failed to send cancellation notification: ${(error as Error)?.message || String(error)}`
+      );
+    }
   }
 
   // Dunning (C2): a past-due subscription enters a grace window + notifies the org
@@ -1198,6 +1250,19 @@ export class PaymentsService {
     let failed = 0;
     for (const sub of expired) {
       const org = sub.organization;
+      // Stamp the check first so a row that can never be torn down (no
+      // paymentId, a provider whose keys were removed, a vendor outage) sorts
+      // behind never-checked rows and rotates through the oldest-200 cap
+      // instead of pinning it and starving newer expired rows.
+      try {
+        await this._subscriptionService.markExpiryChecked(sub.organizationId, now);
+      } catch (err) {
+        failed += 1;
+        this._logger.error(
+          `Expiry check stamp failed for subscription ${sub.id} (${sub.provider}): ${(err as Error)?.message ?? err}`
+        );
+        continue;
+      }
       if (!org?.paymentId || sub.provider === MANUAL_PROVIDER) {
         continue;
       }
@@ -1233,6 +1298,17 @@ export class PaymentsService {
             .map((s) => `${s.id} (org ${s.organizationId}, cancelAt ${s.cancelAt?.toISOString()})`)
             .join('; ')}`
         );
+        // Stamp the sampled rows so the capped observability sample rotates
+        // instead of always showing the same oldest stale rows.
+        for (const row of stale.sample) {
+          try {
+            await this._subscriptionService.markStaleStripeChecked(row.organizationId, now);
+          } catch (stampErr) {
+            this._logger.warn(
+              `Failed to stamp stale-Stripe check for subscription ${row.id}: ${(stampErr as Error)?.message ?? stampErr}`
+            );
+          }
+        }
       }
     } catch (err) {
       this._logger.warn(

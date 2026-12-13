@@ -2,17 +2,18 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
+import { makeId, makeOauthState, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { SlackDto } from '@postmill-ai/provider-kernel';
-import { Tool } from '@postmill-ai/provider-kernel';
+import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class SlackProvider extends SocialAbstract implements SocialProvider {
@@ -222,6 +223,33 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       id: p.id,
       name: p.name,
     }));
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(async () => {
+      const response = await this.fetch('https://slack.com/api/chat.delete', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          channel: postDetails.settings?.channel,
+          ts: postDetails.releaseId,
+        }),
+      });
+      const result = await response.json();
+      if (!result.ok) {
+        if (result.error === 'message_not_found') {
+          throw new SocialNotFoundError('Slack message not found');
+        }
+        throw new Error('Slack deletion failed');
+      }
+    });
   }
 
   async post(
