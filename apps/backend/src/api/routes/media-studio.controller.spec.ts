@@ -21,6 +21,8 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 
 import { MediaStudioController } from './media-studio.controller';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
+import { EXCEPTION_FILTERS_METADATA } from '@nestjs/common/constants';
+import { ReplicateBudgetFilter } from './replicate-budget.filter';
 
 const mockOrg = { id: 'org-1' } as any;
 const mockUser = { id: 'user-1' } as any;
@@ -107,5 +109,14 @@ describe('MediaStudioController — generate idempotency (3.2)', () => {
 
     expect(result).toEqual({ jobId: 'job-1', status: 'pending' });
     expect(studio.generate).toHaveBeenCalledTimes(1);
+  });
+
+  // KAN-1621: a Replicate budget refusal on the generic route must answer with
+  // the same 429 envelope as /media/replicate/run/*, not a generic 500.
+  it('attaches the budget-refusal filter to the generate handler', () => {
+    const filters =
+      Reflect.getMetadata(EXCEPTION_FILTERS_METADATA, MediaStudioController.prototype.generate) ?? [];
+
+    expect(filters).toContain(ReplicateBudgetFilter);
   });
 });

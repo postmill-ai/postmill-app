@@ -28,6 +28,7 @@ function makeService() {
 
   const aiSettings = {
     getMediaJobsByProvider: vi.fn().mockResolvedValue([]),
+    updateMediaJob: vi.fn().mockResolvedValue(undefined),
   };
 
   const adapter = {
@@ -62,6 +63,12 @@ function makeService() {
     set: vi.fn().mockResolvedValue('OK'),
   };
 
+  const budget = {
+    checkBudget: vi.fn().mockResolvedValue({ allowed: true }),
+    recordSpend: vi.fn().mockResolvedValue(undefined),
+    releaseReservation: vi.fn().mockResolvedValue(undefined),
+  };
+
   const service = new MediaStudioService(
     orgSettings as never,
     lifecycle as never,
@@ -71,6 +78,7 @@ function makeService() {
     storage as never,
     fileService as never,
     redis as never,
+    budget as never,
   );
 
   return {
@@ -84,6 +92,7 @@ function makeService() {
     storage,
     fileService,
     redis,
+    budget,
   };
 }
 
@@ -323,6 +332,182 @@ describe('MediaStudioService', () => {
       // never reaches credential resolution / adapter dispatch
       expect(orgSettings.getConfigForProvider).not.toHaveBeenCalled();
       expect(resolution.resolveMedia).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('generate Replicate budget admission and spend (KAN-1621)', () => {
+    it('does not touch the AI budget for non-Replicate studios', async () => {
+      const { service, adapter, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+
+      await service.generate('org-1', 'user-1', 'test-provider', {
+        operation: 'image',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(budget.checkBudget).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('refuses a Replicate run before creating a job when the org cap is exhausted', async () => {
+      const { service, adapter, lifecycle, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'replicate', {
+          operation: 'image',
+          model: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toMatchObject({
+        name: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+        scope: 'media',
+        organizationId: 'org-1',
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 0.025,
+      });
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(adapter.generateImage).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('charges an accepted Replicate image run under the job-keyed id and settles the reservation', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-1' });
+
+      const result = await service.generate('org-1', 'user-1', 'replicate', {
+        operation: 'image',
+        model: 'black-forest-labs/flux-dev',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(result).toEqual({ jobId: 'job-1' });
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 0.025,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith({
+        id: 'media-charge-job-1',
+        scope: 'media',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'replicate',
+        model: 'black-forest-labs/flux-dev',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.025,
+        reservationId: 'res-1',
+      });
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-1');
+      expect(lifecycle.completeJob).toHaveBeenCalled();
+    });
+
+    it('charges a duration-priced Replicate video run using the resolved duration', async () => {
+      const { service, adapter, budget } = makeService();
+      adapter.generateVideo.mockResolvedValue({ jobId: 'pred-1' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-2' });
+
+      await service.generate('org-1', 'user-1', 'replicate', {
+        operation: 'video',
+        model: 'bytedance/seedance-1-pro',
+        input: { prompt: 'a cat', duration: 10 },
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 4,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          provider: 'replicate',
+          model: 'bytedance/seedance-1-pro',
+          costUsd: 4,
+          reservationId: 'res-2',
+        }),
+      );
+    });
+
+    it('reserves and charges the per-operation fallback for an unpriced Replicate model', async () => {
+      const { service, adapter, budget } = makeService();
+      adapter.generateAudio.mockResolvedValue({ jobId: 'pred-audio' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-5' });
+
+      await service.generate('org-1', 'user-1', 'replicate', {
+        operation: 'audio',
+        model: 'meta/musicgen',
+        input: { prompt: 'ambient' },
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 0.1,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          model: 'meta/musicgen',
+          costUsd: 0.1,
+          reservationId: 'res-5',
+        }),
+      );
+    });
+
+    it('records no spend when the provider rejects the Replicate submission, and releases the lease', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      const upstream = new ProviderUpstreamError(
+        { domain: 'media', providerId: 'replicate', providerName: 'Replicate', operation: 'image' },
+        'quota',
+        'payment required',
+        402,
+      );
+      adapter.generateImage.mockRejectedValue(upstream);
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-3' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'replicate', {
+          operation: 'image',
+          model: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(upstream);
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-3');
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        expect.any(String),
+        expect.objectContaining({ reverseSpend: true }),
+      );
+    });
+
+    it('keeps the charge when the provider delivered but local storage failed', async () => {
+      const { service, adapter, lifecycle, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockResolvedValue(false);
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-4' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'replicate', {
+          operation: 'image',
+          model: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toThrow('Failed to store generated image');
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        'Failed to store generated image',
+        expect.objectContaining({ reverseSpend: false }),
+      );
     });
   });
 
