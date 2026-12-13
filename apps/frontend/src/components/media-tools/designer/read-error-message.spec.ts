@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest';
+import i18next from '@postmill-ai/react/translation/i18next';
 import { readErrorMessage } from './read-error-message';
 
-const res = (body: unknown) =>
-  ({ json: () => Promise.resolve(body) }) as unknown as Response;
+const res = (body: unknown, status?: number) =>
+  ({ status, json: () => Promise.resolve(body) }) as unknown as Response;
 
 const badJsonRes = () =>
   ({ json: () => Promise.reject(new Error('not json')) }) as unknown as Response;
+
+const rateLimitedCopy = () =>
+  i18next.t(
+    'rate_limited',
+    'Too many requests. Please slow down and try again in a moment.'
+  );
 
 describe('readErrorMessage', () => {
   it('prefers the 409 { error } envelope', async () => {
@@ -50,6 +57,43 @@ describe('readErrorMessage', () => {
         'fallback'
       )
     ).resolves.toBe('Model "acme/slow-video" is not allowed');
+  });
+
+  it('maps the framework throttler body to the localized rate-limit notice', async () => {
+    const expected = rateLimitedCopy();
+    const throttled = await readErrorMessage(
+      res(
+        { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+        429
+      ),
+      'fallback'
+    );
+    expect(throttled).not.toContain('ThrottlerException');
+    expect(throttled).toBe(expected);
+
+    const plain = await readErrorMessage(
+      res({ statusCode: 429, message: 'Too Many Requests' }, 429),
+      'fallback'
+    );
+    expect(plain).toBe(expected);
+  });
+
+  it('maps an error-only throttler envelope to the localized notice', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, error: 'ThrottlerException: Too Many Requests' }, 429),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
+  });
+
+  it('keeps a specific 429 reason instead of the generic notice', async () => {
+    await expect(
+      readErrorMessage(
+        res({ statusCode: 429, message: 'Image provider is rate limited' }, 429),
+        'fallback'
+      )
+    ).resolves.toBe('Image provider is rate limited');
   });
 
   it('falls back when the body has nothing usable', async () => {
