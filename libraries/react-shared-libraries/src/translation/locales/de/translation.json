@@ -5438,5 +5438,9 @@
   "sell_status_unknown": "Unbekannter Status",
   "no_workspace_saved_media_title": "Dein Upload hat die Dateibibliothek erreicht",
   "no_workspace_saved_media_description_one": "{{count}} Datei wurde gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek.",
-  "no_workspace_saved_media_description_other": "{{count}} Dateien wurden gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek."
+  "no_workspace_saved_media_description_other": "{{count}} Dateien wurden gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek.",
+  "no_workspace_pending_media_title": "Einige Uploads wurden noch gespeichert",
+  "no_workspace_pending_media_description_one": "{{count}} Datei wurde noch gespeichert, als sich dein Zugriff auf den Arbeitsbereich geändert hat. Sie wird möglicherweise noch in der Dateibibliothek gespeichert; prüfe sie, wenn dein Zugriff wiederhergestellt wird.",
+  "no_workspace_pending_media_description_other": "{{count}} Dateien wurden noch gespeichert, als sich dein Zugriff auf den Arbeitsbereich geändert hat. Sie werden möglicherweise noch in der Dateibibliothek gespeichert; prüfe sie, wenn dein Zugriff wiederhergestellt wird.",
+  "open_files": "Dateien öffnen"
 }

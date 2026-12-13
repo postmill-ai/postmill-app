@@ -8,6 +8,7 @@ import {
   flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
   markNoWorkspaceRedirectPending,
+  readNoWorkspacePendingMedia,
   readNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
@@ -384,6 +385,9 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     expect(isNoWorkspaceBatchActive()).toBe(false);
     flushExpiredNoWorkspaceBatchNotices();
     expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    // The hung save may still commit server-side after the tab leaves, so the
+    // flushed notice also tells the user that one save was unresolved.
+    expect(readNoWorkspacePendingMedia()?.count).toBe(1);
 
     // The late settlement still routes, but does not report the row twice.
     resolveStalled(noWorkspaceResponse());
@@ -391,9 +395,68 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       await completion;
     });
     expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(readNoWorkspacePendingMedia()).toBeNull();
     expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
     expect(callbacks.onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'a.png' }),
+    ]);
+  });
+
+  it('marks a save that commits after the cap flush and does not double count it', async () => {
+    vi.useFakeTimers();
+    let resolveCommitted!: (value: ReturnType<typeof saveMediaResponse>) => void;
+    const committed = new Promise<ReturnType<typeof saveMediaResponse>>(
+      (resolve) => {
+        resolveCommitted = resolve;
+      },
+    );
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      const { name } = JSON.parse(String(init?.body));
+      if (name === 'b.png') {
+        return committed;
+      }
+      return saveMediaResponse(200, savedMedia(`media-${name}`, name));
+    });
+
+    h.fetch = fetch;
+    const callbacks = renderUploader();
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = uppy.emit('complete', transloaditBatch([
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+      ]));
+    });
+    await act(async () => {});
+    // A poll saw the lost workspace; the cap flush is the last point at which
+    // the client can leave a durable notice before the tab unloads.
+    markNoWorkspaceRedirectPending();
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(readNoWorkspacePendingMedia()?.count).toBe(1);
+
+    // b.png commits after the flush. The saved delta is recorded once and the
+    // uncertain notice no longer claims a save is outstanding.
+    resolveCommitted(saveMediaResponse(200, savedMedia('media-b.png', 'b.png')));
+    await act(async () => {
+      await completion;
+    });
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(2);
+    expect(readNoWorkspacePendingMedia()).toBeNull();
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(callbacks.onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+      expect.objectContaining({ name: 'b.png' }),
     ]);
   });
 

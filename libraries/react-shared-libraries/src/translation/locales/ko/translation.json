@@ -5438,5 +5438,9 @@
   "sell_status_unknown": "알 수 없는 상태",
   "no_workspace_saved_media_title": "업로드가 파일 라이브러리에 저장되었습니다",
   "no_workspace_saved_media_description_one": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다.",
-  "no_workspace_saved_media_description_other": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다."
+  "no_workspace_saved_media_description_other": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다.",
+  "no_workspace_pending_media_title": "일부 업로드가 아직 저장 중이었습니다",
+  "no_workspace_pending_media_description_one": "워크스페이스 접근 권한이 변경되었을 때 파일 {{count}}개가 아직 저장 중이었습니다. 파일 라이브러리에 저장이 완료될 수 있으니, 접근 권한이 복구되면 확인하세요.",
+  "no_workspace_pending_media_description_other": "워크스페이스 접근 권한이 변경되었을 때 파일 {{count}}개가 아직 저장 중이었습니다. 파일 라이브러리에 저장이 완료될 수 있으니, 접근 권한이 복구되면 확인하세요.",
+  "open_files": "파일 열기"
 }

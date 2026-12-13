@@ -5438,5 +5438,9 @@
   "sell_status_unknown": "Estado desconocido",
   "no_workspace_saved_media_title": "Tu subida llegó a la biblioteca de archivos",
   "no_workspace_saved_media_description_one": "{{count}} archivo terminó de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, lo encontrarás en la biblioteca de archivos.",
-  "no_workspace_saved_media_description_other": "{{count}} archivos terminaron de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, los encontrarás en la biblioteca de archivos."
+  "no_workspace_saved_media_description_other": "{{count}} archivos terminaron de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, los encontrarás en la biblioteca de archivos.",
+  "no_workspace_pending_media_title": "Algunas subidas seguían guardándose",
+  "no_workspace_pending_media_description_one": "{{count}} archivo seguía guardándose cuando cambió tu acceso al espacio de trabajo. Puede terminar de guardarse en la biblioteca de archivos; compruébala si se restaura tu acceso.",
+  "no_workspace_pending_media_description_other": "{{count}} archivos seguían guardándose cuando cambió tu acceso al espacio de trabajo. Pueden terminar de guardarse en la biblioteca de archivos; compruébala si se restaura tu acceso.",
+  "open_files": "Abrir archivos"
 }

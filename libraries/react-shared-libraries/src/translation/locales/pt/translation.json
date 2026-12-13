@@ -5438,5 +5438,9 @@
   "sell_status_unknown": "Status desconhecido",
   "no_workspace_saved_media_title": "O teu carregamento chegou à biblioteca de ficheiros",
   "no_workspace_saved_media_description_one": "{{count}} ficheiro terminou de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-lo na biblioteca de ficheiros.",
-  "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros."
+  "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros.",
+  "no_workspace_pending_media_title": "Alguns carregamentos ainda estavam a ser guardados",
+  "no_workspace_pending_media_description_one": "{{count}} ficheiro ainda estava a ser guardado quando o teu acesso à área de trabalho mudou. Pode terminar de ser guardado na biblioteca de ficheiros; verifica-a se o teu acesso for restaurado.",
+  "no_workspace_pending_media_description_other": "{{count}} ficheiros ainda estavam a ser guardados quando o teu acesso à área de trabalho mudou. Podem terminar de ser guardados na biblioteca de ficheiros; verifica-a se o teu acesso for restaurado.",
+  "open_files": "Abrir ficheiros"
 }
