@@ -1,6 +1,7 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { modeEmitter } from '@postmill-ai/frontend/components/layout/mode.component';
 
 const mocks = vi.hoisted(() => ({
   attachTo: vi.fn(),
@@ -41,9 +42,24 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => state.user,
 }));
 
-vi.mock('react-use-cookie', () => ({
-  default: () => [state.mode, mocks.setMode],
-}));
+// Mirror react-use-cookie's real behaviour: writing the cookie re-renders the
+// component, which is what makes a theme change reach the feedback widget.
+vi.mock('react-use-cookie', async () => {
+  const { useState } = await import('react');
+  return {
+    default: function useCookieMock() {
+      const [mode, setMode] = useState(state.mode);
+      return [
+        mode,
+        (value: string) => {
+          state.mode = value;
+          mocks.setMode(value);
+          setMode(value);
+        },
+      ];
+    },
+  };
+});
 
 import { AttachToFeedbackIcon } from './sentry.feedback.component';
 
@@ -131,6 +147,22 @@ describe('AttachToFeedbackIcon', () => {
           accentForeground: '#ffffff',
         }),
       })
+    );
+  });
+
+  it('re-themes the open widget when the app mode changes', () => {
+    render(<AttachToFeedbackIcon />);
+
+    expect(mocks.setTheme).toHaveBeenLastCalledWith('light');
+
+    act(() => {
+      modeEmitter.emit('mode', 'dark');
+    });
+
+    expect(mocks.setTheme).toHaveBeenLastCalledWith('dark');
+    expect(mocks.attachTo).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ colorScheme: 'dark' })
     );
   });
 
