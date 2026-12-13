@@ -39,7 +39,7 @@ import {
 
 const platforms = [
   ['Instagram', 'instagram'],
-  ['Twitter/X', 'twitter'],
+  ['X', 'twitter'],
   ['LinkedIn', 'linkedin'],
   ['Facebook', 'facebook'],
   ['TikTok', 'tiktok'],

@@ -376,7 +376,7 @@ describe('ManageModal', () => {
     const options = [
       ['Tags', 'Tags'],
       ['Post color', 'Post color'],
-      ['Repeat: Never', 'Repeat: Never'],
+      ['Repeat', 'Repeat'],
     ];
 
     for (const [item, title] of options) {
