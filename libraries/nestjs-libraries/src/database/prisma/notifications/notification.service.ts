@@ -649,6 +649,34 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A paid image generation is only valuable to the requester if it reaches
+   * Files. When the download or the save fails after the provider has already
+   * billed the org, leave a durable, requester-targeted record instead of only
+   * returning a transient error.
+   */
+  async notifyGeneratedImageNotSaved(
+    orgId: string,
+    userId: string,
+    reason: 'download-failed' | 'save-failed'
+  ) {
+    const downloadFailed = reason === 'download-failed';
+    const title = 'Generated image not saved';
+    const message = downloadFailed
+      ? 'Your image was generated and billed, but the provider result could not be downloaded, so nothing was kept. Generate again to retry.'
+      : 'Your image was generated and billed, but saving it to Files failed, so nothing was kept. Generate again when storage is available.';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title,
+      message,
+      link: '/files',
+      metadata: { reason, requestedBy: userId },
+      targetUserIds: [userId],
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;

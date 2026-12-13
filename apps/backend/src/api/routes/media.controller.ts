@@ -279,6 +279,22 @@ export class MediaController {
     @Body('prompt') prompt: string,
     isPicturePrompt = false
   ) {
+    const url = await this._generateImageUrl(org, prompt, isPicturePrompt);
+    const dataUrl = await this._aiMediaService.urlToBase64Image(url);
+    return { output: dataUrl };
+  }
+
+  /**
+   * Runs everything that happens BEFORE the image provider bills the org:
+   * prompt validation, the optional low-reasoning rewrite, and the generation
+   * call itself. Post-billing work (download and save) belongs to the caller so
+   * a failure there can be recorded against the requester.
+   */
+  private async _generateImageUrl(
+    org: Organization,
+    prompt: string,
+    isPicturePrompt: boolean
+  ): Promise<string> {
     try {
       if (typeof prompt !== 'string' || !prompt.trim()) {
         throw new BadRequestException('prompt must be a non-empty string');
@@ -304,9 +320,7 @@ export class MediaController {
           );
         }
       }
-      const url = await this._aiDefaults.textToImage(org.id, finalPrompt);
-      const dataUrl = await this._aiMediaService.urlToBase64Image(url);
-      return { output: dataUrl };
+      return await this._aiDefaults.textToImage(org.id, finalPrompt);
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -330,12 +344,24 @@ export class MediaController {
     @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string
   ) {
-    const image = await this.generateImage(org, prompt, true);
-    if (!image) {
-      return false;
+    // `_generateImageUrl` is the billing boundary: once it resolves, the org
+    // has paid for an image and every later failure must leave a durable
+    // record for the requester instead of only a transient error.
+    const url = await this._generateImageUrl(org, prompt, true);
+    let output: string;
+    try {
+      output = await this._aiMediaService.urlToBase64Image(url);
+    } catch (err) {
+      await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'download-failed');
+      throw err;
     }
-    const output = (image as { output: string }).output;
-    const saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    let saved: { id: string; path: string; name: string };
+    try {
+      saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    } catch (err) {
+      await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'save-failed');
+      throw err;
+    }
     try {
       // The caller may have closed the panel or navigated away while this
       // synchronous request was still running, so leave a durable in-app row
@@ -348,6 +374,22 @@ export class MediaController {
       );
     }
     return saved;
+  }
+
+  private async _notifyGeneratedImageNotSaved(
+    orgId: string,
+    userId: string | undefined,
+    reason: 'download-failed' | 'save-failed'
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyGeneratedImageNotSaved(orgId, userId, reason);
+    } catch (notifyErr) {
+      // Never mask the generation/save failure because the notice failed.
+      this._logger.warn(
+        `Generated image loss notification failed: ${(notifyErr as Error).message}`
+      );
+    }
   }
 
   @Post('/remove-background')

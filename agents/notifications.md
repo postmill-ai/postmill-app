@@ -75,7 +75,8 @@ Convenience senders already on the service — use them when they fit instead of
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
+`notifyGeneratedImageSaved`, `notifyGeneratedImageNotSaved`,
+`notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
@@ -113,6 +114,12 @@ only completions that returned true; a failed completion whose row cannot be re-
 dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
 aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
 notify.
+
+`notifyGeneratedImageNotSaved(orgId, userId, reason)` records an in-app-only notice addressed to the
+requester (`media` category, `/files` link, no email/push/comms) when the prompt image route has
+already billed the org but the provider result could not be downloaded (`download-failed`) or written
+to Files (`save-failed`). The controller's notice call is best-effort; it must never mask the original
+generation/save error.
 
 ## The 10 categories — three lockstep places
 
