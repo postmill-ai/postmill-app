@@ -25,6 +25,7 @@ import {
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 
 dayjs.extend(utc);
 
@@ -35,6 +36,7 @@ export class AnalyticsDetailService {
   constructor(
     private analyticsRepository: AnalyticsRepository,
     private liveFallback: AnalyticsLiveFallbackService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   private async getSnapshots(
@@ -152,9 +154,9 @@ export class AnalyticsDetailService {
       }
     } else {
       snapshots = await this.getSnapshots(org.id, ids, fromDate, toDate);
-      snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+      snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, ids, dbIntegrations, fromDate, toDate, snapshots
-      );
+      )).snapshots;
     }
 
     const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
@@ -185,9 +187,9 @@ export class AnalyticsDetailService {
           await this.getSnapshots(org.id, ids, prevFromDate, prevToDate)
         ).filter((s) => s.metric === metric);
 
-        previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+        previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
           org, ids, dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
-        );
+        )).snapshots;
       }
     }
 
@@ -268,6 +270,9 @@ export class AnalyticsDetailService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         value: channelTotal,
         percentageChange: computePercentageChange(
@@ -328,6 +333,9 @@ export class AnalyticsDetailService {
           integrationId: int.id,
           name: int.name,
           identifier: int.providerIdentifier,
+          providerName: this.integrationManager.getSocialProviderName(
+            int.providerIdentifier
+          ),
           picture: int.picture,
           value: currentVal,
           previousValue: prevVal,
@@ -457,6 +465,9 @@ export class AnalyticsDetailService {
       integrationId: int.id,
       name: int.name,
       identifier: int.providerIdentifier,
+      providerName: this.integrationManager.getSocialProviderName(
+        int.providerIdentifier
+      ),
       picture: int.picture,
       value: channelTotals[int.id] || 0,
     }));
@@ -471,6 +482,9 @@ export class AnalyticsDetailService {
               id: int.id,
               name: int.name,
               identifier: int.providerIdentifier,
+              providerName: this.integrationManager.getSocialProviderName(
+                int.providerIdentifier
+              ),
               picture: int.picture,
             }
           : null,
@@ -511,9 +525,9 @@ export class AnalyticsDetailService {
 
     let snapshots: SnapshotLike[] = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, fromDate, toDate);
 
-    snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+    snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
       org, [integrationId], dbIntegrations, fromDate, toDate, snapshots, metric
-    );
+    )).snapshots;
 
     const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
     const dateOffset = windowSize + 1;
@@ -530,9 +544,9 @@ export class AnalyticsDetailService {
 
       previousSnapshots = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, prevFromDate, prevToDate);
 
-      previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+      previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, [integrationId], dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
-      );
+      )).snapshots;
     }
 
     const dailyMap = buildFilledDayMap(

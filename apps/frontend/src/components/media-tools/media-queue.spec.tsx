@@ -10,9 +10,24 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 const mockReplace = vi.fn();
+const mockPush = vi.fn();
 let searchParams = new URLSearchParams();
+let mediaProviderActive = true;
+let permissionAllowed = true;
+vi.mock('@postmill-ai/frontend/components/dashboard/hooks/useDashboardSummary', () => ({
+  useDashboardSummary: () => ({ data: { mediaProviderActive, totalPosts: 0 }, isLoading: false }),
+}));
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
+  useIntegrationList: () => ({ data: [], isLoading: false }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
+}));
+vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
+  useAddProvider: () => vi.fn(),
+}));
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: mockReplace, push: vi.fn() }),
+  useRouter: () => ({ replace: mockReplace, push: mockPush }),
   usePathname: () => '/media/queue',
   useSearchParams: () => searchParams,
 }));
@@ -61,6 +76,9 @@ const counts = { pending: 2, processing: 1, failed7d: 3 };
 
 beforeEach(() => {
   mockReplace.mockClear();
+  mockPush.mockClear();
+  mediaProviderActive = true;
+  permissionAllowed = true;
   searchParams = new URLSearchParams();
   requestedStatus = undefined;
   queueState = {
@@ -129,17 +147,32 @@ describe('MediaQueue', () => {
     expect(screen.getByTestId('render-queue').getAttribute('data-highlight')).toBe('job-2');
   });
 
-  it('offers a studio when nothing has ever rendered, but not when a filter is empty', () => {
+  it('offers a studio when nothing has ever rendered and Clear filters when a filter is empty', () => {
     queueState = { ...queueState, jobs: [] };
     const { unmount } = render(<MediaQueue />);
     expect(screen.getByText('No renders yet')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open a studio' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open a studio' }));
+    expect(mockPush).toHaveBeenCalledWith('/media');
     unmount();
 
     searchParams = new URLSearchParams('status=failed');
     render(<MediaQueue />);
     expect(screen.getByText('Nothing with that status')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Open a studio' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open a studio' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(mockReplace).toHaveBeenCalledWith('/media/queue', { scroll: false });
+  });
+
+  it('offers provider setup when no media provider is active and hides forbidden setup', () => {
+    mediaProviderActive = false;
+    queueState = { ...queueState, jobs: [] };
+    const { rerender } = render(<MediaQueue />);
+    fireEvent.click(screen.getByRole('button', { name: 'Set up media generation' }));
+    expect(mockPush).toHaveBeenCalledWith('/settings/content/ai-media');
+
+    permissionAllowed = false;
+    rerender(<MediaQueue />);
+    expect(screen.queryByRole('button', { name: 'Set up media generation' })).toBeNull();
   });
 
   it('keeps the loaded pages when the next one fails', () => {

@@ -139,6 +139,7 @@ export const openrouterAiModule: ProviderModule<any, any> = {
     docsUrl: 'https://openrouter.ai/docs',
     keysUrl: 'https://openrouter.ai/keys',
     freeTier: true,
+    costNote: 'Free tier covers light use; after that you pay OpenRouter directly.',
   },
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
