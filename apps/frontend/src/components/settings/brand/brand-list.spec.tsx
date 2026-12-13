@@ -333,6 +333,39 @@ describe('BrandList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(refetchBrandsMock).toHaveBeenCalled();
   });
+
+  it('shows the load failure instead of the empty state when a refresh fails after an empty load', () => {
+    brandsState = {
+      data: [],
+      error: Object.assign(new Error('Failed to load brands'), {
+        messageKey: 'failed_to_load_brands',
+      }),
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    expect(screen.queryByText('No brands yet', { exact: true })).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('Failed to load brands');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetchBrandsMock).toHaveBeenCalled();
+  });
+
+  it('keeps the refresh warning and stale brands when a revalidation fails after a non-empty load', () => {
+    brandsState = {
+      data: [brand()],
+      error: Object.assign(new Error('Failed to load brands'), {
+        messageKey: 'failed_to_load_brands',
+      }),
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    expect(screen.getByRole('alert').textContent).toContain('Some brand details could not be refreshed.');
+    expect(screen.getByText('Brand A')).toBeTruthy();
+    expect(screen.queryByText('No brands yet', { exact: true })).toBeNull();
+  });
 });
 
 describe('NewBrandDialog', () => {
