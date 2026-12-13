@@ -82,6 +82,20 @@ const primaryButtons = (dialog: HTMLElement) =>
     .getAllByRole('button')
     .filter((button) => button.classList.contains('bg-btnPrimary'));
 
+const dismiss = (
+  route: 'header' | 'Escape' | 'outside',
+  dialog: HTMLElement
+) => {
+  if (route === 'header') {
+    fireEvent.click(dialog.querySelector('.mantine-Modal-close')!);
+  } else if (route === 'Escape') {
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+  } else {
+    // The backdrop is the dialog element itself; the card stops propagation.
+    fireEvent.click(dialog);
+  }
+};
+
 describe('DecisionModal button variants', () => {
   afterEach(() => {
     act(() => closeAllModals?.());
@@ -141,5 +155,34 @@ describe('DecisionModal button variants', () => {
         .getByRole('button', { name: 'Keep editing' })
         .classList.contains('bg-btnSimple')
     ).toBe(true);
+  });
+
+  // The regression: Escape, the header close button, and a backdrop click ran
+  // the modal's own onClose, which settled only the inner promise. The caller
+  // awaiting areYouSure therefore never resumed.
+  it.each(['header', 'Escape', 'outside'] as const)(
+    'resolves false when an external areYouSure decision is dismissed via %s',
+    async (route) => {
+      renderHarness({ external: true });
+      const dialog = await openDecision();
+
+      dismiss(route, dialog);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('result').textContent).toBe('false')
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+  );
+
+  it('settles the awaited decision when areYouSure is dismissed', async () => {
+    renderHarness({ external: true });
+    const dialog = await openDecision();
+
+    dismiss('Escape', dialog);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('false')
+    );
   });
 });
