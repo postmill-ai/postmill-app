@@ -277,6 +277,49 @@ describe('useLaunchStore', () => {
       ).toBe(false);
     });
   });
+
+  describe('composer lock ownership', () => {
+    it('keeps the lock while another owner still holds it', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().acquireLock('uploader-b');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-a', 'uploader-b']);
+
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-b']);
+
+      store.getState().releaseLock('uploader-b');
+      expect(store.getState().locked).toBe(false);
+      expect(store.getState().lockedBy).toEqual([]);
+    });
+
+    it('ignores a release from an owner whose lock was already reset', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().reset();
+      store.getState().acquireLock('uploader-b');
+
+      // A stale uploader A settling after the composer reset must not unlock B.
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-b']);
+    });
+
+    it('is idempotent when the same owner acquires twice', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().acquireLock('uploader-a');
+      expect(store.getState().lockedBy).toEqual(['uploader-a']);
+
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(false);
+    });
+  });
 });
 
 

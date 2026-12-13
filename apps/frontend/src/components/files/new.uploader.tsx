@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 // @ts-ignore
 import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
@@ -214,7 +214,12 @@ export function useUppyUploader(props: {
     validateBeforeAdd = false,
   } = props;
   useUppyDashboardA11y();
-  const setLocked = useLaunchStore((state) => state.setLocked);
+  const acquireLock = useLaunchStore((state) => state.acquireLock);
+  const releaseLock = useLaunchStore((state) => state.releaseLock);
+  // Every uploader instance owns its slice of the composer lock. A stale
+  // unmounted uploader can therefore only release its own slice, never the
+  // lock held by a newer composer.
+  const lockOwner = `uploader:${useId()}`;
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =
@@ -241,7 +246,8 @@ export function useUppyUploader(props: {
   const transloaditRef = useRef(transloadit);
   const fetchRef = useRef(fetch);
   const toastRef = useRef(toast);
-  const setLockedRef = useRef(setLocked);
+  const acquireLockRef = useRef(acquireLock);
+  const releaseLockRef = useRef(releaseLock);
   const tRef = useRef(t);
 
   allowedFileTypesRef.current = allowedFileTypes;
@@ -260,7 +266,8 @@ export function useUppyUploader(props: {
   transloaditRef.current = transloadit;
   fetchRef.current = fetch;
   toastRef.current = toast;
-  setLockedRef.current = setLocked;
+  acquireLockRef.current = acquireLock;
+  releaseLockRef.current = releaseLock;
   tRef.current = t;
 
   const uppyRef = useRef<Uppy | null>(null);
@@ -276,9 +283,13 @@ export function useUppyUploader(props: {
     return () => {
       disposedRef.current = true;
       uppyRef.current?.cancelAll();
-      setLockedRef.current(false);
+      // Unmounting must release this uploader's own lock slice even if its
+      // queued batches are still in flight; otherwise a closed composer would
+      // pin the shared lock forever. Settling later is harmless: releaseLock
+      // ignores an owner that no longer holds the lock.
+      releaseLockRef.current(lockOwner);
     };
-  }, []);
+  }, [lockOwner]);
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -311,7 +322,7 @@ export function useUppyUploader(props: {
     // Release the caller's loading state when a selection has nothing left to
     // upload, so it is not left spinning until an empty run finishes.
     const releaseIdle = () => {
-      setLockedRef.current(false);
+      releaseLockRef.current(lockOwner);
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
     };
@@ -427,7 +438,7 @@ export function useUppyUploader(props: {
           return;
         }
       }
-      setLockedRef.current(true);
+      acquireLockRef.current(lockOwner);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
@@ -439,7 +450,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
-        setLockedRef.current(false);
+        releaseLockRef.current(lockOwner);
         fileOrderIndex = 0;
       }
       callbacksRef.current.onEnd();
@@ -515,7 +526,7 @@ export function useUppyUploader(props: {
       // reported as a successful batch or read as a Transloadit assembly.
       if (!result.successful.length && !(result.failed?.length ?? 0)) {
         if (uppy.getFiles().length === 0) {
-          setLockedRef.current(false);
+          releaseLockRef.current(lockOwner);
           fileOrderIndex = 0;
         }
         return;
@@ -536,7 +547,7 @@ export function useUppyUploader(props: {
         // @ts-ignore
         const allRes = result.transloadit?.[0]?.results;
         if (!allRes) {
-          setLockedRef.current(false);
+          releaseLockRef.current(lockOwner);
           fileOrderIndex = 0;
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
@@ -607,7 +618,7 @@ export function useUppyUploader(props: {
           .flatMap((result) => (result.file ? [] : [result.name]));
 
         if (disposedRef.current) return;
-        setLockedRef.current(false);
+        releaseLockRef.current(lockOwner);
         fileOrderIndex = 0;
 
         // Warn before invoking host callbacks so a throwing callback cannot
@@ -650,7 +661,7 @@ export function useUppyUploader(props: {
       }
 
       if (disposedRef.current) return;
-      setLockedRef.current(false);
+      releaseLockRef.current(lockOwner);
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
