@@ -5218,6 +5218,7 @@
   "designer_frozen_formats_skipped_one": "{{count}} formato bloccato invariato",
   "designer_frozen_formats_skipped_other": "{{count}} formati bloccati invariati",
   "designer_preflight_text_overflow": "Il testo eccede il riquadro o la tela su {{target}}",
+  "designer_preflight_text_overlap": "Il testo si sovrappone a un altro testo su {{target}}",
   "designer_preflight_missing_linked_elements": "{{count}} elemento/i collegato/i mancante/i su {{target}}",
   "designer_preflight_missing_linked_elements_one": "{{count}} elemento collegato mancante su {{target}}",
   "designer_preflight_missing_linked_elements_other": "{{count}} elementi collegati mancanti su {{target}}",

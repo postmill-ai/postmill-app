@@ -1160,11 +1160,23 @@ export const repairSeededLayout = (
     }
   };
 
+  // Identical copy in the same column is an authored layer — an offset
+  // headline shadow, a duplicated caption. The export preflight treats it as
+  // intentional, so the seeded-layout collision pass must not push the layers
+  // apart; they keep their offset and scale/move together with their stack.
+  const sourceTextOf = (unit: SeededTextUnit) =>
+    sourceElements[unit.anchorIndex]?.text?.trim();
+  const isLayeredCopy = (a: SeededTextUnit, b: SeededTextUnit) => {
+    const text = sourceTextOf(a);
+    return !!text && text === sourceTextOf(b);
+  };
+
   const pack = (units: SeededTextUnit[]) => {
     const ordered = [...units].sort((a, b) => a.order - b.order);
     const placed: SeededTextUnit[] = [];
     for (const unit of ordered) {
       for (const other of placed) {
+        if (isLayeredCopy(unit, other)) continue;
         let box = seededBounds(working, unit.memberIndexes);
         const otherBox = seededBounds(working, other.memberIndexes);
         if (!seededBoxesOverlap(box, otherBox)) continue;

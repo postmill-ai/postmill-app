@@ -5213,6 +5213,7 @@
   "designer_frozen_formats_skipped_one": "{{count}} bevroren formaat ongewijzigd",
   "designer_frozen_formats_skipped_other": "{{count}} bevroren formaten ongewijzigd",
   "designer_preflight_text_overflow": "Tekst loopt over het vak of canvas op {{target}}",
+  "designer_preflight_text_overlap": "Tekst overlapt andere tekst op {{target}}",
   "designer_preflight_missing_linked_elements": "{{count}} gekoppeld(e) element(en) ontbreken op {{target}}",
   "designer_preflight_missing_linked_elements_one": "{{count}} gekoppeld element ontbreekt op {{target}}",
   "designer_preflight_missing_linked_elements_other": "{{count}} gekoppelde elementen ontbreken op {{target}}",

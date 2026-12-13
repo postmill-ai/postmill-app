@@ -5218,6 +5218,7 @@
   "designer_frozen_formats_skipped_one": "{{count}} format figé inchangé",
   "designer_frozen_formats_skipped_other": "{{count}} formats figés inchangés",
   "designer_preflight_text_overflow": "Le texte dépasse son encart ou son canevas sur {{target}}",
+  "designer_preflight_text_overlap": "Le texte chevauche un autre texte sur {{target}}",
   "designer_preflight_missing_linked_elements": "{{count}} élément(s) lié(s) manquant(s) sur {{target}}",
   "designer_preflight_missing_linked_elements_one": "{{count}} élément lié manquant sur {{target}}",
   "designer_preflight_missing_linked_elements_other": "{{count}} éléments liés manquants sur {{target}}",

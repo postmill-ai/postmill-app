@@ -5325,6 +5325,7 @@
   "designer_frozen_formats_skipped_many": "{{count}} تنسيقًا مجمدًا دون تغيير",
   "designer_frozen_formats_skipped_other": "{{count}} تنسيق مجمد دون تغيير",
   "designer_preflight_text_overflow": "يتجاوز النص مربعه أو لوحته على {{target}}",
+  "designer_preflight_text_overlap": "يتداخل النص مع نص آخر على {{target}}",
   "designer_preflight_missing_linked_elements": "{{count}} عنصر/عناصر مرتبطة مفقودة على {{target}}",
   "designer_preflight_missing_linked_elements_zero": "{{count}} عنصر مرتبط مفقود على {{target}}",
   "designer_preflight_missing_linked_elements_one": "{{count}} عنصر مرتبط مفقود على {{target}}",

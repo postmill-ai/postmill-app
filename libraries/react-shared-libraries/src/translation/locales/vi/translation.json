@@ -5213,6 +5213,7 @@
   "designer_frozen_formats_skipped_one": "{{count}} định dạng bị đóng băng không thay đổi",
   "designer_frozen_formats_skipped_other": "{{count}} định dạng bị đóng băng không thay đổi",
   "designer_preflight_text_overflow": "Văn bản tràn ra ngoài hộp hoặc khung vẽ trên {{target}}",
+  "designer_preflight_text_overlap": "Văn bản chồng lên văn bản khác trên {{target}}",
   "designer_preflight_missing_linked_elements": "{{count}} phần tử được liên kết bị thiếu trên {{target}}",
   "designer_preflight_missing_linked_elements_one": "{{count}} phần tử được liên kết bị thiếu trên {{target}}",
   "designer_preflight_missing_linked_elements_other": "{{count}} phần tử được liên kết bị thiếu trên {{target}}",
