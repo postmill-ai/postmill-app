@@ -1,7 +1,10 @@
 import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
+import {
+  customFetch,
+  type FetchRequestInit,
+} from '@postmill-ai/helpers/utils/custom.fetch.func';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
@@ -298,6 +301,59 @@ describe('LayoutContext afterRequest — payment required (402)', () => {
     await expect(response.json()).resolves.toEqual({
       message: 'Your plan has reached its limit.',
     });
+  });
+});
+
+describe('LayoutContext afterRequest — 402 settles the caller (KAN-1700)', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockReset();
+    vi.spyOn(window, 'open').mockImplementation(() => null);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('resolves the panel request and keeps the storage reason readable after "Move to billing"', async () => {
+    const message =
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ statusCode: 402, message }), {
+          status: 402,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+    mockDeleteDialog.mockResolvedValueOnce(true);
+
+    const fetch = customFetch({
+      baseUrl: 'http://localhost:3000/api',
+      afterRequest: capturedAfterRequest,
+    });
+
+    // The Designer AI panel awaits this: before the fix it never settled and the
+    // panel stayed in its generating state.
+    const response = await fetch('/media/studio/google/generate', {
+      method: 'POST',
+    });
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      message,
+      'Move to billing',
+      'Payment Required'
+    );
+    expect(window.open).toHaveBeenCalledWith('/billing', '_blank');
+    expect(response.status).toBe(402);
+    // The caller still gets the reason to show inline (readApiError reads text).
+    await expect(response.json()).resolves.toEqual({ statusCode: 402, message });
   });
 });
 
