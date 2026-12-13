@@ -6,7 +6,7 @@ export const AI_BUDGET_EXCEEDED_FALLBACK =
 /**
  * A budget refusal reuses the 429 status the throttler uses, so callers must
  * match on the body's error tag — otherwise a capped org would be told to slow
- * down (or, worse, that its Replicate balance is low).
+ * down (or, worse, that its provider balance is low).
  */
 export function isBudgetExceededBody(body: unknown): boolean {
   return (
@@ -14,4 +14,14 @@ export function isBudgetExceededBody(body: unknown): boolean {
     typeof body === 'object' &&
     (body as { error?: unknown }).error === 'BudgetExceeded'
   );
+}
+
+/**
+ * Clone a failed response and decide whether it is a budget refusal. Callers
+ * that use this must not have consumed the body yet.
+ */
+export async function isBudgetExceededResponse(res: Response): Promise<boolean> {
+  if (res.status !== 429) return false;
+  const body = await res.clone().json().catch(() => null);
+  return isBudgetExceededBody(body);
 }

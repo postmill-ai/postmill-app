@@ -7,6 +7,12 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 import { AvatarPicker } from './avatar-picker';
 import { VoicePicker } from './voice-picker';
 import { HeyGenAvatar, HeyGenVoice } from './use-heygen';
@@ -151,6 +157,15 @@ export const Storyboard: FC<StoryboardProps> = ({ avatars, voices, onGenerated }
         }),
       });
       if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
         toaster.show(t('heygen_failed_to_start_render', 'Failed to start the render'), 'warning');
         return;
       }
