@@ -371,9 +371,9 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
   }
 
-  async textToVideo(orgId: string, prompt: string) {
+  async textToVideo(orgId: string, prompt: string, userId?: string) {
     await this._requireMedia(orgId, 'text-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId });
+    return this._aiMediaService.generateVideo(prompt, { orgId, userId });
   }
 
   async textToSpeech(orgId: string, text: string, opts?: { voice?: string }) {
@@ -381,9 +381,9 @@ export class AiDefaultsService {
     return this._aiMediaService.textToSpeech(text, { orgId, voice: opts?.voice });
   }
 
-  async textToMusic(orgId: string, prompt: string) {
+  async textToMusic(orgId: string, prompt: string, userId?: string) {
     await this._requireMedia(orgId, 'text-to-music');
-    return this._aiMediaService.generateAudio(prompt, { orgId });
+    return this._aiMediaService.generateAudio(prompt, { orgId, userId });
   }
 
   async imageUpscale(orgId: string, imageUrl: string) {
@@ -414,15 +414,16 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
   }
 
-  async imageToVideo(orgId: string, prompt: string, imageUrl: string) {
+  async imageToVideo(orgId: string, prompt: string, imageUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'image-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId, sourceUrl: imageUrl });
+    return this._aiMediaService.generateVideo(prompt, { orgId, userId, sourceUrl: imageUrl });
   }
 
-  async videoToVideo(orgId: string, prompt: string, videoUrl: string) {
+  async videoToVideo(orgId: string, prompt: string, videoUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'video-to-video');
     return this._aiMediaService.generateVideo(prompt, {
       orgId,
+      userId,
       sourceUrl: videoUrl,
       category: 'video-to-video',
     });
@@ -432,15 +433,29 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrls?: string[],
-    opts?: { fitMode?: 'contain' | 'cover'; aspect?: 'square' | 'wide' | 'tall'; width?: number; height?: number },
+    opts?: {
+      userId?: string;
+      fitMode?: 'contain' | 'cover';
+      aspect?: 'square' | 'wide' | 'tall';
+      width?: number;
+      height?: number;
+    },
   ) {
     await this._requireMedia(orgId, 'image-slide');
     return this._aiMediaService.generateSlide(orgId, prompt, imageUrls, opts);
   }
 
-  async videoAvatar(orgId: string, script: string, opts?: { imageUrl?: string; avatarId?: string }) {
+  async videoAvatar(
+    orgId: string,
+    script: string,
+    opts?: { imageUrl?: string; avatarId?: string; userId?: string },
+  ) {
     await this._requireMedia(orgId, 'video-avatar');
-    return this._aiMediaService.generateAvatar(script, { orgId, sourceUrl: opts?.imageUrl });
+    return this._aiMediaService.generateAvatar(script, {
+      orgId,
+      userId: opts?.userId,
+      sourceUrl: opts?.imageUrl,
+    });
   }
 
   async videoCaption(orgId: string, videoUrl: string) {
@@ -448,14 +463,22 @@ export class AiDefaultsService {
     return this._aiMediaService.captionVideo(orgId, videoUrl);
   }
 
-  async videoBackground(orgId: string, videoUrl: string, opts?: { model?: string }) {
+  async videoBackground(
+    orgId: string,
+    videoUrl: string,
+    opts?: { model?: string; userId?: string },
+  ) {
     await this._requireMedia(orgId, 'video-background');
-    return this._aiMediaService.removeVideoBackground(videoUrl, { orgId, model: opts?.model });
+    return this._aiMediaService.removeVideoBackground(videoUrl, {
+      orgId,
+      userId: opts?.userId,
+      model: opts?.model,
+    });
   }
 
-  async videoUpscale(orgId: string, videoUrl: string) {
+  async videoUpscale(orgId: string, videoUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'video-upscale');
-    return this._aiMediaService.upscaleVideo(videoUrl, { orgId });
+    return this._aiMediaService.upscaleVideo(videoUrl, { orgId, userId });
   }
 
   // ── Shared helpers ─────────────────────────────────────────────────────────

@@ -154,17 +154,22 @@ describe('VideoRenderService', () => {
 
   it('enqueues a render job and stores the payload in Redis', async () => {
     const composition = videoOutput(5000);
-    const result = await service.enqueueRender(orgId, {
-      composition,
-      bitrateKbps: 4000,
-      sourceDesignName: 'Summer Launch',
-    });
+    const result = await service.enqueueRender(
+      orgId,
+      {
+        composition,
+        bitrateKbps: 4000,
+        sourceDesignName: 'Summer Launch',
+      },
+      'user-1',
+    );
 
     expect(result.id).toBe('job-1');
     expect(result.status).toBe('pending');
     expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
       expect.objectContaining({
         organizationId: orgId,
+        userId: 'user-1',
         provider: 'chromium-ffmpeg',
         operation: 'video',
       }),
