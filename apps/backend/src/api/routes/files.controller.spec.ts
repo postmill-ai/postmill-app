@@ -28,6 +28,7 @@ const mockBulkMove = vi.fn();
 const mockSearchFiles = vi.fn();
 const mockGetFilesByFolder = vi.fn();
 const mockGetFiles = vi.fn();
+const mockRecordUsage = vi.fn();
 const mockImportFromUrl = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
@@ -56,6 +57,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     searchFiles = mockSearchFiles;
     getFilesByFolder = mockGetFilesByFolder;
     getFiles = mockGetFiles;
+    recordUsage = mockRecordUsage;
     importFromUrl = mockImportFromUrl;
   },
 }));
@@ -130,6 +132,19 @@ function makeController() {
 }
 
 describe('FilesController', () => {
+  it('delegates successful file usage with the organization scope', async () => {
+    const controller = makeController();
+    mockRecordUsage.mockResolvedValue({ success: true, recorded: true });
+
+    await expect(controller.recordUsage(org, 'file-1', {
+      action: 'insert',
+      actionId: '123e4567-e89b-42d3-a456-426614174000',
+    })).resolves.toEqual({ success: true, recorded: true });
+    expect(mockRecordUsage).toHaveBeenCalledWith(
+      'org-1', 'file-1', 'insert', '123e4567-e89b-42d3-a456-426614174000'
+    );
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockListManifests.mockReturnValue([]);
@@ -161,6 +176,7 @@ describe('FilesController', () => {
       'getFilesByFolder',
       'getFolderContents',
       'bulkSaveFiles',
+      'recordUsage',
       'softDelete',
       'restore',
       'getTrash',

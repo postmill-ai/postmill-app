@@ -249,6 +249,21 @@ export class IntegrationManager {
     return PROVIDER_CAPABILITIES[identifier] || null;
   }
 
+  getSocialProviderName(
+    identifier: string,
+    options: {
+      provider?: Pick<SocialProvider, 'name'> | null;
+      fallback?: string;
+    } = {}
+  ): string {
+    const provider =
+      options.provider === undefined
+        ? this.getSocialIntegrationUnchecked(identifier)
+        : options.provider;
+    const providerName = provider?.name?.split(/\r?\n/)[0].trim();
+    return providerName || options.fallback || 'Unavailable platform';
+  }
+
   // Catalog used by the per-tenant "Add channel" picker and config list. All
   // assembly (capabilities, flag normalization, customFields resolution) lives
   // here so controllers only delegate.
@@ -256,6 +271,7 @@ export class IntegrationManager {
     Array<{
       identifier: string;
       name: string;
+      providerName: string;
       description: string;
       isExternal: boolean;
       isWeb3: boolean;
@@ -277,6 +293,7 @@ export class IntegrationManager {
       providers.map(async (p) => ({
         identifier: p.identifier,
         name: p.name,
+        providerName: this.getSocialProviderName(p.identifier),
         description: p.toolTip || '',
         isExternal: !!p.externalUrl,
         isWeb3: !!p.isWeb3,
@@ -486,9 +503,7 @@ export class IntegrationManager {
               stripLinks: !!findIntegration?.stripLinks?.(),
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
-              providerName:
-                findIntegration.name.split(/\r?\n/)[0].trim() ||
-                p.providerIdentifier,
+              providerName: this.getSocialProviderName(p.providerIdentifier),
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
               isCustomFields: !!findIntegration.customFields,

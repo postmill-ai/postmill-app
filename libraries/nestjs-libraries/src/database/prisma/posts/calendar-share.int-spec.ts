@@ -7,7 +7,7 @@ import { CalendarShareRepository, type CalendarShareTarget } from './calendar-sh
 import { CalendarShareService } from './calendar-share.service';
 
 describe('CalendarShare (integration)', () => {
-  it('keeps public posts scoped and persists only client review transitions', async () => {
+  it('keeps public posts scoped and persists channelless client review transitions', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new CalendarShareRepository(
       new PrismaRepository<'calendarShare' | 'post'>(prisma as unknown as PrismaService),
@@ -19,6 +19,7 @@ describe('CalendarShare (integration)', () => {
     const otherCampaignId = `campaign-other-${suffix}`;
     const brandId = `brand-${suffix}`;
     const postId = `post-${suffix}`;
+    const channellessPostId = `post-channelless-${suffix}`;
     const token = `calendar-token-${suffix}`;
     const start = new Date(Date.now() - 86400000);
     const end = new Date(Date.now() + 86400000);
@@ -79,6 +80,18 @@ describe('CalendarShare (integration)', () => {
           approvalStatus: 'pending',
         },
         {
+          id: channellessPostId,
+          organizationId: orgId,
+          integrationId: null,
+          campaignId,
+          brandId,
+          group: `group-channelless-${suffix}`,
+          content: '<p>Channelless draft</p>',
+          publishDate: new Date(),
+          state: 'DRAFT',
+          approvalStatus: 'pending',
+        },
+        {
           organizationId: orgId,
           integrationId: `integration-${suffix}`,
           campaignId: otherCampaignId,
@@ -107,17 +120,19 @@ describe('CalendarShare (integration)', () => {
 
       const calendar = await service.getPublicCalendar(token, start.toISOString(), end.toISOString());
       expect(calendar.title).toBe('Launch');
-      expect(calendar.posts).toHaveLength(1);
-      expect(calendar.posts[0].content).toBe('<p>Client caption</p>');
-      expect(calendar.posts[0].media).toEqual([{ path: '/uploads/image.png', kind: 'image' }]);
+      expect(calendar.posts).toHaveLength(2);
+      const connectedPost = calendar.posts.find((post) => post.content === '<p>Client caption</p>');
+      expect(connectedPost?.media).toEqual([{ path: '/uploads/image.png', kind: 'image' }]);
+      const channellessPost = calendar.posts.find((post) => post.content === '<p>Channelless draft</p>');
+      expect(channellessPost).toMatchObject({ platform: null, reviewable: true, approvalStatus: 'pending' });
       expect(JSON.stringify(calendar)).not.toContain(orgId);
       expect(JSON.stringify(calendar)).not.toContain(token);
       expect(JSON.stringify(calendar)).not.toContain('private');
 
-      const reference = createHmac('sha256', token).update(postId).digest('base64url');
+      const reference = createHmac('sha256', token).update(channellessPostId).digest('base64url');
       const approved = await service.reviewPost(token, reference, 'approve', 'Client Name');
       expect(approved.approvalStatus).toBe('approved');
-      const approvedPost = await prisma.post.findUniqueOrThrow({ where: { id: postId } });
+      const approvedPost = await prisma.post.findUniqueOrThrow({ where: { id: channellessPostId } });
       expect(approvedPost).toMatchObject({
         state: 'DRAFT',
         approvalStatus: 'approved',
@@ -136,9 +151,9 @@ describe('CalendarShare (integration)', () => {
       });
       await expect(service.reviewPost(token, reference, 'request-changes', 'Other Client')).rejects.toBeInstanceOf(NotFoundException);
 
-      await prisma.post.update({ where: { id: postId }, data: { approvalStatus: 'pending' } });
+      await prisma.post.update({ where: { id: channellessPostId }, data: { approvalStatus: 'pending' } });
       await service.reviewPost(token, reference, 'request-changes', 'Client Name', 'Revise the caption');
-      const rejectedPost = await prisma.post.findUniqueOrThrow({ where: { id: postId } });
+      const rejectedPost = await prisma.post.findUniqueOrThrow({ where: { id: channellessPostId } });
       expect(rejectedPost).toMatchObject({
         state: 'DRAFT',
         approvalStatus: 'rejected',

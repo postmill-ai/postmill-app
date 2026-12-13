@@ -1,10 +1,15 @@
 'use client';
 
 import { FC, useId, useMemo } from 'react';
-import { PreflightFinding, PreflightResponse } from './usePreflight';
+import {
+  PreflightFinding,
+  PreflightResponse,
+  PreflightResultItem,
+} from './usePreflight';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
+import { getChannelPlatformName } from '@postmill-ai/frontend/components/shared/channel-platform-label';
 
 interface PreflightPanelProps {
   data: PreflightResponse;
@@ -51,7 +56,11 @@ export const groupPreflightFindings = (
   return [...groups.values()];
 };
 
-const platformKey = (finding: PreflightFinding) => finding.params.platform;
+const resultPlatform = (item: PreflightResultItem) =>
+  getChannelPlatformName({
+    identifier: item.identifier,
+    providerName: item.providerName ?? item.platform,
+  });
 
 export const PreflightPanel: FC<PreflightPanelProps> = ({
   data,
@@ -61,6 +70,18 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
 }) => {
   const t = useT();
   const contentId = useId();
+  const resultsByIntegrationId = useMemo(
+    () => new Map(data.results.map((item) => [item.integrationId, item])),
+    [data.results],
+  );
+  const findingPlatform = (finding: PreflightFinding) => {
+    const result = resultsByIntegrationId.get(finding.integrationId);
+    return getChannelPlatformName({
+      identifier: finding.providerIdentifier,
+      providerName:
+        result?.providerName ?? finding.params.platform ?? result?.platform,
+    });
+  };
   const groups = useMemo(
     () => groupPreflightFindings(data.results.flatMap((item) => item.findings)),
     [data.results],
@@ -78,7 +99,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
         return false;
       }
       const key = JSON.stringify([
-        item.platform,
+        resultPlatform(item),
         item.characterCount || 0,
         item.maximumCharacters,
       ]);
@@ -109,10 +130,11 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
   const platformsFor = (group: GroupedFinding) => {
     const platforms = new Map<string, { identifier: string; name: string }>();
     for (const finding of group.findings) {
-      if (!platforms.has(platformKey(finding))) {
-        platforms.set(platformKey(finding), {
+      const name = findingPlatform(finding);
+      if (!platforms.has(name)) {
+        platforms.set(name, {
           identifier: finding.providerIdentifier,
-          name: finding.params.platform,
+          name,
         });
       }
     }
@@ -364,7 +386,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
                     key={item.integrationId}
                     className="rounded-full border border-newTableBorder px-[9px] py-[4px] text-[12px] text-newTableText"
                   >
-                    {item.platform} {number(item.characterCount || 0)} /{' '}
+                    {resultPlatform(item)} {number(item.characterCount || 0)} /{' '}
                     {number(item.maximumCharacters)}
                   </span>
                 ))}

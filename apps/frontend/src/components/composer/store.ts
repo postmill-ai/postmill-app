@@ -32,6 +32,11 @@ export interface SelectedIntegrations {
   ref?: RefObject<any>;
 }
 
+export interface ProviderValidation {
+  valid: boolean;
+  errors: string[];
+}
+
 interface StoreState {
   editor: undefined | 'none' | 'normal' | 'markdown' | 'html';
   loaded: boolean;
@@ -145,6 +150,11 @@ interface StoreState {
   setLoaded?: (loaded: boolean) => void;
   setChars: (id: string, chars: number) => void;
   chars: Record<string, number>;
+  providerValidation: Record<string, ProviderValidation>;
+  setProviderValidation: (
+    integrationId: string,
+    validation: ProviderValidation
+  ) => void;
   settingsRevision: number;
   bumpSettingsRevision: () => void;
   setComments: (comments: boolean | 'no-media') => void;
@@ -179,6 +189,7 @@ const initialState = {
   designManualSelections: {} as Record<string, string>,
   channelPostTypes: {} as Record<string, string>,
   chars: {},
+  providerValidation: {} as Record<string, ProviderValidation>,
   settingsRevision: 0,
   firstComment: '',
   campaignId: null as string | null,
@@ -262,6 +273,9 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         const channelPostTypes = { ...state.channelPostTypes };
         delete channelPostTypes[existing.integration.id];
 
+        const providerValidation = { ...state.providerValidation };
+        delete providerValidation[existing.integration.id];
+
         return {
           ...(existing.integration.id === state.current
             ? { current: 'global' }
@@ -271,6 +285,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           // clearing it made the editor vanish permanently after removing a
           // channel (observed live; only a full reload recovered).
           selectedIntegrations: selectedList,
+          providerValidation,
           // Drop any per-channel customizations for the deselected channel so a
           // later re-select doesn't resurrect stale `internal` content.
           internal: state.internal.filter(
@@ -678,13 +693,23 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) =>
-    set((state) => ({
-      selectedIntegrations: params.map((p) => ({
-        integration: p.selectedIntegrations,
-        settings: p.settings,
-        ref: createRef(),
-      })),
-    })),
+    set((state) => {
+      const selectedIds = new Set(
+        params.map((p) => p.selectedIntegrations.id)
+      );
+      return {
+        selectedIntegrations: params.map((p) => ({
+          integration: p.selectedIntegrations,
+          settings: p.settings,
+          ref: createRef(),
+        })),
+        providerValidation: Object.fromEntries(
+          Object.entries(state.providerValidation).filter(([id]) =>
+            selectedIds.has(id)
+          )
+        ),
+      };
+    }),
   setGlobalValue: (value: Values[]) =>
     set((state) => ({
       global: value,
@@ -759,6 +784,23 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         [id]: chars,
       },
     })),
+  setProviderValidation: (integrationId, validation) =>
+    set((state) => {
+      const previous = state.providerValidation[integrationId];
+      if (
+        previous?.valid === validation.valid &&
+        previous.errors.length === validation.errors.length &&
+        previous.errors.every((error, index) => error === validation.errors[index])
+      ) {
+        return {};
+      }
+      return {
+        providerValidation: {
+          ...state.providerValidation,
+          [integrationId]: validation,
+        },
+      };
+    }),
   setComments: (comments: boolean | 'no-media') =>
     set((state) => ({
       comments,

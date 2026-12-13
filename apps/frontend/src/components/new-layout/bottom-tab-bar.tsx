@@ -118,8 +118,11 @@ export const BottomTabBar: FC = () => {
 
   if (hasOpenModals || isFullscreen) return null;
 
+  // Apply the same Billing -> Lifetime relabel/path swap as the desktop menu.
+  // Key off the path, not the label: the label is translated per locale.
   const resolve = (item: any) => {
-    const isLifetimeBilling = item.name === 'Billing' && (user as any)?.isLifetime;
+    const isLifetimeBilling =
+      item.path === '/billing' && (user as any)?.isLifetime;
     return {
       ...item,
       path: isLifetimeBilling ? '/billing/lifetime' : item.path,

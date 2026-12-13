@@ -6,6 +6,11 @@ import { CampaignsWidget } from './campaigns.widget';
 import { CampaignSummary } from '../hooks/useDashboardCampaigns';
 
 const push = vi.fn();
+let permissionAllowed = true;
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -33,10 +38,11 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: ({ variant }: { variant?: string }) => (
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
-  EmptyState: ({ title, description }: { title?: string; description?: string }) => (
+  EmptyState: ({ title, description, action }: { title?: string; description?: string; action?: React.ReactNode }) => (
     <div data-testid="empty-state">
       <p data-testid="empty-title">{title}</p>
       <p data-testid="empty-description">{description}</p>
+      {action}
     </div>
   ),
 }));
@@ -59,6 +65,7 @@ function makeCampaign(overrides: Partial<CampaignSummary> = {}): CampaignSummary
 describe('CampaignsWidget', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionAllowed = true;
     mockHook.mockReturnValue({ data: undefined, isLoading: true });
   });
 
@@ -79,6 +86,17 @@ describe('CampaignsWidget', () => {
     expect(screen.getByTestId('empty-description').textContent).toBe(
       'Create a campaign to group posts, channels, and goals.'
     );
+  });
+
+  it('navigates to campaign creation when permitted and hides it from viewers', () => {
+    mockHook.mockReturnValue({ data: [], isLoading: false });
+    const { rerender } = render(<CampaignsWidget />);
+    fireEvent.click(screen.getByRole('button', { name: 'Create campaign' }));
+    expect(push).toHaveBeenCalledWith('/campaigns?new=1');
+
+    permissionAllowed = false;
+    rerender(<CampaignsWidget />);
+    expect(screen.queryByRole('button', { name: 'Create campaign' })).toBeNull();
   });
 
   it('renders campaign names, post-count bars, and goal bars', () => {

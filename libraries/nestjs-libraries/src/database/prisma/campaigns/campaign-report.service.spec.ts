@@ -19,8 +19,22 @@ const campaignRow = {
   createdById: 'user-1',
 };
 
-function makeService(options: { goals?: any; followerGrowth?: number; integrationId?: string } = {}) {
-  const row = { ...campaignRow, goals: options.goals ?? campaignRow.goals };
+function makeService(options: {
+  goals?: any;
+  followerGrowth?: number;
+  integrationId?: string;
+  overview?: any;
+  publishedPostCount?: number;
+  datedClickTotal?: number;
+  startDate?: Date;
+  endDate?: Date;
+} = {}) {
+  const row = {
+    ...campaignRow,
+    goals: options.goals ?? campaignRow.goals,
+    startDate: options.startDate ?? campaignRow.startDate,
+    endDate: options.endDate ?? campaignRow.endDate,
+  };
   const campaigns = {
     findByShareToken: vi.fn().mockResolvedValue(row),
     findById: vi.fn().mockResolvedValue(row),
@@ -28,7 +42,10 @@ function makeService(options: { goals?: any; followerGrowth?: number; integratio
       totalViews: 10, totalLikes: 2, totalComments: 1, avgViews: 5, avgLikes: 1, avgComments: 0,
     }),
     getPostStateCounts: vi.fn().mockResolvedValue({ DRAFT: 0, QUEUE: 0, PUBLISHED: 1 }),
-    getCampaignClickTotal: vi.fn().mockResolvedValue(3),
+    getCampaignClickTotal: vi.fn().mockImplementation(
+      (...args: any[]) => Promise.resolve(args.length === 4 ? options.datedClickTotal ?? 3 : 3),
+    ),
+    getPublishedPostCount: vi.fn().mockResolvedValue(options.publishedPostCount ?? 0),
   };
   const items = {
     countByCampaignGroupedByType: vi.fn().mockResolvedValue([]),
@@ -45,6 +62,11 @@ function makeService(options: { goals?: any; followerGrowth?: number; integratio
   const comments = { countCampaignComments: vi.fn().mockResolvedValue(1) };
   const analyticsService = {
     getFollowerGrowth: vi.fn().mockResolvedValue(options.followerGrowth ?? 0),
+    getOverview: vi.fn().mockResolvedValue(options.overview ?? {
+      kpis: [],
+      byChannel: [],
+      derived: { engagementRate: null },
+    }),
   };
 
   const service = new CampaignReportService(
@@ -55,7 +77,7 @@ function makeService(options: { goals?: any; followerGrowth?: number; integratio
     comments as any,
     analyticsService as any
   );
-  return { service, postsService, analyticsService };
+  return { service, campaigns, postsService, analyticsService };
 }
 
 const analytics = {
@@ -160,6 +182,71 @@ describe('CampaignReportService goals', () => {
     expect(report.goals).toEqual([
       { metric: 'followers', target: 20, current: 8, pct: 40 },
     ]);
+  });
+});
+
+describe('CampaignReportService analytics-backed goals', () => {
+  it('uses dated clicks, published posts, and post analytics', async () => {
+    const { service } = makeService({
+      goals: [
+        { metric: 'reach', target: 10 },
+        { metric: 'clicks', target: 10 },
+        { metric: 'posts', target: 10 },
+      ],
+      integrationId: 'i1',
+      datedClickTotal: 4,
+      publishedPostCount: 2,
+      overview: {
+        kpis: [{ metric: 'reach', total: 8 }],
+        byChannel: [],
+        derived: { engagementRate: null },
+      },
+    });
+
+    const report = await service.toJson('c1', 'org1');
+
+    expect(report.goals).toEqual([
+      { metric: 'reach', target: 10, current: 8, pct: 80 },
+      { metric: 'clicks', target: 10, current: 4, pct: 40 },
+      { metric: 'posts', target: 10, current: 2, pct: 20 },
+    ]);
+  });
+
+  it('keeps future campaign goals at zero without querying dated goal metrics', async () => {
+    const { service, campaigns, analyticsService } = makeService({
+      startDate: new Date('2099-01-01'),
+      endDate: new Date('2099-01-31'),
+      goals: [
+        { metric: 'reach', target: 10 },
+        { metric: 'clicks', target: 10 },
+        { metric: 'followers', target: 10 },
+        { metric: 'posts', target: 10 },
+      ],
+      integrationId: 'i1',
+      followerGrowth: 8,
+      datedClickTotal: 4,
+      publishedPostCount: 2,
+      overview: {
+        kpis: [{ metric: 'reach', total: 8 }],
+        byChannel: [],
+        derived: { engagementRate: null },
+      },
+    });
+
+    const report = await service.toJson('c1', 'org1');
+    await expect(service.computeAnalytics('org1', 'c1')).resolves.toBeUndefined();
+
+    expect(report.goals).toEqual([
+      { metric: 'reach', target: 10, current: 0, pct: 0 },
+      { metric: 'clicks', target: 10, current: 0, pct: 0 },
+      { metric: 'followers', target: 10, current: 0, pct: 0 },
+      { metric: 'posts', target: 10, current: 0, pct: 0 },
+    ]);
+    expect(analyticsService.getOverview).not.toHaveBeenCalled();
+    expect(analyticsService.getFollowerGrowth).not.toHaveBeenCalled();
+    expect(campaigns.getCampaignClickTotal).toHaveBeenCalledTimes(1);
+    expect(campaigns.getCampaignClickTotal).toHaveBeenCalledWith('c1', 'org1');
+    expect(campaigns.getPublishedPostCount).not.toHaveBeenCalled();
   });
 });
 
