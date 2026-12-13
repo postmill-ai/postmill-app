@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { commitCaptionClips, freezeFrameAt } from './video-output-actions';
-import { findTransitionWindows } from './video-preview';
+import { findTransitionWindows, getClipVisualState } from './video-preview';
 import {
   sourceTimeForClipTime,
   splitSpeedCurveForClip,
@@ -262,6 +262,24 @@ describe('video output actions', () => {
     expect(output.tracks[0].clips[1]).toMatchObject({
       startMs: 3900, endMs: 4000, speed: 0, trimInMs: 4150,
     });
+  });
+
+  it('keeps the outgoing fade on the first part when no resumed half remains', () => {
+    const { store, trackId } = videoStore();
+    const transitionOut = { type: 'dissolve' as const, durationMs: 400 };
+    store.getState().updateClip(0, trackId, 'source', { fadeOutMs: 400, transitionOut });
+    store.getState().setPlayhead(3900);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const clips = clipsOf(store);
+    expect(clips).toHaveLength(2);
+    const [first, hold] = clips;
+    expect(first).toMatchObject({
+      startMs: 0, endMs: 3900, fadeOutMs: 400, transitionOut,
+    });
+    expect(hold).toMatchObject({ startMs: 3900, endMs: 4000, speed: 0 });
+    expect(getClipVisualState(first, 3800)?.props.opacity).toBeCloseTo(0.25);
   });
 
   it('rejects Freeze Frame on a frozen output without history changes', () => {
