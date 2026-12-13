@@ -37,6 +37,10 @@ export class CreateCampaignDto {
 
   @IsOptional()
   @IsString()
+  brandId?: string;
+
+  @IsOptional()
+  @IsString()
   client?: string;
 
   @IsOptional()

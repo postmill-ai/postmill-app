@@ -6,7 +6,7 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const PinterestPreview: FC<{
@@ -51,6 +51,7 @@ export const PinterestPreview: FC<{
 
     return { text: finalValue, images: p.image };
   });
+  const designFormat = renderContent?.[0]?.images?.[0]?.designFormat;
 
   return (
     <div className="absolute left-0 top-0 gap-[10px] w-full h-full flex flex-col p-[16px] bg-bgYoutube">
@@ -147,19 +148,23 @@ export const PinterestPreview: FC<{
         </div>
       </div>
       <div
-        style={{ background: 'url(/no-video-youtube.png)' }}
-        className="bg-cover! w-full aspect-[calc(16/9)] rounded-[20px] overflow-hidden"
+        style={{
+          background: 'url(/no-video-youtube.png)',
+          ...(designFormat ? { aspectRatio: `${designFormat.width}/${designFormat.height}` } : {}),
+        }}
+        className={designFormat ? 'bg-cover! w-full rounded-[20px] overflow-hidden' : 'bg-cover! w-full aspect-[calc(16/9)] rounded-[20px] overflow-hidden'}
       >
         {!!renderContent?.[0]?.images?.[0]?.path && (
           <VideoOrImage
-            imageClassName="w-full aspect-[calc(16/9)]"
+            imageClassName={designFormat ? 'w-full' : 'w-full aspect-[calc(16/9)]'}
             videoClassName="w-full aspect-[calc(16/9)] bg-black"
             autoplay={true}
+            isContain={!!designFormat}
             src={mediaDir.set(renderContent?.[0]?.images?.[0]?.path || '')}
           />
         )}
       </div>
-      <SafeContent
+      <SocialTextContent
         className="mt-[13px] whitespace-pre-line"
         content={renderContent?.[0]?.text || ''}
       />

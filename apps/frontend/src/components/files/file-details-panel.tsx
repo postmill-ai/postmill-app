@@ -300,11 +300,11 @@ export const FileDetailsPanel: FC<{
 
           <div className="border-t border-newBorder pt-[14px] space-y-[8px]">
             <div className="flex justify-between text-[12px]">
-              <span className="text-textColor/50">{t('file_size', 'File size')}</span>
+              <span className="text-newTableText">{t('file_size', 'File size')}</span>
               <span className="text-textColor">{fileSize(file.fileSize, t)}</span>
             </div>
             <div className="flex justify-between gap-[12px] text-[12px]">
-              <span className="text-textColor/50">{t('type', 'Type')}</span>
+              <span className="text-newTableText">{t('type', 'Type')}</span>
               <span className="text-end text-textColor">
                 {presentation.isDesign
                   ? t(designLabel.key, designLabel.fallback)
@@ -313,12 +313,12 @@ export const FileDetailsPanel: FC<{
             </div>
             {presentation.hasVideoDuration && duration && (
               <div className="flex justify-between text-[12px]">
-                <span className="text-textColor/50">{t('duration', 'Duration')}</span>
+                <span className="text-newTableText">{t('duration', 'Duration')}</span>
                 <span className="text-textColor">{duration}</span>
               </div>
             )}
             <div className="flex justify-between text-[12px]">
-              <span className="text-textColor/50">{t('created', 'Created')}</span>
+              <span className="text-newTableText">{t('created', 'Created')}</span>
               <span className="text-textColor">{formatDate(file.createdAt)}</span>
             </div>
           </div>

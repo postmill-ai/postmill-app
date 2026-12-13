@@ -570,7 +570,7 @@ export const SignaturesComponent: FC<{
           {totalPages > 1 && (
             <div className="flex items-center justify-between mt-[8px] pt-[12px] border-t border-newTableBorder">
               <div className="text-[12px] text-newTableText">
-                {t('page_of', 'Page {page} of {total}', {
+                {t('page_of', 'Page {{page}} of {{total}}', {
                   page: String(page + 1),
                   total: String(totalPages),
                 })}
