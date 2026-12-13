@@ -167,6 +167,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController.createUser`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+- Refresh fails closed for deactivated accounts. `AuthService.refreshAccessToken`
+  resolves the session owner *before* rotating and rejects `activated === false`, so a
+  deactivated account gets no login success, no JWT and no fresh refresh token. The
+  pre-activation session is deliberately left intact so email activation can still use it.
 
 ## Collaboration design permissions
 

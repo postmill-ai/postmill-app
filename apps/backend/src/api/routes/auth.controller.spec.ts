@@ -759,7 +759,7 @@ describe('AuthController — F1 behavioural tests', () => {
           .mockResolvedValue({ id: 'sess-1', userId: 'u1', tokenHash: 'old-hash', revokedAt: null, expiresAt: new Date(Date.now() + 86400000) }),
         rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
         extendSession: vi.fn().mockResolvedValue({ count: 1 }),
-        getUserById: vi.fn().mockResolvedValue({ id: 'u1', email: 'a@b.com' }),
+        getUserById: vi.fn().mockResolvedValue({ id: 'u1', email: 'a@b.com', activated: true }),
       };
       const service = makeAuthServiceWithUsers(users);
 
@@ -807,6 +807,8 @@ describe('AuthController — F1 behavioural tests', () => {
 
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired refresh token' });
+      // No login success: a rejected refresh must not mint auth/refresh cookies.
+      expect(res.cookie).not.toHaveBeenCalled();
     });
 
     it('accepts an empty body under the global validation pipe (cookie-only refresh)', async () => {
