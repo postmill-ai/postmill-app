@@ -1,12 +1,13 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files' };
+const uploaderProps = vi.hoisted(() => ({ current: null as any }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -34,9 +35,13 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
   useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(false) }),
 }));
-// The uploader pulls in Uppy, which is heavy and irrelevant here.
+// The uploader pulls in Uppy, which is heavy and irrelevant here. Keep the
+// latest props so a test can emit a completed batch.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: () => <div data-testid="uploader" />,
+  FileUploader: (props: any) => {
+    uploaderProps.current = props;
+    return <div data-testid="uploader" />;
+  },
 }));
 
 import { FileManager } from './file-manager';
@@ -93,6 +98,7 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockReplace.mockReset();
   mockPushState.mockClear();
+  uploaderProps.current = null;
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
   respondWith();
@@ -333,6 +339,113 @@ describe('FileManager URL sync', () => {
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
     expect(mockPushState).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileManager upload destination notice', () => {
+  const completeUpload = (files: { id?: string; folderId?: string | null }[]) => {
+    act(() => uploaderProps.current.onUploadComplete(files));
+  };
+
+  const openFolder = async (name: string) => {
+    fireEvent.click(await screen.findByLabelText(`Open folder ${name}`));
+  };
+
+  const backToAllFiles = async () => {
+    const trail = await screen.findByLabelText('Folder path');
+    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+  };
+
+  const startInBrandAssetsThenLeave = async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+    await backToAllFiles();
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  };
+
+  it('names the folder that received a batch after the user switched away', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }, { id: 'f2', folderId: 'd1' }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+    expect(screen.getByText('Upload complete')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('stays visible until dismissed', async () => {
+    await startInBrandAssetsThenLeave();
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+    await screen.findByText('Files uploaded to "Brand assets"');
+
+    fireEvent.click(screen.getByLabelText('Dismiss upload notice'));
+
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('does not add a notice when the batch landed in the open folder', async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('names All Files when a root batch finishes while a folder is open', async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    completeUpload([{ id: 'f1', folderId: null }]);
+
+    expect(await screen.findByText('Files uploaded to "All Files"')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  });
+
+  it('only names destinations outside the open folder in a mixed batch', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }, { id: 'f2', folderId: null }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+    expect(screen.queryByText('Files uploaded to "All Files"')).toBeNull();
+  });
+
+  it('keeps earlier destinations when another batch finishes', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+    await screen.findByText('Files uploaded to "Brand assets"');
+
+    completeUpload([{ id: 'f1', folderId: 'deleted-folder' }]);
+
+    expect(await screen.findByText('Files uploaded to another folder')).toBeTruthy();
+    expect(screen.getByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('ignores rows that were refused before they were saved', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ folderId: 'd1' }, { folderId: null }]);
+
+    expect(screen.queryByText('Upload complete')).toBeNull();
+  });
+
+  it('falls back to a generic destination when the folder is unknown', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'deleted-folder' }]);
+
+    expect(await screen.findByText('Files uploaded to another folder')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
   });
 });
 
