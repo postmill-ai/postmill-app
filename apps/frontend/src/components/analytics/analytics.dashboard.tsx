@@ -2,7 +2,6 @@
 
 import { FC, useCallback, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import Link from 'next/link';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import useSWR from 'swr';
@@ -29,6 +28,9 @@ import { UsageTab } from './views/usage.tab';
 import { PostAnalyticsDrawer } from './post-analytics.drawer';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
 
 function getDefaultFrom(): string {
   return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
@@ -106,6 +108,7 @@ export const AnalyticsDashboard: FC = () => {
         integrationId: i.id,
         name: i.name,
         identifier: i.identifier,
+        providerName: i.providerName,
         picture: i.picture,
       })),
     [integrations]
@@ -187,6 +190,7 @@ export const AnalyticsDashboard: FC = () => {
           dir: (searchParams.get('dir') as 'asc' | 'desc') || 'desc',
           page: +(searchParams.get('page') || 1),
           limit: 25,
+          tz: getTimezone(),
           campaigns: selectedCampaigns,
         }
       : undefined
@@ -266,14 +270,15 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const handleSelectDate = useCallback(
-    (date: string) => {
+    (date: string, metric?: string) => {
       if (date) {
-        // The day drill needs a metric — a chart point click only carries the
-        // date, so default to the chart's displayed metric (the first KPI) or
-        // the drawer would never open while the URL still gained ?focusDate.
         updateParams({
           focusDate: date,
-          metric: drillMetric || overviewData?.kpis?.[0]?.metric,
+          metric:
+            metric ||
+            drillMetric ||
+            overviewData?.groups?.find((group) => group.primary)?.metric ||
+            overviewData?.kpis?.[0]?.metric,
         });
         return;
       }
@@ -304,6 +309,24 @@ export const AnalyticsDashboard: FC = () => {
       focusDate: undefined,
       focusPost: undefined,
       tab: undefined,
+    });
+  }, [updateParams]);
+
+  const hasActiveFilters = Boolean(
+    selectedChannels.length ||
+    selectedCampaigns.length ||
+    from !== getDefaultFrom() ||
+    to !== getDefaultTo()
+  );
+
+  const clearFilters = useCallback(() => {
+    updateParams({
+      from: undefined,
+      to: undefined,
+      compare: undefined,
+      integrations: undefined,
+      campaigns: undefined,
+      page: undefined,
     });
   }, [updateParams]);
 
@@ -418,27 +441,20 @@ export const AnalyticsDashboard: FC = () => {
           />
 
           {showEmptyBlock && (
-            <div className="flex flex-col items-center justify-center py-[48px] px-[24px] mb-[16px] bg-newBgColorInner border border-newTableBorder rounded-[12px]">
-              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-newTableText mb-[16px]">
-                <path d="M18 20V10" />
-                <path d="M12 20V4" />
-                <path d="M6 20v-6" />
-              </svg>
-              <div className="text-[16px] font-[600] text-textColor mb-[8px]">
-                {t('analytics_empty_title', 'No analytics data yet')}
-              </div>
-              <div className="text-[13px] text-newTableText text-center max-w-[420px] mb-[20px]">
-                {t('analytics_empty_desc', 'Analytics appears after your first scheduled collection (requires connected channels and background jobs configured).')}
-              </div>
-              <Link
-                href="/settings/channels"
-                className="inline-flex items-center gap-[8px] px-[16px] py-[8px] bg-btnPrimary text-white text-[13px] font-[500] rounded-[8px] hover:opacity-90 transition-opacity"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
-                </svg>
-                {t('analytics_connect_channels', 'Connect channels')}
-              </Link>
+            <div className="mb-[16px] bg-newBgColorInner border border-newTableBorder rounded-[12px]">
+              <OnboardingEmptyState
+                panel
+                icon={hasActiveFilters ? <FilterIcon /> : <ChartIcon />}
+                title={hasActiveFilters
+                  ? t('comment_inbox.no_filtered_results', 'Nothing matches these filters')
+                  : t('analytics_empty_title', 'No analytics data yet')}
+                description={hasActiveFilters
+                  ? t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')
+                  : t('analytics_empty_desc', 'Analytics appears after your first scheduled collection (requires connected channels and background jobs configured).')}
+                topic="analytics"
+                filtered={hasActiveFilters}
+                onClearFilters={clearFilters}
+              />
             </div>
           )}
 
@@ -500,7 +516,7 @@ export const AnalyticsDashboard: FC = () => {
           )}
           {tab === 'shortlinks' && (
             <ErrorBoundary>
-              <ShortlinksTab from={from} to={to} />
+              <ShortlinksTab from={from} to={to} filtered={hasActiveFilters} onClearFilters={clearFilters} />
             </ErrorBoundary>
           )}
           {tab === 'posts' && (
@@ -514,8 +530,11 @@ export const AnalyticsDashboard: FC = () => {
                 limit={25}
                 sort={searchParams.get('sort') || 'publishedAt'}
                 dir={(searchParams.get('dir') as 'asc' | 'desc') || 'desc'}
+                overviewHasActivity={overviewData?.kpis.some((kpi) => kpi.total > 0)}
                 onPageChange={handlePageChange}
                 onSortChange={handleSortChange}
+                filtered={hasActiveFilters}
+                onClearFilters={clearFilters}
               />
             </ErrorBoundary>
           )}

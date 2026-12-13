@@ -65,7 +65,7 @@ const HeroPair: React.FC = () => {
           }}
         />
         <div className="relative flex flex-col gap-[8px] flex-1">
-          <span className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText">
+          <span className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText dark:text-headingAccent">
             {t('media_index_hero_manual', 'Start from a canvas')}
           </span>
           <span className="text-[22px] mobile:text-[20px] font-[700] tracking-[-0.02em] text-textColor">
@@ -90,7 +90,7 @@ const HeroPair: React.FC = () => {
         className="group relative overflow-hidden rounded-[14px] border border-newTableBorder bg-newBgColorInner p-[22px] mobile:p-[18px] flex flex-col gap-[10px] min-h-[188px] hover:border-[#2B5CD3]/50 transition-colors"
       >
         <div className="flex flex-col gap-[8px] flex-1">
-          <span className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText">
+          <span className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText dark:text-headingAccent">
             {t('media_index_hero_generated', 'Start from a sentence')}
           </span>
           <span className="text-[22px] mobile:text-[20px] font-[700] tracking-[-0.02em] text-textColor">
@@ -230,7 +230,7 @@ export const MediaIndex: React.FC = () => {
 
       <section className="flex flex-col gap-[12px]">
         <div className="flex flex-col gap-[4px]">
-          <h2 className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText">
+          <h2 className="eyebrow-label">
             {t('media_section_free_assets', 'Free assets')}
           </h2>
           <p className="text-[13px] text-newTableText">
@@ -272,7 +272,7 @@ export const MediaIndex: React.FC = () => {
 
       <section className="flex flex-col gap-[12px]">
         <div className="flex flex-wrap items-center justify-between gap-[10px]">
-          <h2 className="text-[11px] font-[600] uppercase tracking-[0.14em] text-newTableText">
+          <h2 className="eyebrow-label">
             {t('media_section_ai_media', 'AI Media')}
           </h2>
           {showFilters && (

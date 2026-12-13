@@ -22,7 +22,7 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
-import { uniq, uniqBy } from 'lodash';
+import { uniqBy } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -280,6 +280,24 @@ export class IntegrationService {
       }
     }
 
+    if (type === 'social' && username && result?.id) {
+      try {
+        if (isInngestEnabled()) {
+          await inngest.send({
+            name: 'post/import-published',
+            data: { integrationId: result.id, organizationId: org },
+            id: `post_import_${org}_${result.id}_${randomUUID()}`,
+          });
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to enqueue post/import-published for integration ${result.id}: ${
+            (err as any)?.message
+          }`
+        );
+      }
+    }
+
     return result;
   }
 
@@ -289,8 +307,12 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  getIntegrationsHealth(org: string) {
+    return this._integrationRepository.getIntegrationsHealth(org);
+  }
+
   async getHealthSummary(org: string) {
-    const list = await this._integrationRepository.getIntegrationsHealth(org);
+    const list = await this.getIntegrationsHealth(org);
     return list.filter((i) => i.refreshNeeded || i.disabled);
   }
 
@@ -314,14 +336,14 @@ export class IntegrationService {
             orgId
           ).catch(() => undefined)
         : undefined;
-      const { refreshToken, accessToken, expiresIn } =
+      const { refreshToken, accessToken, expiresIn, name } =
         await provider.refreshToken(refresh, clientInformation);
 
       if (!refreshToken || !accessToken || !expiresIn) {
         return false;
       }
 
-      return { refreshToken, accessToken, expiresIn };
+      return { refreshToken, accessToken, expiresIn, name };
     } catch (e) {
       return false;
     }
@@ -393,13 +415,15 @@ export class IntegrationService {
         continue;
       }
 
-      const { refreshToken, accessToken, expiresIn } = data;
+      const { refreshToken, accessToken, expiresIn, name } = data;
 
       await this.createOrUpdateIntegration(
         undefined,
         !!provider.oneTimeToken,
         integration.organizationId,
-        integration.name,
+        integration.providerIdentifier === 'pinterest'
+          ? name || integration.name
+          : integration.name,
         undefined,
         'social',
         integration.internalId,
@@ -568,6 +592,22 @@ export class IntegrationService {
       return [];
     }
 
+    const failureKey = `integration-failed:${org.id}:${integration}:${date}`;
+    const fail = async (err: unknown): Promise<never> => {
+      await ioRedis
+        .set(
+          failureKey,
+          '1',
+          'EX',
+          !process.env.NODE_ENV || process.env.NODE_ENV === 'development' ? 60 : 600
+        )
+        .catch(() => undefined);
+      throw err;
+    };
+    if (!forceRefresh && (await ioRedis.get(failureKey))) {
+      throw new Error('Analytics refresh failed recently');
+    }
+
     if (
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
@@ -576,7 +616,7 @@ export class IntegrationService {
         getIntegration
       );
       if (!data) {
-        return [];
+        return fail(new Error('Failed to refresh integration token'));
       }
 
       const { accessToken } = data;
@@ -589,17 +629,7 @@ export class IntegrationService {
         }
       } else {
         await this.disconnectChannel(org.id, getIntegration);
-        // Negative cache: without it, every analytics view re-attempts the
-        // live token refresh (and re-disconnects) for this integration.
-        await ioRedis.set(
-          `integration:${org.id}:${integration}:${date}`,
-          JSON.stringify([]),
-          'EX',
-          !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
-            ? 60
-            : 600
-        );
-        return [];
+        return fail(new Error('Integration token refresh returned no access token'));
       }
     }
 
@@ -635,6 +665,7 @@ export class IntegrationService {
             ? 1
             : 3600
         );
+        await ioRedis.del(failureKey).catch(() => undefined);
         return loadAnalytics;
       } catch (e) {
         if (e instanceof RefreshToken) {
@@ -645,17 +676,7 @@ export class IntegrationService {
             (e as any)?.message
           }`
         );
-        // Negative cache: the analytics live fallback calls this per dashboard
-        // view, so without it a persistently failing integration re-fires the
-        // full provider fan-out (incl. token refresh) on every view.
-        await ioRedis.set(
-          `integration:${org.id}:${integration}:${date}`,
-          JSON.stringify([]),
-          'EX',
-          !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
-            ? 60
-            : 600
-        );
+        return fail(e);
       }
     }
 
@@ -814,21 +835,17 @@ export class IntegrationService {
 
   async findFreeDateTime(
     orgId: string,
-    integrationsId?: string
-  ): Promise<number[]> {
+    integrationIds?: string[]
+  ): Promise<{ id: string; times: number[] }[]> {
     const findTimes = await this._integrationRepository.getPostingTimes(
       orgId,
-      integrationsId
+      integrationIds
     );
-    return uniq(
-      findTimes.reduce((all: any, current: any) => {
-        return [
-          ...all,
-          ...JSON.parse(current.postingTimes).map(
-            (p: { time: number }) => p.time
-          ),
-        ];
-      }, [] as number[])
-    );
+    return findTimes.map((current) => ({
+      id: current.id,
+      times: JSON.parse(current.postingTimes).map(
+        (postingTime: { time: number }) => postingTime.time
+      ),
+    }));
   }
 }

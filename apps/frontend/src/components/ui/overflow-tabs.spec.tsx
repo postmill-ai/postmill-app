@@ -51,6 +51,13 @@ describe('splitOverflowItems', () => {
     }
   });
 
+  it('supports an independent desktop limit while keeping three mobile items', () => {
+    const { visible, overflow } = splitOverflowItems(items(12), 'k11', 7);
+    expect(visible).toHaveLength(7);
+    expect(visible.at(-1)?.key).toBe('k11');
+    expect(overflow).toHaveLength(5);
+  });
+
   it('handles the boundary counts', () => {
     expect(splitOverflowItems([], 'x').visible).toHaveLength(0);
     expect(splitOverflowItems(items(4), 'k3').visible.map((i) => i.key)).toEqual([
@@ -63,6 +70,15 @@ describe('splitOverflowItems', () => {
 });
 
 describe('OverflowTabs', () => {
+  it('uses white text on the active solid pill in every theme', () => {
+    render(<OverflowTabs items={items(3)} activeKey="k0" variant="pill" ariaLabel="Tabs" />);
+
+    const active = screen.getByRole('tab', { name: 'Tab 0' });
+    expect(active.className).toContain('bg-btnPrimary');
+    expect(active.className).toContain('text-white');
+    expect(active.className).not.toContain('text-btnText');
+  });
+
   it('renders three inline and the rest behind the ⋮', () => {
     render(<OverflowTabs items={items(7)} activeKey="k0" ariaLabel="More tabs" />);
 
@@ -77,6 +93,62 @@ describe('OverflowTabs', () => {
   it('renders no overflow trigger when nothing overflows', () => {
     render(<OverflowTabs items={items(3)} activeKey="k0" ariaLabel="More tabs" />);
     expect(screen.queryByRole('button', { name: 'More tabs' })).toBeNull();
+  });
+
+  it('keeps viewport-based folding as the default for existing callers', () => {
+    const { container } = render(
+      <OverflowTabs items={items(7)} activeKey="k0" ariaLabel="More tabs" />
+    );
+
+    expect(container.firstElementChild?.className).not.toContain('@container');
+    expect(document.querySelector('[data-overflow-slot="desktop-only"]')?.className)
+      .toContain('mobile:hidden');
+    expect(screen.getByRole('button', { name: 'More tabs' }).parentElement?.parentElement?.className)
+      .toContain('mobile:flex');
+  });
+
+  it('folds against its own container when container-aware', () => {
+    const { container } = render(
+      <OverflowTabs items={items(7)} activeKey="k0" containerAware ariaLabel="More tabs" />
+    );
+
+    expect(container.firstElementChild?.className).toContain('@container');
+    expect(document.querySelector('[data-overflow-slot="desktop-only"]')?.className)
+      .toContain('@max-[1025px]:hidden');
+    expect(screen.getByRole('button', { name: 'More tabs' }).parentElement?.parentElement?.className)
+      .toContain('@max-[1025px]:flex');
+  });
+
+  it('passes container-aware hiding through custom item slot props', () => {
+    render(
+      <OverflowTabs
+        items={items(7)}
+        activeKey="k0"
+        containerAware
+        ariaLabel="More tabs"
+        renderItem={(item, { hiddenOnOverflow, slotProps }) => (
+          <button {...slotProps}>
+            {item.label}:{String(hiddenOnOverflow)}
+          </button>
+        )}
+      />
+    );
+
+    const tail = document.querySelector('[data-overflow-slot="desktop-only"]');
+    expect(tail?.className).toContain('@max-[1025px]:hidden');
+    expect(tail?.textContent).toContain('true');
+  });
+
+  it('can wrap pills without a forced minimum row width or horizontal scrolling', () => {
+    render(
+      <OverflowTabs items={items(6)} activeKey="k0" variant="pill" wrap ariaLabel="More tabs" />
+    );
+
+    const track = screen.getByRole('tablist');
+    expect(track.className).toContain('overflow-visible');
+    expect(track.firstElementChild?.className).toContain('flex-wrap');
+    expect(track.firstElementChild?.className).toContain('min-w-0');
+    expect(track.firstElementChild?.className).not.toContain('min-w-max');
   });
 
   it('keeps the desktop order stable when the active item is pulled forward', () => {
@@ -242,12 +314,72 @@ describe('OverflowTabs', () => {
       { key: 'e', label: 'E', section: 'AI Media' },
       { key: 'f', label: 'F', section: 'Content Pack' },
     ];
-    render(<OverflowTabs items={sectioned} activeKey="a" ariaLabel="More tools" />);
+    const { container } = render(
+      <OverflowTabs items={sectioned} activeKey="a" ariaLabel="More tools" />
+    );
+    expect(container.querySelector('[data-slot="tabs-section"]')).toBeNull();
+    expect(screen.queryByText('AI Media:')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
 
     const menu = screen.getByRole('menu');
     expect(within(menu).getByText('AI Media')).toBeTruthy();
     expect(within(menu).getByText('Content Pack')).toBeTruthy();
+  });
+
+  it('keeps mobile at three while folding a larger desktop set behind its own menu', () => {
+    render(
+      <OverflowTabs items={items(12)} activeKey="k11" maxVisible={7} ariaLabel="More tabs" />
+    );
+
+    expect(inlineNames()).toEqual(['Tab 0', 'Tab 1', 'Tab 11']);
+    const triggers = screen.getAllByRole('button', { name: 'More tabs' });
+    expect(triggers).toHaveLength(2);
+    fireEvent.click(triggers[1]);
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(5);
+    expect(within(menu).queryByRole('menuitem', { name: 'Tab 11' })).toBeNull();
+  });
+
+  it('applies rich labels and accessible names to inline and overflow navigation', () => {
+    const richItems: OverflowTabItem[] = [
+      {
+        key: 'first',
+        label: <span>First destination</span>,
+        ariaLabel: 'First destination (leaves Settings)',
+        href: '/first',
+      },
+      ...items(3).slice(1).map((item) => ({ ...item, href: `/${item.key}` })),
+      {
+        key: 'last',
+        label: (
+          <span>
+            <span>Last destination</span>
+            <span>Opens Last destination</span>
+          </span>
+        ),
+        ariaLabel: 'Last destination (leaves Settings)',
+        href: '/last',
+      },
+    ];
+    render(
+      <OverflowTabs
+        items={richItems}
+        semantics="nav"
+        mobileOnly
+        ariaLabel="More sections"
+      />,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'First destination (leaves Settings)' }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'More sections' }));
+    const last = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: 'Last destination (leaves Settings)',
+    });
+    expect(last.getAttribute('href')).toBe('/last');
+    expect(within(last).getByText('Opens Last destination')).toBeTruthy();
   });
 
   it('skips the desktop copies entirely when the host is mobile-only', () => {

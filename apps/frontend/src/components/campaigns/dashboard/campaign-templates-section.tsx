@@ -7,7 +7,6 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -96,7 +95,6 @@ export const CampaignTemplatesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              date={newDayjs()}
               set={parsed || undefined}
               integrations={integrations || []}
               allIntegrations={integrations || []}

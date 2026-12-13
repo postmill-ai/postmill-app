@@ -77,11 +77,14 @@ describe('DesignController', () => {
     listBatches: ReturnType<typeof vi.fn>;
     getBatch: ReturnType<typeof vi.fn>;
     getDesign: ReturnType<typeof vi.fn>;
+    getExportedFormats: ReturnType<typeof vi.fn>;
+    getExportedFormatsBatch: ReturnType<typeof vi.fn>;
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
     deleteDesign: ReturnType<typeof vi.fn>;
     listTemplates: ReturnType<typeof vi.fn>;
     getTemplate: ReturnType<typeof vi.fn>;
+    renderTemplatePreview: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     deleteTemplate: ReturnType<typeof vi.fn>;
     getFolderTree: ReturnType<typeof vi.fn>;
@@ -124,11 +127,14 @@ describe('DesignController', () => {
       listBatches: vi.fn(),
       getBatch: vi.fn(),
       getDesign: vi.fn(),
+      getExportedFormats: vi.fn(),
+      getExportedFormatsBatch: vi.fn(),
       createDesign: vi.fn(),
       updateDesign: vi.fn(),
       deleteDesign: vi.fn(),
       listTemplates: vi.fn(),
       getTemplate: vi.fn(),
+      renderTemplatePreview: vi.fn(),
       createTemplate: vi.fn(),
       deleteTemplate: vi.fn(),
       getFolderTree: vi.fn(),
@@ -351,6 +357,41 @@ describe('DesignController', () => {
     it('returns 404 for a batch outside the org', async () => {
       designService.getBatch.mockResolvedValue(null);
       await expect(controller.getBatch(org, 'foreign')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('GET /media/designs/exported-formats/:fileId', () => {
+    it('delegates with the organization and applies media-read gates', async () => {
+      const formats = { design: null, sourceFileId: 'file-1', sourceOutputId: null, formats: [] };
+      designService.getExportedFormats.mockResolvedValue(formats);
+
+      await expect(controller.getExportedFormats(org, 'file-1')).resolves.toBe(formats);
+      expect(designService.getExportedFormats).toHaveBeenCalledWith('org-1', 'file-1');
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignController.prototype.getExportedFormats))
+        .toEqual({ resource: 'media', action: 'read' });
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormats))
+        .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+  });
+
+  describe('GET /media/designs/exported-formats', () => {
+    it('deduplicates ids, delegates with the organization, and applies media-read gates', async () => {
+      const results = { plain: { design: null, sourceFileId: 'plain', sourceOutputId: null, formats: [] } };
+      designService.getExportedFormatsBatch.mockResolvedValue(results);
+
+      await expect(controller.getExportedFormatsBatch(org, { ids: ' plain,design-1,plain,, ' }))
+        .resolves.toEqual({ results });
+      expect(designService.getExportedFormatsBatch).toHaveBeenCalledWith('org-1', ['plain', 'design-1']);
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignController.prototype.getExportedFormatsBatch))
+        .toEqual({ resource: 'media', action: 'read' });
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignController.prototype.getExportedFormatsBatch))
+        .toEqual([[AuthorizationActions.Read, Sections.MEDIA]]);
+    });
+
+    it('rejects more than 100 ids', async () => {
+      const ids = Array.from({ length: 101 }, (_, index) => `file-${index}`).join(',');
+      await expect(controller.getExportedFormatsBatch(org, { ids })).rejects.toBeInstanceOf(BadRequestException);
+      expect(designService.getExportedFormatsBatch).not.toHaveBeenCalled();
     });
   });
 
@@ -941,6 +982,37 @@ describe('DesignController', () => {
       const targeted = { designIds: ['d1'], forceSourceThumbnails: true };
       expect(await controller.regenPreviews(org, targeted)).toBe(result);
       expect(designService.regenPreviews).toHaveBeenCalledWith('org-1', targeted);
+    });
+  });
+
+  describe('GET /media/design-templates/:id/preview', () => {
+    it('uses media-read gates and returns the selected output PNG with short-lived private caching', async () => {
+      const png = Buffer.from('template-png');
+      designService.renderTemplatePreview.mockResolvedValue(png);
+      const res = { setHeader: vi.fn(), end: vi.fn() } as any;
+
+      await templateController.preview(org, 't1', res, '1');
+
+      expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 1);
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
+      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, max-age=60');
+      expect(res.end).toHaveBeenCalledWith(png);
+      expect(Reflect.getMetadata(CHECK_POLICIES_KEY, DesignTemplateController.prototype.preview)).toEqual([
+        [AuthorizationActions.Read, Sections.MEDIA],
+      ]);
+      expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, DesignTemplateController.prototype.preview)).toEqual({
+        resource: 'media', action: 'read',
+      });
+    });
+
+    it('defaults to the primary output and rejects malformed indexes', async () => {
+      designService.renderTemplatePreview.mockResolvedValue(Buffer.from('png'));
+      const res = { setHeader: vi.fn(), end: vi.fn() } as any;
+      await templateController.preview(org, 't1', res);
+      expect(designService.renderTemplatePreview).toHaveBeenCalledWith('org-1', 't1', 0);
+
+      await expect(templateController.preview(org, 't1', res, '1.5')).rejects.toBeInstanceOf(BadRequestException);
+      expect(designService.renderTemplatePreview).toHaveBeenCalledTimes(1);
     });
   });
 

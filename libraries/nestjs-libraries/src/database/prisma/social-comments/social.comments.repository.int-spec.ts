@@ -1,0 +1,93 @@
+import { inject } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import {
+  PrismaRepository,
+  PrismaService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import { SocialCommentsRepository } from './social.comments.repository';
+
+describe('SocialCommentsRepository cursor pagination (integration)', () => {
+  it('returns comments tied at a page boundary exactly once', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new SocialCommentsRepository(
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+    );
+    const organizationId = randomUUID();
+    const integrationId = randomUUID();
+    const postId = randomUUID();
+    const timestamp = new Date('2026-12-01T12:00:00.000Z');
+    const ids = [
+      '00000000-0000-4000-8000-000000000003',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000001',
+    ];
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'Cursor test org' } });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          organizationId,
+          internalId: integrationId,
+          name: 'Cursor test channel',
+          providerIdentifier: 'x',
+          type: 'x',
+          token: 'not-a-real-token',
+        },
+      });
+      await prisma.post.create({
+        data: {
+          id: postId,
+          organizationId,
+          integrationId,
+          group: 'cursor-test',
+          content: 'Original post',
+          publishDate: timestamp,
+        },
+      });
+      await prisma.socialComment.createMany({
+        data: ids.map((id, index) => ({
+          id,
+          organizationId,
+          postId,
+          integrationId,
+          platformCommentId: `platform-${index}`,
+          authorId: `author-${index}`,
+          authorName: `Author ${index}`,
+          content: `Comment ${index}`,
+          platformCreatedAt: timestamp,
+        })),
+      });
+
+      const inboxPage1 = await repository.getInbox(organizationId, 'unused-user', { limit: 2 });
+      const inboxPage2 = await repository.getInbox(organizationId, 'unused-user', {
+        limit: 2,
+        cursor: inboxPage1.nextCursor,
+        cursorId: inboxPage1.nextCursorId,
+      });
+
+      expect(inboxPage1.comments.map((comment) => comment.id)).toEqual([ids[0], ids[1]]);
+      expect(inboxPage1.nextCursorId).toBe(ids[1]);
+      expect(inboxPage2.comments.map((comment) => comment.id)).toEqual([ids[2]]);
+      expect(inboxPage2.nextCursor).toBeUndefined();
+      expect(inboxPage2.nextCursorId).toBeUndefined();
+
+      const postPage1 = await repository.getComments(organizationId, postId, undefined, 2);
+      const postPage2 = await repository.getComments(
+        organizationId,
+        postId,
+        timestamp.toISOString(),
+        2,
+        postPage1[postPage1.length - 1].id,
+      );
+      expect([...postPage1, ...postPage2].map((comment) => comment.id)).toEqual(ids);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
