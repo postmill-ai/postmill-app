@@ -3,9 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import {
   NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
+  flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
@@ -174,6 +176,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 
   afterEach(() => {
+    flushExpiredNoWorkspaceBatchNotices();
     while (isNoWorkspaceBatchActive()) {
       endNoWorkspaceBatch();
     }
@@ -250,6 +253,34 @@ describe('LayoutContext afterRequest — no workspace', () => {
     // Once the batch settles, ordinary requests route as before.
     expect(afterBatch).toBe(false);
     expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an expired export batch before the cap-triggered redirect', async () => {
+    vi.useFakeTimers();
+    try {
+      window.history.pushState({}, '', '/files');
+      const flushNotice = vi.fn();
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        flushNotice
+      );
+      vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+
+      // The export is still in flight but it already uploaded outputs; the
+      // poll's NO_WORKSPACE must route and report them rather than drop them.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(false);
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+      expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+      endNoWorkspaceBatch(flushNotice);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops deferring unmarked requests once a batch overruns the deadline', async () => {

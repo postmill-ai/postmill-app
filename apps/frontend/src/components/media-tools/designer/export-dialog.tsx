@@ -1469,6 +1469,17 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     // The uploads that already landed before the workspace was lost; the
     // deferred-redirect cleanup in `finally` reports this many.
     let exportedCount = retryFailedOnly ? savedFiles.length : 0;
+    // How many of those were already stashed for /no-workspace. Reporting the
+    // delta keeps the count right when this runs more than once (a pending
+    // redirect at settle, then the `finally`) and when the layout flushes a
+    // batch that overran its deferral bound.
+    let reportedCount = 0;
+    const reportCompletedExports = () => {
+      const delta = exportedCount - reportedCount;
+      if (delta <= 0) return;
+      stashNoWorkspaceSavedMedia(delta);
+      reportedCount = exportedCount;
+    };
     // Settle the deferred redirect at most once per run. The `finally` repeats
     // the call to cover cancel/throw paths, and it must not stash twice while
     // another batch still owns the navigation.
@@ -1482,11 +1493,11 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
      *
      * Returns true when a redirect was pending for this run.
      */
-    const settleDeferredNoWorkspaceRedirect = (count: number) => {
+    const settleDeferredNoWorkspaceRedirect = () => {
       if (workspaceRedirectSettled) return true;
       if (!isNoWorkspaceRedirectPending()) return false;
       workspaceRedirectSettled = true;
-      if (count > 0) stashNoWorkspaceSavedMedia(count);
+      reportCompletedExports();
       markNoWorkspaceRedirectPending();
       if (consumeNoWorkspaceRedirectPending()) navigateToNoWorkspace();
       return true;
@@ -1630,15 +1641,24 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       // Hold the layout's NO_WORKSPACE redirect for the whole batch: uploads
       // already in Files must be reported, not unloaded with the tab. The
       // export deadline is far above a save's, and each settled output re-arms
-      // it so only a task that hangs can reach the cap.
+      // it so only a task that hangs can reach the cap. If a task hangs past
+      // the cap, the layout still redirects; the flusher records the outputs
+      // that had already uploaded before the tab unloads.
       let batch: StaticExportBatchState;
-      beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS);
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        reportCompletedExports,
+      );
       try {
         batch = await runStaticExportBatch(tasks, uploadBlob, previous, {
           retryFailedOnly,
           outputId: retryOutputId,
           signal: controller.signal,
-          onTaskSettled: () => {
+          onTaskSettled: (_task, completedCount) => {
+            // Track uploads as they land, not only when the whole batch
+            // returns: a cap-triggered redirect can interrupt a still-running
+            // task after earlier outputs are already in Files.
+            exportedCount = completedCount;
             settled += 1;
             setExportProgress({ done: settled, total: tasks.length });
             extendNoWorkspaceBatchDeferral(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS);
@@ -1646,7 +1666,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           stopWhen: isNoWorkspaceExportFailure,
         });
       } finally {
-        endNoWorkspaceBatch();
+        endNoWorkspaceBatch(reportCompletedExports);
       }
       exportedCount = batch.completed.length;
       if (staticConfigurationVersionRef.current !== configurationVersion || staticExportRunRef.current !== run) return;
@@ -1655,7 +1675,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       if (batch.failures.some(isNoWorkspaceExportFailure)) {
         markNoWorkspaceRedirectPending();
       }
-      if (settleDeferredNoWorkspaceRedirect(exportedCount)) return;
+      if (settleDeferredNoWorkspaceRedirect()) return;
       if (controller.signal.aborted) return;
       const results: ExportedFile[] = batch.completed;
       const failures = batch.failures.map(localizeStaticExportFailure);
@@ -1700,7 +1720,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         // Cancel, a failure, or an unmount must not leave a deferred
         // NO_WORKSPACE unclaimed: without this the tab would sit on a
         // workspace it no longer belongs to.
-        settleDeferredNoWorkspaceRedirect(exportedCount);
+        settleDeferredNoWorkspaceRedirect();
         setExporting(false);
         staticRequestPhaseRef.current = 'idle';
         staticRenderAbortRef.current = null;

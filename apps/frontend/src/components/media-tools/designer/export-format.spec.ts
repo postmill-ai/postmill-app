@@ -514,9 +514,11 @@ describe('upload and resumable static batches', () => {
     const upload = vi.fn().mockResolvedValue({ id: 'file', path: '/files/file.jpg' });
     const settled: string[] = [];
     await runStaticExportBatch([first, second], upload, undefined, {
-      onTaskSettled: (task) => settled.push(task.outputId),
+      onTaskSettled: (task, completedCount) => settled.push(`${task.outputId}:${completedCount}`),
     });
-    expect(settled).toEqual(['out-1', 'out-2']);
+    // The running completed count lets the export report the files already in
+    // the library even if the batch is interrupted before it returns.
+    expect(settled).toEqual(['out-1:1', 'out-2:2']);
 
     const abort = new DesignerExportError({
       stage: 'render', output: 1, page: 1, format: 'jpeg', scale: 3, kind: 'abort', status: 'abort',

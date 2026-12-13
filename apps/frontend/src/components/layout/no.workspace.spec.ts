@@ -8,6 +8,7 @@ import {
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
   extendNoWorkspaceBatchDeferral,
+  flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
@@ -102,6 +103,7 @@ describe('NO_WORKSPACE batch', () => {
 describe('NO_WORKSPACE batch deferral deadline', () => {
   afterEach(() => {
     vi.useRealTimers();
+    flushExpiredNoWorkspaceBatchNotices();
     while (isNoWorkspaceBatchActive()) {
       endNoWorkspaceBatch();
     }
@@ -174,6 +176,42 @@ describe('NO_WORKSPACE batch deferral deadline', () => {
     expect(isNoWorkspaceBatchActive()).toBe(true);
     vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
     expect(isNoWorkspaceBatchActive()).toBe(false);
+  });
+
+  it('flushes the notice of an expired batch only when the redirect happens', () => {
+    vi.useFakeTimers();
+    const flushNotice = vi.fn();
+    beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS, flushNotice);
+
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS - 1);
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(2);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    // Expiry alone does not report anything: a slow task that recovers must
+    // not leave a stale saved-files notice behind.
+    expect(flushNotice).not.toHaveBeenCalled();
+
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).toHaveBeenCalledTimes(1);
+    // The flusher runs once; a second redirect has nothing left to report.
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the notice of a batch that settles after its deadline', () => {
+    vi.useFakeTimers();
+    const flushNotice = vi.fn();
+    beginNoWorkspaceBatch(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS, flushNotice);
+
+    vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    endNoWorkspaceBatch(flushNotice);
+
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(flushNotice).not.toHaveBeenCalled();
   });
 });
 

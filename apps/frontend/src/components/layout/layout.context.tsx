@@ -15,6 +15,7 @@ import {
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import {
+  flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
@@ -120,6 +121,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
             return true;
           }
           if (window.location.pathname !== '/no-workspace') {
+            // A batch may have overrun its deferral bound while still holding
+            // files that already reached the Files library. Record them now:
+            // the redirect unloads the tab before the batch can settle.
+            flushExpiredNoWorkspaceBatchNotices();
             navigateToNoWorkspace();
           }
           return false;

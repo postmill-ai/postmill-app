@@ -462,7 +462,12 @@ export const runStaticExportBatch = async (
     retryFailedOnly?: boolean;
     outputId?: string;
     signal?: AbortSignal;
-    onTaskSettled?: (task: StaticExportTask) => void;
+    /**
+     * Runs after every task settles. `completedCount` is how many outputs are
+     * in the Files library so far (including retried ones), so a caller can
+     * record progress before the whole batch returns.
+     */
+    onTaskSettled?: (task: StaticExportTask, completedCount: number) => void;
     /**
      * Stop the queue when a recorded failure means the rest cannot succeed
      * either (e.g. `NO_WORKSPACE`: the workspace is gone for every request).
@@ -503,7 +508,7 @@ export const runStaticExportBatch = async (
         serverCode: failure.serverCode,
       };
       failures.set(task.key, recorded);
-      options.onTaskSettled?.(task);
+      options.onTaskSettled?.(task, completed.size);
       if (options.stopWhen?.(recorded)) break;
       continue;
     }
@@ -538,11 +543,11 @@ export const runStaticExportBatch = async (
         serverCode: failure.serverCode,
       };
       failures.set(task.key, recorded);
-      options.onTaskSettled?.(task);
+      options.onTaskSettled?.(task, completed.size);
       if (options.stopWhen?.(recorded)) break;
       continue;
     }
-    options.onTaskSettled?.(task);
+    options.onTaskSettled?.(task, completed.size);
   }
 
   return {

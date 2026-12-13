@@ -22,6 +22,11 @@
  * (`NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS` by default) so a batch that never
  * settles cannot keep the tab from ever reaching /no-workspace; a batch that
  * keeps making progress can extend the deadline as it goes.
+ *
+ * A batch that outlives its bound can still have written files. It registers a
+ * notice flusher, which the layout runs just before a cap-triggered redirect
+ * (`flushExpiredNoWorkspaceBatchNotices`), so those files are reported even
+ * though the batch never settled and therefore never stashed its own count.
  */
 
 /** Session key holding the count of files saved just before the redirect. */
@@ -61,6 +66,23 @@ export function shouldDeferNoWorkspaceRedirect(
 let activeBatches = 0;
 let pendingRedirect = false;
 let deferralDeadline = 0;
+
+/** A batch's hook to report files it persisted, run just before a redirect. */
+type NoWorkspaceBatchNoticeFlusher = () => void;
+
+/**
+ * Notice flushers of the batches still inside their deadline. A batch registers
+ * one when it can hold already-uploaded files that a cap-triggered redirect
+ * must report even though the batch never settles.
+ */
+const activeBatchNoticeFlushers = new Set<NoWorkspaceBatchNoticeFlusher>();
+
+/**
+ * Flushers of batches that outlived their deadline while still in flight. They
+ * run only when the layout actually redirects: a slow batch that recovers and
+ * settles normally must not leave a stale saved-files notice behind.
+ */
+const expiredBatchNoticeFlushers = new Set<NoWorkspaceBatchNoticeFlusher>();
 
 /**
  * Upper bound on how long a save batch may hold the redirect.
@@ -110,6 +132,29 @@ function releaseExpiredBatches(): void {
   }
   activeBatches = 0;
   deferralDeadline = 0;
+  // The batch may still be in flight, so keep its notice flusher until the
+  // redirect actually happens or the batch settles.
+  for (const flushNotice of activeBatchNoticeFlushers) {
+    expiredBatchNoticeFlushers.add(flushNotice);
+  }
+  activeBatchNoticeFlushers.clear();
+}
+
+/**
+ * Report the files persisted by every batch that overran its deferral, just
+ * before the layout redirects to /no-workspace. A cap-triggered redirect means
+ * the batch never settled, so this is its only chance to record what already
+ * reached the Files library. Safe to call when nothing expired.
+ */
+export function flushExpiredNoWorkspaceBatchNotices(): void {
+  if (expiredBatchNoticeFlushers.size === 0) {
+    return;
+  }
+  const flushers = Array.from(expiredBatchNoticeFlushers);
+  expiredBatchNoticeFlushers.clear();
+  for (const flushNotice of flushers) {
+    flushNotice();
+  }
 }
 
 /**
@@ -119,12 +164,21 @@ function releaseExpiredBatches(): void {
  *
  * `maxDeferralMs` is how long this batch may hold the redirect without being
  * extended by {@link extendNoWorkspaceBatchDeferral}.
+ *
+ * `flushNotice` (optional) runs if the batch overruns that bound and the layout
+ * has to redirect anyway: it must stash the count of files the batch already
+ * persisted before the tab unloads. Pass the same function to
+ * {@link endNoWorkspaceBatch} so a late settlement removes it again.
  */
 export function beginNoWorkspaceBatch(
   maxDeferralMs: number = NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  flushNotice?: NoWorkspaceBatchNoticeFlusher,
 ): void {
   activeBatches += 1;
   holdDeferral(maxDeferralMs);
+  if (flushNotice) {
+    activeBatchNoticeFlushers.add(flushNotice);
+  }
 }
 
 /**
@@ -142,9 +196,19 @@ export function extendNoWorkspaceBatchDeferral(
   holdDeferral(maxDeferralMs);
 }
 
-/** Mark a batch as settled. Never goes below zero. */
-export function endNoWorkspaceBatch(): void {
+/**
+ * Mark a batch as settled. Never goes below zero. Pass the batch's
+ * `flushNotice` callback so a batch that settled after its deadline cannot
+ * leave a stale saved-files notice for a later redirect.
+ */
+export function endNoWorkspaceBatch(
+  flushNotice?: NoWorkspaceBatchNoticeFlusher,
+): void {
   activeBatches = Math.max(0, activeBatches - 1);
+  if (flushNotice) {
+    activeBatchNoticeFlushers.delete(flushNotice);
+    expiredBatchNoticeFlushers.delete(flushNotice);
+  }
   if (activeBatches === 0) {
     deferralDeadline = 0;
   }
