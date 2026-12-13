@@ -17,12 +17,29 @@ const fetchUploadApiEndpoint = async (
   return res.json();
 };
 
+/**
+ * Extra hooks for the local upload path. XHRUpload talks to
+ * `/files/upload-server` with a bare XMLHttpRequest, so it bypasses the
+ * `useFetch` wrapper and never sees `afterRequest` — the caller has to react to
+ * its responses itself.
+ */
+export type LocalUploadOptions = {
+  /**
+   * Whether Uppy should retry a failed request. XHRUpload retries every non-2xx
+   * response by default; a request that failed for a reason the caller handles
+   * itself (such as a revoked workspace) would only be repeated four times and
+   * delay the caller's notice.
+   */
+  shouldRetry?: (xhr: XMLHttpRequest) => boolean;
+};
+
 // Define the factory to return appropriate Uppy configuration
 export const getUppyUploadPlugin = (
   provider: string,
   fetch: any,
   backendUrl: string,
-  transloadit: string[] = []
+  transloadit: string[] = [],
+  localOptions: LocalUploadOptions = {}
 ) => {
   switch (provider) {
     case 'transloadit':
@@ -53,6 +70,8 @@ export const getUppyUploadPlugin = (
           // function: Uppy is instantiated once per component and evaluates this
           // per request, so a snapshot would go stale when the cookie rotates.
           headers: () => ({ ...csrfHeader() }),
+          shouldRetry: (xhr: XMLHttpRequest) =>
+            localOptions.shouldRetry ? localOptions.shouldRetry(xhr) : true,
         },
       };
 

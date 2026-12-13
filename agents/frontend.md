@@ -82,6 +82,13 @@ What the fetch wrapper does automatically:
   redirect forever, and the tab still reaches `/no-workspace`. Without this, an unmarked poll could
   unload the tab before the saved rows were reported, or a hung save could leave the composer locked
   on a workspace the user no longer belongs to.
+- Local (non-Transloadit) uploads need the same treatment because `XHRUpload` talks to
+  `/files/upload-server` with its own XMLHttpRequest and never reaches `afterRequest`. The uploader
+  begins the batch on `upload-start` and inspects the raw XHR: a `403 NO_WORKSPACE` is read from the
+  upload itself, Uppy's default retry is skipped for it, and once the batch settles the count of
+  files that already stored is stashed before the uploader routes. A poll that answers `NO_WORKSPACE`
+  while those uploads are in flight is deferred by the active batch, then picked up from
+  `isNoWorkspaceRedirectPending()` when the last upload completes.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

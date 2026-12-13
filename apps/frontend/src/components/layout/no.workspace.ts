@@ -14,11 +14,13 @@
  * notice that /no-workspace renders so the saved rows are not left for the user
  * to discover manually.
  *
- * The uploader also marks the whole batch with `beginNoWorkspaceSaveBatch`, so
- * every other in-flight request (app-wide polls included) defers too. Without
- * that, an unmarked 403 could still unload the tab mid-batch. That deferral is
- * capped by `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save that never
- * settles cannot keep the tab from ever reaching /no-workspace.
+ * The uploader also marks the whole media batch with
+ * `beginNoWorkspaceSaveBatch` — every `/files/save-media` batch and every local
+ * `/files/upload-server` upload — so every other in-flight request (app-wide
+ * polls included) defers too. Without that, an unmarked 403 could still unload
+ * the tab mid-batch. That deferral is capped by
+ * `NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS` so a save that never settles cannot
+ * keep the tab from ever reaching /no-workspace.
  */
 
 /** Session key holding the count of rows saved just before the redirect. */
@@ -47,14 +49,13 @@ export function shouldDeferNoWorkspaceRedirect(
 }
 
 /**
- * Number of save batches currently in flight.
+ * Number of media batches (save calls or local uploads) currently in flight.
  *
  * A per-request marker alone is not enough: app-wide polls (the unread-count
  * poll revalidates every 30s and on focus) can receive `NO_WORKSPACE` while a
  * batch is still saving and would unload the tab before the uploader stashes
- * what already persisted. While any save batch is active, every request
- * defers the redirect, and the uploader owns the route out when the batch
- * settles.
+ * what already persisted. While any batch is active, every request defers the
+ * redirect, and the uploader owns the route out when the batch settles.
  */
 let activeSaveBatches = 0;
 let pendingRedirect = false;
@@ -89,9 +90,9 @@ function releaseExpiredSaveBatches(): void {
 }
 
 /**
- * Mark a media-save batch as in flight. Always pair with
- * {@link endNoWorkspaceSaveBatch} in a `finally` block so a failed batch cannot
- * leave the redirect deferred forever.
+ * Mark a media batch (a save batch or a local upload) as in flight. Always pair
+ * with {@link endNoWorkspaceSaveBatch} in a `finally` block so a failed batch
+ * cannot leave the redirect deferred forever.
  */
 export function beginNoWorkspaceSaveBatch(): void {
   if (activeSaveBatches === 0) {
@@ -100,7 +101,7 @@ export function beginNoWorkspaceSaveBatch(): void {
   activeSaveBatches += 1;
 }
 
-/** Mark a media-save batch as settled. Never goes below zero. */
+/** Mark a media batch as settled. Never goes below zero. */
 export function endNoWorkspaceSaveBatch(): void {
   activeSaveBatches = Math.max(0, activeSaveBatches - 1);
   if (activeSaveBatches === 0) {
@@ -108,7 +109,7 @@ export function endNoWorkspaceSaveBatch(): void {
   }
 }
 
-/** Whether a media-save batch is still in flight (within the deferral cap). */
+/** Whether a media batch is still in flight (within the deferral cap). */
 export function isNoWorkspaceSaveBatchActive(): boolean {
   releaseExpiredSaveBatches();
   return activeSaveBatches > 0;
