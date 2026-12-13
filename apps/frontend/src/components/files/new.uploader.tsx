@@ -190,9 +190,16 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   }
 }
 
+/**
+ * The saved library row fields the completion path needs. A refused
+ * `/files/save-media` response is an error envelope with no `id`, so callers
+ * can tell a saved row from a failed save without re-reading the HTTP status.
+ */
+export type UploadedFile = { id?: string; folderId?: string | null };
+
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
-  onUploadSuccess: (result: any[]) => void;
+  onUploadSuccess: (files: UploadedFile[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
