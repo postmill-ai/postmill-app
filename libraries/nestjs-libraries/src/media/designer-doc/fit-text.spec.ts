@@ -55,6 +55,19 @@ describe('fitTextToBox with a case transform', () => {
     // from what it measured.
     expect(upper.lines).toEqual(['IIII', 'IIII']);
   });
+
+  it('uses transformed widths when choosing wrap points', () => {
+    const caseSensitiveMeasure: MeasureText = (value, size) =>
+      Array.from(value).reduce(
+        (width, char) => width + size * (/[A-Z]/.test(char) ? 0.7 : 0.4),
+        0
+      );
+    const box = { text: 'ii ii', width: 60, height: 500, fontSize: 20 };
+    expect(fitTextToBox(box, caseSensitiveMeasure).lines).toEqual(['ii ii']);
+    expect(
+      fitTextToBox({ ...box, textTransform: 'uppercase' }, caseSensitiveMeasure).lines
+    ).toEqual(['II', 'II']);
+  });
 });
 
 describe('paragraph spacing and first-line indent', () => {
