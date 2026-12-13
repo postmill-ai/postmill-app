@@ -487,7 +487,12 @@ const emitLocalUploadSuccess = async (
   uppy: any,
   file: ReturnType<typeof localResultFile>,
 ) => {
-  uppy.files[file.id] = { id: file.id, progress: {} };
+  uppy.files[file.id] = {
+    id: file.id,
+    name: file.name,
+    meta: file.meta,
+    progress: {},
+  };
   await act(async () => {
     await uppy.emit('upload-success', uppy.files[file.id], {
       status: 200,
@@ -546,6 +551,37 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
     expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
     expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('reports the stored files in the order the user added them', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // Concurrent XHRs finish out of order; the host still gets composer order.
+    await emitLocalUploadSuccess(
+      uppy,
+      localResultFile('file-2', 'b.png', 1),
+    );
+    await emitLocalUploadSuccess(
+      uppy,
+      localResultFile('file-1', 'a.png', 0),
+    );
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-3', name: 'c.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it('routes without a notice when no local file stored', async () => {
@@ -628,6 +664,32 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
 
     expect(configured.options.shouldRetry({ status: 403 })).toBe(false);
     expect(configured.options.shouldRetry({ status: 500 })).toBe(true);
+  });
+
+  it('releases the deferral when the batch ends without completing', async () => {
+    const { uppy } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // A cancelled batch never emits `complete`; the marker must not survive it.
+    await act(async () => {
+      await uppy.emit('cancel-all');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+
+    // The next batch still gets its own deferral.
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    await act(async () => {
+      await uppy.emit('error', new Error('upload failed'));
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
   it('keeps the deferral while another local upload is still running', async () => {

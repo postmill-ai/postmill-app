@@ -22,6 +22,7 @@ import {
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
   isNoWorkspaceRedirectPending,
+  isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   stashNoWorkspaceSavedMedia,
@@ -144,7 +145,10 @@ export function useUppyUploader(props: {
   // unaccounted for.
   const localBatchActiveRef = useRef(false);
   const localBatchFinishedRef = useRef(false);
-  const localPersistedRef = useRef<any[]>([]);
+  // Keep the added order alongside each stored row: a lost-workspace batch has
+  // to hand the host the same order the normal completion path does, and
+  // concurrent XHRs finish in whatever order the network returns them.
+  const localPersistedRef = useRef<{ body: any; order: number }[]>([]);
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -197,8 +201,17 @@ export function useUppyUploader(props: {
     };
 
     const beginLocalBatch = () => {
-      if (!isLocalUpload() || localBatchActiveRef.current) {
+      if (!isLocalUpload()) {
         return;
+      }
+      if (localBatchActiveRef.current) {
+        if (isNoWorkspaceSaveBatchActive()) {
+          return;
+        }
+        // The previous batch outlived the deferral cap without settling. Its
+        // marker no longer holds the redirect, so let this batch arm a fresh
+        // one instead of inheriting a flag that can never be released.
+        localBatchActiveRef.current = false;
       }
       localBatchActiveRef.current = true;
       localBatchFinishedRef.current = false;
@@ -208,6 +221,13 @@ export function useUppyUploader(props: {
       // unload the tab before the files that already stored are reported.
       beginNoWorkspaceSaveBatch();
     };
+
+    // Stored rows in the order the user added them, matching the normal
+    // completion path. `upload-success` fires in network-completion order.
+    const sortedPersistedBodies = () =>
+      [...localPersistedRef.current]
+        .sort((a, b) => a.order - b.order)
+        .map((entry) => entry.body);
 
     /**
      * Report the stored rows and route to /no-workspace. Only the batch that
@@ -241,7 +261,7 @@ export function useUppyUploader(props: {
       }
       // The upload itself answered NO_WORKSPACE; the remaining files cannot
       // succeed either, so report and route without waiting for their errors.
-      routeLostLocalBatch([...localPersistedRef.current]);
+      routeLostLocalBatch(sortedPersistedBodies());
     };
 
     // check for valid file types it can be something like this image/*,video/mp4.
@@ -395,6 +415,16 @@ export function useUppyUploader(props: {
       setLockedRef.current(false);
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
+      // `complete` is the normal settlement path, but an aborted or rejected
+      // run may end here without it. Leaving the batch marked would both defer
+      // every other request's redirect and keep the next local upload from
+      // arming its own deferral.
+      releaseLocalBatch();
+    });
+    uppy.on('cancel-all', () => {
+      // The user (or the host) ended the batch before it could complete;
+      // nothing is left to report, so drop the deferral immediately.
+      releaseLocalBatch();
     });
     uppy.on('upload-start', () => {
       beginLocalBatch();
@@ -545,7 +575,7 @@ export function useUppyUploader(props: {
         // Wait for the last concurrent upload; it reports every stored row and
         // owns the redirect.
         if (!hasActiveUploads()) {
-          routeLostLocalBatch([...localPersistedRef.current]);
+          routeLostLocalBatch(sortedPersistedBodies());
         }
         return;
       }
@@ -560,7 +590,10 @@ export function useUppyUploader(props: {
         // `/files/upload-server` returns the stored row. Keep it here too: a
         // later file's NO_WORKSPACE error clears Uppy's state (and its result)
         // before `complete` can report what already persisted.
-        localPersistedRef.current.push(response.body);
+        localPersistedRef.current.push({
+          body: response.body,
+          order: +((file as any).meta?.addedOrder ?? 0),
+        });
       }
       // @ts-ignore
       uppy.setFileState(file.id, {
