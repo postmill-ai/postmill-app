@@ -10,12 +10,16 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import pg from 'pg';
 import {
   isSharedProviderId,
   isSyntheticSharedEmail,
   isUsableMatch,
+  main,
   parseArgs,
   renderMarkdown,
   runApply,
@@ -110,26 +114,9 @@ test('renderMarkdown reports an empty audit clearly', () => {
   assert.match(markdown, /No user matched/);
 });
 
-const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
-
-test('audit and apply against a throwaway schema', async (t) => {
-  if (!TEST_DATABASE_URL) {
-    t.skip('set TEST_DATABASE_URL to run the database integration test');
-    return;
-  }
-
-  const schema = `kan1608_test_${process.pid}_${Date.now().toString(36)}`;
-  const client = new pg.Client({ connectionString: TEST_DATABASE_URL });
-  await client.connect();
-
-  const q = (text, params) => client.query(text, params);
-
-  try {
-    await q(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    await q(`CREATE SCHEMA "${schema}"`);
-    await q(`SET search_path TO "${schema}"`);
-
-    await q(`
+// Minimum schema the operator tool reads/writes. Each integration test creates
+// its own throwaway schema so cases cannot leak state into each other.
+const SCHEMA_DDL = `
       CREATE TABLE "Organization" (
         id text PRIMARY KEY,
         name text NOT NULL,
@@ -229,7 +216,28 @@ test('audit and apply against a throwaway schema', async (t) => {
         "displayName" text,
         "updatedAt" timestamp(3) NOT NULL DEFAULT now()
       );
-    `);
+    `;
+
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
+
+test('audit and apply against a throwaway schema', async (t) => {
+  if (!TEST_DATABASE_URL) {
+    t.skip('set TEST_DATABASE_URL to run the database integration test');
+    return;
+  }
+
+  const schema = `kan1608_test_${process.pid}_${Date.now().toString(36)}`;
+  const client = new pg.Client({ connectionString: TEST_DATABASE_URL });
+  await client.connect();
+
+  const q = (text, params) => client.query(text, params);
+
+  try {
+    await q(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await q(`CREATE SCHEMA "${schema}"`);
+    await q(`SET search_path TO "${schema}"`);
+
+    await q(SCHEMA_DDL);
 
     // user-shared: the reported case (providerId 'undefined' + FB synthetic mail)
     // user-li-email: matched only by the LinkedIn synthetic e-mail
@@ -411,5 +419,107 @@ test('audit and apply against a throwaway schema', async (t) => {
       .query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
       .catch(() => {});
     await client.end();
+  }
+});
+
+test('apply disables FACEBOOK/LINKEDIN login configs when no user matches', async (t) => {
+  if (!TEST_DATABASE_URL) {
+    t.skip('set TEST_DATABASE_URL to run the database integration test');
+    return;
+  }
+
+  const schema = `kan1608_zero_${process.pid}_${Date.now().toString(36)}`;
+  const client = new pg.Client({ connectionString: TEST_DATABASE_URL });
+  await client.connect();
+
+  const q = (text, params) => client.query(text, params);
+
+  try {
+    await q(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await q(`CREATE SCHEMA "${schema}"`);
+    await q(`SET search_path TO "${schema}"`);
+    await q(SCHEMA_DDL);
+    await q(`INSERT INTO "AuthProviderConfig" (id, provider, version, enabled, "displayName") VALUES
+      ('apc-fb', 'FACEBOOK', 'v1', true, 'Facebook'),
+      ('apc-li', 'LINKEDIN', 'v1', true, 'LinkedIn'),
+      ('apc-google', 'GOOGLE', 'v1', true, 'Google')`);
+
+    const applied = await runApply(client, { yes: true, includeEnv: false });
+    assert.equal(applied.before.matches.length, 0);
+    assert.equal(applied.changes.usersUnlinkedAndDeactivated, 0);
+    assert.equal(applied.changes.loginConfigsDisabled, 2);
+    assert.equal(applied.verified.usableUsers, 0);
+    assert.deepEqual(applied.verified.enabledLoginConfigs, []);
+
+    const configs = await q(`
+      SELECT provider, enabled FROM "AuthProviderConfig" ORDER BY provider
+    `);
+    assert.equal(
+      configs.rows.find((r) => r.provider === 'FACEBOOK').enabled,
+      false,
+    );
+    assert.equal(
+      configs.rows.find((r) => r.provider === 'LINKEDIN').enabled,
+      false,
+    );
+    assert.equal(
+      configs.rows.find((r) => r.provider === 'GOOGLE').enabled,
+      true,
+    );
+  } finally {
+    await client
+      .query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+      .catch(() => {});
+    await client.end();
+  }
+});
+
+test('main refuses an existing output target before opening a transaction', async (t) => {
+  if (!TEST_DATABASE_URL) {
+    t.skip('set TEST_DATABASE_URL to run the database integration test');
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'kan1608-preflight-'));
+  const evidence = join(dir, 'evidence.json');
+  const report = join(dir, 'report.md');
+  writeFileSync(evidence, 'existing evidence');
+  writeFileSync(report, 'existing report');
+
+  const originalQuery = pg.Client.prototype.query;
+  let began = false;
+  pg.Client.prototype.query = function query(text, ...args) {
+    if (String(text).trim().toUpperCase() === 'BEGIN') began = true;
+    return originalQuery.call(this, text, ...args);
+  };
+
+  try {
+    assert.equal(
+      await main([
+        '--apply',
+        '--yes',
+        '--database-url',
+        TEST_DATABASE_URL,
+        '--evidence',
+        evidence,
+      ]),
+      2,
+    );
+    assert.equal(began, false, 'existing evidence must not reach BEGIN');
+    assert.equal(
+      await main([
+        '--apply',
+        '--yes',
+        '--database-url',
+        TEST_DATABASE_URL,
+        '--report',
+        report,
+      ]),
+      2,
+    );
+    assert.equal(began, false, 'existing report must not reach BEGIN');
+  } finally {
+    pg.Client.prototype.query = originalQuery;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

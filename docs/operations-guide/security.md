@@ -313,7 +313,11 @@ match the shared identity, sets `activated = false`, disables the user's organiz
 revokes sessions, API keys, OAuth and federation grants, deactivates push tokens, and sets the
 FACEBOOK/LINKEDIN `AuthProviderConfig` rows to `enabled = false`. Everything runs in one
 transaction that re-audits before commit; it refuses to run when a match is a super admin or when
-more than 25 users match (review first, then raise `--max-matches` deliberately).
+more than 25 users match (review first, then raise `--max-matches` deliberately). The provider
+configs are disabled even when no user matches, so login is turned off regardless of whether a
+shared account exists. The tool validates the `--evidence` and `--report` targets before it
+connects; an existing file is refused with exit code 2 unless `--force` is passed, so a write
+failure cannot happen after a committed remediation.
 
 ```bash
 DATABASE_URL=... node tools/db/disable-shared-undefined-login-accounts.mjs \

@@ -55,8 +55,15 @@
  * libraries/nestjs-libraries and is hoisted to the workspace root.
  */
 
-import { chmodSync, existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 
@@ -521,19 +528,6 @@ export async function runApply(client, options = {}) {
       });
       assertWritableTarget(report, options);
 
-      if (locked.length === 0) {
-        await client.query('COMMIT');
-        return {
-          mode: 'apply',
-          before: report,
-          changes: emptyChanges(),
-          verified: {
-            usableUsers: 0,
-            enabledLoginConfigs: report.summary.enabledLoginConfigs,
-          },
-        };
-      }
-
       const userIds = locked.map((u) => u.id);
 
       // Unlink the provider identity first: this is what removes the shared
@@ -663,19 +657,6 @@ export async function runApply(client, options = {}) {
       throw error;
     }
   })();
-}
-
-function emptyChanges() {
-  return {
-    usersUnlinkedAndDeactivated: 0,
-    membershipsDisabled: 0,
-    sessionsRevoked: 0,
-    apiKeysRevoked: 0,
-    oauthGrantsRevoked: 0,
-    federationGrantsRevoked: 0,
-    pushTokensDeactivated: 0,
-    loginConfigsDisabled: 0,
-  };
 }
 
 function formatDate(value) {
@@ -922,13 +903,67 @@ export function parseArgs(argv) {
   return options;
 }
 
-function writeEvidence(path, contents, { force = false } = {}) {
+/**
+ * Validate one output target without touching the database. Throw a usage error
+ * when the target already exists without --force, or when its parent directory
+ * cannot be written. main() runs this before it connects, so an unusable target
+ * never leaves a committed remediation without its evidence record.
+ */
+function preflightOutputPath(path, label, { force = false } = {}) {
   const target = resolve(path);
   if (existsSync(target) && !force) {
     throw new Error(
-      `refusing to overwrite ${target}; pass --force to replace the evidence file`,
+      `refusing to overwrite ${target}; pass --force to replace the ${label} file`,
     );
   }
+
+  const parent = dirname(target);
+  let parentStat;
+  try {
+    parentStat = statSync(parent);
+  } catch {
+    throw new Error(
+      `cannot write ${label} ${target}: parent directory ${parent} does not exist`,
+    );
+  }
+  if (!parentStat.isDirectory()) {
+    throw new Error(
+      `cannot write ${label} ${target}: parent path ${parent} is not a directory`,
+    );
+  }
+  try {
+    accessSync(parent, constants.W_OK);
+  } catch {
+    throw new Error(
+      `cannot write ${label} ${target}: parent directory ${parent} is not writable`,
+    );
+  }
+
+  if (existsSync(target)) {
+    try {
+      accessSync(target, constants.W_OK);
+    } catch {
+      throw new Error(
+        `cannot write ${label} ${target}: ${label} file is not writable`,
+      );
+    }
+  }
+}
+
+export function preflightOutputPaths(options = {}) {
+  if (options.evidencePath) {
+    preflightOutputPath(options.evidencePath, 'evidence', {
+      force: options.force,
+    });
+  }
+  if (options.reportPath) {
+    preflightOutputPath(options.reportPath, 'report', { force: options.force });
+  }
+}
+
+function writeEvidence(path, contents, { force = false, label } = {}) {
+  preflightOutputPath(path, label, { force });
+  const target = resolve(path);
   writeFileSync(target, contents, { encoding: 'utf8', mode: 0o600 });
   chmodSync(target, 0o600);
   return target;
@@ -1003,6 +1038,16 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
 
+  // Validate output targets before connecting (and before any BEGIN): an
+  // existing file without --force, or an unwritable parent, is a usage error,
+  // so the operator never commits a remediation and then loses its evidence.
+  try {
+    preflightOutputPaths(options);
+  } catch (error) {
+    console.error(`error: ${error.message}`);
+    return 2;
+  }
+
   if (!options.databaseUrl) {
     console.error('error: DATABASE_URL is not set (or pass --database-url)');
     return 2;
@@ -1021,13 +1066,14 @@ export async function main(argv = process.argv.slice(2)) {
       const path = writeEvidence(
         options.evidencePath,
         JSON.stringify(result, null, 2) + '\n',
-        { force: options.force },
+        { force: options.force, label: 'evidence' },
       );
       console.log(`evidence: ${path}`);
     }
     if (options.reportPath) {
       const path = writeEvidence(options.reportPath, renderMarkdown(result), {
         force: options.force,
+        label: 'report',
       });
       console.log(`report: ${path}`);
     }
