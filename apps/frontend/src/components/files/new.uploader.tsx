@@ -484,31 +484,40 @@ export function useUppyUploader(props: {
         // envelope. Parsing that envelope and forwarding it would append a
         // media row without `id`/`path` to the composer — previews read
         // `path` and the post payload requires both, so the post is rejected
-        // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
+        // until the user removes it. Settle every call independently so one
+        // network failure cannot discard the saved rows or leave the composer
+        // locked. Keep only rows that actually persisted and name the refused
+        // files in a warning.
         const saveResults = await Promise.all(
           toSave.map(async ({ name, path, originalName, order }) => {
-            const response = await fetchRef.current('/files/save-media', {
-              method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
-            });
+            try {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              });
 
-            if (!response.ok) {
+              if (!response.ok) {
+                return { name, order, file: null };
+              }
+
+              const file = await response.json();
+              // A saved row always carries an id and a path. Anything else is
+              // not safe for the composer to render or post.
+              if (!file?.id || !file?.path) {
+                return { name, order, file: null };
+              }
+
+              return { name, order, file };
+            } catch {
+              // A network failure or unreadable body must not abort the whole
+              // batch: report this file as refused and keep the saved rows,
+              // the composer lock release, and the host callbacks intact.
               return { name, order, file: null };
             }
-
-            const file = await response.json();
-            // A saved row always carries an id and a path. Anything else is
-            // not safe for the composer to render or post.
-            if (!file?.id || !file?.path) {
-              return { name, order, file: null };
-            }
-
-            return { name, order, file };
           })
         );
 

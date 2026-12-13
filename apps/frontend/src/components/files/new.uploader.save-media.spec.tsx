@@ -373,4 +373,68 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     expect(h.toast).not.toHaveBeenCalled();
     expect(h.locked).toBe(false);
   });
+
+  it('keeps the saved rows and unlocks when one save-media request rejects', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
+      renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png', 'c.png']);
+    await runBatch(uppy, ['a.png', 'b.png', 'c.png']);
+
+    expect(onFileUploadSuccess.mock.calls.map(([row]) => row.name)).toEqual([
+      'a.png',
+      'c.png',
+    ]);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-c.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 2 of 3 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
+  });
+
+  it('unlocks and names every file when every save-media request rejects', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
+      renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
+  });
 });
