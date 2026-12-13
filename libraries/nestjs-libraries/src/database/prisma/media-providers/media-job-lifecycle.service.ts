@@ -47,6 +47,11 @@ const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 // unbounded set of sibling downloads + File rows.
 const MAX_EXTRA_ARTIFACTS = 8;
 
+// The cap bounds storage work, not billing: the provider charges for every artifact it
+// returned. Over-cap artifacts are reported as dropped with this reason so the batch notice
+// always covers the full paid set instead of only the attempted prefix.
+const EXTRA_ARTIFACTS_CAP_REASON = `the batch exceeded the ${MAX_EXTRA_ARTIFACTS}-extra-artifact limit.`;
+
 function canonicalTerminalMessage(error: string): string {
   return redactError(error, 900)
     .replace(/\{[\s\S]*\}/g, '[provider JSON omitted]')
@@ -410,15 +415,17 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata,
   ): Promise<void> {
     if (!urls.length) return;
-    await this._landExtraArtifacts(primary, urls.slice(0, MAX_EXTRA_ARTIFACTS), metadata);
+    // Pass the whole batch through: the private fan-out applies the cap but still needs the
+    // original length so the dropped-artifact notice can account for every billed artifact.
+    await this._landExtraArtifacts(primary, urls, metadata);
   }
 
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
   // takes) as independent sibling jobs, each already completed, so every clip becomes its own
   // File row + render-queue card. Best-effort: a failed sibling is logged and never fails the
-  // primary job's completion — but the whole batch was billed, so a dropped sibling is reported
-  // to the user through one persistent media notification naming how many artifacts were lost
-  // and why (§6.2).
+  // primary job's completion — but the whole batch was billed, so a dropped sibling (or an
+  // artifact beyond the §6.2 fan-out cap) is reported to the user through one persistent media
+  // notification naming how many artifacts were lost and why.
   private async _landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
@@ -429,7 +436,12 @@ export class MediaJobLifecycleService {
     // that failed completion but could not be re-read would otherwise be counted as saved.
     let saved = 1;
     const dropped: string[] = [];
-    for (const url of urls) {
+    // §6.2 still bounds downloads + File rows, but only the prefix is attempted. The batch was
+    // billed in full, so remember the overflow and report it rather than letting the slice make
+    // it disappear from the notice counts.
+    const attemptable = urls.slice(0, MAX_EXTRA_ARTIFACTS);
+    const overCap = urls.length - attemptable.length;
+    for (const url of attemptable) {
       try {
         const sibling = await this.createPendingJob({
           organizationId: primary.organizationId,
@@ -479,6 +491,16 @@ export class MediaJobLifecycleService {
           `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
         );
       }
+    }
+
+    // Append after the fan-out so a real storage failure remains the first (shown) reason; the
+    // cap entries still make the lost count equal every artifact the provider billed for.
+    if (overCap > 0) {
+      this._logger.warn(
+        `Batch for job ${primary.id} returned ${urls.length} extra artifacts; ` +
+          `${overCap} exceeded the ${MAX_EXTRA_ARTIFACTS}-artifact fan-out cap and were not landed`,
+      );
+      for (let i = 0; i < overCap; i += 1) dropped.push(EXTRA_ARTIFACTS_CAP_REASON);
     }
 
     if (dropped.length > 0) {
