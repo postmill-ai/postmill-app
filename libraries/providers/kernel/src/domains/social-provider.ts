@@ -192,6 +192,12 @@ export type PollDetails = {
 export type MediaContent = {
   type: 'image' | 'video'; // Type of the media content
   path: string;
+  /**
+   * Publicly reachable URL for platforms that fetch the media themselves
+   * (e.g. Lemmy's post thumbnail). Set by `PostsService.updateMedia()`; absent
+   * when it falls back to the raw media list.
+   */
+  url?: string;
   alt?: string;
   thumbnail?: string;
   thumbnailTimestamp?: number;

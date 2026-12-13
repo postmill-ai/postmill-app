@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import type { MediaContent } from '@postmill-ai/provider-kernel';
 import { LemmyProvider } from './social.adapter';
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -406,7 +407,7 @@ describe('LemmyProvider.post — cover thumbnail', () => {
     return bodies;
   };
 
-  const post = (media: any[]) =>
+  const post = (media: MediaContent[]) =>
     new LemmyProvider().post(
       'p1',
       '',
@@ -450,6 +451,14 @@ describe('LemmyProvider.post — cover thumbnail', () => {
     expect(bodies[0].custom_thumbnail).toBe(
       'https://cdn.example.com/cover.jpg'
     );
+  });
+
+  it('omits the thumbnail when only a relative storage path is available', async () => {
+    const bodies = capturePostBody();
+
+    await post([{ type: 'image', path: '/uploads/abc.png' }]);
+
+    expect(bodies[0]).not.toHaveProperty('custom_thumbnail');
   });
 
   it('omits the thumbnail when no media is attached', async () => {
