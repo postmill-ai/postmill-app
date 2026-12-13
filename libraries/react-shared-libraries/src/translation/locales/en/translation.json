@@ -1398,6 +1398,8 @@
   "opening_count_of_total_skipped_audio_documents": "Opening {{designable}} of {{total}} (skipped audio/documents)",
   "files_deleted_count": "{{count}} files deleted",
   "files_moved_count": "{{count}} files moved",
+  "files_moved_partial": "{{moved}} of {{total}} files moved; {{count}} stayed in place",
+  "failed_to_move_files": "Failed to move files",
   "selected_files_count": "{{count}} selected",
   "opening_ellipsis": "Opening…",
   "open_all_in_designer": "Open all in Designer",

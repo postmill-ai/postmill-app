@@ -437,7 +437,17 @@ export class FilesController {
     // ids drop out here → they affect 0 rows.
     const owned = await this._fileService.getByIds(org.id, body.ids);
     const ownedIds = owned.map((f) => f.id);
-    return this._fileService.bulkMove(org.id, ownedIds, body.folderId || null);
+    const moved = await this._fileService.bulkMove(org.id, ownedIds, body.folderId || null);
+    // The ownership pre-filter also drops ids that were deleted or never
+    // belonged to this org. Report those alongside the service's failed ids so
+    // the caller can keep every file that stayed in the old folder selected.
+    const ownedSet = new Set(ownedIds);
+    const droppedIds = body.ids.filter((id) => !ownedSet.has(id));
+    if (!droppedIds.length) return moved;
+    return {
+      ...moved,
+      failedIds: [...new Set([...(moved.failedIds ?? []), ...droppedIds])],
+    };
   }
 
   @Get('/search')

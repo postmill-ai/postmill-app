@@ -104,19 +104,40 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       // requested [own-1, foreign-1]; org only owns own-1
       fileService.getByIds.mockResolvedValue([{ id: 'own-1' }]);
 
-      await ctrl.bulkMove(org, { ids: ['own-1', 'foreign-1'], folderId: 'dest' } as any);
+      const result = await ctrl.bulkMove(
+        org,
+        { ids: ['own-1', 'foreign-1'], folderId: 'dest' } as any
+      );
 
       expect(fileService.getByIds).toHaveBeenCalledWith('org-1', ['own-1', 'foreign-1']);
       expect(fileService.bulkMove).toHaveBeenCalledWith('org-1', ['own-1'], 'dest');
+      expect(result).toEqual({ count: 0, failedIds: ['foreign-1'] });
     });
 
     it('passes an empty id set (0 rows) when none are owned', async () => {
       const { ctrl, fileService } = makeController();
       fileService.getByIds.mockResolvedValue([]);
 
-      await ctrl.bulkMove(org, { ids: ['foreign-1'], folderId: null } as any);
+      const result = await ctrl.bulkMove(
+        org,
+        { ids: ['foreign-1'], folderId: null } as any
+      );
 
       expect(fileService.bulkMove).toHaveBeenCalledWith('org-1', [], null);
+      expect(result).toEqual({ count: 0, failedIds: ['foreign-1'] });
+    });
+
+    it('merges dropped ids with the service-reported files that stayed behind', async () => {
+      const { ctrl, fileService } = makeController();
+      fileService.getByIds.mockResolvedValue([{ id: 'own-ok' }, { id: 'own-failed' }]);
+      fileService.bulkMove.mockResolvedValue({ count: 1, failedIds: ['own-failed'] });
+
+      const result = await ctrl.bulkMove(
+        org,
+        { ids: ['own-ok', 'own-failed', 'deleted'], folderId: 'dest' } as any
+      );
+
+      expect(result).toEqual({ count: 1, failedIds: ['own-failed', 'deleted'] });
     });
   });
 

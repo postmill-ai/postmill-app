@@ -9,6 +9,7 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import type { FileItem } from './file-manager';
 
 const loadDims = (src: string) =>
@@ -33,9 +34,10 @@ type FolderItem = {
 export const BulkToolbar: FC<{
   selectedFiles: FileItem[];
   onClearSelection: () => void;
+  onSelectionChange: (files: FileItem[]) => void;
   onRefresh: () => void;
   foldersData: FolderItem[];
-}> = ({ selectedFiles, onClearSelection, onRefresh, foldersData }) => {
+}> = ({ selectedFiles, onClearSelection, onSelectionChange, onRefresh, foldersData }) => {
   const fetch = useFetch();
   const router = useRouter();
   const mediaDirectory = useMediaDirectory();
@@ -109,18 +111,49 @@ export const BulkToolbar: FC<{
 
   const handleBulkMove = useCallback(async () => {
     if (selectedFiles.length === 0) return;
-    await fetch('/files/bulk/move', {
+    const res = await fetch('/files/bulk/move', {
       method: 'POST',
       body: JSON.stringify({
         ids: selectedFiles.map(f => f.id),
         folderId: targetFolderId,
       }),
     });
+    // `useFetch` resolves handled refusals (402/403/429) with the raw Response
+    // instead of throwing. Keep the dialog and selection open so the user can
+    // retry, and surface the server's reason instead of claiming a move.
+    if (!res.ok) {
+      toaster.show(await readErrorMessage(res, t('failed_to_move_files', 'Failed to move files')), 'warning');
+      return;
+    }
+    // The service reports how many files actually moved and which ones stayed
+    // behind (cross-provider byte migration failure, deleted file, quota).
+    const result = await res.json().catch(() => null);
+    const moved = typeof result?.count === 'number' ? result.count : selectedFiles.length;
+    const failedIds: string[] = Array.isArray(result?.failedIds)
+      ? result.failedIds.filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+    const stayed = selectedFiles.filter((f) => failedIds.includes(f.id));
+    const leftBehind = Math.max(0, selectedFiles.length - moved, failedIds.length);
     setShowMoveDialog(false);
-    onClearSelection();
+    // Files that did move need the grid refreshed either way.
     onRefresh();
-    toaster.show(t('files_moved_count', '{{count}} files moved', { count: selectedFiles.length }), 'success');
-  }, [selectedFiles, targetFolderId, fetch, onClearSelection, onRefresh, toaster]);
+    if (leftBehind > 0) {
+      // Keep the leftovers selected so the warning stays actionable: the user
+      // can see exactly which files are still in the old folder and retry.
+      onSelectionChange(stayed.length ? stayed : selectedFiles);
+      toaster.show(
+        t(
+          'files_moved_partial',
+          '{{moved}} of {{total}} files moved; {{count}} stayed in place',
+          { moved, total: selectedFiles.length, count: leftBehind }
+        ),
+        'warning'
+      );
+      return;
+    }
+    onClearSelection();
+    toaster.show(t('files_moved_count', '{{count}} files moved', { count: moved }), 'success');
+  }, [selectedFiles, targetFolderId, fetch, onClearSelection, onSelectionChange, onRefresh, toaster, t]);
 
   const collectFolders = (items: FolderItem[], depth = 0): { id: string; name: string; depth: number }[] => {
     const result: { id: string; name: string; depth: number }[] = [];

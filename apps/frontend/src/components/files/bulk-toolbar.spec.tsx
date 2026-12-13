@@ -1,0 +1,149 @@
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+const mockFetch = vi.fn();
+const mockToast = vi.fn();
+const mockPush = vi.fn();
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+    vars
+      ? Object.entries(vars).reduce(
+          (s, [k, v]) => s.replace(`{{${k}}}`, String(v)),
+          fallback
+        )
+      : fallback,
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mockToast }),
+}));
+vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
+  useMediaDirectory: () => ({ set: (path: string) => path }),
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
+}));
+import { BulkToolbar } from './bulk-toolbar';
+
+const selectedFiles = [
+  { id: 'file-1', path: '/uploads/one.png' },
+  { id: 'file-2', path: '/uploads/two.png' },
+] as any;
+
+const foldersData = [
+  { id: 'folder-1', name: 'Campaign assets', color: null, parentId: null, children: [], _count: { files: 0, children: 0 } },
+];
+
+const renderToolbar = () => {
+  const onClearSelection = vi.fn();
+  const onSelectionChange = vi.fn();
+  const onRefresh = vi.fn();
+  render(
+    <BulkToolbar
+      selectedFiles={selectedFiles}
+      onClearSelection={onClearSelection}
+      onSelectionChange={onSelectionChange}
+      onRefresh={onRefresh}
+      foldersData={foldersData}
+    />
+  );
+  return { onClearSelection, onSelectionChange, onRefresh };
+};
+
+const openMoveDialog = () => {
+  fireEvent.click(screen.getByText('Move to Folder'));
+  fireEvent.click(screen.getByText('Move'));
+};
+
+beforeEach(() => {
+  mockFetch.mockReset();
+  mockToast.mockReset();
+  mockPush.mockReset();
+});
+
+afterEach(cleanup);
+
+describe('BulkToolbar — bulk move result reporting', () => {
+  it('reports the moved count and keeps the files that stayed behind selected', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ count: 1, failedIds: ['file-2'] }),
+    });
+    const { onClearSelection, onSelectionChange, onRefresh } = renderToolbar();
+
+    openMoveDialog();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        '1 of 2 files moved; 1 stayed in place',
+        'warning'
+      )
+    );
+    expect(onSelectionChange).toHaveBeenCalledWith([selectedFiles[1]]);
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(mockToast).not.toHaveBeenCalledWith('2 files moved', 'success');
+  });
+
+  it('clears the selection and uses the server count when every file moved', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ count: 2, failedIds: [] }),
+    });
+    const { onClearSelection, onSelectionChange, onRefresh } = renderToolbar();
+
+    openMoveDialog();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('2 files moved', 'success')
+    );
+    expect(onClearSelection).toHaveBeenCalledTimes(1);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the dialog and selection open when the move is refused', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ message: 'Your role cannot move files' }),
+    });
+    const { onClearSelection, onSelectionChange, onRefresh } = renderToolbar();
+
+    openMoveDialog();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Your role cannot move files',
+        'warning'
+      )
+    );
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+    // Dialog still rendered, so the user can pick another destination.
+    expect(screen.getByText('Root (no folder)')).toBeTruthy();
+  });
+
+  it('keeps every file selected when the server moved some but named no leftovers', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ count: 1 }),
+    });
+    const { onClearSelection, onSelectionChange, onRefresh } = renderToolbar();
+
+    openMoveDialog();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        '1 of 2 files moved; 1 stayed in place',
+        'warning'
+      )
+    );
+    expect(onSelectionChange).toHaveBeenCalledWith(selectedFiles);
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+});
