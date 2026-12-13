@@ -29,11 +29,11 @@ export async function selectFirstChannel(page: Page, platform = 'X') {
   await expect(listbox).toHaveCount(0);
 }
 
-export async function openSaveAsMenu(page: Page) {
-  const saveAs = page.getByRole('button', { name: /^save as$/i }).first();
-  await expect(saveAs).toBeVisible();
-  await saveAs.hover();
+export async function openSaveOptionsMenu(page: Page) {
+  const moreOptions = page.getByRole('button', { name: 'More save options', exact: true });
+  await expect(moreOptions).toBeVisible();
+  await moreOptions.click();
   await expect(
-    page.getByRole('button', { name: /save as draft/i }).first(),
+    page.getByRole('menuitem', { name: /save as template/i }).first(),
   ).toBeVisible();
 }

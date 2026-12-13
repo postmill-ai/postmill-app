@@ -190,8 +190,9 @@ export const SmudgeToolIcon = toolIcon(
 // ── 11. Dodge / burn / sponge ────────────────────────────────────────────────
 export const DodgeToolIcon = toolIcon(
   <>
-    <circle cx="8.5" cy="8.5" r="4.5" />
-    <path d="M11.8 11.8 17 17" />
+    <circle cx="10" cy="10" r="6" />
+    <path d="M10 4a6 6 0 0 1 0 12" fill="currentColor" stroke="none" opacity="0.35" />
+    <path d="M10 4v12" />
   </>
 );
 export const BurnToolIcon = toolIcon(

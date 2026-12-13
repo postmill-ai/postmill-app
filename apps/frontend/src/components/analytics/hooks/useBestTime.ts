@@ -66,11 +66,12 @@ const getHourLabels = (): BestTimeLabel[] =>
 export const useBestTime = (
   integrations?: string[],
   integration?: string,
-  enabled = true
+  enabled = true,
+  timezone = getTimezone(),
 ) => {
   const fetch = useFetch();
   const params = new URLSearchParams();
-  params.set('tz', getTimezone());
+  params.set('tz', timezone);
   if (integration) {
     params.set('integration', integration);
   } else if (integrations?.length) {

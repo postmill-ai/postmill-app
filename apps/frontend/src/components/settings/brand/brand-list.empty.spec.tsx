@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 let allowed = true;
+const { openModal } = vi.hoisted(() => ({ openModal: vi.fn() }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -17,19 +18,25 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
   useBrands: () => ({ data: [], isLoading: false, mutate: vi.fn() }),
 }));
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({ openModal }),
+}));
 
 import { BrandList } from './brand-list';
 
 beforeEach(() => {
   allowed = true;
+  openModal.mockClear();
 });
 
 describe('BrandList empty state', () => {
-  it('opens the existing create form from the empty state', () => {
+  it('opens the create modal from the empty state', () => {
     render(<BrandList />);
     expect(screen.getByText('No brands yet')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Create your first brand' }));
-    expect(screen.getByPlaceholderText('Brand name...')).toBeTruthy();
+    expect(openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'new-brand', title: 'New brand' }),
+    );
   });
 
   it('hides the create action from a viewer', () => {

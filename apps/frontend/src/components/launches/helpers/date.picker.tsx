@@ -9,7 +9,8 @@ import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   newDayjs,
-  getTimezoneAbbr,
+  getTimezone,
+  getTimezoneLabel,
 } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { formatDisplayDate, formatDisplayDateTime } from './date.display';
@@ -18,6 +19,7 @@ export const DatePicker: FC<{
   date: dayjs.Dayjs | null;
   onChange: (day: dayjs.Dayjs) => void;
   onClear?: () => void;
+  timezone?: string;
   showTime?: boolean;
   allowPast?: boolean;
   showTimezone?: boolean;
@@ -31,6 +33,7 @@ export const DatePicker: FC<{
     date,
     onChange,
     onClear,
+    timezone = getTimezone(),
     showTime = true,
     allowPast = false,
     showTimezone = true,
@@ -42,6 +45,11 @@ export const DatePicker: FC<{
   } = props;
   const [open, setOpen] = useState(false);
   const t = useT();
+  const userTimezone = getTimezone();
+  // Re-read the instant in each zone instead of trusting `date.tz()`: dayjs's
+  // tz() can keep the runtime zone's fields on the day that zone changes clocks.
+  const zonedDate = date ? newDayjs(date.valueOf(), timezone) : null;
+  const userDate = date ? newDayjs(date.valueOf(), userTimezone) : null;
 
   const changeShow = useCallback(() => {
     setOpen((prev) => !prev);
@@ -53,17 +61,18 @@ export const DatePicker: FC<{
   // native input[type=time] and hands back an 'HH:mm' string.
   const changeDate = useCallback(
     (type: 'date' | 'time') => (value: string) => {
-      const current = date || newDayjs();
+      const current = zonedDate || newDayjs(undefined, timezone);
       onChange(
         newDayjs(
           type === 'time'
             ? current.format('YYYY-MM-DD') + ' ' + value
-            : value + ' ' + (showTime ? current.format('HH:mm:ss') : '00:00:00')
+            : value + ' ' + (showTime ? current.format('HH:mm:ss') : '00:00:00'),
+          timezone
         )
       );
       if (type === 'date' && !showTime) setOpen(false);
     },
-    [date, onChange, showTime]
+    [zonedDate, onChange, showTime, timezone]
   );
   return (
     <div
@@ -77,18 +86,25 @@ export const DatePicker: FC<{
       <div className="cursor-pointer">
         <CalendarIcon />
       </div>
-      <div className="cursor-pointer flex items-center gap-[4px]">
+      <div className="cursor-pointer flex items-center gap-[4px] flex-wrap">
         {showNoDate
           ? t('no_date', 'No date')
           : date
             ? showTime
-              ? formatDisplayDateTime(date)
-              : formatDisplayDate(date)
+              ? formatDisplayDateTime(zonedDate!)
+              : formatDisplayDate(zonedDate!)
             : placeholder || t('pick_date', 'Pick date')}
         {!showNoDate && date && showTimezone && (
-          <span className="text-[11px] text-newTableText font-[400]">
-            {getTimezoneAbbr(date)}
-          </span>
+          <>
+            <span className="text-[12px] text-newTableText font-[500] whitespace-nowrap">
+              {getTimezoneLabel(zonedDate!, timezone)}
+            </span>
+            {timezone !== userTimezone && (
+              <span className="text-[11px] text-newTableText font-[400] whitespace-nowrap">
+                {formatDisplayDateTime(userDate!)} {t('your_time_suffix', 'your time')}
+              </span>
+            )}
+          </>
         )}
       </div>
       {onClear && date && (
@@ -122,8 +138,14 @@ export const DatePicker: FC<{
           >
             <MantineDatePicker
               onChange={(day) => day && changeDate('date')(day)}
-              value={date?.format('YYYY-MM-DD') || null}
-              minDate={allowPast ? undefined : newDayjs().startOf('day').format('YYYY-MM-DD')}
+              value={zonedDate?.format('YYYY-MM-DD') || null}
+              minDate={
+                allowPast
+                  ? undefined
+                  : newDayjs(undefined, timezone)
+                      .startOf('day')
+                      .format('YYYY-MM-DD')
+              }
               classNames={{
                 day: 'hover:bg-seventh text-text!Color data-[weekend]:text-text!Color data-[outside]:text-gray! data-[selected]:text-text!Color data-[selected]:bg-seventh! data-selected:outline-hidden!',
                 calendarHeaderControl: 'text-textColor hover:bg-third',
@@ -139,7 +161,7 @@ export const DatePicker: FC<{
                   input:
                     'bg-newBgColorInner h-[40px] border border-newTableBorder text-textColor rounded-[4px] outline-hidden',
                 }}
-                defaultValue={date?.format('HH:mm') || '00:00'}
+                defaultValue={zonedDate?.format('HH:mm') || '00:00'}
               />
             )}
             <Button secondary={secondaryClose} className="mt-[12px]" onClick={changeShow}>

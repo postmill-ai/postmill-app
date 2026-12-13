@@ -205,15 +205,16 @@ export class CampaignsService {
     ]);
     const goals = Array.isArray(campaign.goals) ? campaign.goals : [];
     if (!goals.some((goal: any) => metrics.has(goal?.metric))) return undefined;
-    const { from, to } = resolveCampaignGoalWindow(
+    const window = resolveCampaignGoalWindow(
       campaign.startDate,
       campaign.endDate,
     );
+    if (!window) return undefined;
     try {
       return await this._analyticsService.getOverview(
         { id: organizationId } as any,
-        dayjs(from).format('YYYY-MM-DD'),
-        dayjs(to).format('YYYY-MM-DD'),
+        dayjs(window.from).format('YYYY-MM-DD'),
+        dayjs(window.to).format('YYYY-MM-DD'),
         [],
         false,
         { campaignIds: [campaign.id] },
@@ -228,10 +229,12 @@ export class CampaignsService {
     organizationId: string,
     fallbackClickTotal: number,
   ): Promise<{ clickTotal: number; publishedPostCount?: number }> {
-    const { from, to } = resolveCampaignGoalWindow(
+    const window = resolveCampaignGoalWindow(
       campaign.startDate,
       campaign.endDate,
     );
+    if (!window) return { clickTotal: 0, publishedPostCount: 0 };
+    const { from, to } = window;
     const [clickTotal, publishedPostCount] = await Promise.all([
       this._hasGoal(campaign, 'clicks')
         ? this._campaignsRepository.getCampaignClickTotal(
@@ -265,15 +268,16 @@ export class CampaignsService {
     ) {
       return 0;
     }
-    const { from, to } = resolveCampaignGoalWindow(
+    const window = resolveCampaignGoalWindow(
       campaign.startDate,
       campaign.endDate,
     );
+    if (!window) return 0;
     return this._analyticsService.getFollowerGrowth(
       organizationId,
       integrationIds,
-      from,
-      to,
+      window.from,
+      window.to,
     );
   }
 
@@ -329,6 +333,10 @@ export class CampaignsService {
             .map((item) => item.entityId),
         ]),
       ];
+      const goalWindow = resolveCampaignGoalWindow(
+        campaign.startDate,
+        campaign.endDate,
+      );
       const [followerGrowth, goalAnalytics, datedCounts] = await Promise.all([
         this._getFollowerGrowth(campaign, organizationId, integrationIds),
         this._getGoalAnalytics(campaign, organizationId),
@@ -353,6 +361,7 @@ export class CampaignsService {
           followerGrowth,
           goalAnalytics,
           datedCounts.publishedPostCount,
+          goalWindow !== null,
         ),
       };
     }));
@@ -455,6 +464,10 @@ export class CampaignsService {
       }
     }
     const channels = [...channelMap.values()].sort((a, b) => b.postCount - a.postCount);
+    const goalWindow = resolveCampaignGoalWindow(
+      campaign.startDate,
+      campaign.endDate,
+    );
     const [followerGrowth, goalAnalytics, datedCounts] = await Promise.all([
       this._getFollowerGrowth(
         campaign,
@@ -472,6 +485,7 @@ export class CampaignsService {
       followerGrowth,
       goalAnalytics,
       datedCounts.publishedPostCount,
+      goalWindow !== null,
     );
 
     // Resolve the creator into a display object the header can link to.

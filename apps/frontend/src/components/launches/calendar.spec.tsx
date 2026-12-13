@@ -277,30 +277,34 @@ describe('CalendarItem', () => {
       expect(screen.queryByText('42')).toBeNull();
     });
 
-    it('each stat span has accessible title and aria-label (U10)', () => {
+    it('each stat span carries an accessible text label and title (U10/KAN-438)', () => {
       const post = basePost({ lastViews: 100, lastLikes: 20, lastComments: 5 });
       const { container } = render(<CalendarItem {...baseProps()} post={post} />);
 
-      const viewSpan = container.querySelector('span[title="Views"]');
-      expect(viewSpan).toBeDefined();
-      expect(viewSpan?.getAttribute('aria-label')).toBe('Views');
-
-      const likesSpan = container.querySelector('span[title="Likes"]');
-      expect(likesSpan).toBeDefined();
-      expect(likesSpan?.getAttribute('aria-label')).toBe('Likes');
-
-      const commentsSpan = container.querySelector('span[title="Replies"]');
-      expect(commentsSpan).toBeDefined();
-      expect(commentsSpan?.getAttribute('aria-label')).toBe('Replies');
+      // aria-label is prohibited on the generic span role, so the name is real
+      // sr-only text (KAN-438).
+      for (const [title, count] of [
+        ['Views', '100'],
+        ['Likes', '20'],
+        ['Replies', '5'],
+      ]) {
+        const span = container.querySelector(`span[title="${title}"]`);
+        expect(span).toBeDefined();
+        expect(span?.getAttribute('aria-label')).toBeNull();
+        expect(span?.querySelector('.sr-only')?.textContent).toBe(title);
+        expect(span?.textContent).toContain(count);
+      }
     });
 
-    it('commentCount stat span also has accessible label', () => {
+    it('commentCount stat span also has an accessible label', () => {
       const post = basePost({ lastViews: null, lastLikes: null, lastComments: null, commentCount: 8 });
       const { container } = render(<CalendarItem {...baseProps()} post={post} />);
 
       const commentsSpan = container.querySelector('span[title="Replies"]');
       expect(commentsSpan).toBeDefined();
-      expect(commentsSpan?.getAttribute('aria-label')).toBe('Replies');
+      expect(commentsSpan?.getAttribute('aria-label')).toBeNull();
+      expect(commentsSpan?.querySelector('.sr-only')?.textContent).toBe('Replies');
+      expect(commentsSpan?.textContent).toContain('8');
     });
 
     it('is hidden when all stats are undefined', () => {

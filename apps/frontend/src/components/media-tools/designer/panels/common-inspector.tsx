@@ -214,7 +214,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] text-textColor/50">{t('size', 'Size')}</span>
+          <span className="text-[11px] text-newTableText">{t('size', 'Size')}</span>
           <button
             onClick={() => setAspectLocked((v) => !v)}
             className={`text-[10px] px-2 py-0.5 rounded transition-colors ${
@@ -268,7 +268,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       />
 
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-textColor/50">{t('layer_blend_mode', 'Blend mode')}</span>
+        <span className="text-[11px] text-newTableText">{t('layer_blend_mode', 'Blend mode')}</span>
         <select
           aria-label={t('layer_blend_mode', 'Blend mode')}
           value={primary.blendMode || 'normal'}
@@ -284,7 +284,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
 
       <InspectorTabGroup for="layout" active={tab}>
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">{t('designer_label_lock', 'Lock')}</span>
+        <span className="text-[11px] text-newTableText">{t('designer_label_lock', 'Lock')}</span>
         <button
           type="button"
           role="switch"
@@ -303,7 +303,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       </div>
 
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">{t('designer_label_flip', 'Flip')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{t('designer_label_flip', 'Flip')}</div>
         <SegmentedControl
           value={primary.flipX ? 'h' : primary.flipY ? 'v' : 'none'}
           options={[

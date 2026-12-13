@@ -454,7 +454,7 @@ export const EditorWrapper: FC<{
           // intrinsic width and #social-content (overflow-x-hidden) silently
           // clipped 41px on mobile — the reorder/delete column and the
           // character counter were cut off the right edge.
-          'relative flex-col gap-[20px] flex-1 min-w-0',
+          'relative flex-col gap-[20px] flex-1 min-w-0 min-h-0',
           (items.length === 1 || !canEdit || !comments) && 'flex',
           ((!canEdit && !isCreateSet) || !comments) &&
             'bg-newSettings rounded-[12px]'
@@ -484,7 +484,7 @@ export const EditorWrapper: FC<{
         <div
           key={g.id}
           className={clsx(
-            'relative flex flex-col gap-[20px] flex-1 min-w-0 bg-newSettings',
+            'relative flex flex-col gap-[20px] flex-1 min-w-0 min-h-0 bg-newSettings',
             index === 0 && 'rounded-t-[12px]',
             (index === items.length - 1 || !comments) && 'rounded-b-[12px]',
             !comments && index > 0 && 'hidden'
@@ -493,8 +493,8 @@ export const EditorWrapper: FC<{
         >
           {/* w-full on a flex child that already sits beside the 32px
               reorder/delete column is what pushed this row past its container. */}
-          <div className="flex gap-[5px] flex-1 min-w-0">
-            <div className="flex-1 flex min-w-0 flex-col">
+          <div className="flex gap-[5px] flex-1 min-w-0 min-h-0">
+            <div className="flex-1 flex min-w-0 min-h-0 flex-col">
               {index > 0 && (
                 <div className="flex justify-center pl-[12px] text-newSep">
                   <ConnectionLineIcon />
@@ -887,15 +887,15 @@ export const Editor: FC<{
 
   return (
     <Fragment key={editorType}>
-      <div className="flex flex-col gap-[20px] flex-1 min-w-0">
+      <div className="flex flex-col gap-[20px] flex-1 min-w-0 min-h-0">
         <div
           className={clsx(
-            'relative flex-1 min-w-0 px-[12px] pt-[12px] pb-[12px] flex flex-col',
+            'relative flex-1 min-w-0 min-h-0 px-[12px] pt-[12px] pb-[12px] lg:custom:pt-[4px] lg:custom:pb-[4px] flex flex-col',
             num > 0 && 'rounded-bs-[0]!'
           )}
           id={id}
         >
-        <div className="relative cursor-text flex flex-1 flex-col">
+        <div className="relative cursor-text flex flex-1 flex-col min-h-0">
           <div {...getRootProps()} className="flex flex-1 flex-col">
             <div
               className={clsx(
@@ -905,7 +905,7 @@ export const Editor: FC<{
             >
               {t('drop_files_here_to_upload', 'Drop your files here to upload')}
             </div>
-            <div className="px-[10px] pt-[10px] bg-newBgColorInner rounded-t-[6px] relative z-99">
+            <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
                 value={props.value}
                 editorType={editorType}
@@ -1262,6 +1262,11 @@ export const OnlyEditor = forwardRef<
     immediatelyRender: false,
     editorProps: {
       attributes: {
+        // A contenteditable `<div>` has the generic role, which forbids a name
+        // (axe: aria-prohibited-attr). `textbox` is the role an editable field
+        // should expose and is where aria-label/aria-multiline belong.
+        role: 'textbox',
+        'aria-multiline': 'true',
         'aria-label': ariaLabel ?? t('post_content', 'Post content'),
       },
     },

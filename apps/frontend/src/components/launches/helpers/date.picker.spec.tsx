@@ -4,7 +4,11 @@ import { render, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_k: string, fallback?: string) => fallback || _k,
+  useT: () => (_k: string, fallback?: string, params?: Record<string, string>) =>
+    Object.entries(params || {}).reduce(
+      (text, [key, value]) => text.replace(`{{${key}}}`, value),
+      fallback || _k
+    ),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -34,8 +38,18 @@ import { DatePicker } from './date.picker';
 
 describe('DatePicker (composer/calendar date editor)', () => {
   beforeEach(() => {
+    const values: Record<string, string> = { isUS: 'US', timezone: 'UTC' };
     vi.stubGlobal('localStorage', {
-      getItem: vi.fn().mockImplementation((key: string) => key === 'isUS' ? 'US' : 'UTC'),
+      getItem: (key: string) => values[key] ?? null,
+      setItem: (key: string, value: string) => {
+        values[key] = value;
+      },
+      removeItem: (key: string) => {
+        delete values[key];
+      },
+      clear: () => {
+        for (const key of Object.keys(values)) delete values[key];
+      },
     });
   });
 
@@ -49,7 +63,7 @@ describe('DatePicker (composer/calendar date editor)', () => {
   it('opens the Mantine date/time popover without a provider crash', () => {
     const onChange = vi.fn();
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={onChange} />,
+      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={onChange} />
     );
 
     const trigger = view.container.querySelector('.cursor-pointer')!;
@@ -63,23 +77,109 @@ describe('DatePicker (composer/calendar date editor)', () => {
 
   it('uses the shared month-first date and US time display by default', () => {
     const view = render(
-      <DatePicker date={dayjs('2026-08-28T15:36:00')} onChange={vi.fn()} />,
+      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />
     );
 
     expect(view.getByText('Aug 28, 2026 03:36 PM')).toBeTruthy();
+  });
+
+  it('shows the named user time zone without hovering', () => {
+    window.localStorage.setItem('timezone', 'Asia/Manila');
+    const view = render(
+      <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />
+    );
+
+    expect(view.getByText('GMT+8 Manila')).toBeTruthy();
+  });
+
+  it('shows the client time with the user time beside it', () => {
+    window.localStorage.setItem('timezone', 'Asia/Manila');
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-12-06T22:00:00Z')}
+        onChange={vi.fn()}
+        timezone="Australia/Sydney"
+      />
+    );
+
+    expect(view.getByText('Dec 7, 2026 09:00 AM')).toBeTruthy();
+    expect(view.getByText('GMT+11 Sydney')).toBeTruthy();
+    expect(view.getByText('Dec 7, 2026 06:00 AM your time')).toBeTruthy();
+  });
+
+  it('converts an edited client wall time to the correct UTC instant', () => {
+    window.localStorage.setItem('timezone', 'Asia/Manila');
+    const onChange = vi.fn();
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-12-06T22:00:00Z')}
+        onChange={onChange}
+        timezone="Australia/Sydney"
+      />
+    );
+
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+    fireEvent.input(view.container.querySelector('input[type="time"]')!, {
+      target: { value: '10:00' },
+    });
+
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange.mock.calls[0][0].utc().toISOString()).toBe(
+      '2026-12-06T23:00:00.000Z'
+    );
+  });
+
+  it.each([
+    // 2026-10-04 02:00 Sydney starts DST: 01:30 is GMT+10, 03:30 is GMT+11.
+    ['01:30', '2026-10-03T15:30:00.000Z'],
+    ['03:30', '2026-10-03T16:30:00.000Z'],
+  ])(
+    'converts an edited client wall time on the DST-change day (%s) to the correct instant',
+    (value, expected) => {
+      window.localStorage.setItem('timezone', 'Asia/Manila');
+      const onChange = vi.fn();
+      const view = render(
+        <DatePicker
+          date={dayjs('2026-10-03T16:00:00Z')}
+          onChange={onChange}
+          timezone="Australia/Sydney"
+        />
+      );
+
+      fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+      fireEvent.input(view.container.querySelector('input[type="time"]')!, {
+        target: { value },
+      });
+
+      expect(onChange).toHaveBeenCalledOnce();
+      expect(onChange.mock.calls[0][0].utc().toISOString()).toBe(expected);
+    }
+  );
+
+  it('hides the secondary label when client and user zones match', () => {
+    window.localStorage.setItem('timezone', 'Australia/Sydney');
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-12-06T22:00:00Z')}
+        onChange={vi.fn()}
+        timezone="Australia/Sydney"
+      />
+    );
+
+    expect(view.queryByText(/your time/)).toBeNull();
   });
 
   it('supports date-only clearing without a time input', () => {
     const onClear = vi.fn();
     const view = render(
       <DatePicker
-        date={dayjs('2026-08-28T15:36:00')}
+        date={dayjs('2026-08-28T15:36:00Z')}
         onChange={vi.fn()}
         onClear={onClear}
         showTime={false}
         allowPast
         showTimezone={false}
-      />,
+      />
     );
 
     expect(view.getByText('Aug 28, 2026')).toBeTruthy();
@@ -94,11 +194,11 @@ describe('DatePicker (composer/calendar date editor)', () => {
   it('can keep the popover Close action secondary below the trigger', () => {
     const view = render(
       <DatePicker
-        date={dayjs('2026-08-28T15:36:00')}
+        date={dayjs('2026-08-28T15:36:00Z')}
         onChange={vi.fn()}
         secondaryClose
         popoverBelow
-      />,
+      />
     );
     fireEvent.click(view.container.querySelector('.cursor-pointer')!);
     expect(view.getByText('Close').getAttribute('data-secondary')).toBe('true');

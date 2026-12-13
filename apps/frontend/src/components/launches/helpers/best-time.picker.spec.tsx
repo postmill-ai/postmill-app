@@ -56,6 +56,7 @@ describe('BestTimePicker', () => {
       ['int-1'],
       undefined,
       false,
+      undefined,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
     expect(translationKeys).toContain('best_time_picker');
@@ -64,6 +65,7 @@ describe('BestTimePicker', () => {
       ['int-1'],
       undefined,
       true,
+      undefined,
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Monday · 9:00 AM/ }));

@@ -379,7 +379,9 @@ describe('PicksSocialsComponent', () => {
       ],
     });
     render(<PicksSocialsComponent />);
-    fireEvent.click(screen.getByRole('button', { name: /2 channels/i }));
+    // The mocked translator returns the singular fallback; real plural output is
+    // covered by picker-channel-count.spec.ts.
+    fireEvent.click(screen.getByRole('button', { name: /2 channel/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     await waitFor(() => expect(decisionOpen).toHaveBeenCalledTimes(1));
     expect(decisionOpen).toHaveBeenCalledWith({

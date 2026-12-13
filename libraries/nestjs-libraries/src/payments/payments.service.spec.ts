@@ -69,6 +69,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     findSubscriptionsMissingSchedule: vi.fn().mockResolvedValue([]),
     updateSchedule: vi.fn().mockResolvedValue(undefined),
     markScheduleChecked: vi.fn().mockResolvedValue(undefined),
+    markStaleStripeChecked: vi.fn().mockResolvedValue(undefined),
     getCode: vi.fn().mockResolvedValue(null),
   };
   const organizationService = {
@@ -431,6 +432,44 @@ describe('upcoming payment reminders', () => {
 });
 
 describe('upcoming payment reminder sweep', () => {
+  it('checks candidates beyond the 200-row page cap', async () => {
+    const capability = fakeCapability({ name: 'paypal' });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({
+        currentPeriodEnd: new Date('2030-02-12T00:00:00.000Z'),
+        trialEndsAt: null,
+      }),
+    );
+    const f = build(capability, { paymentId: 'I-1', paymentProvider: 'paypal' });
+    const candidates = Array.from({ length: 201 }, (_, index) => ({
+      ...reminderSubscription({
+        id: `sub-${index.toString().padStart(3, '0')}`,
+        provider: 'paypal',
+      }),
+      organization: { id: 'org-1', paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: false },
+    }));
+    f.subscriptionService.findReminderCandidates.mockImplementation(
+      async (_now, _trialBefore, _renewalBefore, _limit, afterId?: string) => {
+        if (!afterId) return candidates.slice(0, 200);
+        if (afterId === candidates[199].id) return candidates.slice(200);
+        return [];
+      },
+    );
+
+    await expect(
+      f.service.sendUpcomingReminders(new Date('2030-01-12T00:00:00.000Z')),
+    ).resolves.toEqual({ checked: 201, synced: 0, reminded: 0, failed: 0 });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(201);
+    expect(f.subscriptionService.findReminderCandidates).toHaveBeenCalledTimes(2);
+    expect(f.subscriptionService.findReminderCandidates).toHaveBeenLastCalledWith(
+      new Date('2030-01-12T00:00:00.000Z'),
+      new Date('2030-01-15T00:00:00.000Z'),
+      new Date('2030-01-19T00:00:00.000Z'),
+      200,
+      candidates[199].id,
+    );
+  });
+
   it('refreshes live state and sends a provider-normalized trial reminder', async () => {
     const capability = fakeCapability({ name: 'paypal' });
     const now = new Date('2030-01-12T00:00:00.000Z');
@@ -907,6 +946,8 @@ describe('cancel + expiry', () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 0, tornDown: 0, failed: 0, staleStripe: 2 });
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/2 Stripe subscription[\s\S]*s7[\s\S]*s8/));
+    expect(subscriptionService.markStaleStripeChecked).toHaveBeenCalledWith('org-7', expect.any(Date));
+    expect(subscriptionService.markStaleStripeChecked).toHaveBeenCalledWith('org-8', expect.any(Date));
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -915,6 +956,24 @@ describe('cancel + expiry', () => {
     const { service, subscriptionService } = build();
     subscriptionService.findStaleStripeCancellations.mockRejectedValue(new Error('db hiccup'));
     expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 0, tornDown: 0, failed: 0, staleStripe: 0 });
+  });
+
+  it('a failed stale-Stripe stamp is non-fatal and still stamps the rest of the sample', async () => {
+    const { service, subscriptionService } = build();
+    const past = new Date('2020-01-01');
+    subscriptionService.findStaleStripeCancellations.mockResolvedValue({
+      count: 2,
+      sample: [
+        { id: 's7', organizationId: 'org-7', cancelAt: past },
+        { id: 's8', organizationId: 'org-8', cancelAt: past },
+      ],
+    });
+    subscriptionService.markStaleStripeChecked.mockRejectedValueOnce(new Error('stamp failed'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    expect(await service.expireCanceledSubscriptions()).toEqual({ checked: 0, tornDown: 0, failed: 0, staleStripe: 2 });
+    expect(subscriptionService.markStaleStripeChecked).toHaveBeenCalledWith('org-8', expect.any(Date));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/Failed to stamp stale-Stripe check for subscription s7/));
+    warn.mockRestore();
   });
 
   it('expireCanceledSubscriptions survives one bad row and still tears down the rest', async () => {
