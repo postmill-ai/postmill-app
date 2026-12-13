@@ -3652,6 +3652,7 @@
   "designer_export_current_output": "Eksportuj bieżący wynik",
   "designer_export_design_title": "Eksportuj projekt",
   "designer_export_failed": "Eksport nie powiódł się",
+  "designer_export_pdesign_background": "Eksport nadal działa w tle. Powiadomimy Cię po jego zakończeniu.",
   "designer_export_pdesign_unsaved": "Najpierw zapisz zmiany, a następnie wyeksportuj plik projektu",
   "designer_export_n_files": "Eksportuj pliki: {{count}}",
   "designer_exported_n_files": "Wyeksportowano pliki: {{count}}",

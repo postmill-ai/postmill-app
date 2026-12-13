@@ -3642,6 +3642,7 @@
   "designer_export_current_output": "Ekspor output saat ini",
   "designer_export_design_title": "Ekspor desain",
   "designer_export_failed": "Ekspor gagal",
+  "designer_export_pdesign_background": "Ekspor masih berjalan di latar belakang. Kami akan memberi tahu Anda setelah selesai.",
   "designer_export_pdesign_unsaved": "Simpan perubahan Anda terlebih dahulu, lalu ekspor file desain",
   "designer_export_n_files": "Ekspor {{count}} file",
   "designer_exported_n_files": "{{count}} file diekspor",
