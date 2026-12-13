@@ -4,6 +4,7 @@ import ar from '@postmill-ai/react/translation/locales/ar/translation.json';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import pl from '@postmill-ai/react/translation/locales/pl/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
+import { copyCountLabel, pageCountLabel } from './sell-design-form';
 
 type Locale = 'ar' | 'en' | 'pl' | 'ru';
 
@@ -157,11 +158,11 @@ const resolveFormat = async (locale: Locale, count: number) => {
   return i18n.t('sell_format', { count });
 };
 
-// Mirrors the call site: the singular label is a separate key, while every
-// other count interpolates the label form without triggering plural lookup.
+// Call the production helpers directly so a regression in the singular/label
+// split or in the `replace` option fails these specs.
 const resolveLabel = async (locale: Locale, key: string, count: number) => {
   const i18n = await instance(locale);
-  return count === 1 ? i18n.t(`${key}_one`) : i18n.t(key, { replace: { count } });
+  return key === 'sell_copy_count' ? copyCountLabel(count, i18n.t) : pageCountLabel(count, i18n.t);
 };
 
 describe('Designer sell count strings', () => {

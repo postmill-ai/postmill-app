@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mocks.fetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback: string, params?: Record<string, unknown>) => {
-    return Object.entries(params || {}).reduce((text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)), fallback);
+    const values = { ...(params || {}), ...((params?.replace as Record<string, unknown>) || {}) };
+    return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)), fallback);
   },
 }));
 
