@@ -41,6 +41,9 @@ describe('proxy federation discovery', () => {
   it.each([
     '/.well-known/postmill-identity/other',
     '/dashboard',
+    // The orphaned `/p/[id]` preview page was removed (KAN-1987); its path is no
+    // longer a public pass-through, so it falls back to the login redirect.
+    '/p/post-1',
   ])('turns the cold request for %s into a login redirect that remembers it', async (pathname) => {
     const response = await proxy(
       new NextRequest(`https://app.example.com${pathname}`)

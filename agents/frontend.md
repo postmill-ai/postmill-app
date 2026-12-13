@@ -21,9 +21,8 @@ Tests: [`agents/testing.md`](./testing.md).
 
 | Group | Contents | Boundary files |
 |---|---|---|
-| `(app)/` | Authenticated shell. `layout.tsx`, `error.tsx`, `not-found.tsx`; nests `(site)/`, `(preview)/`, `api/`, `auth/`, `integrations/`, `oauth/`, `setup/` | yes |
+| `(app)/` | Authenticated shell. `layout.tsx`, `error.tsx`, `not-found.tsx`; nests `(site)/`, `api/`, `auth/`, `integrations/`, `oauth/`, `setup/` | yes |
 | `(app)/(site)/` | Main product surface: `dashboard/`, `posts/`, `media/`, `analytics/`, `campaigns/`, `comments/`, `replies/`, `settings/`, `billing/`, `agents/`, `files/`, `profile/`, `user/`, `uploads/`, `err/`; own `layout.tsx`, `page.tsx`, `error.tsx`, `not-found.tsx` | yes |
-| `(app)/(preview)/` | Public post preview `p/[id]/page.tsx` | — |
 | `(provider)/` | Provider embed surface (`provider/…`); own `layout.tsx`, `error.tsx`, `not-found.tsx` | yes |
 | `(extension)/` | Browser-extension modal (`layout.tsx`, `modal/`) | no error.tsx |
 | `share/` | Public share pages (`analytics/`, `campaign/`, `calendar/`; own `layout.tsx`) | — |

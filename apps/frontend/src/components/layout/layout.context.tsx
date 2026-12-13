@@ -48,16 +48,13 @@ export const setCookie = setClientCookie;
 const RATE_LIMIT_TOAST_WINDOW_MS = 15000;
 let lastRateLimitToastAt = 0;
 
-// The public post preview (/p/<id>) and the provider bridge opt out of the
-// global response handlers below (logout, billing, trial, rate limit, auth
-// completion). Match the route, not the full URL: `/auth?returnUrl=<…/p/<id>>`
-// is the auth page and must still process the `reload` header, or signing in
-// from a preview leaves the page stuck on its loading state.
+// The provider bridge (/provider/...) opts out of the global response handlers
+// below (logout, billing, trial, rate limit, auth completion). Match the route,
+// not the full URL: `/auth?returnUrl=<…/provider/…>` is the auth page and must
+// still process the `reload` header, or signing in from the bridge leaves the
+// page stuck on its loading state.
 function isResponseHandlingExempt(pathname: string): boolean {
-  return (
-    /^\/p\/[^/]+(?:\/|$)/.test(pathname) ||
-    pathname.startsWith('/provider/')
-  );
+  return pathname.startsWith('/provider/');
 }
 
 function LayoutContextInner(params: { children: ReactNode }) {
