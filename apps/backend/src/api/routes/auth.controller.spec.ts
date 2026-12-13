@@ -369,6 +369,34 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
     });
 
+    it('rejects a deactivated provider login without setting auth or refresh cookies', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue(false),
+          routeAuth: vi.fn().mockRejectedValue(new BadRequestException('User is not activated')),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.login(
+        { cookies: {} } as any,
+        { provider: 'GITHUB', providerToken: 'provider-token' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
+      expect(res.cookie).not.toHaveBeenCalledWith(
+        'refresh_token',
+        expect.anything(),
+        expect.anything()
+      );
+      expect(authService.createSession).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).not.toHaveBeenCalledWith({ login: true });
+    });
+
     it('logs in without joining and clears an invalid invite', async () => {
       const { controller, authService } = makeController({
         authService: {
@@ -561,7 +589,7 @@ describe('AuthController — F1 behavioural tests', () => {
       const usersService = {
         getUserByProvider: vi
           .fn()
-          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com', activated: true }),
         createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
@@ -633,7 +661,7 @@ describe('AuthController — F1 behavioural tests', () => {
       const usersService = {
         getUserByProvider: vi
           .fn()
-          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
+          .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com', activated: true }),
         createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
@@ -722,6 +750,31 @@ describe('AuthController — F1 behavioural tests', () => {
           'agent'
         )
       ).rejects.toBeInstanceOf(BadRequestException);
+      expect(res.cookie).not.toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('does not issue cookies or a session for a deactivated account', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          checkExists: vi.fn().mockRejectedValue(new BadRequestException('User is not activated')),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthExists(
+          { cookies: {} } as any,
+          'code-1',
+          '',
+          undefined,
+          'GITHUB',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toMatchObject({ message: 'User is not activated', status: 400 });
+      expect(authService.createSession).not.toHaveBeenCalled();
       expect(res.cookie).not.toHaveBeenCalled();
       expect(res.status).not.toHaveBeenCalled();
     });

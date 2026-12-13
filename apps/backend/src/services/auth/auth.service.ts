@@ -346,6 +346,12 @@ export class AuthService {
       provider
     );
     if (user) {
+      // Match LOCAL login: an otherwise-valid provider token must not sign in
+      // a deactivated account. Fail before jwt()/createSession() so the login
+      // boundary never reports success or opens a refresh session for it.
+      if (!user.activated) {
+        throw new BadRequestException('User is not activated');
+      }
       return { user, addedOrg: false as const };
     }
 
@@ -635,6 +641,12 @@ export class AuthService {
       // branch below returns the token for the /auth/register hop, which
       // consumes it when it creates the account.
       await this._consumeProviderToken(providerInstance, token);
+      // Same rule as loginOrRegisterProvider: never mint a callback JWT or
+      // open a refresh session for a deactivated account. BadRequestException
+      // keeps the OAuth callback a recoverable 400.
+      if (!checkExists.activated) {
+        throw new BadRequestException('User is not activated');
+      }
       let addedOrg: UserOrganization | false = false;
       if (addToOrg && typeof addToOrg !== 'boolean') {
         // A stale invite (deleted role or org) must not block a normal sign-in.
