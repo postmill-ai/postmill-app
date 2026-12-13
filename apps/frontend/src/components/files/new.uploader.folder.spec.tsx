@@ -24,6 +24,8 @@ vi.mock('@uppy/core', () => {
 
     use() {}
 
+    iteratePlugins() {}
+
     on(event: string, callback: (...args: any[]) => any) {
       (this.handlers[event] ||= []).push(callback);
     }
