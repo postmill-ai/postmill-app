@@ -477,3 +477,131 @@ describe('PostsRepository unread comments (integration)', () => {
     }
   });
 });
+
+describe('PostsRepository multi-channel group save (integration)', () => {
+  it('keeps every channel root and thread child live when all bodies are saved together', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'popularPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'comments'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'errors'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `multi-channel-org-${suffix}`;
+    const firstIntegrationId = `multi-channel-first-${suffix}`;
+    const secondIntegrationId = `multi-channel-second-${suffix}`;
+    const oldGroup = `multi-channel-old-group-${suffix}`;
+    const publishedAt = new Date('2030-06-01T12:00:00.000Z');
+
+    const makePost = (
+      id: string,
+      integrationId: string,
+      parentPostId: string | null,
+      content: string,
+    ) => ({
+      id,
+      organizationId,
+      integrationId,
+      group: oldGroup,
+      parentPostId,
+      content,
+      publishDate: publishedAt,
+      state: State.DRAFT,
+      settings: '{}',
+      image: '[]',
+    });
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Multi-channel group save test' },
+      });
+      await prisma.integration.createMany({
+        data: [firstIntegrationId, secondIntegrationId].map((id) => ({
+          id,
+          internalId: id,
+          organizationId,
+          name: id,
+          providerIdentifier: 'x',
+          type: 'social',
+          token: 'not-a-real-token',
+        })),
+      });
+      await prisma.post.createMany({
+        data: [
+          makePost('root-a', firstIntegrationId, null, 'old a'),
+          makePost('child-a', firstIntegrationId, 'root-a', 'old a thread'),
+          makePost('root-b', secondIntegrationId, null, 'old b'),
+          makePost('child-b', secondIntegrationId, 'root-b', 'old b thread'),
+        ],
+      });
+
+      await repository.createOrUpdatePostGroup(
+        'update',
+        organizationId,
+        publishedAt.toISOString(),
+        [
+          {
+            integration: { id: firstIntegrationId },
+            group: oldGroup,
+            settings: { __type: 'x' },
+            value: [
+              { id: 'root-a', content: 'new a', delay: 0, image: [] },
+              { id: 'child-a', content: 'new a thread', delay: 0, image: [] },
+            ],
+          },
+          {
+            integration: { id: secondIntegrationId },
+            group: oldGroup,
+            settings: { __type: 'x' },
+            value: [
+              { id: 'root-b', content: 'new b', delay: 0, image: [] },
+              { id: 'child-b', content: 'new b thread', delay: 0, image: [] },
+            ],
+          },
+        ] as any,
+        [],
+        CreationMethod.WEB
+      );
+
+      const saved = await prisma.post.findMany({
+        where: { organizationId },
+        orderBy: { id: 'asc' },
+      });
+
+      expect(saved).toHaveLength(4);
+      expect(saved.every((post) => post.deletedAt === null)).toBe(true);
+      expect(new Set(saved.map((post) => post.group))).toEqual(
+        new Set([saved[0].group])
+      );
+      expect(saved[0].group).not.toBe(oldGroup);
+      expect(
+        saved
+          .filter((post) => post.parentPostId === null)
+          .map((post) => [post.id, post.integrationId])
+          .sort()
+      ).toEqual([
+        ['root-a', firstIntegrationId],
+        ['root-b', secondIntegrationId],
+      ]);
+      expect(
+        Object.fromEntries(saved.map((post) => [post.id, post]))
+      ).toMatchObject({
+        'root-a': { content: 'new a', parentPostId: null },
+        'child-a': { content: 'new a thread', parentPostId: 'root-a' },
+        'root-b': { content: 'new b', parentPostId: null },
+        'child-b': { content: 'new b thread', parentPostId: 'root-b' },
+      });
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId } });
+      await prisma.integration.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.$disconnect();
+    }
+  });
+});

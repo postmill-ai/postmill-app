@@ -286,4 +286,58 @@ describe('Composer existing-data initialization', () => {
     ).toEqual([channel.id, secondChannel.id]);
     expect(useLaunchStore.getState().current).toBe(secondChannel.id);
   });
+
+  it('seeds a flat thread for one channel without clearing the channel', async () => {
+    const flatThread = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: {},
+      posts: [
+        {
+          id: 'post-1',
+          parentPostId: null,
+          content: 'First post',
+          delay: 0,
+          image: [],
+          settings: '{}',
+          tags: [],
+          integration: { id: channel.id },
+        },
+        {
+          id: 'post-2',
+          parentPostId: null,
+          content: 'Second post',
+          delay: 0,
+          image: [],
+          settings: '{}',
+          tags: [],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={flatThread}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(useLaunchStore.getState().internal).toEqual([
+        expect.objectContaining({
+          integration: channel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-1' }),
+            expect.objectContaining({ id: 'post-2' }),
+          ],
+        }),
+      ]);
+    });
+    expect(
+      useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id)
+    ).toEqual([channel.id]);
+    expect(useLaunchStore.getState().current).toBe(channel.id);
+  });
 });

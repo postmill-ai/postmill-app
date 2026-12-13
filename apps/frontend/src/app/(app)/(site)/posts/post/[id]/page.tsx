@@ -1,5 +1,5 @@
 'use client';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -70,6 +70,66 @@ export default function EditPostPage() {
     }
   );
 
+  // Keep the context value referentially stable across unrelated page renders.
+  // The composer resets its store when the existing-data object changes, so an
+  // inline `{ ...postData }` would clear seeded channels on every render.
+  const editData = useMemo(() => {
+    const posts = postData?.posts || [];
+    const postById = new Map<string, any>(
+      posts.map((post: any) => [post.id, post])
+    );
+    const rootOf = (post: any): any => {
+      let current = post;
+      const seen = new Set<string>();
+      while (
+        current?.parentPostId &&
+        postById.has(current.parentPostId) &&
+        !seen.has(current.id)
+      ) {
+        seen.add(current.id);
+        current = postById.get(current.parentPostId);
+      }
+      return current;
+    };
+
+    // Every root of the group is one channel. Keep them all in the composer so
+    // a save resubmits the whole group instead of deleting unedited channels.
+    const channelIntegrationIds = Array.from(
+      new Set(
+        posts
+          .filter((post: any) => !post.parentPostId && post.integration?.id)
+          .map((post: any) => post.integration.id as string)
+      )
+    );
+    if (!channelIntegrationIds.length && postData?.integration) {
+      channelIntegrationIds.push(postData.integration);
+    }
+    const groupIntegrations = (integrations || []).filter((integration) =>
+      channelIntegrationIds.includes(integration.id)
+    );
+
+    // `postId` is the channel the user opened. Resolve it through the thread
+    // root so threads open the channel they belong to.
+    const selectedPost = postId ? postById.get(postId) : undefined;
+    const selectedChannelId = selectedPost
+      ? rootOf(selectedPost)?.integration?.id
+      : undefined;
+    const focusedChannel = groupIntegrations.some(
+      (integration) => integration.id === selectedChannelId
+    )
+      ? selectedChannelId
+      : undefined;
+
+    return {
+      focusedChannel,
+      groupIntegrations,
+      existingDataValue:
+        postData && focusedChannel
+          ? { ...postData, integration: focusedChannel }
+          : postData,
+    };
+  }, [integrations, postData, postId]);
+
   if (integrationsLoading || postLoading) {
     return <LoadingComponent />;
   }
@@ -96,63 +156,14 @@ export default function EditPostPage() {
     );
   }
 
-  const postById = new Map<string, any>(
-    postData.posts.map((post: any) => [post.id, post])
-  );
-  const rootOf = (post: any): any => {
-    let current = post;
-    const seen = new Set<string>();
-    while (
-      current?.parentPostId &&
-      postById.has(current.parentPostId) &&
-      !seen.has(current.id)
-    ) {
-      seen.add(current.id);
-      current = postById.get(current.parentPostId);
-    }
-    return current;
-  };
-
-  // Every root of the group is one channel. Keep them all in the composer so a
-  // save resubmits the whole group instead of deleting the unedited channels.
-  const channelIntegrationIds = Array.from(
-    new Set(
-      postData.posts
-        .filter((post: any) => !post.parentPostId && post.integration?.id)
-        .map((post: any) => post.integration.id as string)
-    )
-  );
-  if (!channelIntegrationIds.length && postData.integration) {
-    channelIntegrationIds.push(postData.integration);
-  }
-  const groupIntegrations = integrations.filter((integration) =>
-    channelIntegrationIds.includes(integration.id)
-  );
-
-  // `postId` is the channel the user opened. Resolve it through the thread root
-  // so threads open the channel they belong to.
-  const selectedPost = postId ? postById.get(postId) : undefined;
-  const selectedChannelId = selectedPost
-    ? rootOf(selectedPost)?.integration?.id
-    : undefined;
-  const focusedChannel = groupIntegrations.some(
-    (integration) => integration.id === selectedChannelId
-  )
-    ? selectedChannelId
-    : undefined;
+  const { focusedChannel, groupIntegrations, existingDataValue } = editData;
 
   const publishDate = postData.posts[0].publishDate
     ? newDayjs(postData.posts[0].publishDate, timezone)
     : undefined;
 
   return (
-    <ExistingDataContextProvider
-      value={
-        focusedChannel
-          ? { ...postData, integration: focusedChannel }
-          : postData
-      }
-    >
+    <ExistingDataContextProvider value={existingDataValue}>
       {!integrations.length && (
         <ComposerNoChannelsBanner onAdded={mutateIntegrations} />
       )}

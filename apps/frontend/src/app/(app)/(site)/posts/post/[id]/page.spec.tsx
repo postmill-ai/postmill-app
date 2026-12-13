@@ -11,6 +11,7 @@ dayjs.extend(utc);
 const pushMock = vi.fn();
 const fetchMock = vi.fn();
 const composerPropsMock = vi.fn();
+const composerExistingDataMock = vi.fn();
 const addChannelMock = vi.fn();
 const hasPermissionMock = vi.fn(() => true);
 const searchParamsMock = vi.fn<(key: string) => string | null>();
@@ -29,12 +30,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 
-vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
-  Composer: (props: any) => {
-    composerPropsMock(props);
-    return <div data-testid="composer" />;
-  },
-}));
+vi.mock('@postmill-ai/frontend/components/composer/composer', async () => {
+  const { useExistingData } = await import(
+    '@postmill-ai/frontend/components/launches/helpers/use.existing.data'
+  );
+  return {
+    Composer: (props: any) => {
+      composerPropsMock(props);
+      composerExistingDataMock(useExistingData());
+      return <div data-testid="composer" />;
+    },
+  };
+});
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
   LoadingComponent: () => <div data-testid="loading" />,
@@ -155,6 +162,50 @@ describe('EditPostPage', () => {
         focusedChannel: 'channel-2',
       })
     );
+  });
+
+  it('keeps the existing-data context stable across a page rerender', async () => {
+    searchParamsMock.mockImplementation((key) =>
+      key === 'postId' ? 'post-2' : null
+    );
+    const group = {
+      ...validGroup,
+      posts: [
+        validGroup.posts[0],
+        {
+          ...validGroup.posts[0],
+          id: 'post-2',
+          content: '<p>Second channel</p>',
+          integration: { id: 'channel-2' },
+        },
+      ],
+    };
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/integrations/list') {
+        return response(true, {
+          integrations: [{ id: 'channel-1' }, { id: 'channel-2' }],
+        });
+      }
+      if (path === '/posts/group/group-1') {
+        return response(true, group);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    const tree = () => (
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <EditPostPage />
+      </SWRConfig>
+    );
+    const { rerender } = render(tree());
+
+    expect(await screen.findByTestId('composer')).toBeTruthy();
+    const firstValue = composerExistingDataMock.mock.lastCall?.[0];
+
+    rerender(tree());
+
+    expect(composerExistingDataMock.mock.lastCall?.[0]).toBe(firstValue);
+    expect(firstValue).toMatchObject({ integration: 'channel-2' });
   });
 
   it('opens a thread on its root channel', async () => {
