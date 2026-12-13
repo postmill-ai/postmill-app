@@ -131,6 +131,14 @@ const nonJsonResponse = () => ({
   },
 });
 
+// A refused save-media call: the body is a readable JSON error envelope, so
+// `.json()` resolves even though the response is not a saved File row.
+const errorResponse = (status: number, message: string) => ({
+  ok: false,
+  status,
+  json: async () => ({ message, statusCode: status }),
+});
+
 const searchResponse = (rows: unknown[]) => ({
   ok: true,
   status: 200,
@@ -304,6 +312,75 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
       '/files',
       'Files'
     );
+  });
+
+  it.each([400, 404, 500])(
+    'does not confirm a readable %i error envelope as saved media',
+    async (status) => {
+      h.fetch = saveByName((name) =>
+        name === 'b.png'
+          ? errorResponse(status, 'Invalid storage path')
+          : jsonResponse(savedMedia(name))
+      );
+
+      const { onUploadSuccess } = await completeBatch([
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+        { id: 'file-3', name: 'c.png', order: 2 },
+      ]);
+
+      // The error envelope must never reach onUploadSuccess as a media row.
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'media-a.png' }),
+        expect.objectContaining({ id: 'media-c.png' }),
+      ]);
+      expect(h.fetch).toHaveBeenCalledWith('/files/search?q=b.png');
+      expect(h.toast).toHaveBeenCalledWith(
+        'Saved 2 of 3 files. Could not confirm: b.png. Check your Files library before uploading them again — they may already be there.',
+        'warning',
+        '/files',
+        'Files'
+      );
+    }
+  );
+
+  it('does not confirm a non-OK response as media when no row was persisted', async () => {
+    h.fetch = saveByName(() => errorResponse(400, 'Invalid storage path'));
+
+    const { onUploadSuccess } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+    ]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+  });
+
+  it('surfaces a row persisted before a non-OK response', async () => {
+    h.fetch = saveByName(
+      (name) =>
+        name === 'b.png'
+          ? errorResponse(500, 'Internal server error')
+          : jsonResponse(savedMedia(name)),
+      (name) => searchResponse([persistedMedia(name)])
+    );
+
+    const { onUploadSuccess } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    // The insert committed before the error, so the persisted row is confirmed
+    // and the user is not warned about a file that is already in the library.
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
   });
 
   it('surfaces a row persisted by a save whose 2xx body cannot be parsed', async () => {
