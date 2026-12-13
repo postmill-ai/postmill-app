@@ -20,6 +20,7 @@ import { mapWithConcurrency, singleFlight } from '@postmill-ai/nestjs-libraries/
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 import { estimateBillableCost } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
 
 interface StudioJobFile {
@@ -208,30 +209,28 @@ export class MediaStudioService {
       }
     }
 
-    // KAN-1621: Replicate Studio runs on the org's own key, but the org's AI
-    // budget is a user-set ceiling and applies to every entrance into that
-    // account — including this generic studio route. Admit through the same
-    // BudgetService gate as /media/replicate/run/*, reserving the estimated cost
-    // so concurrent runs cannot overshoot the cap. Non-Replicate studios keep
-    // their existing behaviour here.
-    const budgetProvider = provider === 'replicate' ? 'replicate' : undefined;
-    const estimatedUsd = budgetProvider
-      ? estimateBillableCost(
-          model ?? provider,
-          { ...rest, prompt: promptStr },
-          params.operation,
-        )
-      : 0;
-    let reservationId: string | undefined;
-    if (budgetProvider) {
-      const check = await this._budget.checkBudget('media', orgId, budgetProvider, {
-        reservationUsd: estimatedUsd,
-      });
-      if (!check.allowed) {
-        throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
-      }
-      reservationId = check.reservationId;
+    // KAN-1621/KAN-1633: every descriptor studio runs on the org's own key, and
+    // the org's AI budget is a user-set ceiling that applies to every entrance
+    // into that account — not just Replicate. Admit through the same
+    // BudgetService gate as the classic /media/* routes and /media/replicate/run/*,
+    // reserving the estimated cost so concurrent runs cannot overshoot the cap.
+    // Replicate has exact per-model pricing; every other provider uses the media
+    // facade's conservative per-operation estimate.
+    const estimatedUsd =
+      provider === 'replicate'
+        ? estimateBillableCost(
+            model ?? provider,
+            { ...rest, prompt: promptStr },
+            params.operation,
+          )
+        : OPERATION_COST_USD[params.operation];
+    const check = await this._budget.checkBudget('media', orgId, provider, {
+      reservationUsd: estimatedUsd,
+    });
+    if (!check.allowed) {
+      throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
     }
+    const reservationId = check.reservationId;
 
     // Set once the provider has delivered an artifact (or the storage failure
     // already decided to keep the charge). A later failure must not reverse a
@@ -263,11 +262,11 @@ export class MediaStudioService {
       // later fails or times out (KAN-1549), so an accepted-then-failed run nets
       // to zero while a rejected submission stays uncharged.
       const chargeAcceptedRun = async () => {
-        if (!budgetProvider) return;
-        await this._chargeReplicateRun({
+        await this._chargeStudioRun({
           orgId,
           userId,
           jobId: job.id,
+          provider,
           model: model ?? provider,
           costUsd: estimatedUsd,
           reservationId,
@@ -339,7 +338,7 @@ export class MediaStudioService {
           // Only a job that has not delivered an artifact is refunded. Storage
           // failures after provider completion keep the charge, matching the
           // lifecycle's own storage-failure path.
-          ...(budgetProvider ? { reverseSpend: !preserveCharge } : {}),
+          reverseSpend: !preserveCharge,
         });
         throw failure;
       }
@@ -350,14 +349,15 @@ export class MediaStudioService {
     }
   }
 
-  // Charge one accepted Replicate Studio generation. The deterministic,
-  // job-keyed id is also the reversal lookup key; write AIMediaJob.costUsd only
-  // after the charge row exists so a ledger failure cannot be reversed into
-  // free headroom the org never spent (KAN-1549).
-  private async _chargeReplicateRun(params: {
+  // Charge one accepted studio generation. The deterministic, job-keyed id is
+  // also the reversal lookup key; write AIMediaJob.costUsd only after the charge
+  // row exists so a ledger failure cannot be reversed into free headroom the org
+  // never spent (KAN-1549).
+  private async _chargeStudioRun(params: {
     orgId: string;
     userId: string;
     jobId: string;
+    provider: string;
     model: string;
     costUsd: number;
     reservationId?: string;
@@ -368,7 +368,7 @@ export class MediaStudioService {
         scope: 'media',
         organizationId: params.orgId,
         userId: params.userId || undefined,
-        provider: 'replicate',
+        provider: params.provider,
         model: params.model,
         inputTokens: 0,
         outputTokens: 0,
@@ -380,7 +380,7 @@ export class MediaStudioService {
       });
     } catch (err) {
       this._logger.warn(
-        `Replicate studio spend recording failed for org ${params.orgId}: ${(err as Error)?.message}`,
+        `Studio spend recording failed for org ${params.orgId} (${params.provider}): ${(err as Error)?.message}`,
       );
     }
   }

@@ -20,11 +20,11 @@ import { ReplicateEnhanceService } from '@postmill-ai/nestjs-libraries/media/rep
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { EstimateDto, RunSyncDto, RunAsyncDto, SaveUrlDto, MergeDto, EnhancePromptDto } from '@postmill-ai/nestjs-libraries/dtos/replicate';
 import { estimate } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
-import { ReplicateBudgetFilter } from '@postmill-ai/backend/api/routes/replicate-budget.filter';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 
 @ApiTags('Replicate Studio')
 @Controller('/media/replicate')
-@UseFilters(ReplicateBudgetFilter)
+@UseFilters(MediaBudgetFilter)
 export class ReplicateStudioController {
   constructor(
     private readonly _runner: ReplicateRunnerService,
