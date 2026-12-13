@@ -5,11 +5,13 @@ import { Post, CANONICAL_METRICS } from '../utils';
 import { usePostDetail } from '../hooks/usePostDetail';
 import { PostDetailBody } from '../post-analytics.drawer';
 import { Drawer } from '../kit/drawer';
-import { ChannelAvatar } from '../kit/channel-avatar';
-import { DataTable } from '@postmill-ai/frontend/components/ui/data-table';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { DataTable, StatusPill } from '@postmill-ai/frontend/components/ui/data-table';
 import type { Column } from '@postmill-ai/frontend/components/ui/data-table';
 import { TabSkeleton } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 interface PostsTabProps {
   posts?: Post[];
@@ -20,8 +22,11 @@ interface PostsTabProps {
   limit: number;
   sort: string;
   dir: 'asc' | 'desc';
+  overviewHasActivity?: boolean;
   onPageChange: (page: number) => void;
   onSortChange: (sort: string, dir: 'asc' | 'desc') => void;
+  filtered?: boolean;
+  onClearFilters?: () => void;
 }
 
 export const PostsTab: FC<PostsTabProps> = ({
@@ -33,8 +38,11 @@ export const PostsTab: FC<PostsTabProps> = ({
   limit,
   sort,
   dir,
+  overviewHasActivity,
   onPageChange,
   onSortChange,
+  filtered,
+  onClearFilters,
 }) => {
   const t = useT();
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
@@ -85,16 +93,14 @@ export const PostsTab: FC<PostsTabProps> = ({
         key: 'channel',
         header: t('label_channel', 'Channel'),
         render: (post: Post) => (
-          <div className="flex items-center gap-[6px]">
-            <ChannelAvatar
-              src={post.integration.picture}
-              name={post.integration.name}
-              identifier={post.integration.identifier}
-              size={16}
-              className="rounded-[4px] object-cover"
-            />
-            <span className="text-[12px]">{post.integration.name}</span>
-          </div>
+          <ChannelIdentity
+            variant="compact"
+            identifier={post.integration.identifier}
+            providerName={post.integration.providerName}
+            accountName={post.integration.name}
+            size={16}
+            className="text-[12px]"
+          />
         ),
       },
       {
@@ -102,9 +108,17 @@ export const PostsTab: FC<PostsTabProps> = ({
         header: t('date', 'Date'),
         sortable: true,
         render: (post: Post) => (
-          <span className="text-[12px] text-newTableText tabular-nums whitespace-nowrap">
-            {new Date(post.publishedAt).toLocaleDateString()}
-          </span>
+          <div className="flex flex-col items-start gap-[4px]">
+            <span className="text-[12px] text-newTableText tabular-nums whitespace-nowrap">
+              {new Date(post.publishedAt).toLocaleDateString()}
+            </span>
+            {post.publishedEarlier && (
+              <StatusPill
+                status="blue"
+                label={t('published_earlier', 'Published earlier')}
+              />
+            )}
+          </div>
         ),
       },
     ];
@@ -128,6 +142,23 @@ export const PostsTab: FC<PostsTabProps> = ({
   // rows exist. Subsequent paginated loads keep the DataTable's own loading row.
   if (loading && !posts) {
     return <TabSkeleton variant="list" />;
+  }
+
+  if (!loading && !error && posts && posts.length === 0 && !(overviewHasActivity && !filtered)) {
+    return (
+      <OnboardingEmptyState
+        panel
+        icon={filtered ? <FilterIcon /> : <ChartIcon />}
+        title={filtered
+          ? t('comment_inbox.no_filtered_results', 'Nothing matches these filters')
+          : t('no_posts_found_period', 'No posts found in this period')}
+        description={filtered
+          ? t('empty_state_clear_filters_description', 'Clear the filters to see your content again.')
+          : t('analytics_posts_empty_description', 'Publish posts to compare their reach and engagement here.')}
+        filtered={filtered}
+        onClearFilters={onClearFilters}
+      />
+    );
   }
 
   return (
@@ -193,7 +224,20 @@ export const PostsTab: FC<PostsTabProps> = ({
         limit={limit}
         onPageChange={onPageChange}
         onRowClick={(post: Post) => setSelectedPostId(post.postId)}
-        emptyState={{ title: t('no_posts_found_period', 'No posts found in this period') }}
+        emptyState={
+          overviewHasActivity
+            ? {
+                title: t(
+                  'no_postmill_posts_period',
+                  'No posts published from Postmill in this period'
+                ),
+                description: t(
+                  'overview_counts_elsewhere',
+                  'Overview also counts activity on posts made elsewhere.'
+                ),
+              }
+            : { title: t('no_posts_found_period', 'No posts found in this period') }
+        }
       />
 
       <Drawer
