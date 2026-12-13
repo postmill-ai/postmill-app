@@ -484,9 +484,11 @@ export function useUppyUploader(props: {
         // envelope. Parsing that envelope and forwarding it would append a
         // media row without `id`/`path` to the composer — previews read
         // `path` and the post payload requires both, so the post is rejected
-        // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
-        const saveResults = await Promise.all(
+        // until the user removes it. Settle the batch so a refused or
+        // unreachable response cannot discard the rows that did save or leave
+        // the composer lock set. Keep only rows that actually persisted and
+        // name the refused files in a warning.
+        const saveResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
@@ -497,6 +499,8 @@ export function useUppyUploader(props: {
               }),
             });
 
+            // A non-2xx response still has a parseable JSON error envelope.
+            // Never parse it as saved media.
             if (!response.ok) {
               return { name, order, file: null };
             }
@@ -514,13 +518,19 @@ export function useUppyUploader(props: {
 
         const savedRows = saveResults
           .flatMap((result) =>
-            result.file ? [{ file: result.file, order: result.order }] : []
+            result.status === 'fulfilled' && result.value.file
+              ? [{ file: result.value.file, order: result.value.order }]
+              : []
           )
           .sort((a, b) => a.order - b.order)
           .map((row) => row.file);
 
-        const refusedNames = saveResults
-          .flatMap((result) => (result.file ? [] : [result.name]));
+        const refusedNames = saveResults.flatMap((result, index) =>
+          result.status === 'rejected' ||
+          (result.status === 'fulfilled' && !result.value.file)
+            ? [toSave[index].name]
+            : []
+        );
 
         if (disposedRef.current) return;
         setLockedRef.current(false);
