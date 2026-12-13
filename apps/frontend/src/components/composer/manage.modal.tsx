@@ -1646,7 +1646,9 @@ Use the setPosts action with the complete ordered array of post content strings 
 
 "Current content of posts" contains post text in order. "Attached media metadata for each post" contains the matching 1-based postNumber and its attached media. Use available file names, media types, dimensions, duration, alt text, descriptions, source design names, and post text to inform your suggestions. Never claim that you have watched a video, listened to audio, or seen on-screen text or pixels.
 
-When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes.
+When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes. The video limitation sentence applies even when the post text is empty.
+
+When a post has an attached image with alt text, ground the caption you propose in that alt text.
 `}
                   labels={{
                     title: t('your_assistant', 'Your Assistant'),

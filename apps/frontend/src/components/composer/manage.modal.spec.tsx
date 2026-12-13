@@ -1527,6 +1527,8 @@ describe('ManageModal', () => {
     expect(props.instructions).toContain('Attached media metadata for each post');
     expect(props.instructions).toContain('cannot watch or listen to it');
     expect(props.instructions).toContain('names the video file');
+    expect(props.instructions).toContain('applies even when the post text is empty');
+    expect(props.instructions).toContain('ground the caption you propose in that alt text');
     expect(props.instructions).not.toContain('addPostContentFor');
     expect(props.instructions).not.toContain('addPostFor');
   });
