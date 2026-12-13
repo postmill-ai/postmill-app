@@ -5291,7 +5291,7 @@
   "designer_version_saved": "Версия сохранена",
   "designer_version_save_failed": "Не удалось сохранить версию",
   "designer_save_version_first": "Сначала сохраните дизайн, чтобы сохранять версии",
-  "designer_no_versions": "Пока нет версий. Используйте Файл ▸ Сохранить версию…, чтобы создать снимок этого дизайна.",
+  "designer_no_versions": "Пока нет версий. Сохраните версию, чтобы сохранить именованный снимок.",
   "designer_versions_failed": "Не удалось загрузить версии",
   "designer_version_untitled": "Версия {{date}}",
   "designer_version_auto": "Авто",

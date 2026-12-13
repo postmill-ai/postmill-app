@@ -5238,7 +5238,7 @@
   "designer_version_saved": "Versione salvata",
   "designer_version_save_failed": "Impossibile salvare la versione",
   "designer_save_version_first": "Salva prima il design per conservare le versioni",
-  "designer_no_versions": "Nessuna versione. Usa File ▸ Salva versione… per creare un'istantanea di questo design.",
+  "designer_no_versions": "Nessuna versione. Salva una versione per conservare un'istantanea con nome.",
   "designer_versions_failed": "Impossibile caricare le versioni",
   "designer_version_untitled": "Versione {{date}}",
   "designer_version_auto": "Automatico",

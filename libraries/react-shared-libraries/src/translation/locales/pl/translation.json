@@ -5303,7 +5303,7 @@
   "designer_version_saved": "Wersja zapisana",
   "designer_version_save_failed": "Nie udało się zapisać wersji",
   "designer_save_version_first": "Najpierw zapisz projekt, aby zachować wersje",
-  "designer_no_versions": "Brak wersji. Użyj Plik ▸ Zapisz wersję…, aby utworzyć migawkę tego projektu.",
+  "designer_no_versions": "Brak wersji. Zapisz wersję, aby zachować nazwaną migawkę.",
   "designer_versions_failed": "Nie udało się wczytać wersji",
   "designer_version_untitled": "Wersja {{date}}",
   "designer_version_auto": "Automatyczna",

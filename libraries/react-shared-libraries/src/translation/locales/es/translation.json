@@ -5238,7 +5238,7 @@
   "designer_version_saved": "Versión guardada",
   "designer_version_save_failed": "Error al guardar la versión",
   "designer_save_version_first": "Guarda primero el diseño para conservar versiones",
-  "designer_no_versions": "Aún no hay versiones. Usa Archivo ▸ Guardar versión… para crear una instantánea de este diseño.",
+  "designer_no_versions": "Aún no hay versiones. Guarda una versión para conservar una instantánea con nombre.",
   "designer_versions_failed": "Error al cargar las versiones",
   "designer_version_untitled": "Versión {{date}}",
   "designer_version_auto": "Automático",

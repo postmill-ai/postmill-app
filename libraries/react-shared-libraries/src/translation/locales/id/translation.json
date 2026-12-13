@@ -5233,7 +5233,7 @@
   "designer_version_saved": "Versi disimpan",
   "designer_version_save_failed": "Gagal menyimpan versi",
   "designer_save_version_first": "Simpan desain dulu untuk menyimpan versi",
-  "designer_no_versions": "Belum ada versi. Gunakan File ▸ Simpan versi… untuk membuat snapshot desain ini.",
+  "designer_no_versions": "Belum ada versi. Simpan versi untuk menyimpan snapshot bernama.",
   "designer_versions_failed": "Gagal memuat versi",
   "designer_version_untitled": "Versi {{date}}",
   "designer_version_auto": "Otomatis",

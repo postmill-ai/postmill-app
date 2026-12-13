@@ -5233,7 +5233,7 @@
   "designer_version_saved": "バージョンを保存しました",
   "designer_version_save_failed": "バージョンの保存に失敗しました",
   "designer_save_version_first": "バージョンを保持するには先にデザインを保存してください",
-  "designer_no_versions": "バージョンはまだありません。ファイル ▸ バージョンを保存…でこのデザインのスナップショットを作成してください。",
+  "designer_no_versions": "バージョンはまだありません。名前付きスナップショットを保持するにはバージョンを保存してください。",
   "designer_versions_failed": "バージョンの読み込みに失敗しました",
   "designer_version_untitled": "バージョン {{date}}",
   "designer_version_auto": "自動",

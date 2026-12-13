@@ -5233,7 +5233,7 @@
   "designer_version_saved": "버전이 저장되었습니다",
   "designer_version_save_failed": "버전 저장에 실패했습니다",
   "designer_save_version_first": "버전을 유지하려면 먼저 디자인을 저장하세요",
-  "designer_no_versions": "아직 버전이 없습니다. 파일 ▸ 버전 저장…으로 이 디자인의 스냅샷을 만드세요.",
+  "designer_no_versions": "아직 버전이 없습니다. 이름 있는 스냅샷을 유지하려면 버전을 저장하세요.",
   "designer_versions_failed": "버전을 불러오지 못했습니다",
   "designer_version_untitled": "버전 {{date}}",
   "designer_version_auto": "자동",

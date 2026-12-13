@@ -5233,7 +5233,7 @@
   "designer_version_saved": "版本已保存",
   "designer_version_save_failed": "保存版本失败",
   "designer_save_version_first": "请先保存设计以保留版本",
-  "designer_no_versions": "暂无版本。使用 文件 ▸ 保存版本… 为此设计创建快照。",
+  "designer_no_versions": "暂无版本。保存版本以保留命名快照。",
   "designer_versions_failed": "加载版本失败",
   "designer_version_untitled": "版本 {{date}}",
   "designer_version_auto": "自动",

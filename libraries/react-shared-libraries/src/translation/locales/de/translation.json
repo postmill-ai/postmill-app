@@ -5233,7 +5233,7 @@
   "designer_version_saved": "Version gespeichert",
   "designer_version_save_failed": "Version konnte nicht gespeichert werden",
   "designer_save_version_first": "Speichere das Design zuerst, um Versionen zu behalten",
-  "designer_no_versions": "Noch keine Versionen. Verwende Datei ▸ Version speichern…, um einen Schnappschuss dieses Designs zu erstellen.",
+  "designer_no_versions": "Noch keine Versionen. Speichere eine Version, um einen benannten Schnappschuss zu behalten.",
   "designer_versions_failed": "Versionen konnten nicht geladen werden",
   "designer_version_untitled": "Version {{date}}",
   "designer_version_auto": "Auto",
