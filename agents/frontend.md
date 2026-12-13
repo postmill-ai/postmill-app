@@ -93,7 +93,8 @@ What the fetch wrapper does automatically:
   per-file saves and the export, which uploads outputs one at a time — passes a notice flusher to
   `beginNoWorkspaceBatch()`; the layout calls `flushExpiredNoWorkspaceBatchNotices()` before a
   cap-triggered redirect so those files are reported even though the batch never settled. Track that
-  count as each row/output lands, not only when the batch returns, and pass the same flusher to
+  count as each row/output is confirmed persisted — a non-2xx `fetch` resolution still parses a JSON
+  error envelope but wrote no row — not only when the batch returns, and pass the same flusher to
   `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):

@@ -397,6 +397,66 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     ]);
   });
 
+  it('does not count a non-2xx save body in the cap notice', async () => {
+    vi.useFakeTimers();
+    let resolveStalled!: (value: ReturnType<typeof noWorkspaceResponse>) => void;
+    const stalled = new Promise<ReturnType<typeof noWorkspaceResponse>>(
+      (resolve) => {
+        resolveStalled = resolve;
+      },
+    );
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      const { name } = JSON.parse(String(init?.body));
+      if (name === 'a.png') {
+        return saveMediaResponse(200, savedMedia('media-a.png', name));
+      }
+      if (name === 'b.png') {
+        // A refusal still carries a parseable JSON envelope, but it persisted
+        // no row and must not be counted or handed back as saved media.
+        return saveMediaResponse(402, {
+          statusCode: 402,
+          message: 'Storage quota exceeded',
+        });
+      }
+      return stalled;
+    });
+
+    h.fetch = fetch;
+    const callbacks = renderUploader();
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = uppy.emit('complete', transloaditBatch([
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+        { id: 'file-3', name: 'c.png', order: 2 },
+      ]));
+    });
+    // a.png persisted and b.png was refused while c.png stays pending.
+    await act(async () => {});
+
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+    // Only the persisted row counts; the 402 envelope is not a save.
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+
+    resolveStalled(noWorkspaceResponse());
+    await act(async () => {
+      await completion;
+    });
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(callbacks.onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+  });
+
   it('releases the batch when a save rejects so the redirect is not stuck', async () => {
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/files/limits') {
