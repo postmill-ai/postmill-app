@@ -1,10 +1,15 @@
 import { describe, expect, inject, it } from 'vitest';
+import crypto from 'crypto';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import {
   PrismaRepository,
   PrismaService,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { OAuthRepository } from './oauth.repository';
+import { OAuthService } from './oauth.service';
+
+const lookupHash = (value: string) =>
+  `sha256:${crypto.createHash('sha256').update(value).digest('hex')}`;
 
 describe('OAuthRepository (integration)', () => {
   it('rejects a refresh token from a revoked grant after the app is re-authorized', async () => {
@@ -16,7 +21,11 @@ describe('OAuthRepository (integration)', () => {
       prismaRepository,
       prismaRepository
     );
+    const service = new OAuthService(repository);
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const clientSecret = `pcs_${suffix}`;
+    const oldAccessToken = `pos_old_${suffix}`;
+    const oldRefreshToken = `posr_old_${suffix}`;
     const org = await prisma.organization.create({
       data: { name: `KAN-1358 org ${suffix}` },
     });
@@ -29,7 +38,7 @@ describe('OAuthRepository (integration)', () => {
         name: 'KAN-1358 client',
         redirectUrl: 'https://client.example.test/callback',
         clientId: `pca_${suffix}`,
-        clientSecret: `sha256:${suffix}`,
+        clientSecret: lookupHash(clientSecret),
       },
     });
 
@@ -47,15 +56,15 @@ describe('OAuthRepository (integration)', () => {
       await prisma.oAuthAuthorization.update({
         where: { id: authorization.id },
         data: {
-          accessToken: `sha256:access-old-${suffix}`,
+          accessToken: lookupHash(oldAccessToken),
           tokenExpiresAt: new Date(Date.now() + 3_600_000),
-          refreshToken: `sha256:refresh-old-${suffix}`,
-          previousRefreshToken: `sha256:refresh-prev-${suffix}`,
+          refreshToken: lookupHash(oldRefreshToken),
+          previousRefreshToken: lookupHash(`posr_prev_${suffix}`),
           refreshTokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
         },
       });
       expect(
-        await repository.findByRefreshToken(`sha256:refresh-old-${suffix}`)
+        await repository.findByRefreshToken(lookupHash(oldRefreshToken))
       ).not.toBeNull();
 
       // Revoke: credentials are destroyed, not just flagged.
@@ -93,13 +102,20 @@ describe('OAuthRepository (integration)', () => {
         refreshTokenExpiresAt: null,
       });
 
-      // The pre-revocation refresh token must never become valid again.
+      // The pre-revocation refresh token must never become valid again, not
+      // even through the service's refresh-grant path.
       expect(
-        await repository.findByRefreshToken(`sha256:refresh-old-${suffix}`)
+        await repository.findByRefreshToken(lookupHash(oldRefreshToken))
       ).toBeNull();
       expect(
-        await repository.findByAccessToken(`sha256:access-old-${suffix}`)
+        await repository.findByAccessToken(lookupHash(oldAccessToken))
       ).toBeNull();
+      await expect(
+        service.refreshAccessToken(oldRefreshToken, app.clientId, clientSecret)
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
     } finally {
       await prisma.oAuthAuthorization.deleteMany({
         where: { oauthAppId: app.id },
