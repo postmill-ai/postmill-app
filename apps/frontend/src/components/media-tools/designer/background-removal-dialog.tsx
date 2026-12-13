@@ -114,7 +114,7 @@ export const BackgroundRemovalDialog: FC<{
           )}
           <div className="flex flex-col gap-4">
             <ColorSwatch
-              label={t('designer_sticker_outline_color', 'Outline colour')}
+              label={t('designer_sticker_outline_color', 'Outline color')}
               value={settings.color}
               brandColors={activeBrand?.palette || []}
               brandEnforcement={!!activeBrand?.enforcement?.enabled}

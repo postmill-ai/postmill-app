@@ -127,7 +127,7 @@ export const CalendarTimezoneSelect = () => {
           </Select>
           {timezoneSaving && (
             <div className="text-[12px] text-newTableText" role="status">
-              {t('saving', 'Saving…')}
+              {t('saving', 'Saving...')}
             </div>
           )}
           {!canEdit && (

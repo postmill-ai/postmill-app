@@ -290,7 +290,7 @@ export const BrandList = () => {
                           className="h-[22px] w-[22px] shrink-0 rounded-[6px] border border-newTableBorder"
                           style={{ backgroundColor: color }}
                         />
-                      )) : <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colours yet')}</span>}
+                      )) : <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colors yet')}</span>}
                       {(brand.palette?.length || 0) > 6 ? <span className="text-[11px] text-newTableText">+{brand.palette!.length - 6}</span> : null}
                     </div>
                     <div className="truncate text-[12px] text-newTableText" style={primaryFont ? { fontFamily: `"${primaryFont}"` } : undefined}>

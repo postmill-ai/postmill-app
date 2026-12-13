@@ -218,14 +218,14 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
           </div>
 
           <div className="flex flex-col gap-[10px]">
-            <div className="text-[14px] font-[500] text-textColor">{t('setup_brand_colours', 'Brand colours')}</div>
+            <div className="text-[14px] font-[500] text-textColor">{t('setup_brand_colours', 'Brand colors')}</div>
             <div className="flex flex-wrap items-center gap-[10px]">
               {palette.map((entry, index) => (
                 <div key={`${entry.hex}-${index}`} className="flex items-center gap-[6px] border border-newTableBorder rounded-[8px] px-[8px] py-[6px]">
                   <span className="w-[20px] h-[20px] rounded-[4px] border border-newTableBorder" style={{ backgroundColor: entry.hex }} />
                   <span className="text-[12px] text-newTableText">{entry.hex}</span>
                   <Button
-                    aria-label={t('setup_brand_remove_colour', 'Remove {{colour}}', { colour: entry.hex })}
+                    aria-label={t('setup_brand_remove_colour', 'Remove {{color}}', { color: entry.hex, colour: entry.hex })}
                     onClick={() => {
                       setPalette((current) => current.filter((_, colorIndex) => colorIndex !== index));
                       setDirty(true);
@@ -236,27 +236,27 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
                   </Button>
                 </div>
               ))}
-              {palette.length === 0 && <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colours yet')}</span>}
+              {palette.length === 0 && <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colors yet')}</span>}
             </div>
             <div className="flex items-end gap-[8px]">
               <input
                 type="color"
                 value={newColor}
                 onChange={(event) => setNewColor(event.target.value)}
-                aria-label={t('setup_brand_colour_picker', 'Brand colour')}
+                aria-label={t('setup_brand_colour_picker', 'Brand color')}
                 className="w-[40px] h-[40px] rounded-[6px] border border-newTableBorder bg-transparent cursor-pointer p-0"
               />
               <Input
                 disableForm
-                label={t('setup_brand_hex_colour', 'Hex colour')}
-                aria-label={t('setup_brand_hex_colour', 'Hex colour')}
+                label={t('setup_brand_hex_colour', 'Hex color')}
+                aria-label={t('setup_brand_hex_colour', 'Hex color')}
                 name="setup-brand-colour"
                 value={newColor}
                 onChange={(event) => setNewColor(event.target.value)}
                 className="w-[130px]"
               />
               <Button onClick={addColor} className="bg-transparent! border border-newTableBorder text-textColor!">
-                {t('add_color', 'Add colour')}
+                {t('add_color', 'Add color')}
               </Button>
             </div>
           </div>

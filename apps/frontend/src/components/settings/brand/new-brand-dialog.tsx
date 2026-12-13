@@ -164,14 +164,14 @@ export const NewBrandDialog = ({ close, onCreated }: {
           ) : null}
           <ColorPicker
             name="newColor"
-            label={t('new_brand_choose_color', 'Choose a colour')}
+            label={t('new_brand_choose_color', 'Choose a color')}
             enabled
             canBeCancelled={false}
             value={newColor}
             onChange={(event) => setNewColor(event.target.value)}
           />
           <Button secondary onClick={addColor} className="self-start">
-            {t('add_color', 'Add colour')}
+            {t('add_color', 'Add color')}
           </Button>
         </div>
         <Input
