@@ -26,6 +26,12 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  /**
+   * Session/billing chokepoint (see LayoutContext). The boolean is legacy:
+   * `false` means "handled, don't treat the response as data", but it no longer
+   * withholds the response. Every call settles — a dialog that the user closes
+   * must not strand the caller (and its lock) forever.
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -70,15 +76,21 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
+    // The handler (LayoutContext) reads the failure envelope to fill its
+    // payment/trial dialogs. Hand it a clone so the body the caller still needs
+    // is not consumed. Success bodies are streamed (exports/downloads) and are
+    // never cloned.
+    if (params?.afterRequest) {
+      const handlerResponse = fetchRequest.ok
+        ? fetchRequest
+        : fetchRequest.clone();
+      await params.afterRequest(url, options, handlerResponse);
     }
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    // Always settle. Returning a never-resolving promise here left every caller
+    // awaiting a handled 402/406 pending forever (no unlock, no error, no
+    // success), which is the opposite of "handled".
+    return fetchRequest;
   };
 };
 
