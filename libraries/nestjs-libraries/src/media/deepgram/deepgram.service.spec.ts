@@ -16,6 +16,11 @@ function makeService() {
   const fileService = { getFileById: vi.fn() };
   const speechToTextWords = vi.fn().mockResolvedValue({ text: 'hello world', words: [] });
   const resolution = { resolveMedia: vi.fn().mockReturnValue({ speechToTextWords }) };
+  const budget = {
+    checkBudget: vi.fn().mockResolvedValue({ allowed: true }),
+    recordSpend: vi.fn().mockResolvedValue(undefined),
+    releaseReservation: vi.fn().mockResolvedValue(undefined),
+  };
 
   const service = new DeepgramService(
     orgMediaProviderSettings as never,
@@ -24,8 +29,9 @@ function makeService() {
     storage as never,
     fileService as never,
     resolution as never,
+    budget as never,
   );
-  return { service, fileService, readFile, speechToTextWords };
+  return { service, fileService, readFile, speechToTextWords, budget };
 }
 
 describe('DeepgramService transcription source size ceiling (§6.2)', () => {
@@ -74,5 +80,79 @@ describe('DeepgramService transcription source size ceiling (§6.2)', () => {
 
     expect(speechToTextWords).toHaveBeenCalled();
     expect(result.text).toBe('hello world');
+  });
+});
+
+describe('DeepgramService budget admission and spend (KAN-1634)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const readyFile = (fileService: ReturnType<typeof makeService>['fileService']) =>
+    fileService.getFileById.mockResolvedValue({
+      id: 'f1',
+      organizationId: 'org-1',
+      path: 'a.mp3',
+      fileSize: 1024,
+      folderId: null,
+    });
+
+  it('refuses a transcription before reading the file when the org cap is exhausted', async () => {
+    const { service, fileService, readFile, speechToTextWords, budget } = makeService();
+    readyFile(fileService);
+    budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+    await expect(service.transcribe('org-1', { fileId: 'f1' })).rejects.toMatchObject({
+      name: 'BudgetExceeded',
+      message: 'org_budget_exceeded',
+      scope: 'media',
+      organizationId: 'org-1',
+    });
+
+    expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'deepgram', {
+      reservationUsd: 0.01,
+    });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(speechToTextWords).not.toHaveBeenCalled();
+    expect(budget.recordSpend).not.toHaveBeenCalled();
+    expect(budget.releaseReservation).not.toHaveBeenCalled();
+  });
+
+  it('records the per-operation STT estimate after the provider returns and releases the lease', async () => {
+    const { service, fileService, budget } = makeService();
+    readyFile(fileService);
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-dg' });
+
+    const result = await service.transcribe('org-1', {
+      fileId: 'f1',
+      model: 'nova-2',
+      language: 'en',
+    });
+
+    expect(result.text).toBe('hello world');
+    expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'deepgram', {
+      reservationUsd: 0.01,
+    });
+    expect(budget.recordSpend).toHaveBeenCalledWith({
+      scope: 'media',
+      organizationId: 'org-1',
+      provider: 'deepgram',
+      model: 'nova-2',
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0.01,
+      reservationId: 'res-dg',
+    });
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg');
+  });
+
+  it('records no spend when the provider call fails, and releases the lease', async () => {
+    const { service, fileService, speechToTextWords, budget } = makeService();
+    readyFile(fileService);
+    speechToTextWords.mockRejectedValue(new Error('upstream down'));
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-dg-2' });
+
+    await expect(service.transcribe('org-1', { fileId: 'f1' })).rejects.toThrow('upstream down');
+
+    expect(budget.recordSpend).not.toHaveBeenCalled();
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-2');
   });
 });

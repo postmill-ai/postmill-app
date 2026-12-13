@@ -198,6 +198,11 @@ super-admin branch to the billing path.
   MiniMax, Kling, …): Replicate uses its exact price table, the rest use the media facade's
   per-operation estimate. A storage failure after provider completion keeps the charge, and a
   refusal on this route answers the same 429 envelope as the dedicated Replicate routes.
+- **Bespoke Deepgram transcription is budget-gated too.** `DeepgramService.transcribe`
+  admits through `BudgetService.checkBudget('media', org, 'deepgram')` with the media
+  facade's `stt` estimate before reading the source or calling the provider, and records
+  the spend only after Deepgram returns a transcript. A refusal answers the same 429
+  `BudgetExceeded` envelope as the other media routes; a failed provider call is not charged.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
