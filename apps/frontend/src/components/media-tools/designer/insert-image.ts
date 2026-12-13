@@ -1,5 +1,7 @@
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
 import { fitWithin } from './panels/fit-within';
+import { generatedLayerName, sanitizeMediaLayerName } from './panels/layer-presentation';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { probeImageNaturalSize } from './elements';
 import type { createDesignerStore, DesignerOutput } from './designer.store';
 
@@ -13,6 +15,7 @@ export interface MediaPoint {
 export interface MediaImageItem {
   url: string;
   fileId?: string;
+  name?: string;
   width?: number;
   height?: number;
   at?: MediaPoint;
@@ -42,9 +45,9 @@ export const addImageElementFromMedia = (store: Store, item: MediaImageItem): vo
       fitBox.maxW,
       fitBox.maxH
     );
-    state.addElement({
+    const element = {
       id,
-      type: 'image',
+      type: 'image' as const,
       x: item.at ? item.at.x - w / 2 : (active.width - w) / 2,
       y: item.at ? item.at.y - h / 2 : (active.height - h) / 2,
       width: w,
@@ -55,8 +58,18 @@ export const addImageElementFromMedia = (store: Store, item: MediaImageItem): vo
       hidden: false,
       src: item.url,
       fileId: item.fileId,
+      name: sanitizeMediaLayerName(item.name),
       naturalWidth: natW,
       naturalHeight: natH,
+      fitMode: 'cover' as const,
+      focalPoint: { x: 0.5, y: 0.5 },
+    };
+    state.addElement({
+      ...element,
+      name: element.name || generatedLayerName(
+        pageChildren(active as DesignerOutput, state.currentPage),
+        element
+      ),
     });
     return { w, h };
   };
