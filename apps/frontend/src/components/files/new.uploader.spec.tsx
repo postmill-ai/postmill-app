@@ -496,4 +496,93 @@ describe('useUppyUploader', () => {
       ])
     );
   });
+  it('delivers a saved sibling and reports a partial batch with a persistent Files notice', async () => {
+    const { uppy, onUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      notifySavedFilesOnPartialFailure: true,
+    });
+    uppy.addFile(makeFile('kept.png', 'image/png'));
+    const failedId = uppy.addFile(makeFile('broken.png', 'image/png'));
+    await waitFor(() => {
+      expect(requestNamed('kept.png')).toBeDefined();
+      expect(requestNamed('broken.png')).toBeDefined();
+    });
+
+    await act(async () => {
+      await requestNamed('broken.png').fail(400, { message: 'Upload rejected' });
+      await requestNamed('kept.png').succeed(savedFile('saved-kept', 'kept.png'));
+    });
+
+    // The saved sibling still reaches the composer.
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'saved-kept' }),
+      ])
+    );
+    // The failed file is kept and readable, and the saved row stays reachable
+    // in Files after the composer is gone.
+    expect(uppy.getFile(failedId).error).toBe('Upload rejected');
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Uploaded 1 file — Saved to Files · Upload failed',
+        'warning',
+        '/files',
+        'Open in Files',
+        true
+      )
+    );
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+  });
+
+  it('does not add the Files notice for surfaces without the opt-in', async () => {
+    const { uppy, onUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    uppy.addFile(makeFile('kept.png', 'image/png'));
+    uppy.addFile(makeFile('broken.png', 'image/png'));
+    await waitFor(() => {
+      expect(requestNamed('kept.png')).toBeDefined();
+      expect(requestNamed('broken.png')).toBeDefined();
+    });
+
+    await act(async () => {
+      await requestNamed('broken.png').fail(400, { message: 'Upload rejected' });
+      await requestNamed('kept.png').succeed(savedFile('saved-kept', 'kept.png'));
+    });
+
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'saved-kept' }),
+      ])
+    );
+    // The media picker reports each file itself; do not leave a sticky global
+    // notice behind for a surface the ticket does not cover.
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('Saved to Files'),
+      'warning',
+      '/files',
+      'Open in Files',
+      true
+    );
+  });
+
+  it('does not throw when a completed entry carried no saved row', async () => {
+    const { uppy, onUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      notifySavedFilesOnPartialFailure: true,
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [{ response: undefined }],
+        failed: [],
+      } as any);
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith('Upload failed', 'warning');
+  });
 });

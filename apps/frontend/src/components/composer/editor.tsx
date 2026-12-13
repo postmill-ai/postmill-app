@@ -770,6 +770,9 @@ export const Editor: FC<{
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
+      // The uploader removes only the completed batch's files. Clearing the
+      // whole queue here would delete a second batch that is still uploading,
+      // and the partial-failure path needs its saved rows to reach this handler.
       const attached = appendImages?.(result) !== false;
       if (!attached) {
         toaster.show(
@@ -785,6 +788,12 @@ export const Editor: FC<{
       // still queued or uploading.
     },
     allowedFileTypes: 'image/*,video/mp4',
+    // A failed file must not clear the siblings the upload endpoint already
+    // saved; keep the batch so completion can deliver them.
+    preserveFilesOnError: true,
+    // The composer cannot show the failed file once its upload overlay hides,
+    // so keep a persistent notice that names Files.
+    notifySavedFilesOnPartialFailure: true,
     onStart: () => {},
     onEnd: () => setLoading(false),
   });
