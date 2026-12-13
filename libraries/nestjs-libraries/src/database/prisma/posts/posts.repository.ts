@@ -950,7 +950,7 @@ export class PostsRepository {
         state: 'PUBLISHED',
         pausedAt: { not: null },
       },
-      data: { publishDate: dayjs(date).toDate(), pausedAt: null },
+      data: { publishDate: dayjs.utc(date).toDate(), pausedAt: null },
     });
   }
 
