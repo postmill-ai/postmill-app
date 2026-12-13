@@ -1523,9 +1523,9 @@ export class AiMediaService {
   // ── Image edits (synchronous) ──
 
   // Inline cap for an image-edit input handed to an external provider as a
-  // data URI. Uploads cap images at 10 MB (base64 inflates ~4/3), and the
-  // upstream 50 MB prediction-body limit accommodates that comfortably — much
-  // larger than the vision critic's 2 MB prompt bound.
+  // data URI. This independent bound leaves room for base64 inflation (~4/3)
+  // under the upstream 50 MB prediction-body limit — much larger than the
+  // vision critic's 2 MB prompt bound.
   private static readonly MEDIA_EDIT_MAX_INLINE_BYTES = IMAGE_SOURCE_MAX_BYTES;
 
   // The provider downloads image/mask URLs from ITS infrastructure, so a

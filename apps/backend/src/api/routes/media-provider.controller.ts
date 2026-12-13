@@ -33,13 +33,13 @@ export class MediaProviderController {
   ) {}
 
   @Get('/providers')
-  @RequirePermission('media-config', 'manage')
+  @RequirePermission('media-config', 'read')
   async listProviders() {
     return this._orgMediaProviderSettings.listProviderMetadata();
   }
 
   @Get('/config')
-  @RequirePermission('media-config', 'manage')
+  @RequirePermission('media-config', 'read')
   async getConfig(@GetOrgFromRequest() org: Organization) {
     const allConfigs = await this._orgMediaProviderSettings.getProviders(org.id);
     return { providers: allConfigs };

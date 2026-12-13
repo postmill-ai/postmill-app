@@ -1,6 +1,10 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import dayjs from 'dayjs';
+import {
+  CreateSavedReplyDto,
+  UpdateSavedReplyDto,
+} from '@postmill-ai/nestjs-libraries/dtos/social-comments/saved-reply.dto';
 // type-only: the service value-imports this repository, so a runtime import here would
 // close a circular require. InboxFilterOptions is only a type, so import it as such.
 import type { InboxFilterOptions } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
@@ -12,12 +16,31 @@ export class SocialCommentsRepository {
     private _postCommentRead: PrismaRepository<'postCommentRead'>,
     private _userOrganization: PrismaRepository<'userOrganization'>,
     private _post: PrismaRepository<'post'>,
+    private _savedReply: PrismaRepository<'inboxSavedReply'>,
   ) {}
+
+  private _cursorWhere(cursor?: string, cursorId?: string) {
+    if (!cursor) return {};
+    if (!dayjs(cursor).isValid()) throw new BadRequestException('Invalid cursor format');
+
+    const cursorDate = new Date(cursor);
+    if (!cursorId) {
+      return { platformCreatedAt: { lt: cursorDate } };
+    }
+
+    return {
+      OR: [
+        { platformCreatedAt: { lt: cursorDate } },
+        { platformCreatedAt: cursorDate, id: { lt: cursorId } },
+      ],
+    };
+  }
 
   async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
     const where: any = {
       organizationId: orgId,
       deletedAt: null,
+      post: { deletedAt: null },
     };
 
     if (filters.status) {
@@ -32,8 +55,17 @@ export class SocialCommentsRepository {
       where.integrationId = { in: filters.integrationIds };
     }
 
+    // Campaign and brand filters both narrow through the post; merge them into
+    // one relation filter instead of overwriting whichever was set last.
+    const postFilter: Record<string, unknown> = { deletedAt: null };
     if (filters.campaignIds?.length) {
-      where.post = { campaignId: { in: filters.campaignIds }, deletedAt: null };
+      postFilter.campaignId = { in: filters.campaignIds };
+    }
+    if (filters.brandIds?.length) {
+      postFilter.brandId = { in: filters.brandIds };
+    }
+    if (filters.campaignIds?.length || filters.brandIds?.length) {
+      where.post = postFilter;
     }
 
     if (filters.unreadOnly) {
@@ -54,10 +86,7 @@ export class SocialCommentsRepository {
       where.priority = filters.priority;
     }
 
-    if (filters.cursor) {
-      if (!dayjs(filters.cursor).isValid()) throw new BadRequestException('Invalid cursor format');
-      where.platformCreatedAt = { lt: new Date(filters.cursor) };
-    }
+    Object.assign(where, this._cursorWhere(filters.cursor, filters.cursorId));
 
     // Page size is caller-controllable (the MCP inbox tool asks for smaller pages);
     // absent → 50 keeps the REST route byte-identical to the old fixed behaviour.
@@ -73,7 +102,17 @@ export class SocialCommentsRepository {
             id: true,
             content: true,
             publishDate: true,
+            brandId: true,
+            brand: { select: { id: true, name: true } },
             integration: { select: { name: true, providerIdentifier: true, picture: true } },
+          },
+        },
+        // Who marked the thread handled — surfaced as "Handled by …" in the list.
+        handledBy: {
+          select: {
+            id: true,
+            email: true,
+            profile: { select: { name: true } },
           },
         },
       },
@@ -81,6 +120,7 @@ export class SocialCommentsRepository {
 
     const hasMore = comments.length > pageSize;
     const items = hasMore ? comments.slice(0, pageSize) : comments;
+    const lastChronologicalItem = items[items.length - 1];
 
     // Optional high-priority-first ordering within the returned page. Cursor
     // pagination stays anchored to platformCreatedAt; this only reorders the
@@ -95,13 +135,16 @@ export class SocialCommentsRepository {
       });
     }
 
-    // nextCursor is derived from the last RETURNED item, so it's correct by
-    // construction for any pageSize (no more skipped items 26-50).
-    const nextCursor = hasMore && items.length
-      ? items[items.length - 1].platformCreatedAt.toISOString()
+    // The cursor pair comes from the chronological page boundary captured before
+    // display sorting, so every subsequent predicate matches the database order.
+    const nextCursor = hasMore && lastChronologicalItem
+      ? lastChronologicalItem.platformCreatedAt.toISOString()
+      : undefined;
+    const nextCursorId = hasMore && lastChronologicalItem
+      ? lastChronologicalItem.id
       : undefined;
 
-    return { comments: items, nextCursor };
+    return { comments: items, nextCursor, nextCursorId };
   }
 
   /**
@@ -109,11 +152,19 @@ export class SocialCommentsRepository {
    * reply (`needs_reply`) are flipped — a comment a teammate already marked
    * `ignored` (or `handled`) keeps its status.
    */
-  async bulkMarkRead(commentIds: string[], organizationId: string) {
+  async bulkMarkRead(
+    commentIds: string[],
+    organizationId: string,
+    handledById?: string,
+  ) {
     if (!commentIds.length) return { count: 0 };
     return this._socialComment.model.socialComment.updateMany({
       where: { id: { in: commentIds }, organizationId, status: 'needs_reply' },
-      data: { status: 'handled' },
+      data: {
+        status: 'handled',
+        handledAt: new Date(),
+        ...(handledById ? { handledById } : {}),
+      },
     });
   }
 
@@ -125,17 +176,18 @@ export class SocialCommentsRepository {
         deletedAt: null,
         isOwn: false,
         status: { not: 'handled' },
+        post: { deletedAt: null },
       },
     });
   }
 
-  getComments(orgId: string, postId: string, cursor?: string, limit: number = 50) {
+  getComments(orgId: string, postId: string, cursor?: string, limit: number = 50, cursorId?: string) {
     return this._socialComment.model.socialComment.findMany({
       where: {
         postId,
         deletedAt: null,
-        post: { organizationId: orgId },
-        ...(cursor ? { platformCreatedAt: { lt: new Date(cursor) } } : {}),
+        post: { organizationId: orgId, deletedAt: null },
+        ...this._cursorWhere(cursor, cursorId),
       },
       orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
@@ -153,6 +205,7 @@ export class SocialCommentsRepository {
         deletedAt: null,
         isOwn: false,
         sentiment: null,
+        post: { organizationId: orgId, deletedAt: null },
       },
       orderBy: [{ platformCreatedAt: 'desc' }, { id: 'desc' }],
       take: limit,
@@ -161,7 +214,7 @@ export class SocialCommentsRepository {
 
   getCommentById(id: string, organizationId: string) {
     return this._socialComment.model.socialComment.findFirst({
-      where: { id, organizationId },
+      where: { id, organizationId, post: { deletedAt: null } },
     });
   }
 
@@ -219,7 +272,7 @@ export class SocialCommentsRepository {
 
   getActiveCommentIds(postId: string, orgId: string) {
     return this._socialComment.model.socialComment.findMany({
-      where: { postId, deletedAt: null, post: { organizationId: orgId } },
+      where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
       select: { id: true, platformCommentId: true },
     });
   }
@@ -231,7 +284,7 @@ export class SocialCommentsRepository {
     return this._socialComment.model.socialComment.updateMany({
       where: {
         id: { in: ids },
-        post: { organizationId: orgId },
+        post: { organizationId: orgId, deletedAt: null },
       },
       data: { deletedAt: new Date() },
     });
@@ -242,6 +295,7 @@ export class SocialCommentsRepository {
       where: {
         organizationId: orgId,
         releaseId: { not: null },
+        deletedAt: null,
         publishDate: { gte: since },
         // Never sync disabled, removed, or credential-blocked channels. Their
         // credentials are unavailable or need explicit user repair before polling.
@@ -275,10 +329,26 @@ export class SocialCommentsRepository {
     });
   }
 
-  updateCommentStatus(commentId: string, organizationId: string, status: string) {
+  updateCommentStatus(
+    commentId: string,
+    organizationId: string,
+    status: string,
+    handledById?: string,
+  ) {
+    // `handled` records who closed the thread and when. Moving back to any other
+    // state reopens it, so the audit fields are cleared.
+    const data =
+      status === 'handled'
+        ? {
+            status,
+            handledAt: new Date(),
+            ...(handledById ? { handledById } : {}),
+          }
+        : { status, handledAt: null, handledById: null };
+
     return this._socialComment.model.socialComment.update({
       where: { id: commentId, organizationId },
-      data: { status },
+      data,
     });
   }
 
@@ -286,6 +356,72 @@ export class SocialCommentsRepository {
     return this._socialComment.model.socialComment.update({
       where: { id: commentId, organizationId },
       data: { assigneeId },
+    });
+  }
+
+  // ── Saved replies ──────────────────────────────────────────────────────────
+
+  getSavedReplies(organizationId: string, brandId?: string) {
+    // Brand-scoped replies are offered alongside the org-wide ones so switching
+    // brands never hides the shared library.
+    return this._savedReply.model.inboxSavedReply.findMany({
+      where: {
+        organizationId,
+        deletedAt: null,
+        ...(brandId ? { OR: [{ brandId: null }, { brandId }] } : {}),
+      },
+      orderBy: [{ usageCount: 'desc' }, { createdAt: 'desc' }],
+    });
+  }
+
+  getSavedReply(id: string, organizationId: string) {
+    return this._savedReply.model.inboxSavedReply.findFirst({
+      where: { id, organizationId, deletedAt: null },
+    });
+  }
+
+  createSavedReply(
+    organizationId: string,
+    createdById: string,
+    data: CreateSavedReplyDto,
+  ) {
+    return this._savedReply.model.inboxSavedReply.create({
+      data: {
+        organizationId,
+        createdById,
+        name: data.name,
+        content: data.content,
+        brandId: data.brandId ?? null,
+      },
+    });
+  }
+
+  updateSavedReply(
+    id: string,
+    organizationId: string,
+    data: UpdateSavedReplyDto,
+  ) {
+    return this._savedReply.model.inboxSavedReply.update({
+      where: { id, organizationId },
+      data: {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.content !== undefined ? { content: data.content } : {}),
+        ...(data.brandId !== undefined ? { brandId: data.brandId } : {}),
+      },
+    });
+  }
+
+  deleteSavedReply(id: string, organizationId: string) {
+    return this._savedReply.model.inboxSavedReply.update({
+      where: { id, organizationId },
+      data: { deletedAt: new Date() },
+    });
+  }
+
+  incrementSavedReplyUsage(id: string, organizationId: string) {
+    return this._savedReply.model.inboxSavedReply.updateMany({
+      where: { id, organizationId, deletedAt: null },
+      data: { usageCount: { increment: 1 } },
     });
   }
 
@@ -330,7 +466,7 @@ export class SocialCommentsRepository {
 
   async countComments(postId: string, orgId: string): Promise<number> {
     return this._socialComment.model.socialComment.count({
-      where: { postId, deletedAt: null, post: { organizationId: orgId } },
+      where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
     });
   }
 
@@ -350,7 +486,7 @@ export class SocialCommentsRepository {
       postId,
       deletedAt: null,
       isOwn: false,
-      post: { organizationId: orgId },
+      post: { organizationId: orgId, deletedAt: null },
     };
     if (readState) {
       where.platformCreatedAt = { gt: readState.lastReadAt };
@@ -365,6 +501,7 @@ export class SocialCommentsRepository {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
+        deletedAt: null,
         socialComments: {
           some: { createdAt: { gte: since }, isOwn: false, deletedAt: null },
         },
@@ -392,6 +529,7 @@ export class SocialCommentsRepository {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
+        deletedAt: null,
         socialComments: {
           some: { createdAt: { gte: cutoff }, isOwn: false, deletedAt: null },
         },

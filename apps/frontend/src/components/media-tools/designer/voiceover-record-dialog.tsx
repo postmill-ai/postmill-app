@@ -406,7 +406,7 @@ export const VoiceoverRecordDialog: FC<VoiceoverRecordDialogProps> = ({
       )}
 
       {phase === 'recording' && (
-        <div className="text-[11px] text-textColor/50">
+        <div className="text-[11px] text-newTableText">
           {t(
             'designer_recording_auto_stop',
             'Recording stops automatically at 3:00.'

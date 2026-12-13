@@ -6,7 +6,7 @@ const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
 const limits = {
-  image: { maxBytes: 10 * MB },
+  image: { maxBytes: 50 * MB },
   video: { maxBytes: 1 * GB },
   audio: { maxBytes: 50 * MB },
   document: { maxBytes: 50 * MB },
@@ -84,14 +84,14 @@ describe('checkUploadLimit', () => {
     expect(uploadMaxBytesFor('audio/mpeg', split)).toBe(5 * MB);
   });
 
-  it('rejects a 25 MB image from both client and server paths', () => {
+  it('rejects a 75 MB image from both client and server paths', () => {
     const result = checkUploadLimit(
-      { size: 25 * MB, mimetype: 'image/jpeg' },
+      { size: 75 * MB, mimetype: 'image/jpeg' },
       limits,
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toContain('exceeds');
-    expect(result.reason).toContain(String(10 * MB));
+    expect(result.reason).toContain(String(50 * MB));
   });
 });
 
