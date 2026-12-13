@@ -451,6 +451,26 @@ describe('IntegrationService.checkAnalytics', () => {
     );
     expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
   });
+
+  it('clears the failure marker when manual recovery is served from a warm cache', async () => {
+    const rows = [{ label: 'Followers', data: [{ date: '2026-01-02', total: 20 }] }];
+    const analytics = vi.fn();
+    const refresh = vi.fn();
+    const { service } = build(analytics, refresh);
+    const org = { id: 'org-1' } as any;
+    redis.store.set('integration:org-1:i1:30', JSON.stringify(rows));
+    redis.store.set('integration-failed:org-1:i1:30', '1');
+
+    await expect(
+      service.checkAnalytics(org, 'i1', '30', false, true)
+    ).resolves.toEqual(rows);
+    expect(analytics).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
+
+    // The following ordinary read must recover immediately from the marker.
+    await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
+  });
 });
 
 describe('IntegrationService.deleteChannel', () => {
