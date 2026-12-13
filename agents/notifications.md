@@ -76,9 +76,10 @@ or failure behavior.
 run whose background was reconstructed and billed by the inpainting provider but could not be
 filed: `storage-quota` (hosted cap reached; links to `/billing`) or `save-failed` (links to
 `/files`). It uses the `media` category, is in-app only, and is addressed to the requesting user via
-`targetUserIds` + `metadata.requestedBy`. `AiMediaService.magicGrab` calls it only when the final
-background save fails — a failure before the paid provider call must not claim a loss. The caller
-treats it as best-effort: the save error is rethrown regardless, so the notice never masks it.
+`targetUserIds` + `metadata.requestedBy`. `AiMediaService.magicGrab` calls it when assembling or
+filing the reconstructed background fails after the paid provider call — a failure before the paid
+call must not claim a loss. The caller treats it as best-effort: the original error is rethrown
+regardless, so the notice never masks it.
 
 ## The 10 categories — three lockstep places
 
