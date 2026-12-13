@@ -1088,3 +1088,49 @@ describe('ExportDialog video format selection', () => {
     });
   });
 });
+
+describe('ExportDialog video render billing', () => {
+  const makeVideoStore = () => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: [
+          { id: 'video-a', formatId: 'custom', name: 'Square', width: 400, height: 400, fps: 30, durationMs: 2000, tracks: [] },
+          { id: 'video-b', formatId: 'custom', name: 'Story', width: 400, height: 400, fps: 30, durationMs: 2000, tracks: [] },
+        ],
+      } as any,
+    });
+    return store;
+  };
+
+  it('stops the batch at a 402 instead of re-prompting once per output', async () => {
+    const store = makeVideoStore();
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        return { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    // One POST hits the cap; the second output is never posted, and the app-wide
+    // dialog owns the message instead of a per-output toast.
+    const renderCalls = () =>
+      mocks.fetch.mock.calls.filter(([url]) => url === '/media/designs/render-video');
+    await waitFor(() => expect(renderCalls()).toHaveLength(1));
+    expect(mocks.toast).not.toHaveBeenCalled();
+    // The user stays on the options step so they can resume after upgrading.
+    expect(await screen.findByRole('button', { name: 'Start Render' })).toHaveProperty('disabled', false);
+  });
+});

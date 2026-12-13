@@ -16,6 +16,7 @@ import {
   navigateAfterAuth,
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
+import { isPaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 export default function LayoutContext(params: { children: ReactNode }) {
   if (params?.children) {
     // eslint-disable-next-line react/no-children-prop
@@ -59,6 +60,47 @@ function isResponseHandlingExempt(pathname: string): boolean {
     pathname.startsWith('/provider/')
   );
 }
+
+// The payment dialog is a chokepoint, so it has to be idempotent per user action.
+// One click can produce many 402s: an export loop posts one render per output, a
+// paywalled page mounts several SWR resources at once, and SWR retries a failing
+// loader. Without coordination each pass stacked another modal and opened another
+// /billing tab. Concurrent responses share the dialog that is already open, and a
+// later response from the same endpoint is suppressed, and each suppressed retry
+// refreshes the window, so a retry budget longer than one window still cannot
+// re-prompt. Module scope, like the 429 toast window above, because afterRequest
+// is rebuilt whenever its deps change.
+const PAYMENT_PROMPT_WINDOW_MS = 60000;
+const promptedEndpoints = new Map<string, number>();
+let paymentDialogInFlight: Promise<boolean> | null = null;
+
+const sharePaymentDialog = (open: () => Promise<boolean>): Promise<boolean> => {
+  if (!paymentDialogInFlight) {
+    paymentDialogInFlight = open().finally(() => {
+      paymentDialogInFlight = null;
+    });
+  }
+  return paymentDialogInFlight;
+};
+
+// Key by endpoint, not full URL: a retried or repeated request keeps the same
+// path while its query string may differ (analytics windows, pagination cursors).
+const paymentEndpointKey = (url: string) => url.split('?')[0];
+
+const wasPaymentPrompted = (endpoint: string) => {
+  const until = promptedEndpoints.get(endpoint) ?? 0;
+  return until > Date.now();
+};
+
+const markPaymentPrompted = (endpoint: string) => {
+  const now = Date.now();
+  promptedEndpoints.set(endpoint, now + PAYMENT_PROMPT_WINDOW_MS);
+  if (promptedEndpoints.size > 50) {
+    for (const [key, until] of promptedEndpoints) {
+      if (until <= now) promptedEndpoints.delete(key);
+    }
+  }
+};
 
 function LayoutContextInner(params: { children: ReactNode }) {
   const returnUrl = useReturnUrl();
@@ -157,20 +199,32 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
+        const endpoint = paymentEndpointKey(url);
+        if (wasPaymentPrompted(endpoint)) {
+          // Already surfaced for this user action (retry/loop/parallel panel).
+          // Refresh the window so retries that outlive it still stay suppressed,
+          // leave the body untouched for the caller, and do not re-prompt.
+          markPaymentPrompted(endpoint);
+          return true;
+        }
+        markPaymentPrompted(endpoint);
         const paymentMessage = (await response.clone().json()).message;
-        if (
-          await deleteDialog(
+        const moveToBilling = await sharePaymentDialog(async () => {
+          const approved = await deleteDialog(
             t('payment_required_message', '{{message}}', {
               message: paymentMessage,
             }),
             t('move_to_billing', 'Move to billing'),
             t('payment_required', 'Payment Required')
-          )
-        ) {
-          window.open('/billing', '_blank');
-          return false;
-        }
-        return true;
+          );
+          if (approved) {
+            // Only the request that owns the shared dialog opens a tab, so a
+            // burst cannot open one /billing tab per response.
+            window.open('/billing', '_blank');
+          }
+          return approved;
+        });
+        return !moveToBilling;
       }
 
       // Rate limited. Tell the user what happened instead of letting the caller
@@ -207,8 +261,15 @@ function LayoutContextInner(params: { children: ReactNode }) {
   return (
     // Bound SWR's retry loop app-wide. The default is unlimited exponential
     // retries, which keeps a saturated throttle bucket saturated. Per-hook
-    // options still win over these context defaults.
-    <SWRConfig value={{ errorRetryCount: 3 }}>
+    // options still win over these context defaults. A handled 402 is not a
+    // transient failure — retrying it only re-enters the payment dialog with the
+    // paywall still in force — so loaders mark it and it never retries.
+    <SWRConfig
+      value={{
+        errorRetryCount: 3,
+        shouldRetryOnError: (error) => !isPaymentRequiredError(error),
+      }}
+    >
       <FetchWrapperComponent baseUrl={backendUrl} afterRequest={afterRequest}>
         {params?.children || <></>}
       </FetchWrapperComponent>

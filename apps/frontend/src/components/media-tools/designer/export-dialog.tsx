@@ -1062,9 +1062,26 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               idempotencyKey,
             }),
           });
+          if (res.status === 402) {
+            // The org is at its video-export cap. LayoutContext.afterRequest has
+            // already shown the payment dialog and offered /billing; every
+            // remaining output would hit the same cap and (now that a handled 402
+            // settles) re-open the dialog per output. Stop the batch instead.
+            // Outputs already enqueued keep rendering; when nothing was enqueued
+            // stay on this step so the user can resume from Start Render after
+            // upgrading.
+            if (jobs.length > 0) {
+              setRenderJobs([...keptJobs, ...jobs]);
+              setStep('video-rendering');
+            } else if (keptJobs.length > 0) {
+              setRenderJobs(keptJobs);
+              setStep('video-rendering');
+            }
+            return;
+          }
           if (!res.ok) {
-            // Surface the server's real reason (402 billing / 400 validation /
-            // 409 { error }) instead of a bare "failed to enqueue".
+            // Surface the server's real reason (400 validation / 409 { error })
+            // instead of a bare "failed to enqueue".
             const reason = await readErrorMessage(
               res,
               t('designer_failed_to_enqueue_render_for_name', 'Failed to enqueue render for {{name}}', {
