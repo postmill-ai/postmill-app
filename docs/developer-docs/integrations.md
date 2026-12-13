@@ -64,7 +64,7 @@ interface ProviderCapability {
 }
 ```
 
-The matrix lives in `libraries/providers/kernel/src/domains/social-capabilities.ts` and is exposed through `IntegrationManager.getSocialProviderCatalog()` at `GET /integrations/`. The composer, preflight, and channel list read it to hide or disable unsupported controls (polls, video, carousel, alt text, first comment, etc.) consistently. A user-facing summary is in [Supported channels](../user-guide/supported-channels.md).
+The matrix lives in `libraries/providers/kernel/src/domains/social-capabilities.ts`. `IntegrationManager.getSocialProviderCatalog()` serves it per provider at `GET /channels/config/providers`, and each row of `GET /channels/config` carries the matching `capabilities`; the composer editor and analytics tabs import `PROVIDER_CAPABILITIES` directly from the kernel and post-publish gates (e.g. the first comment) read the same matrix, so unsupported controls and settings (polls, video, carousel, alt text, first comment, etc.) are hidden or disabled consistently. A user-facing summary is in [Supported channels](../user-guide/supported-channels.md).
 
 Key call-outs:
 
