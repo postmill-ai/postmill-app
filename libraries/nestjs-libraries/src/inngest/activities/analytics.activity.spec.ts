@@ -93,6 +93,8 @@ import type { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/
 import type { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import type { Dispatcher } from 'undici';
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
@@ -107,6 +109,9 @@ describe('AnalyticsActivity', () => {
   let webhooksService: any;
   let watchlistService: any;
   let notificationService: any;
+  let orgVpnConfigService: {
+    resolveDispatcherForIntegration: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -187,6 +192,10 @@ describe('AnalyticsActivity', () => {
       probeAndRecord: vi.fn().mockResolvedValue(undefined),
       markProbeFailed: vi.fn().mockResolvedValue(undefined),
     };
+    orgVpnConfigService = {
+      // Default: no VPN selection on the channel, direct egress.
+      resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+    };
 
     const analyticsService = new AnalyticsService(
       analyticsRepository as any,
@@ -220,7 +229,8 @@ describe('AnalyticsActivity', () => {
       {
         recordSent: vi.fn().mockResolvedValue(undefined),
       } as unknown as EmailLogService,
-      notificationService as any
+      notificationService as any,
+      orgVpnConfigService as any
     );
   });
 
@@ -266,6 +276,7 @@ describe('AnalyticsActivity', () => {
       internalId: 'fb-page-1',
       token: 'access-token-1',
       tokenExpiration: null as Date | null,
+      organizationId: orgId,
       ...overrides,
     });
 
@@ -694,6 +705,52 @@ describe('AnalyticsActivity', () => {
 
       expect(provider.analytics).not.toHaveBeenCalled();
     });
+
+    it('runs the scheduled channel snapshot fetch inside the channel VPN dispatcher', async () => {
+      const dispatcher = { tag: 'channel-vpn' } as unknown as Dispatcher;
+      const integrations = [buildIntegration({ providerConfigId: 'config-1' })];
+      const seen: Array<Dispatcher | undefined> = [];
+      const provider = stubProvider({
+        analytics: vi.fn(async () => {
+          seen.push(getVpnDispatcher());
+          return [];
+        }),
+      });
+
+      (integrationService.getIntegrationsList as any).mockResolvedValue(integrations);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (orgVpnConfigService.resolveDispatcherForIntegration as any).mockResolvedValue(dispatcher);
+
+      await activity.collectChannelSnapshots(orgId, daysBack);
+
+      expect(
+        orgVpnConfigService.resolveDispatcherForIntegration
+      ).toHaveBeenCalledWith(orgId, 'config-1', 'facebook');
+      expect(seen).toEqual([dispatcher]);
+      // The dispatcher is scoped to the fetch, not leaked to the caller.
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('keeps direct egress for the scheduled channel snapshot when no VPN selection resolves', async () => {
+      const seen: Array<Dispatcher | undefined> = [];
+      const integrations = [buildIntegration()];
+      const provider = stubProvider({
+        analytics: vi.fn(async () => {
+          seen.push(getVpnDispatcher());
+          return [];
+        }),
+      });
+
+      (integrationService.getIntegrationsList as any).mockResolvedValue(integrations);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      await activity.collectChannelSnapshots(orgId, daysBack);
+
+      expect(
+        orgVpnConfigService.resolveDispatcherForIntegration
+      ).toHaveBeenCalledWith(orgId, undefined, 'facebook');
+      expect(seen).toEqual([undefined]);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1095,6 +1152,42 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.upsertPostSnapshot).not.toHaveBeenCalled();
       expect(integrationManager.getSocialIntegrationUnchecked).not.toHaveBeenCalled();
     });
+
+    it('runs the scheduled per-post snapshot fetch inside the channel VPN dispatcher', async () => {
+      const dispatcher = { tag: 'channel-vpn' } as unknown as Dispatcher;
+      const posts = [
+        buildPost({
+          integration: {
+            id: 'int-1',
+            providerIdentifier: 'instagram',
+            internalId: 'ig-1',
+            token: 'ig-token',
+            tokenExpiration: null,
+            organizationId: orgId,
+            providerConfigId: 'config-2',
+          },
+        }),
+      ];
+      const seen: Array<Dispatcher | undefined> = [];
+      const provider = stubProvider({
+        postAnalytics: vi.fn(async () => {
+          seen.push(getVpnDispatcher());
+          return [];
+        }),
+      });
+
+      (analyticsRepository.findPostsForSnapshots as any).mockResolvedValue(posts);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (orgVpnConfigService.resolveDispatcherForIntegration as any).mockResolvedValue(dispatcher);
+
+      await activity.collectPostSnapshotsPage(orgId, daysBack);
+
+      expect(
+        orgVpnConfigService.resolveDispatcherForIntegration
+      ).toHaveBeenCalledWith(orgId, 'config-2', 'instagram');
+      expect(seen).toEqual([dispatcher]);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1354,6 +1447,30 @@ describe('AnalyticsActivity', () => {
       const err = new RefreshToken('fb-page-1', '{}', 'body', 'Token expired');
       expect(err).toBeInstanceOf(RefreshToken);
       expect(err.message).toBe('Token expired');
+    });
+
+    it('runs the connect-time backfill fetch inside the channel VPN dispatcher', async () => {
+      const dispatcher = { tag: 'channel-vpn' } as unknown as Dispatcher;
+      const integration = buildIntegration({ providerConfigId: 'config-3' });
+      const seen: Array<Dispatcher | undefined> = [];
+      const provider = stubProvider({
+        analytics: vi.fn(async () => {
+          seen.push(getVpnDispatcher());
+          return [];
+        }),
+      });
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (orgVpnConfigService.resolveDispatcherForIntegration as any).mockResolvedValue(dispatcher);
+
+      await activity.backfillIntegration({ integrationId, organizationId });
+
+      expect(
+        orgVpnConfigService.resolveDispatcherForIntegration
+      ).toHaveBeenCalledWith(organizationId, 'config-3', 'facebook');
+      expect(seen).toEqual([dispatcher]);
+      expect(getVpnDispatcher()).toBeUndefined();
     });
   });
 

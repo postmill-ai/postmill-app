@@ -145,6 +145,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       resolution as any,
       {} as any, // _emailLogService
       {} as any, // _notificationService
+      {} as any, // _orgVpnConfigService
     );
   });
 
