@@ -37,7 +37,6 @@ const fullData: MetricDetailResponse = {
       postId: 'p1',
       content: 'Top post content',
       integrationId: 'i1',
-      integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
       publishedAt: '2024-01-01',
       value: 1000,
     },
@@ -109,6 +108,26 @@ describe('MetricDetailPanel', () => {
     expect(screen.getByText('Top post content')).toBeTruthy();
     expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
     expect(screen.getByText('1,000')).toBeTruthy();
+  });
+
+  it('renders a legacy top-post integration object when present', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      topPosts: [
+        {
+          ...fullData.topPosts[0],
+          integration: {
+            id: 'i1',
+            name: 'Twitter',
+            identifier: 'x',
+            providerName: 'X',
+            picture: '/tw.png',
+          },
+        },
+      ],
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
   });
 
   it('hides topPosts section when empty', () => {
