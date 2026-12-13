@@ -162,6 +162,55 @@ describe('newDayjs', () => {
     expect(date.add(1, 'hour').format('YYYY-MM-DD HH:mm')).toBe('2026-03-08 03:30');
   });
 
+  it('updates the offset when adding time across the fall-back day', () => {
+    useZones('America/Los_Angeles', 'America/Los_Angeles');
+
+    // 01:30 PDT is the first occurrence of the repeated hour.
+    const date = newDayjs('2026-11-01T08:30:00.000Z');
+    const added = date.add(1, 'hour');
+
+    expect(added.toISOString()).toBe('2026-11-01T09:30:00.000Z');
+    expect(added.format('YYYY-MM-DDTHH:mm Z')).toBe('2026-11-01T01:30 -08:00');
+  });
+
+  it('updates the offset when adding time across the spring-forward day', () => {
+    useZones('America/Los_Angeles', 'America/Los_Angeles');
+
+    // 01:30 PST is followed by 03:30 PDT.
+    const date = newDayjs('2026-03-08T09:30:00.000Z');
+    const added = date.add(1, 'hour');
+
+    expect(added.toISOString()).toBe('2026-03-08T10:30:00.000Z');
+    expect(added.format('YYYY-MM-DDTHH:mm Z')).toBe('2026-03-08T03:30 -07:00');
+  });
+
+  it('keeps chained and cloned adds in the calendar zone', () => {
+    useZones('America/Los_Angeles', 'Europe/Berlin');
+
+    // Berlin springs forward at 02:00 local on 29 March.
+    const date = newDayjs('2026-03-29T00:30:00.000Z');
+    const added = date.clone().add(1, 'hour');
+
+    expect(added.toISOString()).toBe('2026-03-29T01:30:00.000Z');
+    expect(added.format('YYYY-MM-DDTHH:mm Z')).toBe('2026-03-29T03:30 +02:00');
+
+    const next = added.add(1, 'hour');
+    expect(next.toISOString()).toBe('2026-03-29T02:30:00.000Z');
+    expect(next.format('YYYY-MM-DDTHH:mm Z')).toBe('2026-03-29T04:30 +02:00');
+
+    const back = added.subtract(1, 'hour');
+    expect(back.toISOString()).toBe('2026-03-29T00:30:00.000Z');
+    expect(back.format('YYYY-MM-DDTHH:mm Z')).toBe('2026-03-29T01:30 +01:00');
+  });
+
+  it('leaves calendar-month arithmetic to dayjs', () => {
+    useZones('UTC', 'UTC');
+
+    const date = newDayjs('2026-01-15T12:00:00.000Z');
+
+    expect(date.add(1, 'M').format('YYYY-MM-DDTHH:mm')).toBe('2026-02-15T12:00');
+  });
+
   it('still parses a date-only string as calendar midnight', () => {
     useZones('UTC', 'America/Los_Angeles');
 
@@ -169,5 +218,47 @@ describe('newDayjs', () => {
 
     expect(date.toISOString()).toBe('2026-03-08T08:00:00.000Z');
     expect(date.format('YYYY-MM-DD')).toBe('2026-03-08');
+  });
+
+  it('uses the explicit client zone offset on either side of a DST transition', () => {
+    expect(
+      newDayjs('2026-04-04T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-04-03T22:00:00.000Z');
+    expect(
+      newDayjs('2026-04-06T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-04-05T23:00:00.000Z');
+    expect(
+      newDayjs('2026-10-04T09:00:00', 'Australia/Sydney')
+        .utc()
+        .toISOString()
+    ).toBe('2026-10-03T22:00:00.000Z');
+  });
+
+  it('preserves the same instant when switching between client and user zones', () => {
+    const instant = '2026-03-08T09:00:00';
+    const client = newDayjs(instant, 'America/New_York');
+    const user = newDayjs(client, 'Asia/Manila');
+
+    expect(client.utc().toISOString()).toBe('2026-03-08T13:00:00.000Z');
+    expect(user.utc().toISOString()).toBe(client.utc().toISOString());
+    expect(user.format('YYYY-MM-DD HH:mm')).toBe('2026-03-08 21:00');
+  });
+});
+
+describe('newDayjs on the runtime zone DST day', () => {
+  const original = process.env.TZ;
+  afterEach(() => {
+    process.env.TZ = original;
+  });
+
+  it('keeps the calendar date when the runtime zone changes clocks that day', () => {
+    process.env.TZ = 'Australia/Sydney'; // Sydney starts DST on 2026-10-04
+    const d = newDayjs('2026-10-04', 'Europe/Berlin');
+    expect(d.format('YYYY-MM-DD HH:mm')).toBe('2026-10-04 00:00');
+    expect(d.endOf('day').format('YYYY-MM-DD')).toBe('2026-10-04');
   });
 });

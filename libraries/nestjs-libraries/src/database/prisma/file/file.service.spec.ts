@@ -20,6 +20,9 @@ function makeModel() {
       count: vi.fn(),
       aggregate: vi.fn(),
     },
+    design: {
+      count: vi.fn(),
+    },
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
@@ -271,6 +274,18 @@ describe('FileService — deleteFolder', () => {
     await expect(service.deleteFolder('org-1', 'f1')).rejects.toThrow(
       BadRequestException
     );
+    expect(model.fileFolder.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects a folder containing only a live design', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'f1' });
+    model.file.count.mockResolvedValue(0);
+    model.design.count.mockResolvedValue(1);
+    model.fileFolder.count.mockResolvedValue(0);
+
+    const service = makeService(fileRepo);
+    await expect(service.deleteFolder('org-1', 'f1')).rejects.toThrow(BadRequestException);
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 

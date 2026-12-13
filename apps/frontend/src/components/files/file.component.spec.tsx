@@ -118,6 +118,12 @@ const photos = (): ComposerMediaItem[] =>
     alt: `Media ${index + 1}`,
   }));
 
+const duplicatePhotos = (): ComposerMediaItem[] => [
+  { id: 'shared', path: '/uploads/first.png', alt: 'First' },
+  { id: 'other', path: '/uploads/other.png', alt: 'Other' },
+  { id: 'shared', path: '/uploads/third.png', alt: 'Third' },
+];
+
 let closeModals = () => {};
 
 const ModalControls = () => {
@@ -366,6 +372,42 @@ describe('MultiFileComponent carousel media', () => {
     expect(mocks.latestValue).toHaveLength(9);
   });
 
+  it('preserves an import that completes while the viewer is open when replacing media', async () => {
+    let resolveImport!: (response: unknown) => void;
+    mocks.fetch.mockImplementation(() => new Promise((resolve) => { resolveImport = resolve; }));
+    renderComponent(true, [{ id: 'photo-1', path: '/uploads/photo-1.png' }]);
+    const insertOptions = mocks.pickerOptions.findLast((option) => option.multiple);
+    let confirmation!: Promise<void>;
+    act(() => {
+      confirmation = insertOptions.onConfirm([{
+        source: 'stock',
+        url: 'https://stock.example/photo.png',
+        name: 'Stock photo',
+        type: 'photo',
+        stockSource: 'unsplash',
+      }]);
+    });
+    expect(await screen.findByTitle('Importing…')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
+    expect(await screen.findByText('Photo 1 of 1')).toBeTruthy();
+    await act(async () => {
+      resolveImport({ ok: true, json: async () => ({ id: 'imported', path: '/uploads/imported.png' }) });
+      await confirmation;
+    });
+    await waitFor(() => expect(mocks.latestValue.at(-1).id).toBe('imported'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    const replaceOptions = mocks.pickerOptions.findLast((option) => option.title === 'Replace media');
+    act(() => replaceOptions.onSelect({
+      source: 'file',
+      fileId: 'replacement',
+      url: '/uploads/replacement.png',
+    }));
+
+    expect(mocks.latestValue.map((item) => item.id)).toEqual(['replacement', 'imported']);
+  });
+
   it('confirms Designer navigation and requests the crop tool', async () => {
     renderComponent();
     fireEvent.click(screen.getByRole('button', { name: 'View photo 1' }));
@@ -451,6 +493,75 @@ describe('MultiFileComponent carousel media', () => {
     expect(screen.getByText('Photo removed')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(mocks.latestValue.map((item) => item.id)).toEqual(photos().map((item) => item.id));
+  });
+
+  it('removes only the selected duplicate and Undo restores that occurrence', () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'Remove photo 3' }));
+    expect(mocks.latestValue.map((item) => item.path)).toEqual([
+      '/uploads/first.png',
+      '/uploads/other.png',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(mocks.latestValue.map((item) => item.path)).toEqual(
+      duplicatePhotos().map((item) => item.path)
+    );
+  });
+
+  it('saves tile settings only on the selected duplicate', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'Photo 3 actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Media Settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save mocked settings' }));
+    await waitFor(() => expect(mocks.latestValue[2].alt).toBe('Updated alt'));
+    expect(mocks.latestValue.map((item) => item.alt)).toEqual([
+      'First',
+      'Other',
+      'Updated alt',
+    ]);
+  });
+
+  it('saves viewer settings only on the current duplicate', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Alt text' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save mocked settings' }));
+    await waitFor(() => expect(mocks.latestValue[2].alt).toBe('Updated alt'));
+    expect(mocks.latestValue.map((item) => item.alt)).toEqual([
+      'First',
+      'Other',
+      'Updated alt',
+    ]);
+  });
+
+  it('replaces only the current duplicate in the viewer', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace' }));
+    const options = mocks.pickerOptions.findLast((option) => option.title === 'Replace media');
+    act(() => options.onSelect({
+      source: 'file',
+      fileId: 'replacement',
+      url: '/uploads/replacement.png',
+      thumbnail: '/replacement-thumb.png',
+    }));
+    expect(mocks.latestValue.map((item) => item.id)).toEqual([
+      'shared',
+      'other',
+      'replacement',
+    ]);
+    expect(mocks.latestValue[0].path).toBe('/uploads/first.png');
+    expect(mocks.latestValue[2].path).toBe('/uploads/replacement.png');
+  });
+
+  it('removes only the current duplicate from the viewer', async () => {
+    renderComponent(true, duplicatePhotos());
+    fireEvent.click(screen.getByRole('button', { name: 'View photo 3' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    expect(mocks.latestValue.map((item) => item.path)).toEqual([
+      '/uploads/first.png',
+      '/uploads/other.png',
+    ]);
   });
 
   it('keeps pending stock imports visible and appends the imported media when complete', async () => {

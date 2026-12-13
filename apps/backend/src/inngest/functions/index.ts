@@ -51,6 +51,7 @@ import { createAutopostProcess } from './autopost-process';
 import { createRefreshToken } from './refresh-token';
 import { createStreakTracker } from './streak-tracker';
 import { createAnalyticsBackfill } from './analytics-backfill';
+import { createPostImportPublished } from './post-import-published';
 import { createPostPublishFunctions } from './post-publish';
 import { createCommsInbound } from './comms-inbound';
 import {
@@ -110,6 +111,7 @@ export const createFunctions = (activities: InngestActivities): InngestFunction.
   createRefreshToken(activities.integrationsActivity),
   createStreakTracker(activities.emailActivity, activities.postActivity),
   createAnalyticsBackfill(activities.analyticsActivity),
+  createPostImportPublished(activities.postActivity),
   createCommsInbound(activities.commsInboundService),
   createCommsMatrixSync(activities.commsInboundService),
   createCommsMatrixSyncOne(activities.commsInboundService),

@@ -98,8 +98,12 @@ export const NewBrandDialog = ({ close, onCreated }: {
         );
         return;
       }
-      await onCreated();
       toaster.show(t('brand_created', 'Brand created'), 'success');
+      try {
+        await onCreated();
+      } catch {
+        toaster.show(t('brand_refresh_failed', 'Some brand details could not be refreshed.'), 'warning');
+      }
       close();
     } catch {
       setError(t('create_failed', 'Failed to create brand'));

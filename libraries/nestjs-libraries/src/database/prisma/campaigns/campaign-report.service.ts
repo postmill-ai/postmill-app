@@ -10,18 +10,20 @@ import { campaignReportHtml } from '@postmill-ai/nestjs-libraries/database/prism
 import {
   computeGoalProgress,
   resolveCampaignGoalWindow,
+  type CampaignGoalAnalytics,
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import type { CampaignEntityType, State } from '@prisma/client';
 
-// Pre-computed campaign analytics, composed by the controller (from AnalyticsService)
-// and threaded into the report — CampaignReportService never injects AnalyticsService
-// (controller composition; see plan §1.5 / §3.4).
+// Pre-computed campaign analytics threaded into the report where available. The
+// service also uses AnalyticsService for goal progress and public-report analytics.
 export interface CampaignReportAnalytics {
   series: Record<string, { date: string; value: number; previousValue?: number }[]>;
   byChannel: any[];
   window: { from: string; to: string };
+  kpis?: { metric: string; total: number }[];
+  derived?: { engagementRate: number | null };
 }
 
 function sanitizeCsvCell(value: unknown): string {
@@ -125,26 +127,71 @@ export class CampaignReportService {
           .map((item) => item.entityId),
       ]),
     ];
-    const { from, to } = resolveCampaignGoalWindow(
+    const goalWindow = resolveCampaignGoalWindow(
       campaign.startDate,
       campaign.endDate,
     );
-    const hasFollowerGoal = Array.isArray(campaign.goals) &&
-      campaign.goals.some((goal: any) => goal?.metric === 'followers');
-    const followerGrowth = hasFollowerGoal && integrationIds.length
+    const goalsList = Array.isArray(campaign.goals) ? campaign.goals : [];
+    const hasGoal = (metric: string) =>
+      goalsList.some((goal: any) => goal?.metric === metric);
+    const followerGrowth = goalWindow && hasGoal('followers') && integrationIds.length
       ? await this._analyticsService.getFollowerGrowth(
           organizationId,
           integrationIds,
-          from,
-          to,
+          goalWindow.from,
+          goalWindow.to,
         )
       : 0;
+    const analyticsMetrics = new Set([
+      'impressions', 'reach', 'likes', 'comments', 'shares', 'saves',
+      'engagement_rate', 'video_views',
+    ]);
+    let goalAnalytics = analytics as CampaignGoalAnalytics | undefined;
+    if (
+      goalWindow &&
+      goalsList.some((goal: any) => analyticsMetrics.has(goal?.metric)) &&
+      !goalAnalytics?.kpis
+    ) {
+      try {
+        goalAnalytics = await this._analyticsService.getOverview(
+          { id: organizationId } as any,
+          dayjs(goalWindow.from).format('YYYY-MM-DD'),
+          dayjs(goalWindow.to).format('YYYY-MM-DD'),
+          [],
+          false,
+          { campaignIds: [id] },
+        );
+      } catch {
+        goalAnalytics = undefined;
+      }
+    }
+    const [datedClickTotal, publishedPostCount] = await Promise.all([
+      goalWindow && hasGoal('clicks')
+        ? this._campaignsRepository.getCampaignClickTotal(
+            id,
+            organizationId,
+            goalWindow.from,
+            goalWindow.to,
+          )
+        : 0,
+      goalWindow && hasGoal('posts')
+        ? this._campaignsRepository.getPublishedPostCount(
+            id,
+            organizationId,
+            goalWindow.from,
+            goalWindow.to,
+          )
+        : undefined,
+    ]);
     const goals = computeGoalProgress(
       campaign.goals,
       engagement,
       stateCounts,
-      clickTotal,
+      datedClickTotal,
       followerGrowth,
+      goalAnalytics,
+      publishedPostCount,
+      goalWindow !== null,
     );
 
     // Share tokens are internal-only; never let them leak through report exports.
@@ -290,8 +337,6 @@ export class CampaignReportService {
     campaignId: string
   ): Promise<CampaignReportAnalytics | undefined> {
     try {
-      const to = dayjs().format('YYYY-MM-DD');
-      const from = dayjs().subtract(90, 'day').format('YYYY-MM-DD');
       const campaign = await this._campaignsRepository.findById(
         campaignId,
         organizationId
@@ -299,6 +344,13 @@ export class CampaignReportService {
       if (!campaign) {
         return undefined;
       }
+      const window = resolveCampaignGoalWindow(
+        campaign.startDate,
+        campaign.endDate,
+      );
+      if (!window) return undefined;
+      const from = dayjs(window.from).format('YYYY-MM-DD');
+      const to = dayjs(window.to).format('YYYY-MM-DD');
       const overview = await this._analyticsService.getOverview(
         { id: organizationId } as any,
         from,
@@ -310,6 +362,8 @@ export class CampaignReportService {
       return {
         series: overview.series,
         byChannel: overview.byChannel,
+        kpis: overview.kpis,
+        derived: overview.derived,
         window: { from, to },
       };
     } catch {
