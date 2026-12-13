@@ -577,7 +577,12 @@ test('does not widen non-column operations for symbol-led names', () => {
   const sql =
     'ALTER TABLE ©t ALTER "col" DROP NOT NULL;\n' +
     'ALTER TABLE ٣t ALTER "col" DROP DEFAULT;\n' +
-    'ALTER TABLE ©t ADD CONSTRAINT "check" CHECK (true);';
+    'ALTER TABLE ©t ADD CONSTRAINT "check" CHECK (true);\n' +
+    // The bare DROP keyword must stand alone: `©drop` is one identifier, not a
+    // DROP action, so adding a nullable symbol-led column stays clean even when
+    // the type is `int` or the name is the table of an ADD.
+    'ALTER TABLE ©t ADD ©drop int;\n' +
+    'ALTER TABLE ©drop ADD x int;';
 
   const result = runGuard(sql);
 

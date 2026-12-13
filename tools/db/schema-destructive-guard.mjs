@@ -348,6 +348,17 @@ const IDENTIFIER = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*$/
 // The same classes for text that may also hold whitespace, dots, a quoted
 // identifier or an inheritance `*` (the relation head of an ALTER TABLE).
 const RELATION_HEAD_REST = /^[A-Za-z0-9_$.\s"*\u0080-\u{10FFFF}]*$/u;
+// Any code unit that can appear in or continue an unquoted identifier. A
+// keyword is standalone only when neither neighbour is one: `\b` has ASCII word
+// boundaries, so it would read the `drop` in `©drop` or `x$drop` as a DROP.
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\u{10FFFF}]/u;
+
+function isStandaloneKeyword(text, index, length) {
+  return (
+    !IDENTIFIER_CHAR.test(text[index - 1] ?? '') &&
+    !IDENTIFIER_CHAR.test(text[index + length] ?? '')
+  );
+}
 
 // The next token at or after `index` in the original SQL, skipping whitespace
 // and comments: `"` for a quoted identifier (consumed whole), an upper-cased
@@ -734,6 +745,10 @@ function findDestructive(sql) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(maskedUpper))) {
+      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
+      // reports a DROP boundary. Require the keyword to stand alone, otherwise
+      // a symbol-led name would look like an action (`ADD ©drop int`).
+      if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
       if (accept && !accept(match.index)) continue;
       const line = lineNumberAt(maskedUpper, match.index);
       const key = `${line}:${kind}`;
