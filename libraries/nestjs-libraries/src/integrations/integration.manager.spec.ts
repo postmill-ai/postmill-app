@@ -441,6 +441,9 @@ describe('IntegrationManager', () => {
       mockOrgPcm as any,
       fakeKernel,
       fakeResolutionService(fakeKernel),
+      {} as any,
+      {} as any,
+      { resolve: vi.fn().mockResolvedValue(undefined) } as any,
     );
 
     // Clear all Reflect metadata from every provider to prevent test leakage
