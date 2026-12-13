@@ -75,6 +75,31 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(view.getByText('Close')).toBeTruthy();
   });
 
+  // Browsers block storage (cookies disabled, private mode, sandboxed embeds)
+  // by throwing on the `window.localStorage` getter itself, not by returning
+  // null. The picker reads the isUS preference and the timezone during render,
+  // so an unguarded read crashes the whole composer/calendar view.
+  it('renders and opens when web storage access throws', () => {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Access is denied', 'SecurityError');
+      },
+    });
+
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        timezone="UTC"
+      />
+    );
+
+    expect(view.container.textContent).toContain('Aug 28, 2026');
+    fireEvent.click(view.container.querySelector('.cursor-pointer')!);
+    expect(view.container.querySelector('table')).toBeTruthy();
+  });
+
   it('uses the shared month-first date and US time display by default', () => {
     const view = render(
       <DatePicker date={dayjs('2026-08-28T15:36:00Z')} onChange={vi.fn()} />
