@@ -31,7 +31,7 @@ function makeController() {
       const resolvedAdapter = await storageService.resolveAdapterForFolder(folderId, orgId);
       try {
         const buffer = await resolvedAdapter.readFile(filePath);
-        return { buffer, fileSize: buffer.length };
+        return { buffer, fileSize: buffer.length, path: filePath };
       } catch (err) {
         throw new HttpException('Storage object not found', 404);
       }

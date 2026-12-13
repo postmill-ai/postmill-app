@@ -153,6 +153,8 @@ The LOCAL adapter receives the same `tenantId` through `ctx.orgId` (the module p
 
 Org-mounted S3-family adapters retain their original behavior: flat keys, last-segment key extraction from stored URLs, and unscoped listing/usage. `PlatformS3StorageBase` is selected only when `StorageService.getBaseAdapterForOrg` supplies a platform `tenantId`; it adds tenant/date partitioning, strict tenant URL/key validation, and tenant-scoped listing/usage without changing org-mounted providers. The frontend `/api/uploads` redirect reads only `STORAGE_PROVIDER` and `S3_PUBLIC_URL`; backend storage operations and the migration command require the complete `S3_*` configuration.
 
+**Reads follow the object, writes follow the folder.** A stored path can be read only through the adapter that owns it (`StorageService.resolveAdapterForPath`), which may differ from the adapter resolved from the destination folder. `/files/save-media` and `/files/bulk/save` copy the bytes into the folder's provider when the two differ, persist the copied path, and charge the destination provider's quota; reading with the folder adapter alone returns 404 for a cross-provider import.
+
 `StorageService.#buildAdapter` (`storage.service.ts`) decrypts `credentials` and calls `ProviderResolutionService.resolveStorage(providerId, { version, credentials, orgId, extras: { bucket, region, endpoint, publicUrl } })` — so the factory's `ctx.credentials` / `ctx.extras` map 1:1 to these columns. The kernel (`ProviderResolutionService`) is the sole resolution path.
 
 ## Registration (backend)

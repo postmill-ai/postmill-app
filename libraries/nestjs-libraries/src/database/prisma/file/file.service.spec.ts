@@ -582,6 +582,149 @@ describe('FileService — cross-provider move', () => {
   });
 });
 
+describe('FileService — importFromPath provider selection', () => {
+  function makeImportService(
+    source: { adapter: any; configId: string | null } | null,
+    destination: { adapter: any; configId: string | null }
+  ) {
+    const storageService = {
+      resolveAdapterForPath: vi.fn().mockResolvedValue(source),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue(destination),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    return {
+      service: new FileService({} as any, storageService as any),
+      storageService,
+    };
+  }
+
+  it('copies a platform-owned export into a folder on another provider', async () => {
+    const sourceAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+    };
+    const destinationAdapter = {
+      writeBuffer: vi.fn().mockResolvedValue('https://r2.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const { service, storageService } = makeImportService(
+      { adapter: sourceAdapter, configId: null },
+      { adapter: destinationAdapter, configId: 'r2-config' }
+    );
+
+    const result = await service.importFromPath(
+      'org-1',
+      'https://app.example.com/uploads/export.png',
+      'folder-r2'
+    );
+
+    expect(storageService.resolveAdapterForPath).toHaveBeenCalledWith(
+      'org-1',
+      'https://app.example.com/uploads/export.png'
+    );
+    expect(sourceAdapter.readFile).toHaveBeenCalledWith(
+      'https://app.example.com/uploads/export.png'
+    );
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      Buffer.from('bytes').length
+    );
+    expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+      destinationAdapter,
+      'org-1',
+      Buffer.from('bytes').length,
+      'r2-config'
+    );
+    expect(destinationAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(result).toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: Buffer.from('bytes').length,
+      path: 'https://r2.example.com/copied.png',
+    });
+    expect(typeof result.cleanup).toBe('function');
+  });
+
+  it('returns a cleanup that removes the copied destination object', async () => {
+    const destinationAdapter = {
+      writeBuffer: vi.fn().mockResolvedValue('https://r2.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const { service } = makeImportService(
+      { adapter: { readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')) }, configId: null },
+      { adapter: destinationAdapter, configId: 'r2-config' }
+    );
+
+    const result = await service.importFromPath(
+      'org-1',
+      'https://app.example.com/uploads/export.png',
+      'folder-r2'
+    );
+    await result.cleanup?.();
+
+    expect(destinationAdapter.removeFile).toHaveBeenCalledWith(
+      'https://r2.example.com/copied.png'
+    );
+  });
+
+  it('keeps the original path when source and destination share a provider', async () => {
+    const sharedAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('same')),
+      writeBuffer: vi.fn(),
+    };
+    const { service } = makeImportService(
+      { adapter: sharedAdapter, configId: 'same-config' },
+      { adapter: sharedAdapter, configId: 'same-config' }
+    );
+
+    const result = await service.importFromPath(
+      'org-1',
+      'https://cdn.example.com/owned.png',
+      'folder-1'
+    );
+
+    expect(sharedAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(result.path).toBe('https://cdn.example.com/owned.png');
+  });
+
+  it('rejects a path no org provider owns before resolving the folder', async () => {
+    const { service, storageService } = makeImportService(null, {
+      adapter: { writeBuffer: vi.fn() },
+      configId: null,
+    });
+
+    await expect(
+      service.importFromPath('org-1', 'https://evil.com/uploads/x.png', 'folder-1')
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storageService.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the owning adapter cannot read the object', async () => {
+    const readFile = vi.fn().mockRejectedValue(new Error('NoSuchKey'));
+    const { service } = makeImportService(
+      { adapter: { readFile }, configId: null },
+      { adapter: { writeBuffer: vi.fn() }, configId: 'r2-config' }
+    );
+
+    await expect(
+      service.importFromPath('org-1', 'https://app.example.com/uploads/missing.png')
+    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+  });
+
+  it('fails the save when the destination copy cannot be written', async () => {
+    const { service } = makeImportService(
+      { adapter: { readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')) }, configId: null },
+      {
+        adapter: { writeBuffer: vi.fn().mockRejectedValue(new Error('bucket exploded')) },
+        configId: 'r2-config',
+      }
+    );
+
+    await expect(
+      service.importFromPath('org-1', 'https://app.example.com/uploads/export.png', 'folder-r2')
+    ).rejects.toMatchObject({ status: 502 });
+  });
+});
+
 describe('FileService — design metadata backfill', () => {
   const imageDoc = {
     version: DESIGNER_DOC_VERSION,
