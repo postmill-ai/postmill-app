@@ -297,7 +297,7 @@ export function SetupWizard() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-[12px] mobile:justify-end">
+        <div className="flex items-center gap-[12px] mobile:flex-wrap mobile:justify-end">
           {currentStepId === 'llm' && (
             <span className="text-[12px] text-newTableText me-[4px]">
               {t('setup_next_extras', 'Next: Extras (optional)')}
