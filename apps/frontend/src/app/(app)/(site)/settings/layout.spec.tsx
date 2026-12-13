@@ -144,6 +144,25 @@ describe('SettingsLayout navigation overflow', () => {
     expect(screen.queryByTestId('settings-nav-overflow-fade')).toBeNull();
   });
 
+  it('uses tightened row padding so the rail fits at shorter viewports', () => {
+    renderLayout();
+    const firstLink = within(screen.getByTestId('settings-nav-scroll'))
+      .getAllByRole('link')[0];
+
+    expect(firstLink.className).toContain('py-[6px]');
+    expect(firstLink.className).not.toContain('py-[8px]');
+  });
+
+  it('keeps collapsed rows compact', () => {
+    collapsed = true;
+    renderLayout();
+    const firstLink = within(screen.getByTestId('settings-nav-scroll'))
+      .getAllByRole('link')[0];
+
+    expect(firstLink.className).toContain('py-[8px]');
+    expect(firstLink.className).not.toContain('py-[10px]');
+  });
+
   it('keeps navigation order and Logout outside the scroll viewport', () => {
     renderLayout();
     const scroll = screen.getByTestId('settings-nav-scroll');
