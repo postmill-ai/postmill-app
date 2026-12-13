@@ -8215,7 +8215,7 @@
   "setup_import_missing_assets": "{{count}} kaynak dosya zaten eksikti. Bunlara ait referanslar temizlenecek.",
   "setup_import_missing_assets_one": "{{count}} kaynak dosya zaten eksikti. Bunlara ait referanslar temizlenecek.",
   "setup_import_missing_assets_other": "{{count}} kaynak dosya zaten eksikti. Bunlara ait referanslar temizlenecek.",
-  "setup_import_owner_only": "Bir organizasyonu yalnızca organizasyon sahibi içe aktarabilir. Bu adımı tamamlaması için sahibinden isteyin.",
+  "setup_import_owner_only": "Bir organizasyonu yalnızca organizasyon sahibi veya yöneticisi içe aktarabilir. Bu adımı tamamlaması için sahibinden veya yöneticisinden isteyin.",
   "setup_import_passphrase": "Arşiv parolası",
   "setup_import_passphrase_placeholder": "En az 12 karakter",
   "setup_import_processing": "Arka planda içe aktarılıyor. Bu sayfayı açık tutun; işlem bittiğinde yönlendirileceksiniz.",

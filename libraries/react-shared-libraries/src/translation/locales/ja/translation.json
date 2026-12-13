@@ -8215,7 +8215,7 @@
   "setup_import_missing_assets": "{{count}}件のソースファイルがすでに存在しません。それらの参照はクリアされます。",
   "setup_import_missing_assets_one": "{{count}}件のソースファイルがすでに存在しません。それらの参照はクリアされます。",
   "setup_import_missing_assets_other": "{{count}}件のソースファイルがすでに存在しません。それらの参照はクリアされます。",
-  "setup_import_owner_only": "組織をインポートできるのは組織のオーナーのみです。オーナーにこのステップの完了を依頼してください。",
+  "setup_import_owner_only": "組織をインポートできるのは組織のオーナーまたは管理者のみです。オーナーまたは管理者にこのステップの完了を依頼してください。",
   "setup_import_passphrase": "アーカイブのパスフレーズ",
   "setup_import_passphrase_placeholder": "12文字以上",
   "setup_import_processing": "バックグラウンドでインポートしています。このページを開いたままにしてください。完了するとリダイレクトされます。",
