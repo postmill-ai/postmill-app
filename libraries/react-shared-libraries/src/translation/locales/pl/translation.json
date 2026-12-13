@@ -9122,5 +9122,8 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "upload_save_unconfirmed": "Nie udało się potwierdzić przesłanego pliku „{{file}}”.",
+  "upload_save_unconfirmed_all": "Nie udało się potwierdzić przesłanych plików: {{files}}",
+  "upload_save_unconfirmed_partial": "Zapisano {{saved}} z {{total}} plików. Niepotwierdzone: {{files}}"
 }

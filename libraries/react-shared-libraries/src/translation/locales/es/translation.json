@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
+"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "upload_save_unconfirmed": "No se pudo confirmar el archivo subido «{{file}}».",
+  "upload_save_unconfirmed_all": "No se pudieron confirmar los archivos subidos: {{files}}",
+  "upload_save_unconfirmed_partial": "Se guardaron {{saved}} de {{total}} archivos. Sin confirmar: {{files}}"
 }

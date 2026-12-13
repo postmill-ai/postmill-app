@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
+"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "upload_save_unconfirmed": "Không thể xác nhận tệp đa phương tiện đã tải lên \"{{file}}\".",
+  "upload_save_unconfirmed_all": "Không thể xác nhận các tệp đa phương tiện đã tải lên: {{files}}",
+  "upload_save_unconfirmed_partial": "Đã lưu {{saved}} trên {{total}} tệp. Không thể xác nhận: {{files}}"
 }

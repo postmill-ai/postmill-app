@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Nitidez",
   "designer_submenu_stylize": "Estilização",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
+"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste.",
+  "upload_save_unconfirmed": "Não foi possível confirmar a mídia enviada \"{{file}}\".",
+  "upload_save_unconfirmed_all": "Não foi possível confirmar as mídias enviadas: {{files}}",
+  "upload_save_unconfirmed_partial": "{{saved}} de {{total}} arquivos salvos. Não confirmados: {{files}}"
 }

@@ -14,6 +14,16 @@ const readCatalog = (locale: string) =>
     fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8'),
   ) as Record<string, string>;
 
+const placeholders = (value: string) =>
+  [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
+
+const unconfirmedKeys = [
+  'upload_save_unconfirmed',
+  'upload_save_unconfirmed_all',
+  'upload_save_unconfirmed_partial',
+];
+const english = readCatalog('en');
+
 describe('uploader save-failure translation', () => {
   const assertLocalized = (key: string) => {
     const english = readCatalog('en');
@@ -70,5 +80,28 @@ describe('uploader save-failure translation', () => {
     );
     expect(message).not.toContain('&#39;');
     expect(message).not.toContain('&amp;');
+  });
+});
+
+describe('save-media unconfirmed notices', () => {
+  it('has every notice translated in every locale with matching placeholders', () => {
+    const locales = fs.readdirSync(localeRoot);
+    expect(locales).toHaveLength(16);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of unconfirmedKeys) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(
+          placeholders(catalog[key]),
+          `${locale} ${key} placeholders`,
+        ).toEqual(placeholders(english[key]));
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(
+            english[key],
+          );
+        }
+      }
+    }
   });
 });

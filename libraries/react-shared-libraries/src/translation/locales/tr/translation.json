@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir.",
+  "upload_save_unconfirmed": "Yüklenen medya \"{{file}}\" doğrulanamadı.",
+  "upload_save_unconfirmed_all": "Yüklenen medyalar doğrulanamadı: {{files}}",
+  "upload_save_unconfirmed_partial": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}"
 }

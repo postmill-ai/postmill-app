@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。"
+"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "upload_save_unconfirmed": "无法确认上传的媒体“{{file}}”。",
+  "upload_save_unconfirmed_all": "无法确认上传的媒体：{{files}}",
+  "upload_save_unconfirmed_partial": "已保存 {{saved}}/{{total}} 个文件。无法确认：{{files}}"
 }

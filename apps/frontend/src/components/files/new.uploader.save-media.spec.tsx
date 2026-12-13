@@ -246,7 +246,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       expect(onUploadSuccess).not.toHaveBeenCalled();
       expect(onFileUploadSuccess).not.toHaveBeenCalled();
       expect(h.toast).toHaveBeenCalledWith(
-        'Could not save the uploaded media "a.png".',
+        'Could not confirm the uploaded media "a.png".',
         'warning'
       );
       expect(h.locked).toBe(false);
@@ -284,7 +284,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       expect.objectContaining({ id: 'media-b.png', path: '/uploads/b.png' }),
     ]);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 1 of 2 files. Could not save: a.png',
+      'Saved 1 of 2 files. Could not confirm: a.png',
       'warning'
     );
     expect(h.locked).toBe(false);
@@ -322,7 +322,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       expect.objectContaining({ id: 'media-b.png' }),
     ]);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 1 of 2 files. Could not save: a.png',
+      'Saved 1 of 2 files. Could not confirm: a.png',
       'warning'
     );
   });
@@ -356,7 +356,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       onFileUploadSuccess.mock.calls.map(([row]) => row.name)
     ).toEqual(['b.png', 'c.png']);
     expect(h.toast).toHaveBeenCalledWith(
-      `Saved 2 of 3 files. Could not save: ${tricky}`,
+      `Saved 2 of 3 files. Could not confirm: ${tricky}`,
       'warning'
     );
   });
@@ -404,7 +404,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       expect.objectContaining({ id: 'media-b.png' }),
     ]);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 1 of 2 files. Could not save: a.png',
+      'Saved 1 of 2 files. Could not confirm: a.png',
       'warning'
     );
     expect(h.locked).toBe(false);

@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。"
+"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "upload_save_unconfirmed": "アップロードされたメディア「{{file}}」を確認できませんでした。",
+  "upload_save_unconfirmed_all": "アップロードされたメディアを確認できませんでした: {{files}}",
+  "upload_save_unconfirmed_partial": "{{total}} 件中 {{saved}} 件を保存しました。確認できませんでした: {{files}}"
 }

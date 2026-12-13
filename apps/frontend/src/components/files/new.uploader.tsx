@@ -551,12 +551,12 @@ export function useUppyUploader(props: {
 
         // Each result is saved on its own. A handled refusal (a 402 whose
         // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
-        // NO_WORKSPACE redirect) settles with the server's JSON error
-        // envelope. Parsing that envelope and forwarding it would append a
-        // media row without `id`/`path` to the composer — previews read
-        // `path` and the post payload requires both, so the post is rejected
-        // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
+        // NO_WORKSPACE redirect) or any other non-2xx answer settles with the
+        // server's JSON error envelope. Parsing that envelope and forwarding it
+        // would append a media row without `id`/`path` to the composer —
+        // previews read `path` and the post payload requires both, so the post
+        // is rejected until the user removes it. Keep only confirmed rows and
+        // name every unconfirmed file in a warning instead.
         const settledResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order, folderId }) => {
             const response = await fetchRef.current('/files/save-media', {
@@ -603,48 +603,60 @@ export function useUppyUploader(props: {
           .sort((a, b) => a.order - b.order)
           .map((row) => row.file);
 
-        const refusedNames = saveResults
-          .flatMap((result) => (result.file ? [] : [result.name]));
+        const unconfirmedNames = saveResults.flatMap((result) =>
+          result.file ? [] : [result.name]
+        );
 
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
-        // Warn before invoking host callbacks so a throwing callback cannot
-        // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
-          toastRef.current.show(
-            toSave.length > 1
-              ? tRef.current(
-                  'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
-                  {
-                    saved: savedRows.length,
-                    total: toSave.length,
-                    files: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                )
-              : tRef.current(
-                  'upload_save_failed',
-                  'Could not save the uploaded media "{{file}}".',
-                  {
-                    file: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                ),
-            'warning'
-          );
-        }
-
-        // Never confirm an empty batch: the host treats the callbacks as proof
-        // that at least one result reached Files.
-        if (savedRows.length > 0) {
+        try {
+          // Never confirm an empty batch: the host treats the callbacks as
+          // proof that at least one result reached Files.
           for (const savedFile of savedRows) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
           }
-          callbacksRef.current.onUploadSuccess(savedRows);
+          if (savedRows.length > 0) {
+            callbacksRef.current.onUploadSuccess(savedRows);
+          }
+        } finally {
+          // The warning goes last so a host's per-file success toast cannot
+          // replace it, and it is shown even when the host callback throws.
+          if (unconfirmedNames.length > 0) {
+            const files = unconfirmedNames.join(', ');
+            const params = {
+              files,
+              interpolation: { escapeValue: false },
+            };
+            toastRef.current.show(
+              unconfirmedNames.length < toSave.length
+                ? tRef.current(
+                    'upload_save_unconfirmed_partial',
+                    'Saved {{saved}} of {{total}} files. Could not confirm: {{files}}',
+                    {
+                      ...params,
+                      saved: savedRows.length,
+                      total: toSave.length,
+                    }
+                  )
+                : toSave.length === 1
+                  ? tRef.current(
+                      'upload_save_unconfirmed',
+                      'Could not confirm the uploaded media "{{file}}".',
+                      {
+                        file: files,
+                        interpolation: { escapeValue: false },
+                      }
+                    )
+                  : tRef.current(
+                      'upload_save_unconfirmed_all',
+                      'Could not confirm the uploaded media: {{files}}',
+                      params
+                    ),
+              'warning'
+            );
+          }
         }
         return;
       }

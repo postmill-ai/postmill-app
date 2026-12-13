@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "upload_save_unconfirmed": "Could not confirm the uploaded media \"{{file}}\".",
+  "upload_save_unconfirmed_all": "Could not confirm the uploaded media: {{files}}",
+  "upload_save_unconfirmed_partial": "Saved {{saved}} of {{total}} files. Could not confirm: {{files}}"
 }

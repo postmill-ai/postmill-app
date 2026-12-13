@@ -9114,5 +9114,8 @@
   "designer_submenu_sharpen": "Резкость",
   "designer_submenu_stylize": "Стилизация",
   "designer_submenu_video": "Видео",
-"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов."
+"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов.",
+  "upload_save_unconfirmed": "Не удалось подтвердить загруженный файл «{{file}}».",
+  "upload_save_unconfirmed_all": "Не удалось подтвердить загруженные файлы: {{files}}",
+  "upload_save_unconfirmed_partial": "Сохранено {{saved}} из {{total}} файлов. Не подтверждены: {{files}}"
 }

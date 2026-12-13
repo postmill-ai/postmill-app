@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen.",
+  "upload_save_unconfirmed": "Kan het geüploade bestand \"{{file}}\" niet bevestigen.",
+  "upload_save_unconfirmed_all": "Kan de geüploade bestanden niet bevestigen: {{files}}",
+  "upload_save_unconfirmed_partial": "{{saved}} van {{total}} bestanden opgeslagen. Niet bevestigd: {{files}}"
 }

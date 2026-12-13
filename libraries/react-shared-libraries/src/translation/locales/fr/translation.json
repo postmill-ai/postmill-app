@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
   "designer_submenu_video": "Vidéo",
-"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
+"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai.",
+  "upload_save_unconfirmed": "Impossible de confirmer le média téléversé « {{file}} ».",
+  "upload_save_unconfirmed_all": "Impossible de confirmer les médias téléversés : {{files}}",
+  "upload_save_unconfirmed_partial": "{{saved}} fichiers sur {{total}} enregistrés. Non confirmés : {{files}}"
 }

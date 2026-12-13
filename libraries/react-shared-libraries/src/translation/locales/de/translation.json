@@ -8950,5 +8950,8 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
+"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
+  "upload_save_unconfirmed": "Das hochgeladene Medium konnte nicht bestätigt werden: \"{{file}}\".",
+  "upload_save_unconfirmed_all": "Die hochgeladenen Medien konnten nicht bestätigt werden: {{files}}",
+  "upload_save_unconfirmed_partial": "{{saved}} von {{total}} Dateien gespeichert. Nicht bestätigt: {{files}}"
 }

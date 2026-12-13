@@ -8956,5 +8956,8 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "upload_save_unconfirmed": "Impossibile confermare il file caricato «{{file}}».",
+  "upload_save_unconfirmed_all": "Impossibile confermare i file caricati: {{files}}",
+  "upload_save_unconfirmed_partial": "Salvati {{saved}} di {{total}} file. Non confermati: {{files}}"
 }
