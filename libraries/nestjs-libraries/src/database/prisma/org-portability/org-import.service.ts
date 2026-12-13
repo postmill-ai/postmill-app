@@ -107,6 +107,18 @@ export const orgArchiveAssetBytes = (
     return total + (Number.isSafeInteger(size) && size > 0 ? size : 0);
   }, 0);
 
+/** Human-readable byte count for the import-specific quota message. */
+const formatStorageBytes = (bytes: number): string => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+};
+
 const stripAssetUrlQuery = (value: string): string => {
   if (!/^https?:\/\//i.test(value)) return value;
   try {
@@ -637,6 +649,10 @@ export class OrgImportService {
    * check runs through the quota lock so concurrent writes cannot race it.
    * Self-host / unmetered deployments return immediately inside the storage
    * service, so billing-off installations are unaffected.
+   *
+   * The storage service's generic 402 ("Hosted storage limit reached") is
+   * replaced with an import-specific message so the setup screen can explain
+   * that the archive itself is too large for the current limit.
    */
   private async _assertArchiveWithinQuota(
     orgId: string,
@@ -644,7 +660,17 @@ export class OrgImportService {
   ): Promise<void> {
     const incomingBytes = orgArchiveAssetBytes(manifest);
     if (incomingBytes <= 0) return;
-    await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+    try {
+      await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() === 402) {
+        throw new HttpException(
+          `This organization import needs ${formatStorageBytes(incomingBytes)} of storage, which exceeds the hosted storage limit. Buy a storage add-on or upgrade your plan, then start the import again.`,
+          402,
+        );
+      }
+      throw error;
+    }
   }
 
   private async _stageAssets(

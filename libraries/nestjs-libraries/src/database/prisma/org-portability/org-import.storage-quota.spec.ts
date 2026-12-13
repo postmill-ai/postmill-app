@@ -74,11 +74,30 @@ describe('OrgImportService hosted storage quota', () => {
 
     expect(error).toBeInstanceOf(HttpException);
     expect((error as HttpException).getStatus()).toBe(402);
+    expect((error as HttpException).message).toBe(
+      'This organization import needs 16 B of storage, which exceeds the hosted storage limit. Buy a storage add-on or upgrade your plan, then start the import again.',
+    );
     expect(withHostedStorageQuota).toHaveBeenCalledWith('org-1', 16, expect.any(Function));
     expect(adapter.writeFileStream).not.toHaveBeenCalled();
   });
 
-  it('stages de-duplicated bytes when the archive is within the cap', async () => {
+  it('leaves non-quota failures unchanged', async () => {
+    const withHostedStorageQuota = vi.fn(async () => {
+      throw new Error('quota lock unavailable');
+    });
+    const { service, adapter } = makeService(withHostedStorageQuota);
+    const extraction = {
+      manifest,
+      assetPaths: { ['a'.repeat(64)]: writeAsset('a', 'aaaaaa'), ['b'.repeat(64)]: writeAsset('b', 'bbbb') },
+    };
+
+    await expect(
+      (service as any)._stageAssets('job-1', extraction, 'org-1', [], {}),
+    ).rejects.toThrow('quota lock unavailable');
+    expect(adapter.writeFileStream).not.toHaveBeenCalled();
+  });
+
+  it('counts duplicate content per archive entry when the archive is within the cap', async () => {
     const withHostedStorageQuota = vi.fn(async (_org: string, _bytes: number, write: () => Promise<void>) => write());
     const { service, adapter, repository } = makeService(withHostedStorageQuota);
     const extraction = {
