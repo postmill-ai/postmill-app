@@ -27,9 +27,13 @@ For operational setup details, see [Inngest and Cron](../operations-guide/innges
 
 ## Unified Inbox (`/replies`)
 
-The **Replies** page (`/replies`; the older `/comments` URL redirects there) provides a single view of all incoming comments across channels. The inbox is a
-Pro, Team, and Agency feature; on other plans it shows an upgrade prompt. A **Sync now** button
-(with a "Last synced" time) triggers an immediate sync.
+The **Inbox** page (`/replies`; the older `/comments` URL redirects there) provides a single view of all incoming comments across channels. The inbox is a
+Pro, Team, and Agency feature; on other plans it shows an upgrade prompt. Viewing it requires the
+`comments` read permission. A **Sync now** button (with a "Last synced" time) triggers an immediate
+sync; the button is shown only to members with `comments:update`.
+
+Comments are grouped under the post they belong to, newest activity first. Each group header shows
+the post excerpt, its channel and brand, and how many replies are listed.
 
 ### Filters
 
@@ -37,13 +41,17 @@ Use the filter bar at the top of the inbox to narrow the view:
 
 - **Search**: Search the comment text.
 - **Status**: Filter by comment status (`needs_reply`, `handled`, `ignored`).
-- **Channels** and **Campaigns**: Restrict to one or more channels or campaigns.
+- **Channels**, **Campaigns**, and **Brands**: Restrict to one or more channels, campaigns, or
+  post brands.
 - **Assignee**: Show comments assigned to a specific team member.
 - **Unread Only**: Show only comments you have not yet read.
 - **Sentiment**: Filter by AI-classified sentiment (`positive`, `neutral`, `negative`).
 - **Priority**: Filter by AI-classified priority (`high`, `medium`, `low`).
 - **High priority first**: A checkbox that sorts high-priority items first.
 - **Load more**: Older comments load with ISO 8601 cursor-based pagination.
+
+With no filters active, an empty inbox shows **No comments yet.** When filters or search hide every
+comment, **Clear filters** resets them all; the **High priority first** setting is kept.
 
 ### Comment Cards
 
@@ -57,6 +65,7 @@ Each comment card displays:
   ignored). Click it to cycle the status.
 - **Sentiment/Priority Badge**: When AI sentiment analysis is enabled.
 - **Unread Indicator**: A highlight for comments you haven't viewed.
+- **Handled by**: On a handled comment, who marked it handled and when.
 
 ### Mark Handled
 
@@ -64,13 +73,21 @@ Click **Mark handled** on a comment card to mark it handled and clear it from th
 underlying `POST /posts/inbox/bulk-read` endpoint accepts up to 1,000 comment IDs per request.
 Inbox status is shared by the whole organisation, so marking a comment handled clears it for every
 teammate. Only comments still in **needs reply** are changed — a comment someone already set to
-**ignored** keeps that status.
+**ignored** keeps that status. Postmill records who handled a comment; setting it back to
+**needs reply** clears that record.
 
 ### Quick Replies
 
 Reply to a comment directly from the inbox. The reply is posted to the original platform (when the
 provider supports it) and recorded in the comment thread. Supported platforms for replies are
 those with `comments: true` in the provider capability matrix.
+
+### Saved Replies
+
+The inbox reply form has a **Saved replies** menu. Pick a saved reply to insert it into the reply
+box, where you can edit it before sending. **+ New saved reply** creates one with a **Name** and the
+reply text. A reply created on a post that has a brand is saved for that brand; the menu offers
+that brand's saved replies together with the organisation-wide ones.
 
 ### Assignment
 
@@ -133,9 +150,12 @@ Classified values appear as badges on comment cards and power the sentiment/prio
 
 ## AI Reply Drafting
 
-If AI is configured for your organization, you can generate draft replies using AI. From the
-comment card or the reply form, click the AI button to suggest a response based on the comment
-context. You can review and edit the suggestion before posting.
+If AI is configured for your organization, you can generate draft replies using AI. In the reply
+form, click **✨ Draft with AI** to suggest a response based on the post and the comment you are
+replying to. Inbox drafts use the post's brand voice. The suggestion is labelled **AI draft — edit
+before sending**; nothing is sent until you click **Send**. **📋 Summarize** fills the reply box
+with a summary of the comment instead. Both buttons are hidden in the inbox when the organization has no active AI
+provider.
 
 For AI setup and configuration, see [AI Tools](./ai-tools.md).
 
@@ -147,4 +167,4 @@ the post detail modal with the comments section.
 
 See [Schedule](./calendar.md) for details on post cards and the post detail modal.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

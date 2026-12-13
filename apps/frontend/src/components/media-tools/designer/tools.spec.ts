@@ -1,15 +1,41 @@
 import {
   TOOL_GROUPS,
+  RAIL_GROUPS,
   DEFAULT_TOOL_ID,
   allTools,
   getTool,
   groupOfTool,
+  railGroupOfTool,
   resolveToolShortcut,
 } from './tools';
 
 describe('tool registry', () => {
   it('exposes the 16 Photoshop groups', () => {
     expect(TOOL_GROUPS).toHaveLength(16);
+  });
+
+  it('presents eight visual rail groups while preserving legacy shortcut groups', () => {
+    expect(TOOL_GROUPS).toHaveLength(16);
+    expect(RAIL_GROUPS.map((group) => group.id)).toEqual([
+      'move', 'select', 'type', 'shape', 'pen', 'paint', 'retouch', 'hand',
+    ]);
+    expect(RAIL_GROUPS.find((group) => group.id === 'retouch')?.tools.map((tool) => tool.id)).toEqual([
+      'blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge', 'clone-stamp',
+    ]);
+    expect(railGroupOfTool('dodge')?.id).toBe('retouch');
+    expect(groupOfTool('dodge')?.shortcut).toBe('o');
+    // Crop keeps its legacy shortcut and flyout/mobile home under Select, but
+    // no longer takes a top-level rail slot.
+    expect(railGroupOfTool('crop')?.id).toBe('select');
+    expect(groupOfTool('crop')?.shortcut).toBe('c');
+    expect(railGroupOfTool('gradient')).toBeUndefined();
+  });
+
+  it('gives every tool an actionable hint', () => {
+    for (const tool of allTools()) {
+      expect(tool.hint.length).toBeGreaterThan(12);
+      expect(tool.hintKey).toBe(`tool_hint_${tool.id.replaceAll('-', '_')}`);
+    }
   });
 
   it('has unique tool ids and unique group ids', () => {
@@ -66,6 +92,10 @@ describe('tool registry', () => {
     }
   });
 
+  it('marks unimplemented Perspective Crop as pending', () => {
+    expect(getTool('crop-perspective')?.pending).toBe(true);
+  });
+
   it('uses Sponge, not a second Smudge, in the dodge group', () => {
     const dodge = TOOL_GROUPS.find((g) => g.id === 'dodge')!;
     expect(dodge.tools.map((t) => t.id)).toEqual(['dodge', 'burn', 'sponge']);
@@ -99,6 +129,36 @@ describe('resolveToolShortcut', () => {
 
   it('ignores a remembered tool that no longer belongs to the group', () => {
     expect(resolveToolShortcut('b', false, 'move', { brush: 'nonsense' })).toBe('brush');
+  });
+
+  it('skips AI-only tools when no AI provider is available', () => {
+    // select-object's default is object-select (requiresAi); without AI the
+    // shortcut must fall through to Quick Selection, like the rail does.
+    expect(resolveToolShortcut('w', false, 'move', noMemory, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', true, 'move', noMemory, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', true, 'quick-select', noMemory, false)).toBe('quick-select');
+  });
+
+  it('falls back when the remembered tool is AI-only and AI is unavailable', () => {
+    expect(resolveToolShortcut('w', false, 'move', { 'select-object': 'object-select' }, false)).toBe(
+      'quick-select'
+    );
+  });
+
+  it('still resolves AI-only tools when AI is available', () => {
+    expect(resolveToolShortcut('w', false, 'move', noMemory)).toBe('object-select');
+    expect(resolveToolShortcut('w', false, 'move', noMemory, true)).toBe('object-select');
+  });
+
+  it('skips pending tools when restoring or cycling', () => {
+    expect(resolveToolShortcut('c', false, 'move', { crop: 'crop-perspective' })).toBe('crop');
+    expect(resolveToolShortcut('c', true, 'crop', noMemory)).toBe('crop');
+  });
+
+  it('does not activate hidden AI tools by shortcut', () => {
+    expect(resolveToolShortcut('w', false, 'move', { 'select-object': 'object-select' }, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', true, 'quick-select', noMemory, false)).toBe('quick-select');
+    expect(resolveToolShortcut('w', false, 'move', {}, true)).toBe('object-select');
   });
 
   it('cycles within the group on Shift, wrapping at the end', () => {
