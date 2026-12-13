@@ -2353,6 +2353,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the already-copied campaign is returned instead of creating a duplicate.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -2362,6 +2368,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
   /campaigns/{id}/drafts:

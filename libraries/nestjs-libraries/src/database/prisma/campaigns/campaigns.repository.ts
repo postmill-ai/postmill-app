@@ -44,6 +44,15 @@ export class CampaignsRepository {
     });
   }
 
+  // Idempotent copy replay: the stored key is a hash of the source campaign id
+  // and the client's X-Idempotency-Key, scoped to the organization by the
+  // @@unique([organizationId, copyIdempotencyKey]) index.
+  findByCopyIdempotencyKey(organizationId: string, copyIdempotencyKey: string) {
+    return this._prisma.campaign.findFirst({
+      where: { organizationId, copyIdempotencyKey, deletedAt: null },
+    });
+  }
+
   // Lightweight fetch for the per-entity campaign selector (id/name/color/dates).
   findByIds(organizationId: string, ids: string[]) {
     return this._prisma.campaign.findMany({
@@ -74,6 +83,7 @@ export class CampaignsRepository {
     client?: string;
     project?: string;
     tags?: any;
+    copyIdempotencyKey?: string;
   }) {
     return this._prisma.campaign.create({
       data: {
@@ -123,7 +133,9 @@ export class CampaignsRepository {
   softDelete(id: string, organizationId: string) {
     return this._prisma.campaign.update({
       where: { id, organizationId },
-      data: { deletedAt: new Date() },
+      // Releasing the copy key lets a user copy the source again after deleting
+      // the previous copy — the uniqueness constraint covers soft-deleted rows.
+      data: { deletedAt: new Date(), copyIdempotencyKey: null },
     });
   }
 

@@ -1986,6 +1986,10 @@ model Campaign {
   shareToken     String?  @unique     // CSPRNG token for the public read-only client report link
   shareEnabled   Boolean  @default(false)
   utmEnabled     Boolean  @default(false) // auto-append utm_campaign/source to links in this campaign's posts
+  // SHA-256 of the source campaign id + the client's X-Idempotency-Key. Present
+  // only on campaigns created by POST /campaigns/:id/copy; makes a retried copy
+  // (e.g. the response was lost after commit) replay instead of duplicating.
+  copyIdempotencyKey String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   deletedAt      DateTime?
@@ -1997,6 +2001,7 @@ model Campaign {
   items          CampaignItem[]
   notes          CampaignNote[]
 
+  @@unique([organizationId, copyIdempotencyKey])
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])

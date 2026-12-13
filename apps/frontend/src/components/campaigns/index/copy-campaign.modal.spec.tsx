@@ -1,70 +1,241 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { CopyCampaignModal } from './copy-campaign.modal';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 
-const { fetchMock, toastShow, closeAll, push } = vi.hoisted(() => ({
-  fetchMock: vi.fn(),
-  toastShow: vi.fn(),
+// vi.mock factories are hoisted, so the mutable state they close over has to be
+// created with vi.hoisted as well. Per-test overrides assign onto `h`.
+const h = vi.hoisted(() => ({
+  fetchImpl: (..._args: any[]) =>
+    Promise.resolve({ ok: true, status: 201, json: async () => ({ id: 'copy-1' }) }) as any,
+  toasterShow: vi.fn(),
   closeAll: vi.fn(),
-  push: vi.fn(),
-}));
-
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => fetchMock,
+  routerPush: vi.fn(),
+  onDone: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback || _key,
+  useT: () => (key: string, fallback?: string) => fallback || key,
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => (...args: any[]) => h.fetchImpl(...args),
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: toastShow }),
+  useToaster: () => ({ show: (...args: any[]) => h.toasterShow(...args) }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ closeAll }),
+  useModals: () => ({ closeAll: (...args: any[]) => h.closeAll(...args) }),
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push }),
+  useRouter: () => ({ push: (...args: any[]) => h.routerPush(...args) }),
 }));
 
-describe('CopyCampaignModal', () => {
+import { CopyCampaignModal } from './copy-campaign.modal';
+
+const renderModal = () =>
+  render(
+    <CopyCampaignModal
+      campaignId="campaign-1"
+      name="Launch"
+      onDone={h.onDone}
+    />
+  );
+
+const copyButton = () =>
+  screen.getByRole('button', { name: /copy campaign/i }) as HTMLButtonElement;
+
+const clickCopy = async () => {
+  await act(async () => {
+    fireEvent.click(copyButton());
+  });
+};
+
+const ok = (id = 'copy-1') => ({
+  ok: true,
+  status: 201,
+  json: async () => ({ id }),
+});
+
+const fail = (status = 500) => ({
+  ok: false,
+  status,
+  json: async () => ({ message: 'boom' }),
+});
+
+const sentKey = (call: number) =>
+  (h.fetchImpl as any).mock.calls[call][1].headers['X-Idempotency-Key'];
+
+describe('CopyCampaignModal — KAN-2004', () => {
   beforeEach(() => {
+    h.fetchImpl = vi.fn(() => Promise.resolve(ok()));
+    h.toasterShow = vi.fn();
+    h.closeAll = vi.fn();
+    h.routerPush = vi.fn();
+    h.onDone = vi.fn();
+  });
+
+  afterEach(() => {
+    cleanup();
     vi.clearAllMocks();
+  });
+
+  it('copies with an idempotency key and opens the created campaign', async () => {
+    renderModal();
+    await clickCopy();
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith('Campaign copied', 'success')
+    );
+    expect(sentKey(0)).toEqual(expect.any(String));
+    expect(h.onDone).toHaveBeenCalledTimes(1);
+    expect(h.closeAll).toHaveBeenCalledTimes(1);
+    expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-1');
+  });
+
+  it('retries a rejected request with the SAME key so the server replays instead of duplicating', async () => {
+    h.fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(ok());
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () => expect(h.toasterShow).toHaveBeenCalledWith('Campaign copied', 'success'),
+      { timeout: 3000 }
+    );
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sentKey(0)).toEqual(expect.any(String));
+    expect(sentKey(1)).toBe(sentKey(0));
+    expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-1');
+    expect(h.onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('points at the campaigns list when the response is lost and the retry also fails', async () => {
+    h.fetchImpl = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          "We couldn't confirm the copy. If it completed, you can find it in your campaigns list.",
+          'warning',
+          '/campaigns',
+          'View campaigns'
+        ),
+      { timeout: 3000 }
+    );
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sentKey(1)).toBe(sentKey(0));
+
+    // The failure must not look like a successful copy, and the action is no
+    // longer pending so the user can retry (same key, no duplicate).
+    expect(h.onDone).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+    expect(h.routerPush).not.toHaveBeenCalled();
+    expect(copyButton().className).not.toContain('pointer-events-none');
+  });
+
+  it('retries an ambiguous 5xx response with the same key', async () => {
+    h.fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(fail(500))
+      .mockResolvedValueOnce(ok('copy-2'));
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () => expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-2'),
+      { timeout: 3000 }
+    );
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sentKey(1)).toBe(sentKey(0));
+  });
+
+  it('treats a 2xx with an unreadable body as a completed copy', async () => {
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        status: 201,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      })
+    );
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith('Campaign copied', 'success')
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Failed to copy campaign',
+      'warning'
+    );
+    expect(h.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(h.onDone).toHaveBeenCalledTimes(1);
+    expect(h.closeAll).toHaveBeenCalledTimes(1);
+    // No id to deep-link to, so land on the list instead of inviting a retry.
+    expect(h.routerPush).toHaveBeenCalledWith('/campaigns');
   });
 
   it('sends only one copy request while the first request is pending', async () => {
     let resolveFetch!: (response: unknown) => void;
-    fetchMock.mockReturnValue(new Promise((resolve) => {
-      resolveFetch = resolve;
-    }));
-    const onDone = vi.fn();
-    render(<CopyCampaignModal campaignId="campaign-1" name="Launch" onDone={onDone} />);
+    h.fetchImpl = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
 
-    const button = screen.getByRole('button', { name: 'Copy Campaign' });
-    fireEvent.click(button);
-    fireEvent.click(button);
+    renderModal();
+    await clickCopy();
+    await clickCopy();
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(h.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(copyButton().disabled).toBe(true);
 
-    resolveFetch({ ok: true, json: async () => ({ id: 'campaign-2' }) });
-    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
-    expect(push).toHaveBeenCalledWith('/campaigns/campaign-2');
+    await act(async () => {
+      resolveFetch(ok('campaign-2'));
+    });
+    await waitFor(() => expect(h.onDone).toHaveBeenCalledTimes(1));
+    expect(h.routerPush).toHaveBeenCalledWith('/campaigns/campaign-2');
   });
 
-  it('allows another copy attempt after a failed request', async () => {
-    fetchMock.mockResolvedValue({ ok: false });
-    render(<CopyCampaignModal campaignId="campaign-1" name="Launch" onDone={vi.fn()} />);
+  it('does not retry a definitive 4xx failure', async () => {
+    h.fetchImpl = vi.fn(() => Promise.resolve(fail(403)));
 
-    const button = screen.getByRole('button', { name: 'Copy Campaign' });
-    fireEvent.click(button);
-    await waitFor(() => expect(toastShow).toHaveBeenCalledWith('Failed to copy campaign', 'warning'));
-    expect((button as HTMLButtonElement).disabled).toBe(false);
+    renderModal();
+    await clickCopy();
 
-    fireEvent.click(button);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'Failed to copy campaign',
+        'warning'
+      )
+    );
+    expect(h.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(h.routerPush).not.toHaveBeenCalled();
+
+    // A definitive failure leaves the action available for another attempt.
+    expect(copyButton().disabled).toBe(false);
+    await clickCopy();
+    await waitFor(() => expect(h.fetchImpl).toHaveBeenCalledTimes(2));
+    expect(sentKey(1)).toBe(sentKey(0));
   });
 });

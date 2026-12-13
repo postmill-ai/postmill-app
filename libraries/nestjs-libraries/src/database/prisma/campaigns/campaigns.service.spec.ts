@@ -15,6 +15,7 @@ function makeService(overrides: any = {}) {
       shareEnabled: true,
     }),
     findByOrg: vi.fn().mockResolvedValue([]),
+    findByCopyIdempotencyKey: vi.fn().mockResolvedValue(null),
     getEngagement: vi.fn().mockResolvedValue({ totalComments: 0 }),
     getPostStateCounts: vi.fn().mockResolvedValue({}),
     getUpcomingQueuePosts: vi.fn().mockResolvedValue([]),
@@ -884,6 +885,97 @@ describe('CampaignsService', () => {
     const dtoArg = ps.createPost.mock.calls[0][1];
     expect(dtoArg.date).toBeDefined();
     expect(() => new Date(dtoArg.date)).not.toThrow();
+  });
+
+  it('replays an already-completed copy for the same idempotency key', async () => {
+    const existing = {
+      id: 'copy-1',
+      organizationId: 'org1',
+      name: 'Source (Copy)',
+      copyIdempotencyKey: 'stored-fingerprint',
+    };
+    const { service, campaignsRepository, campaignTagService, postsService, audit } = makeService({
+      campaignsRepository: {
+        findByCopyIdempotencyKey: vi.fn().mockResolvedValue(existing),
+      },
+    });
+
+    const result = await service.copy('src', 'org1', 'u2', {}, 'retry-key');
+
+    expect(result).toEqual({ id: 'copy-1', organizationId: 'org1', name: 'Source (Copy)' });
+    expect(campaignsRepository.findByCopyIdempotencyKey).toHaveBeenCalledWith(
+      'org1',
+      expect.stringMatching(/^[a-f0-9]{64}$/)
+    );
+    expect(campaignsRepository.create).not.toHaveBeenCalled();
+    expect(campaignTagService.copyTags).not.toHaveBeenCalled();
+    expect(postsService.createPost).not.toHaveBeenCalled();
+    expect(audit.create).not.toHaveBeenCalled();
+  });
+
+  it('stores a source-scoped fingerprint, never the raw key, when copying', async () => {
+    const { service, campaignsRepository } = makeService();
+
+    await service.copy('src', 'org1', 'u2', {}, 'client-key');
+    const stored = campaignsRepository.create.mock.calls[0][0].copyIdempotencyKey;
+    expect(stored).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored).not.toContain('client-key');
+
+    campaignsRepository.create.mockClear();
+    await service.copy('other-src', 'org1', 'u2', {}, 'client-key');
+    // The same client key against a different source must not collide.
+    expect(campaignsRepository.create.mock.calls[0][0].copyIdempotencyKey).not.toEqual(stored);
+  });
+
+  it('replays the winner when a concurrent copy loses the unique-key race', async () => {
+    const existing = {
+      id: 'copy-winner',
+      organizationId: 'org1',
+      name: 'Source (Copy)',
+      copyIdempotencyKey: 'stored-fingerprint',
+    };
+    const create = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        create,
+        // Miss before the insert (so it runs), then find the winner that won
+        // the unique-index race.
+        findByCopyIdempotencyKey: vi
+          .fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValue(existing),
+      },
+    });
+
+    await expect(service.copy('src', 'org1', 'u2', {}, 'same-key')).resolves.toEqual({
+      id: 'copy-winner',
+      organizationId: 'org1',
+      name: 'Source (Copy)',
+    });
+    // The lookup runs before the create and again after the P2002.
+    expect(campaignsRepository.findByCopyIdempotencyKey).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an over-long idempotency key', async () => {
+    const { service, campaignsRepository } = makeService();
+
+    await expect(service.copy('src', 'org1', 'u2', {}, 'k'.repeat(201))).rejects.toBeInstanceOf(
+      Error
+    );
+    expect(campaignsRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps copy behaviour unchanged when no idempotency key is sent', async () => {
+    const { service, campaignsRepository } = makeService();
+
+    await service.copy('src', 'org1', 'u2', {});
+
+    expect(campaignsRepository.findByCopyIdempotencyKey).not.toHaveBeenCalled();
+    expect(campaignsRepository.create).toHaveBeenCalledWith(
+      expect.objectContaining({ copyIdempotencyKey: undefined })
+    );
   });
 
   it('continues copying when a single draft fails and logs the error', async () => {

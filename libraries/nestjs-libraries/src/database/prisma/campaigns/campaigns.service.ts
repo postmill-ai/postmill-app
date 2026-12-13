@@ -17,9 +17,13 @@ import {
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import dayjs from 'dayjs';
 import { z } from 'zod';
+
+// A client retrying POST /campaigns/:id/copy after an ambiguous failure repeats
+// its X-Idempotency-Key. Keep the accepted value bounded and store only a hash.
+const COPY_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 
 export const CampaignGoalSchema = z.object({
   metric: z.enum(CAMPAIGN_GOAL_METRICS),
@@ -69,8 +73,26 @@ export class CampaignsService {
     return ids.map((fid) => byId.get(fid)).filter(Boolean);
   }
 
+  // Internal copy-idempotency bookkeeping must never reach API clients.
+  private _publicCampaign<T extends Record<string, any>>(row: T) {
+    const { copyIdempotencyKey: _copyIdempotencyKey, ...campaign } = row;
+    return campaign as Omit<T, 'copyIdempotencyKey'>;
+  }
+
+  private static _copyFingerprint(sourceId: string, idempotencyKey: string) {
+    return createHash('sha256')
+      .update(`${sourceId}\u0000${idempotencyKey}`)
+      .digest('hex');
+  }
+
   private mapCampaign(row: any) {
-    const { posts, shareToken, shareEnabled, ...campaign } = row;
+    const {
+      posts,
+      shareToken,
+      shareEnabled,
+      copyIdempotencyKey: _copyIdempotencyKey,
+      ...campaign
+    } = row;
     return {
       ...campaign,
       integrationIds: [
@@ -101,7 +123,12 @@ export class CampaignsService {
   async get(id: string, organizationId: string) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) return null;
-    const { shareToken, shareEnabled, ...safeCampaign } = campaign;
+    const {
+      shareToken,
+      shareEnabled,
+      copyIdempotencyKey: _copyIdempotencyKey,
+      ...safeCampaign
+    } = campaign;
     return safeCampaign;
   }
 
@@ -537,7 +564,7 @@ export class CampaignsService {
     // know sharing is on across reloads). The PUBLIC report strips internals separately via
     // CampaignReportService.toPublicJson. Stripping them here broke share-state rehydration.
     return {
-      campaign: { ...campaign, createdBy },
+      campaign: { ...this._publicCampaign(campaign), createdBy },
       engagement,
       stateCounts,
       upcoming,
@@ -554,31 +581,73 @@ export class CampaignsService {
     id: string,
     organizationId: string,
     userId: string | undefined,
-    options: { name?: string; shiftDates?: boolean; resetSchedule?: boolean }
+    options: { name?: string; shiftDates?: boolean; resetSchedule?: boolean },
+    idempotencyKey?: string
   ) {
     const source = await this._campaignsRepository.findById(id, organizationId);
     if (!source) throw new NotFoundException('Campaign not found');
+
+    // KAN-2004: a copy commits before its response is delivered. If the response
+    // is lost the client retries and would otherwise create a second campaign.
+    // The caller sends a stable X-Idempotency-Key; scope it to the source
+    // campaign so the same key against a different source never replays the
+    // wrong campaign, and store only a hash.
+    const trimmedKey = idempotencyKey?.trim();
+    if (trimmedKey && trimmedKey.length > COPY_IDEMPOTENCY_KEY_MAX_LENGTH) {
+      throw new BadRequestException(
+        `Idempotency key must be at most ${COPY_IDEMPOTENCY_KEY_MAX_LENGTH} characters`
+      );
+    }
+    const fingerprint = trimmedKey
+      ? CampaignsService._copyFingerprint(id, trimmedKey)
+      : undefined;
+
+    if (fingerprint) {
+      const existing = await this._campaignsRepository.findByCopyIdempotencyKey(
+        organizationId,
+        fingerprint
+      );
+      if (existing) return this._publicCampaign(existing);
+    }
 
     const name = options.name || `${source.name} (Copy)`;
     const shiftMonths = options.shiftDates ? 1 : 0;
     const shiftDate = (d?: Date | null) =>
       d ? new Date(d.getFullYear(), d.getMonth() + shiftMonths, d.getDate()) : d;
 
-    const copy = await this._campaignsRepository.create({
-      organizationId,
-      name,
-      color: source.color,
-      description: source.description,
-      startDate: shiftDate(source.startDate),
-      endDate: shiftDate(source.endDate),
-      goals: source.goals,
-      createdById: userId,
-      brandId: source.brandId,
-      utmEnabled: source.utmEnabled,
-      client: source.client,
-      project: source.project,
-      tags: source.tags,
-    });
+    let copy: Awaited<ReturnType<CampaignsRepository['create']>>;
+    try {
+      copy = await this._campaignsRepository.create({
+        organizationId,
+        name,
+        color: source.color,
+        description: source.description,
+        startDate: shiftDate(source.startDate),
+        endDate: shiftDate(source.endDate),
+        goals: source.goals,
+        createdById: userId,
+        brandId: source.brandId,
+        utmEnabled: source.utmEnabled,
+        client: source.client,
+        project: source.project,
+        tags: source.tags,
+        copyIdempotencyKey: fingerprint,
+      });
+    } catch (err) {
+      // Two concurrent retries with the same key: the loser of the unique-index
+      // race replays the campaign the winner committed.
+      if (
+        fingerprint &&
+        (err as { code?: string })?.code === 'P2002'
+      ) {
+        const existing = await this._campaignsRepository.findByCopyIdempotencyKey(
+          organizationId,
+          fingerprint
+        );
+        if (existing) return this._publicCampaign(existing);
+      }
+      throw err;
+    }
 
     await this._campaignTagService.copyTags(organizationId, id, copy.id, userId);
 
@@ -621,7 +690,7 @@ export class CampaignsService {
       details: JSON.stringify({ sourceId: id, sourceName: source.name }),
     });
 
-    return copy;
+    return this._publicCampaign(copy);
   }
 
   async mintShareToken(id: string, organizationId: string) {
