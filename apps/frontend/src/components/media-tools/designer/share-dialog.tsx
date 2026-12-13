@@ -222,7 +222,7 @@ export const ShareDialog: FC<{
         )}
         {actionError && <p className="text-[12px] text-dangerText">{actionError}</p>}
         {share?.approvedAt && (
-          <p className="rounded-md bg-positive/10 px-3 py-2 text-[12px] text-positive">
+          <p className="rounded-md bg-(--positive)/10 px-3 py-2 text-[12px] text-(--positive)">
             {t('designer_approved_by_on', 'Approved by {{name}} on {{date}}.', {
               name: share.approvedBy || t('designer_client', 'Client'),
               date: formatDesignShareDate(share.approvedAt, i18next.resolvedLanguage),
