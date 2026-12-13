@@ -3,7 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_k: string, d: string) => d,
+  useT: () => (_k: string, d: string, params?: Record<string, unknown>) =>
+    Object.entries(params || {}).reduce(
+      (text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)),
+      d
+    ),
 }));
 
 // StatTile's rich variant renders an AreaChart (chart.js) + useCountUp.
@@ -69,7 +73,40 @@ describe('DashboardKpis', () => {
     mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
     const { container } = render(<DashboardKpis dashboard={baseDashboard} />);
     expect(screen.getByText('5,000')).toBeTruthy();
-    expect(screen.getByText('Views')).toBeTruthy();
+    expect(screen.getByText('Impressions')).toBeTruthy();
+    expect(screen.queryByText('Views')).toBeNull();
     expect(container.querySelector('canvas')).toBeNull();
+  });
+
+  it('uses exact goal values and puts goal cards before non-goal tiles', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    const dashboard = {
+      ...baseDashboard,
+      engagement: { ...baseDashboard.engagement, totalViews: 9999 },
+      goals: [
+        { metric: 'likes', target: 400, current: 100, pct: 25 },
+        { metric: 'impressions', target: 200, current: 123, pct: 62 },
+      ],
+    };
+    const { container } = render(<DashboardKpis dashboard={dashboard} />);
+    expect(screen.getByText('123 of 200')).toBeTruthy();
+    expect(screen.getByText('100 of 400')).toBeTruthy();
+    expect(screen.queryByText('9,999')).toBeNull();
+    expect(screen.queryByText('Views')).toBeNull();
+    expect(screen.getByRole('progressbar', { name: 'Impressions goal progress' }).getAttribute('aria-valuenow')).toBe('62');
+    expect(container.querySelector('[data-goal-metric="impressions"] > div[role="progressbar"] > div')?.getAttribute('style')).toContain('width: 62%');
+    const labels = Array.from(container.querySelectorAll('.grid > div > span:nth-child(3)')).map((node) => node.textContent);
+    expect(labels.indexOf('Likes')).toBeLessThan(labels.indexOf('Replies'));
+    expect(labels.indexOf('Impressions')).toBeLessThan(labels.indexOf('Replies'));
+  });
+
+  it('links status counts to the matching Posts filters', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    const onSelectPosts = vi.fn();
+    render(<DashboardKpis dashboard={baseDashboard} onSelectPosts={onSelectPosts} />);
+    screen.getByRole('button', { name: '1 Draft' }).click();
+    screen.getByRole('button', { name: '2 Scheduled' }).click();
+    screen.getByRole('button', { name: '3 Published' }).click();
+    expect(onSelectPosts.mock.calls).toEqual([['draft'], ['scheduled'], ['published']]);
   });
 });

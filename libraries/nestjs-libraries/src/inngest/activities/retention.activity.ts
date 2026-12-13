@@ -50,6 +50,12 @@ export class RetentionActivity {
       )
     );
 
+    await this._safe('fileUsageEvents', counts, async () =>
+      this._retentionRepository.deleteFileUsageEventsOlderThan(
+        before(this._days('FILE_USAGE_EVENT_RETENTION_DAYS', 30))
+      )
+    );
+
     await this._safe('softDeletedPosts', counts, async () =>
       this._retentionRepository.purgeSoftDeletedPosts(
         before(this._days('SOFT_DELETE_RETENTION_DAYS', 30))

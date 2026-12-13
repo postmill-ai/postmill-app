@@ -161,7 +161,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
     title: t('background_image', 'Background image'),
     kinds: ['image'],
     onSelect: (item) => {
-      if (item.type !== 'image') return;
+      if (item.type !== 'image') return false;
       store.getState().setOutputBackground({
         type: 'image',
         src: item.url,
@@ -223,7 +223,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
   return (
     <div className="space-y-4">
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">{t('designer_label_format', 'Format')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{t('designer_label_format', 'Format')}</div>
         <div className="text-[13px] text-textColor font-medium">{out.name}</div>
         <div className="text-[11px] text-textColor/40">
           {out.width} × {out.height}
@@ -232,7 +232,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
 
       {!isVideo && (
         <div className="space-y-2">
-          <div className="text-[11px] text-textColor/50">{t('designer_label_canvas_size', 'Canvas size')}</div>
+          <div className="text-[11px] text-newTableText">{t('designer_label_canvas_size', 'Canvas size')}</div>
           <div className="flex items-center gap-2">
             <input
               type="number"
@@ -261,7 +261,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
 
       {!isVideo && (
         <div className="space-y-2">
-          <div className="text-[11px] text-textColor/50">{t('designer_label_background', 'Background')}</div>
+          <div className="text-[11px] text-newTableText">{t('designer_label_background', 'Background')}</div>
 
           <SegmentedControl
             value={bgMode}
@@ -287,8 +287,9 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
               <GradientEditor
                 value={bgGradient}
                 onChange={(g: DesignerGradient) =>
-                  store.getState().setOutputBackground({ type: 'gradient', gradient: g })
+                  store.getState().setOutputBackground({ type: 'gradient', gradient: g }, false)
                 }
+                onCommit={() => store.getState().pushHistory()}
                 brandColors={brandColors}
                 brandEnforcement={brandEnforcement}
               />
@@ -299,7 +300,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
             (bgImage?.src ? (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-textColor/50">{t('designer_label_focal_point', 'Focal point')}</span>
+                  <span className="text-[11px] text-newTableText">{t('designer_label_focal_point', 'Focal point')}</span>
                   <button
                     className="text-[10px] text-btnPrimaryAccent"
                     onClick={() => patchBg({ focalPoint: { x: 0.5, y: 0.5 } })}
@@ -416,7 +417,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
               export and the video frames all paint the same speckle. */}
           <div className="space-y-2 pt-2 border-t border-studioBorder">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-textColor/50">{t('designer_label_texture', 'Texture')}</span>
+              <span className="text-[11px] text-newTableText">{t('designer_label_texture', 'Texture')}</span>
               {bg?.texture && (
                 <button
                   type="button"
@@ -459,7 +460,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
                       texture: { ...(bg.texture as DesignerTexture), intensity: n / 100 },
                     })
                   }
-                  onCommit={() => store.getState().pushHistory('Background texture')}
+                  onCommit={() => store.getState().pushHistory('background_texture')}
                 />
                 <Slider
                   label={t('designer_texture_scale', 'Scale')}
@@ -473,7 +474,7 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
                       texture: { ...(bg.texture as DesignerTexture), scale: n },
                     })
                   }
-                  onCommit={() => store.getState().pushHistory('Background texture')}
+                  onCommit={() => store.getState().pushHistory('background_texture')}
                 />
               </div>
             )}
@@ -484,14 +485,14 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
 
       {isVideo && (
         <div className="space-y-2">
-          <div className="text-[11px] text-textColor/50">{t('designer_label_background', 'Background')}</div>
+          <div className="text-[11px] text-newTableText">{t('designer_label_background', 'Background')}</div>
           {colorControls}
         </div>
       )}
 
       {isVideo && (
         <div className="space-y-2">
-          <div className="text-[11px] text-textColor/50">
+          <div className="text-[11px] text-newTableText">
             {t('designer_duration_fps', 'Duration · {{fps}} fps', { fps: (out as VideoOutput).fps ?? 30 })}
           </div>
           <Slider

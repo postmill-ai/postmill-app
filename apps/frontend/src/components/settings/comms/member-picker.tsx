@@ -95,7 +95,7 @@ export const MemberPicker: React.FC<{
                 )}
               </span>
               {member.roleKey && (
-                <span className="shrink-0 text-[11px] uppercase text-textColor/50">
+                <span className="shrink-0 text-[11px] uppercase text-newTableText">
                   {member.roleKey}
                 </span>
               )}

@@ -2,7 +2,7 @@
 
 Postmill's AI layer supports 31 providers through a pluggable adapter system. Each adapter lives in its own workspace package under `libraries/providers/<id>/` and is registered into the `ProviderKernel` at backend boot.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 ---
 
@@ -314,6 +314,8 @@ export const providerModules = [
 `ProvidersBootstrap` registers every module into the kernel at boot. If the `ai` feature flag is enabled (`DEV_DISABLE_AI` is not set), your provider appears in the catalog and can be selected in **Settings → AI**.
 
 > **Base URL visibility:** the Settings → AI form renders every credential field the adapter declares (`credentialFieldsFromMeta` in `apps/frontend/src/components/settings/shared/kit/descriptors/ai.descriptor.ts`), so a `baseURL` field is shown whenever your adapter lists one — optional for hosted providers that offer a regional or MaaS endpoint override (Qwen Cloud, MiniMax China), required only where the adapter marks it so (`openai-compatible`). Non-secret stored values such as `baseURL` are prefilled when editing. Saved `baseURL` values must be public HTTPS URLs — `OrgAiSettingsService._assertBaseURLSafe` rejects private/loopback/non-HTTPS hosts.
+
+> **Beginner help (optional manifest fields):** `docsUrl`, `keysUrl`, `freeTier`, `costNote` and `setupSteps` are passed through `GET /providers/catalog`. The AI config form links to `keysUrl`/`docsUrl`. In the `/setup` AI step, a guide for the recommended provider lists its `setupSteps` (translation keys `setup_ai_<id>_step_<n>`), its `keysUrl` and its `costNote`, and the config form there repeats the `costNote`. `costNote` is human-written billing guidance, never a structured price; it is translated through the `provider_cost_note_<id>` key with the manifest text as fallback. Google, OpenAI, OpenRouter and Vercel AI Gateway set `costNote`; Google also sets `setupSteps`.
 
 > **Beta badge:** if the adapter was built without a live API key (as `demonroute` was), add `'ai/<id>'` to `BETA_PROVIDER_KEYS` in `libraries/providers/kernel/src/verification.ts`. Settings shows a "Beta" badge until the entry is removed after a live-key smoke test.
 

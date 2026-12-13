@@ -12,18 +12,30 @@ import {
 } from '@nestjs/common';
 import { Organization } from '@prisma/client';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiProperty, ApiTags } from '@nestjs/swagger';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
   AuthorizationActions,
   Sections,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
-import { IsString, IsOptional, IsBoolean, IsArray, IsObject } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsTimeZone,
+  MaxLength,
+} from 'class-validator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import type { BrandLogoFileEntry, BrandPaletteEntry } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
 import { IsBrandLogoFileIds, IsBrandPalette } from './brand-profile-validators';
+import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 
 export class CreateBrandDto {
   @IsString()
@@ -36,6 +48,10 @@ export class CreateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;
@@ -69,10 +85,10 @@ export class CreateBrandDto {
   @IsString({ each: true })
   preferredFormats?: string[];
 
-  // Attached brand assets — [{ fileId?, url, caption? }].
+  // Attached brand assets — [{ fileId?, url, caption?, kind?: 'sticker' }].
   @IsOptional()
   @IsArray()
-  assets?: { fileId?: string; url: string; caption?: string }[];
+  assets?: { fileId?: string; url: string; caption?: string; kind?: 'sticker' }[];
 
   @IsOptional()
   @IsObject()
@@ -91,6 +107,10 @@ export class UpdateBrandDto {
   @IsOptional()
   @IsString()
   language?: string;
+
+  @IsOptional()
+  @IsTimeZone()
+  timezone?: string | null;
 
   @IsOptional()
   platformInstructions?: Record<string, string>;
@@ -132,14 +152,30 @@ export class UpdateBrandDto {
   @IsString()
   outroFileId?: string;
 
-  // Attached brand assets — [{ fileId?, url, caption? }].
+  // Attached brand assets — [{ fileId?, url, caption?, kind?: 'sticker' }].
   @IsOptional()
   @IsArray()
-  assets?: { fileId?: string; url: string; caption?: string }[];
+  assets?: { fileId?: string; url: string; caption?: string; kind?: 'sticker' }[];
 
   @IsOptional()
   @IsObject()
   enforcement?: Record<string, any>;
+}
+
+export class HashtagSetDto {
+  @ApiProperty({ maxLength: 80, example: 'Launch hashtags' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  name!: string;
+
+  @ApiProperty({ type: [String], minItems: 1, maxItems: 50, example: ['launch', 'product'] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  hashtags!: string[];
 }
 
 @ApiTags('Brands')
@@ -152,7 +188,51 @@ export class BrandsController {
   @RequirePermission('brands', 'read')
   @CheckPolicies([AuthorizationActions.Read, Sections.BRANDS])
   async list(@GetOrgFromRequest() org: Organization) {
-    return this._brandsService.getBrands(org.id);
+    return this._brandsService.getBrandSummaries(org.id);
+  }
+
+  @Get('/:id/hashtag-sets')
+  @RequirePermission('brands', 'read')
+  @CheckPolicies([AuthorizationActions.Read, Sections.BRANDS])
+  listHashtagSets(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+  ) {
+    return this._brandsService.listHashtagSets(org.id, id);
+  }
+
+  @Post('/:id/hashtag-sets')
+  @RequirePermission('brands', 'update')
+  @CheckPolicies([AuthorizationActions.Update, Sections.BRANDS])
+  createHashtagSet(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: HashtagSetDto,
+  ) {
+    return this._brandsService.createHashtagSet(org.id, id, body);
+  }
+
+  @Put('/:id/hashtag-sets/:setId')
+  @RequirePermission('brands', 'update')
+  @CheckPolicies([AuthorizationActions.Update, Sections.BRANDS])
+  updateHashtagSet(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Param('setId', ParseCuidPipe) setId: string,
+    @Body() body: HashtagSetDto,
+  ) {
+    return this._brandsService.updateHashtagSet(org.id, id, setId, body);
+  }
+
+  @Delete('/:id/hashtag-sets/:setId')
+  @RequirePermission('brands', 'delete')
+  @CheckPolicies([AuthorizationActions.Delete, Sections.BRANDS])
+  deleteHashtagSet(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Param('setId', ParseCuidPipe) setId: string,
+  ) {
+    return this._brandsService.deleteHashtagSet(org.id, id, setId);
   }
 
   @Post('/')
