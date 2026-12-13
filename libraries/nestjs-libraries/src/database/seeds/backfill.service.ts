@@ -101,6 +101,14 @@ export class BackfillService {
       true,
       true,
     );
+    // Heals rules left behind by channels deleted before the delete route
+    // removed them. The sweep already ignores them, but the rule list must not
+    // keep showing a rule for a channel that no longer exists.
+    await this._runStep(
+      'alert rules for deleted channels',
+      (tx) => this.deleteAlertRulesForDeletedChannels(tx),
+      true,
+    );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
     await this._runStep(
@@ -108,6 +116,23 @@ export class BackfillService {
       (tx) => this.reencryptLegacySecrets(tx),
       true,
     );
+  }
+
+  // KAN-1905: the normal channel-delete route used to soft-delete the channel
+  // without deleting its scoped alert rules. Ledger-gated one-time cleanup of
+  // the rows that survived before the route fix. Org-wide rules
+  // (integrationId null) and live channels' rules are untouched.
+  private async deleteAlertRulesForDeletedChannels(tx: Prisma.TransactionClient) {
+    const removed = await tx.analyticsAlertRule.deleteMany({
+      where: {
+        integration: { is: { deletedAt: { not: null } } },
+      },
+    });
+    if (removed.count) {
+      this._logger.log(
+        `alert rules for deleted channels: removed ${removed.count} rule(s)`,
+      );
+    }
   }
 
   // v1.0.0 cut-over guard: AuthService.fixedDecryption is GCM-only now — any

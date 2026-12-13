@@ -1061,7 +1061,18 @@ export class AnalyticsRepository {
 
   getEnabledAlertRules(orgId: string) {
     return this._prisma.analyticsAlertRule.findMany({
-      where: { organizationId: orgId, enabled: true },
+      where: {
+        organizationId: orgId,
+        enabled: true,
+        // Soft-deleted channels keep their retained analytics snapshots, so a
+        // rule pinned to one would otherwise keep evaluating (and firing) after
+        // the channel is gone. The schema's onDelete: Cascade only applies to a
+        // hard delete, which the normal channel-delete route never performs.
+        OR: [
+          { integrationId: null },
+          { integration: { is: { deletedAt: null } } },
+        ],
+      },
     });
   }
 

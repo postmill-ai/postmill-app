@@ -37,6 +37,7 @@ type Tx = {
   analyticsAlertRule: {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
   };
   migrationLedger: { create: ReturnType<typeof vi.fn> };
   $queryRaw: ReturnType<typeof vi.fn>;
@@ -83,6 +84,7 @@ const makeTx = (): Tx => ({
   analyticsAlertRule: {
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
   },
   migrationLedger: { create: vi.fn().mockResolvedValue({}) },
   $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
@@ -346,6 +348,29 @@ describe('BackfillService — Pinterest pin click rate percent migration', () =>
     ledger.wasApplied.mockResolvedValue(true);
     await runBackfill(tx, ledger);
     expect(tx.analyticsSnapshot.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — alert rules for deleted channels', () => {
+  it('deletes only rules whose channel is soft-deleted and is ledger-gated', async () => {
+    const tx = makeTx();
+    tx.analyticsAlertRule.deleteMany.mockResolvedValue({ count: 1 });
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+    };
+
+    await new BackfillService(prisma as never, ledger as never).backfill();
+
+    expect(tx.analyticsAlertRule.deleteMany).toHaveBeenCalledWith({
+      where: { integration: { is: { deletedAt: { not: null } } } },
+    });
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:alert rules for deleted channels',
+    );
   });
 });
 
