@@ -216,7 +216,11 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     t,
   ]);
 
-  const appliedCount = chips.length;
+  const dateApplied = useMemo(() => {
+    const d = defaultRange();
+    return from !== d.from || to !== d.to;
+  }, [from, to]);
+  const appliedCount = chips.length + (dateApplied ? 1 : 0);
 
   const clearAll = useCallback(() => {
     resetDate();

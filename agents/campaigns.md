@@ -11,7 +11,7 @@ Jira-style internal discussion thread. Sibling docs: `agents/backend.md`,
 
 | Model | Purpose | Key fields |
 |---|---|---|
-| `Campaign` | The grouping entity. Soft-deleted. | `organizationId`, `name`, `color?`, `description?`, `startDate?`, `endDate?`, `archived`, `createdById?`, `client?`, `project?`, `tags Json?` (string[]), `goals Json?` (`[{metric, target}]`), `shareToken? @unique` (CSPRNG), `shareEnabled`, `utmEnabled`, `deletedAt?` |
+| `Campaign` | The grouping entity. Soft-deleted. | `organizationId`, `name`, `color?`, `description?`, `startDate?`, `endDate?`, `archived`, `createdById?`, `brandId?` (nullable Brand Kit relation, SetNull on brand deletion), `client?`, `project?`, `tags Json?` (string[]), `goals Json?` (`[{metric, target}]`), `shareToken? @unique` (CSPRNG), `shareEnabled`, `utmEnabled`, `deletedAt?` |
 | `CalendarShare` | One revocable client calendar link per campaign, brand, or whole org. Separate from the analytics report. | `organizationId`, `scope`, server-derived `scopeKey`, `campaignId?`, `brandId?`, `token @unique` (CSPRNG), `enabled`, `approvalsEnabled`, `expiresAt`; `@@unique([organizationId, scopeKey])` |
 | `CampaignItem` | Polymorphic tag of a campaign onto any of the 9 non-post entity types. **No FK to source tables** — orphans are skipped on read and reaped by cron. | `campaignId`, `organizationId`, `entityType CampaignEntityType`, `entityId`, `createdById?`; `@@unique([campaignId, entityType, entityId])` |
 | `CampaignNote` | Internal discussion ("Discussion" tab), sanitized rich HTML, **one level** of threading (`parentId` must be top-level). Distinct from synced social `SocialComment`. Soft-deleted. | `campaignId`, `organizationId`, `createdById`, `parentId?`, `content`, `mentions Json?` (userIds), `pinned`, `resolvedAt?`, `resolvedById?`, `editedAt?`, `deletedAt?` |
@@ -136,6 +136,11 @@ Two unrelated "utm" codepaths — do not conflate:
 
 ## Key rules
 
+- Goal progress supports views/impressions, reach, likes, comments, shares, saves, link clicks,
+  new followers, engagement rate, video views, and published posts. Post metrics reuse the
+  campaign-scoped `AnalyticsService` window/baselines; clicks and published-post counts use the
+  same campaign dates; follower growth uses channel snapshots. Missing provider data reads as
+  zero, never as a fabricated value.
 - Campaign logic belongs in `libraries/nestjs-libraries/src/database/prisma/campaigns/`;
   the controller composes services (`PostsService`, `AnalyticsService`,
   `CampaignReportService`) and stays thin. Repositories are the only Prisma touchpoints.

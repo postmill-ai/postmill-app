@@ -6,9 +6,11 @@ import { OverviewResponse } from '../utils';
 import { useChannelDetail } from '../hooks/useChannelDetail';
 import { ChannelDetailPanel } from '../drill/channel.detail.panel';
 import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { DerivedMetricInline } from '../kit/derived-metrics';
 import { RefreshButton } from '../kit/refresh-button';
+import { AnalyticsFreshness } from '../kit/analytics-freshness';
+import { useHealth } from '../hooks/useHealth';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel/domains/social-capabilities';
 
 interface ChannelsTabProps {
@@ -20,7 +22,7 @@ interface ChannelsTabProps {
   to: string;
   compare: boolean;
   integrations: string[];
-  channels: { integrationId: string; name: string; identifier: string; picture: string }[];
+  channels: { integrationId: string; name: string; identifier: string; providerName?: string; picture: string }[];
   onSelectChannel: (integrationId: string) => void;
 }
 
@@ -37,6 +39,11 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
   onSelectChannel,
 }) => {
   const t = useT();
+  const { data: health } = useHealth();
+  const healthById = useMemo(
+    () => new Map((health || []).map((item) => [item.integrationId, item])),
+    [health]
+  );
 
   const measurableChannels = useMemo(
     () =>
@@ -76,6 +83,7 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
 
   return (
     <div className="space-y-[8px]">
+      <AnalyticsFreshness showTime={false} showNote />
       {measurableChannels.map((ch) => {
         const mainKpi = ch.kpis?.[0];
         return (
@@ -89,18 +97,13 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
               aria-label={t('view_channel', 'View {{name}}', { name: ch.name, interpolation: { escapeValue: false } })}
               className="flex-1 min-w-0 text-left flex items-center gap-[12px] cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 rounded-[8px]"
             >
-              <ChannelAvatar
-                src={ch.picture}
-                name={ch.name}
+              <ChannelIdentity
                 identifier={ch.identifier}
-                size={36}
+                providerName={ch.providerName}
+                accountName={ch.name}
+                size={32}
+                className="flex-1"
               />
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] font-medium truncate">{ch.name}</div>
-                <div className="text-[12px] text-newTableText">
-                  {ch.identifier}
-                </div>
-              </div>
             </button>
             {mainKpi && (
               <div className="text-right">
@@ -123,8 +126,12 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
             )}
             {/* 6.2 — derived secondary metrics for this channel (hidden when none). */}
             <DerivedMetricInline derived={ch.derived} />
-            {/* 6.7 — on-demand refresh. */}
-            <RefreshButton integrationId={ch.integrationId} />
+            <div className="flex flex-wrap items-center justify-end gap-[8px]">
+              <AnalyticsFreshness
+                lastSyncedAt={healthById.get(ch.integrationId)?.lastSyncedAt}
+              />
+              <RefreshButton integrationId={ch.integrationId} />
+            </div>
           </div>
         );
       })}

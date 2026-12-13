@@ -7,7 +7,9 @@ import { useRouter } from 'next/navigation';
 import { useMediaJobs, MediaJob } from '../hooks/useMediaJobs';
 import { MEDIA_QUEUE_HREF } from '../destinations';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { MediaIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 dayjs.extend(relativeTime);
@@ -20,7 +22,7 @@ const statusPill = (status: string) => {
     case 'failed':
       return `${base} bg-(--negative,#f97066)/10 text-(--negative,#f97066)`;
     case 'processing':
-      return `${base} bg-(--chart-5,#ffac30)/10 text-(--chart-5,#ffac30)`;
+      return `${base} bg-amber-500/10 text-amber-800 dark:text-amber-400`;
     default:
       return `${base} bg-newTableBorder text-newTableText`;
   }
@@ -145,12 +147,15 @@ export const MediaQueueWidget: FC = () => {
   if (isLoading) return <TabSkeleton variant="list" />;
   if (!data?.jobs.length) {
     return (
-      <EmptyState
+      <OnboardingEmptyState
+        panel
+        icon={<MediaIcon />}
         title={t('no_media_jobs_title', 'No media jobs')}
         description={t(
           'no_media_jobs_description',
           'Render jobs from media studios will show here.'
         )}
+        topic="media"
       />
     );
   }
