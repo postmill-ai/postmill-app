@@ -322,6 +322,26 @@ export class SocialCommentsService {
     );
   }
 
+  // `comment.reply` fires for both outward reply paths — a reply to the post
+  // (top-level) and a reply to an existing comment (threaded). Best-effort: a
+  // webhook outage must never fail the already-published reply.
+  private async _dispatchCommentReply(
+    orgId: string,
+    postId: string,
+    result: SocialCommentDTO,
+  ): Promise<void> {
+    try {
+      await this._webhooksService.dispatchEvent(orgId, 'comment.reply', {
+        postId,
+        commentId: result.platformCommentId,
+        content: result.content,
+        authorName: result.author.name,
+      });
+    } catch {
+      // best-effort webhook dispatch
+    }
+  }
+
   // `forceRefresh` is set by the one-shot retry after a provider rejects a
   // token whose stored expiry is absent or still in the future: the expiry-only
   // check would otherwise return the same revoked token and the retry would
@@ -476,6 +496,8 @@ export class SocialCommentsService {
         platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
+
+      await this._dispatchCommentReply(orgId, postId, result);
 
       return result;
     } catch (err: unknown) {
@@ -1250,16 +1272,7 @@ Return valid JSON matching the requested schema.`,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
-      try {
-        await this._webhooksService.dispatchEvent(orgId, 'comment.reply', {
-          postId,
-          commentId: result.platformCommentId,
-          content: result.content,
-          authorName: result.author.name,
-        });
-      } catch {
-        // best-effort webhook dispatch
-      }
+      await this._dispatchCommentReply(orgId, postId, result);
 
       return result;
     } catch (err: unknown) {
