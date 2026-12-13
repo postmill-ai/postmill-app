@@ -484,9 +484,11 @@ export function useUppyUploader(props: {
         // envelope. Parsing that envelope and forwarding it would append a
         // media row without `id`/`path` to the composer — previews read
         // `path` and the post payload requires both, so the post is rejected
-        // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
-        const saveResults = await Promise.all(
+        // until the user removes it. Settle the whole batch so a refused or
+        // unreachable request cannot discard the rows that did save or strand
+        // the composer lock. Keep only rows that actually persisted and name
+        // the refused files in a warning.
+        const saveResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
@@ -497,15 +499,20 @@ export function useUppyUploader(props: {
               }),
             });
 
+            // A non-2xx response still carries a parseable JSON error
+            // envelope. Without this guard the envelope would be handed to the
+            // host as a saved media row, silently losing the paid export.
             if (!response.ok) {
-              return { name, order, file: null };
+              throw new Error(
+                `save-media refused ${name} with ${response.status}`
+              );
             }
 
             const file = await response.json();
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { name, order, file: null };
+              throw new Error(`save-media returned no file for ${name}`);
             }
 
             return { name, order, file };
@@ -514,13 +521,16 @@ export function useUppyUploader(props: {
 
         const savedRows = saveResults
           .flatMap((result) =>
-            result.file ? [{ file: result.file, order: result.order }] : []
+            result.status === 'fulfilled'
+              ? [{ file: result.value.file, order: result.value.order }]
+              : []
           )
           .sort((a, b) => a.order - b.order)
           .map((row) => row.file);
 
-        const refusedNames = saveResults
-          .flatMap((result) => (result.file ? [] : [result.name]));
+        const refusedNames = saveResults.flatMap((result, index) =>
+          result.status === 'rejected' ? [toSave[index].name] : []
+        );
 
         if (disposedRef.current) return;
         setLockedRef.current(false);

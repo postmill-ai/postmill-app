@@ -37,6 +37,7 @@ vi.mock('@uppy/core', () => {
     setOptions() {}
     setFileMeta() {}
     setFileState() {}
+    setState() {}
     iteratePlugins() {}
     once() {}
     log() {}
@@ -47,17 +48,22 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, info: [] };
     }
 
     addFile(file: any) {
       const id = file.id || `file-${++this.counter}`;
-      this.files[id] = { ...file, id };
+      const stored = { ...file, id };
+      this.files[id] = stored;
+      this.emit('file-added', stored);
       return id;
     }
 
     removeFile(id: string) {
+      const file = this.files[id];
+      if (!file) return;
       delete this.files[id];
+      this.emit('file-removed', file);
     }
 
     clear() {
@@ -77,7 +83,10 @@ vi.mock('@uppy/compressor', () => ({
 }));
 vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
-  getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
+  getUppyUploadPlugin: () => ({
+    plugin: class {},
+    options: {},
+  }),
 }));
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
@@ -90,14 +99,27 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: h.toast }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  // Mirror i18next interpolation so the spec can prove a user-supplied result
-  // name is rendered literally rather than swallowed by the template.
+  // Mirror i18next's default interpolation escaping so the spec can prove
+  // user-supplied result names are rendered literally.
   useT:
     () =>
-    (_key: string, fallback?: string, params?: Record<string, unknown>) =>
-      String(fallback ?? _key).replace(/{{(\w+)}}/g, (match, name) =>
-        params && name in params ? String(params[name]) : match
-      ),
+    (_key: string, fallback?: string, params?: Record<string, unknown>) => {
+      const escape =
+        (params?.interpolation as { escapeValue?: boolean } | undefined)
+          ?.escapeValue !== false;
+      return String(fallback || _key).replace(/{{(\w+)}}/g, (match, name) => {
+        if (!params || !(name in params)) return match;
+        const value = String(params[name]);
+        return escape
+          ? value
+              .replaceAll('&', '&amp;')
+              .replaceAll('<', '&lt;')
+              .replaceAll('>', '&gt;')
+              .replaceAll("'", '&#39;')
+              .replaceAll('/', '&#x2F;')
+          : value;
+      });
+    },
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => h.fetch,
@@ -112,6 +134,12 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 import { useUppyUploader } from './new.uploader';
+
+const file = (name: string) => ({
+  name,
+  size: 10,
+  type: 'image/png',
+});
 
 const savedMedia = (name: string) => ({
   id: `media-${name}`,
@@ -161,11 +189,13 @@ const renderUploader = () => {
 };
 
 const addFiles = (uppy: any, names: string[]) => {
+  const ids: string[] = [];
   act(() => {
     for (const name of names) {
-      uppy.addFile({ name, size: 10, type: 'image/png', id: `file-${name}` });
+      ids.push(uppy.addFile({ ...file(name), id: `file-${name}` }));
     }
   });
+  return ids;
 };
 
 const runBatch = async (uppy: any, names: string[]) => {
@@ -214,13 +244,16 @@ afterEach(() => {
   cleanup();
 });
 
-describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
+describe('useUppyUploader save-media refusals (KAN-1827 / KAN-1843)', () => {
   it.each([
     [402, 'Move to billing'],
-    [406, 'trial dialog'],
     [403, 'NO_WORKSPACE'],
+    [404, 'missing object'],
+    [406, 'trial dialog'],
+    [413, 'quota exceeded'],
+    [502, 'cross-provider copy failed'],
   ])(
-    'never hands a settled %i (%s) refusal envelope to the composer',
+    'treats a %i (%s) JSON error envelope as a failed save and names the unsaved result',
     async (status) => {
       const envelope = { statusCode: status, message: 'save refused' };
       const refused = refusal(status, envelope);
@@ -237,8 +270,8 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       addFiles(uppy, ['a.png']);
       await runBatch(uppy, ['a.png']);
 
-      // The refusal envelope must not be parsed as saved media, and a batch
-      // with nothing saved must not be confirmed to the host.
+      // The error envelope must never be read as a media row or handed to the
+      // host as proof that the paid export was saved.
       expect(refused.json).not.toHaveBeenCalled();
       expect(onUploadSuccess).not.toHaveBeenCalled();
       expect(onFileUploadSuccess).not.toHaveBeenCalled();
@@ -246,6 +279,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
         'Could not save the uploaded media "a.png".',
         'warning'
       );
+      expect(uppy.getState().files['file-a.png']).toBeUndefined();
       expect(h.locked).toBe(false);
       expect(onEnd).toHaveBeenCalled();
     }
@@ -358,7 +392,82 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     );
   });
 
-  it('confirms a fully successful batch without a warning', async () => {
+  it('treats a rejected save request as a failed save without dropping the rest of the batch', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('warns before invoking a host callback that throws', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return Promise.resolve(
+            refusal(500, { statusCode: 500, message: 'boom' })
+          );
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess } = renderUploader();
+    onUploadSuccess.mockImplementation(() => {
+      throw new Error('host callback failed');
+    });
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await act(async () => {
+      await uppy
+        .emit('complete', completeBatch(['a.png', 'b.png']))
+        .catch(() => {});
+    });
+
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.toast.mock.invocationCallOrder[0]).toBeLessThan(
+      onUploadSuccess.mock.invocationCallOrder[0]
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('still confirms a fully successful batch without a warning', async () => {
     const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await act(async () => {});
 
