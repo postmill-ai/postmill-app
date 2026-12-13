@@ -136,7 +136,7 @@ export function StepExtras() {
       title={t('setup_extras_title', 'Extras (optional)')}
       subtitle={t(
         'setup_extras_subtitle',
-        'Add only what you need. Every section is optional and can be changed later in Settings.',
+        'Add only the optional media, content, storage, short-link, and network tools you need.',
       )}
     >
       <div className="max-w-[960px] flex flex-col gap-[12px]">

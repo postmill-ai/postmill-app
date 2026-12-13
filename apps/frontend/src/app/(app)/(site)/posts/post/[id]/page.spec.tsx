@@ -16,6 +16,7 @@ const hasPermissionMock = vi.fn(() => true);
 
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'group-1' }),
+  useSearchParams: () => ({ get: () => null }),
   useRouter: () => ({ push: pushMock }),
 }));
 

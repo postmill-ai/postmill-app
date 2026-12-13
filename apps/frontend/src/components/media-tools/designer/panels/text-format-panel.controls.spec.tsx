@@ -391,6 +391,24 @@ describe('TextFormatPanel streamlined controls', () => {
     expect((paragraph as HTMLInputElement).value).toBe('12');
   });
 
+  it('labels gradient fill commits from the Fill section as format_text', async () => {
+    const { store } = await renderPanel({
+      fillGradient: {
+        type: 'linear',
+        angle: 0,
+        stops: [
+          { offset: 0, color: '#000000' },
+          { offset: 1, color: '#FFFFFF' },
+        ],
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop' }));
+
+    expect(element(store).fillGradient?.stops).toHaveLength(3);
+    expect(store.getState().historyLabels.at(-1)).toBe('format_text');
+  });
+
   it('does not duplicate path, shadow, or outline controls in the Text panel', async () => {
     await renderPanel({ textShadow: { color: '#000000', blur: 4, offsetX: 2, offsetY: 2 } });
     expect(screen.queryByText('Text Path')).toBeNull();

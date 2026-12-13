@@ -2,7 +2,7 @@
 
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
-import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { ChannelIdentity, formatChannelCompactLabel } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { PlatformAvatar as SharedPlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -17,6 +17,7 @@ const PlatformAvatar: FC<{
   <SharedPlatformAvatar
     picture={integration.picture}
     identifier={integration.identifier}
+    providerName={integration.providerName}
     selected={selected}
     size={size}
   />
@@ -63,6 +64,7 @@ export const ChannelFilterSelect: FC<{
     return selectableIntegrations.filter(
       (i) =>
         i.name?.toLowerCase().includes(q) ||
+        i.providerName?.toLowerCase().includes(q) ||
         i.identifier?.toLowerCase().includes(q)
     );
   }, [selectableIntegrations, search]);
@@ -70,7 +72,7 @@ export const ChannelFilterSelect: FC<{
   const grouped = useMemo(() => {
     const map = new Map<string, Integrations[]>();
     for (const integration of filteredIntegrations) {
-      const key = integration.identifier || 'other';
+      const key = integration.providerName || 'Unavailable platform';
       const list = map.get(key) || [];
       list.push(integration);
       map.set(key, list);
@@ -252,20 +254,12 @@ export const ChannelFilterSelect: FC<{
                               </svg>
                             )}
                           </div>
-                          <PlatformAvatar
-                            integration={integration}
-                            selected={false}
-                            size={28}
-                          />
-                          <span className="flex-1 text-[13px] truncate">
-                            {integration.name}
-                          </span>
-                          <SafeImage
-                            src={`/icons/platforms/${integration.identifier}.png`}
-                            className="rounded-[4px] min-w-[16px] min-h-[16px]"
-                            alt={integration.identifier}
-                            width={16}
-                            height={16}
+                          <ChannelIdentity
+                            identifier={integration.identifier}
+                            providerName={integration.providerName}
+                            accountName={integration.name}
+                            size={24}
+                            className="flex-1"
                           />
                         </button>
                       );
@@ -289,7 +283,10 @@ export const ChannelFilterSelect: FC<{
           <div
             key={integration.id}
             data-tooltip-id="tooltip"
-            data-tooltip-content={integration.name}
+            data-tooltip-content={formatChannelCompactLabel({
+              providerName: integration.providerName,
+              accountName: integration.name,
+            })}
             onClick={() => onToggle(integration)}
             className={clsx(
               'cursor-pointer border-2 relative rounded-full flex justify-center items-center bg-newTableHeader filter transition-all duration-500',

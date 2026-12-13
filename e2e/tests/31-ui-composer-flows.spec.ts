@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openComposer, openSaveAsMenu, selectFirstChannel } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -19,7 +19,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
   const findings: any[] = [];
 
   const scenarios = [
-    { name: 'draft-only', submitBtn: /save as draft/i },
+    { name: 'draft-only', submitBtn: /save draft/i },
     { name: 'with-schedule', submitBtn: /add to calendar|schedule/i },
   ];
 
@@ -92,7 +92,6 @@ test('composer flow - multiple submission paths', async ({ page }) => {
 
       // Step 5: Try to submit
       result.steps.push(`submit-${scenario.name}`);
-      if (scenario.name === 'draft-only') await openSaveAsMenu(page);
       const submitBtn = page.getByRole('button', { name: scenario.submitBtn }).first();
       if (await submitBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
         await submitBtn.click();

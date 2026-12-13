@@ -10,6 +10,7 @@ import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/ope
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import type { FileItem } from './file-manager';
 import { getFilePresentation } from './file-presentation';
+import { recordFileUsage } from './file-usage';
 
 export interface OpenFileInDesignerOptions {
   initialTool?: 'crop';
@@ -48,6 +49,7 @@ export const useOpenFileInDesigner = () => {
         },
         router.push
       );
+      await recordFileUsage(fetch, file.id, 'open_in_designer');
       return;
     }
 
@@ -66,6 +68,7 @@ export const useOpenFileInDesigner = () => {
       }
       onSuccess?.();
       router.push(`/media/designer?designId=${encodeURIComponent(design.id)}`);
+      await recordFileUsage(fetch, file.id, 'open_in_designer');
     } catch (error) {
       toaster.show(
         error instanceof Error && error.message

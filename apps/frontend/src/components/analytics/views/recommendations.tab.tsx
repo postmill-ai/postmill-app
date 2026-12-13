@@ -9,6 +9,7 @@ import {
   formatBestTimeSample,
   formatBestTimeSlot,
   formatBestTimeZone,
+  hasBestTimeSlot,
   hasEnoughBestTimeSample,
 } from '../utils';
 import { InsightsContentStatus } from './insights.types';
@@ -72,8 +73,9 @@ export const RecommendationsTab: FC<RecommendationsTabProps> = ({
     <div className="grid grid-cols-1 md:grid-cols-2 gap-[16px]">
       {items.map((item: RecommendationItem) => {
         const bestTime = item.bestTime;
-        const enoughData = bestTime
-          ? hasEnoughBestTimeSample(bestTime.sampleSize)
+        const namedSlot = bestTime
+          ? hasBestTimeSlot(bestTime) &&
+            hasEnoughBestTimeSample(bestTime.sampleSize)
           : false;
         return (
           <div
@@ -95,7 +97,7 @@ export const RecommendationsTab: FC<RecommendationsTabProps> = ({
             </h3>
             {bestTime && (
               <p className="text-[14px] font-medium text-textColor">
-                {enoughData
+                {namedSlot
                   ? formatBestTimeSlot(t, bestTime)
                   : t('best_time_not_enough', 'Not enough data yet')}
               </p>

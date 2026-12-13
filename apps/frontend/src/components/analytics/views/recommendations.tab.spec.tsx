@@ -98,6 +98,36 @@ describe('RecommendationsTab', () => {
     expect(screen.getByText(/Based on 4 posts/)).toBeTruthy();
   });
 
+  it('does not name a slot when the server reports no well-sampled day/hour', () => {
+    mockUseRecommendations.mockReturnValue({
+      data: {
+        recommendations: [
+          {
+            type: 'best_time',
+            title: 'Best time to post',
+            description: 'Publish more posts to get a reliable best-time recommendation.',
+            action: 'View analytics',
+            link: '/analytics/v2?tab=insights',
+            priority: 2,
+            bestTime: {
+              day: null,
+              hour: null,
+              tz: 'Asia/Manila',
+              sampleSize: 22,
+            },
+          },
+        ],
+      },
+      isLoading: false,
+      error: undefined,
+    });
+    render(<RecommendationsTab />);
+
+    expect(screen.getByText('Not enough data yet')).toBeTruthy();
+    expect(screen.queryByText(/Monday/)).toBeNull();
+    expect(screen.getByText(/Based on 22 posts/)).toBeTruthy();
+  });
+
   it('shows a singular thin-data note instead of naming the slot', () => {
     mockUseRecommendations.mockReturnValue({
       data: {

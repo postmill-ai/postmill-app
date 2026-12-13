@@ -145,6 +145,13 @@ function latestFollower(rows: SnapshotLike[], integrationId: string) {
     .at(-1)?.value;
 }
 
+function earliestFollower(rows: SnapshotLike[], integrationId: string) {
+  return rows
+    .filter((row) => row.integrationId === integrationId && row.metric === 'followers')
+    .sort((a, b) => a.date.getTime() - b.date.getTime())
+    .at(0)?.value;
+}
+
 function followerDeltaSeries(
   rows: SnapshotLike[],
   integrationId: string,
@@ -244,8 +251,11 @@ export function buildMetricGroups(input: BuildGroupsInput): AnalyticsMetricGroup
         }
 
         if (group.special === 'followers-gained') {
-          const baseline = input.followerBaselines[integration.id];
-          const previousBaseline = input.previousFollowerBaselines[integration.id];
+          const baseline =
+            input.followerBaselines[integration.id] ?? earliestFollower(rows, integration.id);
+          const previousBaseline =
+            input.previousFollowerBaselines[integration.id] ??
+            earliestFollower(previousRows, integration.id);
           const latest = latestFollower(rows, integration.id);
           const previousLatest = latestFollower(previousRows, integration.id);
           if (baseline !== undefined && latest !== undefined) {
