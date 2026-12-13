@@ -1,9 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ArgumentsHost } from '@nestjs/common';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { ReplicateBudgetFilter } from './replicate-budget.filter';
+import { MediaBudgetFilter } from './media-budget.filter';
 
-describe('ReplicateBudgetFilter — 429 budget envelope', () => {
+describe('MediaBudgetFilter — 429 budget envelope', () => {
   const makeHost = () => {
     const json = vi.fn();
     const status = vi.fn().mockReturnValue({ json });
@@ -15,7 +15,7 @@ describe('ReplicateBudgetFilter — 429 budget envelope', () => {
   };
 
   it('maps an org budget refusal to 429 with the reason as the message', () => {
-    const filter = new ReplicateBudgetFilter();
+    const filter = new MediaBudgetFilter();
     const { host, status, json } = makeHost();
 
     filter.catch(new BudgetExceeded('org_budget_exceeded', 'media', 'org-1'), host);
@@ -29,7 +29,7 @@ describe('ReplicateBudgetFilter — 429 budget envelope', () => {
   });
 
   it('preserves a provider budget refusal reason', () => {
-    const filter = new ReplicateBudgetFilter();
+    const filter = new MediaBudgetFilter();
     const { host, status, json } = makeHost();
 
     filter.catch(
