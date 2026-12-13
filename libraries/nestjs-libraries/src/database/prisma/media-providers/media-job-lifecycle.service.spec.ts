@@ -969,11 +969,76 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(payload.message).toContain('database unavailable');
     });
 
-    it('does not report a sibling that is only deferred for retry', async () => {
+    it('reports a sibling whose post-failure re-read rejects instead of counting it as saved', async () => {
       const { ctx, primary } = imagePrimary();
-      // Claim loss where the winner is still pending: completeJob returns false without
-      // marking the row failed, so the artifact may still land on the next sweep.
-      ctx.aiSettings.claimMediaJobStatus.mockResolvedValue(0);
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(
+        new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+      );
+      // completeJob returned false, and the org-scoped re-read rejects (including the retry).
+      ctx.aiSettings.getMediaJobById.mockRejectedValue(new Error('database read failed'));
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('1 generated image was not saved');
+      expect(payload.message).toContain('1 of 2 images from ideogram');
+      expect(payload.metadata).toMatchObject({
+        attemptedArtifacts: 2,
+        savedArtifacts: 1,
+        droppedArtifacts: 1,
+      });
+    });
+
+    it('reports a sibling whose post-failure re-read returns no row', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('storage down'));
+      ctx.aiSettings.getMediaJobById.mockResolvedValueOnce(null);
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.message).toContain('1 of 2 images from ideogram');
+      expect(payload.message).toContain('an unexpected storage error');
+      expect(payload.metadata).toMatchObject({ savedArtifacts: 1, droppedArtifacts: 1 });
+    });
+
+    it('derives saved counts from successful completions in a mixed batch', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'));
+      // First dropped sibling's re-read rejects (twice: initial + retry); the second sibling's
+      // re-read falls back to the recorded `failed` row.
+      ctx.aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read failed'))
+        .mockRejectedValueOnce(new Error('database read failed'));
+
+      await ctx.service.landExtraArtifacts(primary, [
+        'https://cdn.test/a.png',
+        'https://cdn.test/b.png',
+      ]);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('2 generated images were not saved');
+      expect(payload.message).toContain('1 of 3 images from ideogram');
+      expect(payload.metadata).toMatchObject({
+        attemptedArtifacts: 3,
+        savedArtifacts: 1,
+        droppedArtifacts: 2,
+      });
+    });
+
+    it('does not report a sibling that is still retryable after a failed completion', async () => {
+      const { ctx, primary } = imagePrimary();
+      // completeJob fails to store, but the sibling row is still processing (e.g. another
+      // worker holds the completion claim), so the next sweep may still land it.
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('storage down'));
+      ctx.aiSettings.getMediaJobById.mockResolvedValue(
+        makeJob({ id: 'created-1', status: 'processing' }),
+      );
 
       await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
 

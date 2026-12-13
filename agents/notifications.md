@@ -74,8 +74,10 @@ or failure behavior.
 Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
 aggregates every terminally failed sibling into one in-app-only `media` notification (title/count,
 first failure reason, `/media/queue?job=<primary>` link, `attemptedArtifacts`/`savedArtifacts`/
-`droppedArtifacts` metadata) so a paid batch never silently loses images. Successful siblings and
-still-retryable siblings do not notify.
+`droppedArtifacts` metadata) so a paid batch never silently loses images. `savedArtifacts` counts
+only completions that returned true; a failed completion whose row cannot be re-read is reported as
+dropped with a generic reason rather than counted as saved. Successful siblings and still-retryable
+siblings do not notify.
 
 ## The 10 categories — three lockstep places
 

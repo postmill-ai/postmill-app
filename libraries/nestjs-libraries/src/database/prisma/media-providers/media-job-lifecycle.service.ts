@@ -424,6 +424,10 @@ export class MediaJobLifecycleService {
     urls: string[],
     metadata?: MediaArtifactMetadata,
   ): Promise<void> {
+    // The primary landed before the fan-out; every sibling counts as saved only when its
+    // completion returned true. Never derive saved from `attempted - dropped`: a sibling
+    // that failed completion but could not be re-read would otherwise be counted as saved.
+    let saved = 1;
     const dropped: string[] = [];
     for (const url of urls) {
       try {
@@ -438,13 +442,33 @@ export class MediaJobLifecycleService {
           inputJson: primary.inputJson,
         });
         const ok = await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false });
-        if (ok) continue;
+        if (ok) {
+          saved += 1;
+          continue;
+        }
         // completeJob swallows the failure and records it on the sibling row. Only a row that
         // reached the terminal `failed` state is a dropped artifact — a row left pending or
-        // processing is still retryable (e.g. the transient-artifact retry path).
-        const failed = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
-        if (failed?.status !== 'failed') continue;
-        const reason = userFacingFailureReason(failed.error);
+        // processing is still retryable (e.g. the transient-artifact retry path). A re-read
+        // that rejects or finds no row cannot prove retryability, so retry once and then count
+        // the artifact as dropped: completeJob already returned false, so silence would hide
+        // a paid image the user never received.
+        let failed: AIMediaJob | null = null;
+        try {
+          failed = await this.getJob(sibling.id, primary.organizationId);
+        } catch {
+          failed = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
+        }
+        if (
+          failed?.status === 'pending' ||
+          failed?.status === 'processing' ||
+          failed?.status === 'landing'
+        ) {
+          continue;
+        }
+        const reason =
+          failed?.status === 'failed'
+            ? userFacingFailureReason(failed.error)
+            : userFacingFailureReason(null);
         dropped.push(reason);
         this._logger.warn(
           `Dropped extra artifact for job ${primary.id} (sibling ${sibling.id}): ${reason}`,
@@ -458,9 +482,9 @@ export class MediaJobLifecycleService {
     }
 
     if (dropped.length > 0) {
-      // The primary already landed; count it so the notice reads as a batch outcome
-      // ("2 of 3 images …") rather than an opaque extras-only fraction.
-      await this._notifyDroppedArtifacts(primary, urls.length + 1, dropped);
+      // Attempted covers the primary plus every extra the provider returned, so the notice
+      // reads as a batch outcome ("2 of 3 images …") rather than an opaque extras fraction.
+      await this._notifyDroppedArtifacts(primary, urls.length + 1, saved, dropped);
     }
   }
 
@@ -470,10 +494,10 @@ export class MediaJobLifecycleService {
   private async _notifyDroppedArtifacts(
     primary: AIMediaJob,
     attempted: number,
+    saved: number,
     dropped: string[],
   ): Promise<void> {
     const lost = dropped.length;
-    const saved = Math.max(0, attempted - lost);
     const reason = dropped[0];
     const title = lost === 1
       ? `1 generated ${artifactsNoun(primary.operation, 1)} was not saved`
