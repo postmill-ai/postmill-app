@@ -158,4 +158,48 @@ describe('RagController Brand Kit contract', () => {
       pineconeApiKey: 'old-key',
     });
   });
+
+  it('clears only the supplied secret and preserves the rest of the secret blob', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, qdrantApiKey: 'legacy-key' },
+      secretSettings: {
+        qdrantApiKey: 'old-key',
+        pgUrl: 'old-url',
+        pineconeApiKey: 'old-key',
+        otelHeaders: 'Bearer token',
+      },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true, qdrantApiKey: '' });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toEqual({
+      qdrantApiKey: '',
+      pgUrl: 'old-url',
+      pineconeApiKey: 'old-key',
+      otelHeaders: 'Bearer token',
+    });
+    // A clear must not resurrect a secret from the legacy plaintext blob.
+    expect(saved.ragSettings).not.toHaveProperty('qdrantApiKey');
+  });
+
+  it('clears stored secrets supplied as null', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: { qdrantApiKey: 'old-key', pgUrl: 'old-url', pineconeApiKey: 'old-key' },
+    });
+
+    await controller.saveSettings(superAdmin, {
+      enabled: true,
+      qdrantApiKey: null,
+      pgUrl: null,
+      pineconeApiKey: null,
+    });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
 });
