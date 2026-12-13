@@ -107,7 +107,7 @@ export const createCutoutMask = async ({
     maskFileId: mask.fileId,
     maskEnabled: true,
   });
-  store.getState().pushHistory('Create cutout mask');
+  store.getState().pushHistory('create_cutout_mask');
   return armCutoutRefinement(store, id);
 };
 

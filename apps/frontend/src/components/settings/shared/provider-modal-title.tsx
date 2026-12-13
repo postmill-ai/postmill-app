@@ -29,7 +29,7 @@ export const ProviderModalTitle: FC<{
     <span className="flex items-center gap-[10px]">
       <IconComponent identifier={identifier} name={name} size={28} rounded={rounded} />
       <span>{name}</span>
-      <span className="text-textColor/50 font-[400]">
+      <span className="text-newTableText font-[400]">
         {action === 'edit' ? t('edit', 'Edit') : t('setup', 'Setup')}
       </span>
     </span>

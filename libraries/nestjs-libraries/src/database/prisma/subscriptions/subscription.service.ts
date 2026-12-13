@@ -291,8 +291,20 @@ export class SubscriptionService {
     return this._subscriptionRepository.setCancelAt(organizationId, cancelAt);
   }
 
-  findReminderCandidates(now: Date, trialBefore: Date, renewalBefore: Date, limit?: number) {
-    return this._subscriptionRepository.findReminderCandidates(now, trialBefore, renewalBefore, limit);
+  findReminderCandidates(
+    now: Date,
+    trialBefore: Date,
+    renewalBefore: Date,
+    limit?: number,
+    afterId?: string
+  ) {
+    return this._subscriptionRepository.findReminderCandidates(
+      now,
+      trialBefore,
+      renewalBefore,
+      limit,
+      afterId
+    );
   }
 
   findSubscriptionsMissingSchedule(now: Date, limit?: number) {
@@ -314,8 +326,16 @@ export class SubscriptionService {
     return this._subscriptionRepository.findExpiredCancellations(before, limit);
   }
 
+  markExpiryChecked(organizationId: string, checkedAt: Date) {
+    return this._subscriptionRepository.markExpiryChecked(organizationId, checkedAt);
+  }
+
   findStaleStripeCancellations(before: Date, sampleLimit?: number) {
     return this._subscriptionRepository.findStaleStripeCancellations(before, sampleLimit);
+  }
+
+  markStaleStripeChecked(organizationId: string, checkedAt: Date) {
+    return this._subscriptionRepository.markStaleStripeChecked(organizationId, checkedAt);
   }
 
   async updateAddonQuantities(

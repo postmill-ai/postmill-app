@@ -5,6 +5,7 @@ import { createEvent, fireEvent } from '@testing-library/react';
 import { createRoot, type Root } from 'react-dom/client';
 import Konva from 'konva';
 import { DesignerCanvas } from './canvas';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { createDesignerStore } from './designer.store';
 import type { DesignerElement } from './designer.store';
 import { STILL_IMAGE_DRAG_MIME, writeStockMediaDrag } from './stock-media-drag';
@@ -47,9 +48,15 @@ vi.mock('./use-paint-tools', async (importOriginal) => {
 
 let root: Root | null = null;
 let frames: Map<number, FrameRequestCallback>;
+let resizeCallbacks: (() => void)[];
+let offsetWidth: number;
+let offsetHeight: number;
 
 beforeEach(() => {
   frames = new Map();
+  resizeCallbacks = [];
+  offsetWidth = 500;
+  offsetHeight = 400;
   let nextFrame = 1;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     const id = nextFrame++;
@@ -60,11 +67,14 @@ beforeEach(() => {
     frames.delete(id);
   });
   vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) {
+      resizeCallbacks.push(callback);
+    }
     observe() {}
     disconnect() {}
   });
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(500);
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => offsetWidth);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => offsetHeight);
   vi.spyOn(Konva.Container.prototype, 'draw').mockImplementation(function (this: Konva.Container) {
     return this;
   });
@@ -161,12 +171,14 @@ const expectTransformerAuthoringBox = (stage: Konva.Stage, element: DesignerElem
   expect(transformer.height()).toBeCloseTo(element.height * scale.scaleY, 5);
 };
 
-const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia) => {
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  root = createRoot(host);
+const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia, dockedWorkspaceOpen = false) => {
+  if (!root) {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  }
   await act(async () => {
-    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} />);
+    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} dockedWorkspaceOpen={dockedWorkspaceOpen} />);
   });
   return Konva.stages[Konva.stages.length - 1];
 };
@@ -191,6 +203,47 @@ const imageCropStore = () => {
   store.getState().setActiveTool('crop');
   return store;
 };
+
+describe('DesignerCanvas docked workspace', () => {
+  it('fills the remaining canvas area beside the docked workspace', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    const canvas = document.querySelector('.designer-canvas-container') as HTMLElement;
+    // The workspace is a flex sibling that owns its 320px; the canvas wrapper
+    // already excludes it, so the canvas must not subtract the width again.
+    expect(canvas.style.width).toBe('');
+    expect(canvas.className).toContain('flex-1');
+    expect(canvas.className).not.toContain('flex-none');
+  });
+
+  it('keeps the user zoom and pan when the workspace opens or closes', async () => {
+    const store = shapeStore();
+    offsetWidth = 500 - DOCKED_WORKSPACE_WIDTH;
+    await renderCanvas(store, undefined, true);
+    act(() => store.getState().setZoom(3));
+    const viewportX = store.getState().viewportX;
+    const viewportY = store.getState().viewportY;
+    offsetWidth = 500;
+    await renderCanvas(store, undefined, false);
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+    expect(store.getState().zoom).toBe(3);
+    expect(store.getState().viewportX).toBe(viewportX);
+    expect(store.getState().viewportY).toBe(viewportY);
+  });
+
+  it('refits when the viewport shrinks while the workspace is open', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    offsetWidth = 300;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+    // 0.85 matches FIT_PADDING in canvas.tsx.
+    expect(store.getState().zoom).toBeCloseTo(Math.min(300 / 500, 400 / 400) * 0.85, 5);
+  });
+});
 
 describe('DesignerCanvas crop session', () => {
   it('keeps ratio drafts and Escape cancellation out of the document and history', async () => {
@@ -234,7 +287,7 @@ describe('DesignerCanvas crop session', () => {
       crop: { x: 100, y: 0, width: 200, height: 200 },
     });
     expect(store.getState().history).toHaveLength(historyDepth + 1);
-    expect(store.getState().historyLabels.at(-1)).toBe('Crop image');
+    expect(store.getState().historyLabels.at(-1)).toBe('crop_image');
 
     const depthAfterCrop = store.getState().history.length;
     await act(async () => {
@@ -265,6 +318,77 @@ describe('DesignerCanvas crop session', () => {
       );
     });
     expect(shape.getState().selectedIds).toEqual([]);
+  });
+});
+
+describe('DesignerCanvas gradient session', () => {
+  const drag = async (stage: Konva.Stage, targetId: string, end = { x: 120, y: 30 }) => {
+    const node = stage.findOne('#' + targetId)!;
+    let point = { x: 20, y: 30 };
+    vi.spyOn(stage, 'getRelativePointerPosition').mockImplementation(() => point);
+    await act(async () => {
+      node.fire('mousedown', { target: node, evt: new MouseEvent('mousedown') }, true);
+    });
+    point = end;
+    await act(async () => {
+      node.fire('mousemove', { target: node, evt: new MouseEvent('mousemove') }, true);
+      node.fire('mouseup', { target: node, evt: new MouseEvent('mouseup') }, true);
+    });
+  };
+
+  it('locks the pressed target, cancels without edits, applies once, and Undoes once', async () => {
+    const store = shapeStore();
+    store.getState().addElement({
+      id: 'unintended-text', type: 'text', text: 'Keep', x: 200, y: 150, width: 100, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false, fill: '#000000',
+    });
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+    const configured = {
+      type: 'linear' as const,
+      stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+    };
+    store.getState().setToolOption('gradient', 'gradient', configured);
+    store.getState().setActiveTool('gradient');
+    const stage = await renderCanvas(store);
+
+    await drag(stage, 'moving');
+    expect(store.getState().selectedIds).toEqual(['unintended-text']);
+    expect(store.getState().previewPatches.moving?.fillGradient).toMatchObject(configured);
+    expect(store.getState().doc).toBe(before);
+    expect(stage.findOne('.gradient-target-highlight')).toBeTruthy();
+    expect(document.querySelector('[data-testid="gradient-actions"]')).not.toBeNull();
+
+    await act(async () => {
+      document.querySelector('[data-testid="gradient-actions"] button:last-child')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history.length).toBe(historyBefore);
+    expect(store.getState().previewPatches).toBeNull();
+
+    await drag(stage, 'moving');
+    await act(async () => {
+      document.querySelector('[data-testid="gradient-actions"] button:first-child')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(store.getState().doc.outputs[0].children.find((element) => element.id === 'moving')?.fillGradient).toMatchObject(configured);
+    expect(store.getState().doc.outputs[0].children.find((element) => element.id === 'unintended-text')?.fillGradient).toBeUndefined();
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('apply_gradient');
+    await act(async () => store.getState().undo());
+    expect(store.getState().doc).toBe(before);
+  });
+
+  it.each(['unsupported', 'frozen'] as const)('does not start for %s targets', async (scenario) => {
+    const store = scenario === 'unsupported' ? imageStore() : shapeStore();
+    if (scenario === 'frozen') store.getState().setOutputFrozen(0, true);
+    store.getState().setActiveTool('gradient');
+    const stage = await renderCanvas(store);
+    const targetId = scenario === 'unsupported' ? 'target-image' : 'moving';
+    const before = store.getState().doc;
+    await drag(stage, targetId);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().previewPatches).toBeNull();
+    expect(document.querySelector('[data-testid="gradient-actions"]')).toBeNull();
   });
 });
 
@@ -342,6 +466,21 @@ describe('DesignerCanvas gesture wiring', () => {
 
     expect(transformer.nodes().map((node) => node.id())).toEqual(['moving', 'sibling']);
     expect(transformer.nodes().some((node) => node.id() === group.id)).toBe(false);
+  });
+
+  it('draws a non-interactive dotted outline around the selected group', async () => {
+    const store = groupedStore();
+    const before = store.getState().doc;
+    const stage = await renderCanvas(store);
+    const outlines = stage.find('.group-selection-outline');
+
+    expect(outlines).toHaveLength(1);
+    const zoom = stage.scaleX();
+    expect(outlines[0].getAttr('dash')).toEqual([2 / zoom, 3 / zoom]);
+    expect(outlines[0].listening()).toBe(false);
+    expect(outlines[0].x()).toBeCloseTo(20 - 4 / zoom);
+    expect(outlines[0].y()).toBeCloseTo(30 - 4 / zoom);
+    expect(store.getState().doc).toBe(before);
   });
 
   it('does not snap a selected group to its own members or containers', async () => {
@@ -664,6 +803,37 @@ describe('DesignerCanvas stock drops', () => {
   });
 });
 
+describe('DesignerCanvas tool shortcuts', () => {
+  const renderWithAi = async (aiAvailable?: boolean) => {
+    const store = shapeStore();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <DesignerCanvas store={store} showRulers={false} aiAvailable={aiAvailable} />
+      );
+    });
+    return store;
+  };
+
+  it('does not activate the AI-only Object Selection tool when AI is unavailable', async () => {
+    const store = await renderWithAi(false);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    });
+    expect(store.getState().activeTool).toBe('quick-select');
+  });
+
+  it('still activates Object Selection when AI is available', async () => {
+    const store = await renderWithAi(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    });
+    expect(store.getState().activeTool).toBe('object-select');
+  });
+});
+
 describe('DesignerCanvas safe-zone overlays', () => {
   it('sizes safe-zone labels from the live canvas zoom', async () => {
     const store = shapeStore();
@@ -681,5 +851,78 @@ describe('DesignerCanvas safe-zone overlays', () => {
     });
     const label = stage.findOne('.safe-zone-label') as Konva.Label;
     expect((label.findOne('Text') as Konva.Text).fontSize()).toBe(24);
+  });
+});
+
+describe('DesignerCanvas viewport controls', () => {
+  it('anchors labeled controls inside the usable canvas and synchronizes zoom actions', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+
+    const container = document.querySelector('.designer-canvas-container') as HTMLElement;
+    const controls = document.querySelector('[data-testid="canvas-zoom-controls"]') as HTMLElement;
+    expect(controls.className).toContain('bottom-3');
+    expect(controls.className).toContain('start-3');
+    expect(controls.className).not.toContain('right-4');
+    expect(controls.textContent).toContain('Fit');
+
+    const zoomIn = document.querySelector('[aria-label="Zoom in"]')!;
+    const zoomOut = document.querySelector('[aria-label="Zoom out"]')!;
+    await act(async () => {
+      fireEvent.click(zoomIn);
+    });
+    expect(store.getState().zoom).toBe(0.85 * 1.25);
+    expect(controls.textContent).toContain('106%');
+
+    await act(async () => {
+      fireEvent.click(zoomOut);
+    });
+    expect(store.getState().zoom).toBeCloseTo(0.85);
+    await act(async () => {
+      store.getState().setZoom(2);
+    });
+    expect(controls.textContent).toContain('200%');
+    await act(async () => {
+      fireEvent.click(document.querySelector('[aria-label="Fit to screen"]')!);
+    });
+    expect(store.getState().zoom).toBe(0.85);
+  });
+
+  it('preserves zoom and pan when only the docked workspace closes', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    await act(async () => {
+      store.getState().setZoom(3);
+      store.getState().setViewport(12, 34);
+    });
+
+    await act(async () => {
+      root!.render(<DesignerCanvas store={store} showRulers={false} dockedWorkspaceOpen={false} />);
+    });
+    offsetWidth = 820;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+
+    expect(store.getState().zoom).toBe(3);
+    expect(store.getState().viewportX).toBe(12);
+    expect(store.getState().viewportY).toBe(34);
+  });
+
+  it('refits after a genuine resize while the workspace remains docked', async () => {
+    const store = shapeStore();
+    await renderCanvas(store, undefined, true);
+    await act(async () => {
+      store.getState().setZoom(3);
+    });
+
+    offsetWidth = 300;
+    await act(async () => {
+      resizeCallbacks.forEach((callback) => callback());
+    });
+
+    expect(store.getState().zoom).toBe(0.51);
+    expect(store.getState().viewportX).toBe(22.5);
+    expect(store.getState().viewportY).toBe(98);
   });
 });

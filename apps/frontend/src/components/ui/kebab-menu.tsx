@@ -14,6 +14,7 @@ export type KebabMenuItem =
       divider?: false;
       header?: undefined;
       label: ReactNode;
+      ariaLabel?: string;
       onClick?: () => void;
       /** Render as a link (e.g. a download) instead of a button. */
       href?: string;
@@ -38,10 +39,14 @@ interface KebabMenuProps {
   size?: number;
   /** Extra classes for the trigger button (e.g. `text-white!` on a coloured bar). */
   triggerClassName?: string;
+  /** Extra data attributes for the trigger button (e.g. preflight focus hooks). */
+  triggerDataAttributes?: Record<string, string | undefined>;
   /**
    * Replaces the kebab icon — e.g. a labelled "New Design" button. `size` and
    * the icon-button styling are skipped, so `triggerClassName` owns the look.
    */
+  /** Open above the trigger for controls pinned to the bottom of the viewport. */
+  openDirection?: 'up' | 'down';
   trigger?: ReactNode;
 }
 
@@ -66,6 +71,8 @@ export const KebabMenu: FC<KebabMenuProps> = ({
   className,
   size = 28,
   triggerClassName,
+  openDirection = 'down',
+  triggerDataAttributes,
   trigger,
 }) => {
   const [open, setOpen] = useState(false);
@@ -143,6 +150,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
+        {...triggerDataAttributes}
         onClick={(e) => {
           cancel(e);
           initialFocus.current = 'first';
@@ -174,7 +182,10 @@ export const KebabMenu: FC<KebabMenuProps> = ({
           className={clsx(
             // Capped and scrollable: a grouped overflow menu can hold 40+ entries,
             // which would otherwise run straight off the bottom of a phone.
-            'absolute top-[calc(100%+4px)] z-50 py-[4px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg max-h-[70vh] overflow-y-auto',
+            'absolute z-50 py-[4px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg max-h-[70vh] overflow-y-auto',
+            openDirection === 'up'
+              ? 'bottom-[calc(100%+4px)]'
+              : 'top-[calc(100%+4px)]',
             align === 'right' ? 'right-0' : 'left-0'
           )}
         >
@@ -202,6 +213,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
                   role="menuitem"
                   tabIndex={-1}
                   href={it.href}
+                  aria-label={it.ariaLabel}
                   download={it.download}
                   onClick={(e) => {
                     if (insideLink) e.stopPropagation();
@@ -219,6 +231,7 @@ export const KebabMenu: FC<KebabMenuProps> = ({
                 key={itemKey}
                 type="button"
                 role="menuitem"
+                aria-label={it.ariaLabel}
                 tabIndex={-1}
                 onClick={(e) => {
                   cancel(e);
