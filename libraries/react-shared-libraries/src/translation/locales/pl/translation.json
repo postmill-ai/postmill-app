@@ -4480,6 +4480,8 @@
   "upload_max_size_toast": "Maksymalny dozwolony rozmiar to {{size}}MB.",
   "upload_save_failed": "Nie udało się zapisać przesłanego pliku „{{file}}”.",
   "upload_save_partial": "Zapisano {{saved}} z {{total}} plików. Nie udało się zapisać: {{files}}",
+  "upload_save_unconfirmed": "Zapisano {{saved}} z {{total}} plików. Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być.",
+  "upload_save_unconfirmed_single": "Nie udało się potwierdzić zapisania {{file}}. Plik może już znajdować się w bibliotece plików; sprawdź tam przed ponownym przesłaniem.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Obraz AI",
   "ai_video": "Wideo AI",

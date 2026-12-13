@@ -4468,6 +4468,8 @@
   "upload_max_size_toast": "Die maximal zulässige Größe beträgt {{size}} MB.",
   "upload_save_failed": "Die hochgeladenen Medien \"{{file}}\" konnten nicht gespeichert werden.",
   "upload_save_partial": "{{saved}} von {{total}} Dateien gespeichert. Nicht gespeichert: {{files}}",
+  "upload_save_unconfirmed": "{{saved}} von {{total}} Dateien gespeichert. Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
+  "upload_save_unconfirmed_single": "Es konnte nicht bestätigt werden, dass {{file}} gespeichert wurde. Die Datei ist möglicherweise bereits in Ihrer Dateibibliothek; prüfen Sie dort, bevor Sie sie erneut hochladen.",
   "stock_import_fallback": "stock-import",
   "ai_image": "KI-Bild",
   "ai_video": "KI-Video",

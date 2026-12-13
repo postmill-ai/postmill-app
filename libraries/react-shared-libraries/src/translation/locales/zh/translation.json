@@ -4468,6 +4468,8 @@
   "upload_max_size_toast": "允许的最大大小为 {{size}}MB。",
   "upload_save_failed": "无法保存上传的媒体「{{file}}」。",
   "upload_save_partial": "已保存 {{saved}}/{{total}} 个文件。无法保存：{{files}}",
+  "upload_save_unconfirmed": "已保存 {{saved}}/{{total}} 个文件。无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。",
+  "upload_save_unconfirmed_single": "无法确认 {{file}} 是否已保存。它可能已在文件库中；请先在那里查看，再重新上传。",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI 图像",
   "ai_video": "AI 视频",

@@ -72,3 +72,30 @@ describe('uploader save-failure translation', () => {
     expect(message).not.toContain('&amp;');
   });
 });
+
+const placeholders = (value: string) =>
+  [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
+
+const english = readCatalog('en');
+
+describe('Transloadit save-media notices', () => {
+  it('localizes both notices in every locale', () => {
+    const locales = fs.readdirSync(localeRoot);
+    expect(locales).toHaveLength(16);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of ['upload_save_unconfirmed', 'upload_save_unconfirmed_single']) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`).toEqual(
+          placeholders(english[key])
+        );
+        if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(
+            english[key]
+          );
+        }
+      }
+    }
+  });
+});

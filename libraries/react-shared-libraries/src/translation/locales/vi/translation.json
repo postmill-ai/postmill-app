@@ -4468,6 +4468,8 @@
   "upload_max_size_toast": "Kích thước tối đa cho phép là {{size}} MB.",
   "upload_save_failed": "Không thể lưu tệp phương tiện đã tải lên \"{{file}}\".",
   "upload_save_partial": "Đã lưu {{saved}} trên {{total}} tệp. Không thể lưu: {{files}}",
+  "upload_save_unconfirmed": "Đã lưu {{saved}} trên {{total}} tệp. Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó.",
+  "upload_save_unconfirmed_single": "Không thể xác nhận rằng {{file}} đã được lưu. Tệp có thể đã có trong thư viện Tệp; hãy kiểm tra ở đó trước khi tải lên lại.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Hình ảnh AI",
   "ai_video": "Video AI",

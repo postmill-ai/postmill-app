@@ -4468,6 +4468,8 @@
   "upload_max_size_toast": "İzin verilen maksimum boyut {{size}} MB'dir.",
   "upload_save_failed": "Yüklenen medya \"{{file}}\" kaydedilemedi.",
   "upload_save_partial": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Kaydedilemeyenler: {{files}}",
+  "upload_save_unconfirmed": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler.",
+  "upload_save_unconfirmed_single": "{{file}} dosyasının kaydedildiği doğrulanamadı. Dosya kitaplığında zaten olabilir; yeniden yüklemeden önce orayı kontrol edin.",
   "stock_import_fallback": "stok-içe aktarma",
   "ai_image": "AI Görseli",
   "ai_video": "AI Videosu",

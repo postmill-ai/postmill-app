@@ -4471,6 +4471,8 @@
   "upload_max_size_toast": "La dimensione massima consentita è {{size}} MB.",
   "upload_save_failed": "Impossibile salvare il contenuto caricato \"{{file}}\".",
   "upload_save_partial": "Salvati {{saved}} di {{total}} file. Impossibile salvare: {{files}}",
+  "upload_save_unconfirmed": "Salvati {{saved}} file su {{total}}. Impossibile confermare: {{files}}. Controlla la tua libreria File prima di caricarli di nuovo: potrebbero essere già lì.",
+  "upload_save_unconfirmed_single": "Impossibile confermare che {{file}} sia stato salvato. Potrebbe essere già nella libreria File; controlla lì prima di caricarlo di nuovo.",
   "stock_import_fallback": "importazione di stock",
   "ai_image": "Immagine AI",
   "ai_video": "Video AI",

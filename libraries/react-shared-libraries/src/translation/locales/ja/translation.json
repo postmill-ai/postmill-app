@@ -4468,6 +4468,8 @@
   "upload_max_size_toast": "最大許容サイズは {{size}}MB です。",
   "upload_save_failed": "アップロードしたメディア「{{file}}」を保存できませんでした。",
   "upload_save_partial": "{{total}} 件中 {{saved}} 件を保存しました。保存できなかったファイル: {{files}}",
+  "upload_save_unconfirmed": "{{total}} 件中 {{saved}} 件を保存しました。確認できませんでした: {{files}}。再アップロードする前に Files ライブラリを確認してください — 既に保存されている可能性があります。",
+  "upload_save_unconfirmed_single": "{{file}} が保存されたことを確認できませんでした。Files ライブラリに既にある可能性があります。再アップロードする前に確認してください。",
   "stock_import_fallback": "在庫インポート",
   "ai_image": "AI 画像",
   "ai_video": "AI 動画",

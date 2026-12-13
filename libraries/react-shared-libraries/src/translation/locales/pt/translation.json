@@ -4471,6 +4471,8 @@
   "upload_max_size_toast": "O tamanho máximo permitido é {{size}} MB.",
   "upload_save_failed": "Não foi possível guardar o média carregado \"{{file}}\".",
   "upload_save_partial": "{{saved}} de {{total}} ficheiros guardados. Não foi possível guardar: {{files}}",
+  "upload_save_unconfirmed": "Salvos {{saved}} de {{total}} arquivos. Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá.",
+  "upload_save_unconfirmed_single": "Não foi possível confirmar que {{file}} foi salvo. Ele pode já estar na biblioteca de arquivos; verifique lá antes de enviá-lo novamente.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Imagem com IA",
   "ai_video": "Vídeo com IA",
