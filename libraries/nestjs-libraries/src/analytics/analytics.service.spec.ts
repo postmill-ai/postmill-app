@@ -2060,7 +2060,7 @@ describe('AnalyticsService', () => {
       expect(result.persisted).toBe(1);
     });
 
-    it('forces the refresh so a failure marker cannot block manual recovery', async () => {
+    it('bypasses only the failure backoff so a marker cannot block manual recovery', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (integrationService.checkAnalytics as any).mockResolvedValue([]);
 
@@ -2070,6 +2070,7 @@ describe('AnalyticsService', () => {
         mockOrg,
         'i1',
         '30',
+        false,
         true
       );
     });
