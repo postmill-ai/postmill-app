@@ -317,11 +317,15 @@ more than 25 users match (review first, then raise `--max-matches` deliberately)
 configs are disabled even when no user matches, so login is turned off regardless of whether a
 shared account exists. The tool validates the `--evidence` and `--report` targets before it
 connects; an existing file is refused with exit code 2 unless `--force` is passed, so a write
-failure cannot happen after a committed remediation.
+failure cannot happen after a committed remediation. Use fresh output paths for the remediation run
+(the audit above already wrote the `shared-identity-audit.*` files), or pass `--force` to overwrite
+them deliberately.
 
 ```bash
 DATABASE_URL=... node tools/db/disable-shared-undefined-login-accounts.mjs \
-  --apply --yes --evidence ./shared-identity-audit.json --report ./shared-identity-audit.md
+  --apply --yes \
+  --evidence ./shared-identity-remediation.json \
+  --report ./shared-identity-remediation.md
 ```
 
 **Version caveat.** On those releases, disabling an `AuthProviderConfig` row or

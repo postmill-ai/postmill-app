@@ -34,8 +34,8 @@
  * Usage:
  *   DATABASE_URL=postgres://... node tools/db/disable-shared-undefined-login-accounts.mjs
  *   DATABASE_URL=postgres://... node tools/db/disable-shared-undefined-login-accounts.mjs \
- *     --apply --yes --evidence ./tmp/shared-identity-audit.json \
- *     --report ./tmp/shared-identity-audit.md
+ *     --apply --yes --evidence ./tmp/shared-identity-remediation.json \
+ *     --report ./tmp/shared-identity-remediation.md
  *
  * Options:
  *   --apply                 Perform the remediation (default: read-only audit).

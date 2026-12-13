@@ -21,6 +21,7 @@ import {
   isUsableMatch,
   main,
   parseArgs,
+  preflightOutputPaths,
   renderMarkdown,
   runApply,
   runAudit,
@@ -83,6 +84,47 @@ test('parseArgs refuses unknown arguments and bad caps', () => {
     () => parseArgs(['--max-matches', 'abc']),
     /non-negative integer/,
   );
+});
+
+test('documented remediation outputs do not collide with the audit files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kan1608-outputs-'));
+  const auditEvidence = join(dir, 'shared-identity-audit.json');
+  const auditReport = join(dir, 'shared-identity-audit.md');
+  writeFileSync(auditEvidence, 'audit evidence');
+  writeFileSync(auditReport, 'audit report');
+
+  try {
+    // The documented audit step already wrote these files, so reusing the same
+    // names without --force is a usage error detected before connecting.
+    assert.throws(
+      () =>
+        preflightOutputPaths({
+          evidencePath: auditEvidence,
+          reportPath: auditReport,
+        }),
+      /refusing to overwrite/,
+    );
+
+    // The documented remediation step uses fresh names, so it passes preflight
+    // immediately after the audit without needing --force.
+    assert.doesNotThrow(() =>
+      preflightOutputPaths({
+        evidencePath: join(dir, 'shared-identity-remediation.json'),
+        reportPath: join(dir, 'shared-identity-remediation.md'),
+      }),
+    );
+
+    // --force remains the explicit override for reusing existing paths.
+    assert.doesNotThrow(() =>
+      preflightOutputPaths({
+        evidencePath: auditEvidence,
+        reportPath: auditReport,
+        force: true,
+      }),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('renderMarkdown reports an empty audit clearly', () => {
