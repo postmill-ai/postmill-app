@@ -7,6 +7,7 @@ import {
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
   isNoWorkspaceSaveBatchActive,
+  renewNoWorkspaceSaveBatchDeferral,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockShow = vi.fn();
@@ -328,6 +329,33 @@ describe('LayoutContext afterRequest — no workspace', () => {
     } finally {
       endNoWorkspaceSaveBatch(younger);
       endNoWorkspaceSaveBatch(older);
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps deferring a poll while a local upload renews its window', async () => {
+    vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
+    try {
+      window.history.pushState({}, '', '/files');
+
+      // Two progress signals carry the upload past the original window.
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1000);
+      renewNoWorkspaceSaveBatchDeferral(batch);
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1000);
+
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      // A 1 GB upload may take minutes; the poll must not unload the tab while
+      // it is still storing rows.
+      expect(result).toBe(true);
+      expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+    } finally {
+      endNoWorkspaceSaveBatch(batch);
       vi.useRealTimers();
     }
   });

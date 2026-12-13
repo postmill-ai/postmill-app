@@ -10,6 +10,7 @@ import {
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
+  renewNoWorkspaceSaveBatchDeferral,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
 } from './no.workspace';
@@ -130,6 +131,44 @@ describe('NO_WORKSPACE save batch deferral deadline', () => {
     beginNoWorkspaceSaveBatch();
     expect(isNoWorkspaceSaveBatchActive()).toBe(true);
     vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('extends the window while an active batch still progresses', () => {
+    vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
+
+    // A local upload can legitimately run for minutes; progress renews the
+    // window instead of letting a poll route away mid-batch.
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
+    renewNoWorkspaceSaveBatchDeferral(batch);
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(isNoWorkspaceSaveBatchActive(batch)).toBe(true);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+
+    // Once the progress stops, the renewed window still expires.
+    vi.advanceTimersByTime(2);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('renews a batch whose progress resumes after a stall', () => {
+    vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+
+    // The upload was still running and started moving bytes again; the window
+    // restarts, because a batch is only abandoned once its progress stops.
+    renewNoWorkspaceSaveBatchDeferral(batch);
+    expect(isNoWorkspaceSaveBatchActive(batch)).toBe(true);
+  });
+
+  it('ignores renewal for a settled batch', () => {
+    vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
+    endNoWorkspaceSaveBatch(batch);
+    renewNoWorkspaceSaveBatchDeferral(batch);
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 

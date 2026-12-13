@@ -22,11 +22,13 @@ import {
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
   isNoWorkspaceRedirectPending,
+  isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
+  renewNoWorkspaceSaveBatchDeferral,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
-import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
+import type { DeferredNoWorkspaceRedirectInit, NoWorkspaceSaveBatch } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -45,6 +47,31 @@ const DEFAULT_LIMITS: UploadLimits = {
   video: { maxBytes: 1 * GB },
   audio: { maxBytes: 50 * MB },
   document: { maxBytes: 50 * MB },
+};
+
+/**
+ * Whether a local upload response is the backend's `403 NO_WORKSPACE`.
+ *
+ * XHRUpload bypasses the `useFetch` wrapper, so this response never reaches the
+ * layout's `afterRequest`. The uploader reads the bare XHR instead, because a
+ * revoked workspace can arrive while some files in the batch already stored —
+ * those rows must be reported before the redirect.
+ */
+const isNoWorkspaceUploadResponse = (
+  response: XMLHttpRequest | null | undefined
+): boolean => {
+  if (!response || response.status !== 403) {
+    return false;
+  }
+  try {
+    const body =
+      typeof response.responseText === 'string' && response.responseText
+        ? JSON.parse(response.responseText)
+        : ((response as any).response ?? (response as any).body);
+    return body?.error === 'NO_WORKSPACE';
+  } catch {
+    return false;
+  }
 };
 
 export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
@@ -112,6 +139,32 @@ export function useUppyUploader(props: {
 
   const uppyRef = useRef<Uppy | null>(null);
 
+  // Local (non-Transloadit) uploads post straight to /files/upload-server with
+  // XHRUpload, so they never pass through `useFetch`/`afterRequest`. Track the
+  // batch here so a NO_WORKSPACE — from the upload itself or from a poll racing
+  // it — is reported instead of unloading the tab with the stored files
+  // unaccounted for.
+  const localBatchActiveRef = useRef(false);
+  const localBatchFinishedRef = useRef(false);
+  // The handle for this uploader's own deferral window. Passing it back on
+  // release (and on renewal) keeps a stale batch from releasing a younger one.
+  const localBatchRef = useRef<NoWorkspaceSaveBatch | null>(null);
+  // Set from the raw response before Uppy's `error` event runs. The `error`
+  // handler must not clear the batch then: its state carries the addedOrder
+  // metadata that a sibling's late `upload-success` still needs, and clearing
+  // would also drop the rows that already stored before `complete` can report
+  // them.
+  const localLostWorkspaceRef = useRef(false);
+  // Keep the added order alongside each stored row: a lost-workspace batch has
+  // to hand the host the same order the normal completion path does, and
+  // concurrent XHRs finish in whatever order the network returns them.
+  const localPersistedRef = useRef<{ body: any; order: number }[]>([]);
+  // Rows already handed to the host by an upload that completed before the
+  // workspace was lost. The lost-batch report must not hand them over twice,
+  // though they still count in the notice (the composer state is about to be
+  // unloaded, so the rows only remain in the Files library).
+  const localReportedRef = useRef(new Set<any>());
+
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
   useEffect(() => {
@@ -141,6 +194,98 @@ export function useUppyUploader(props: {
         maxFileSize: DEFAULT_LIMITS.maxBytes,
       },
     });
+
+    // Local uploads bypass the fetch wrapper, so the uploader owns both the
+    // deferral and the redirect for their NO_WORKSPACE responses.
+    const isLocalUpload = () => transloaditRef.current.length === 0;
+
+    // autoProceed can run several uploads at once (one per add). The batch
+    // stays deferred until the last of them settles, so an earlier completion
+    // cannot end the deferral while another file is still uploading.
+    const hasActiveUploads = () => {
+      const state = uppy.getState() as any;
+      return Object.keys(state?.currentUploads ?? {}).length > 0;
+    };
+
+    const releaseLocalBatch = () => {
+      if (!localBatchActiveRef.current) {
+        return;
+      }
+      localBatchActiveRef.current = false;
+      const batch = localBatchRef.current;
+      localBatchRef.current = null;
+      endNoWorkspaceSaveBatch(batch ?? undefined);
+    };
+
+    const beginLocalBatch = () => {
+      if (!isLocalUpload()) {
+        return;
+      }
+      if (localBatchActiveRef.current) {
+        const batch = localBatchRef.current;
+        if (batch && isNoWorkspaceSaveBatchActive(batch)) {
+          // Another autoProceed upload in the same batch started; keep the
+          // batch's original window rather than arming a second one.
+          return;
+        }
+        // The previous batch outlived its own window without settling. Release
+        // its handle so it cannot linger, and let this upload arm a fresh
+        // window instead of inheriting a marker that can never be released.
+        releaseLocalBatch();
+      }
+      localBatchActiveRef.current = true;
+      localBatchFinishedRef.current = false;
+      localLostWorkspaceRef.current = false;
+      localPersistedRef.current = [];
+      localReportedRef.current = new Set();
+      // Hold off every other request's NO_WORKSPACE redirect while this batch
+      // uploads: a poll that loses the workspace mid-batch would otherwise
+      // unload the tab before the files that already stored are reported.
+      localBatchRef.current = beginNoWorkspaceSaveBatch();
+    };
+
+    // Stored rows in the order the user added them, matching the normal
+    // completion path. `upload-success` fires in network-completion order.
+    const sortedPersistedBodies = () =>
+      [...localPersistedRef.current]
+        .sort((a, b) => a.order - b.order)
+        .map((entry) => entry.body);
+
+    // A stored row is identified by its media id; fall back to the object when
+    // a response carries no id.
+    const reportedKey = (body: any) => body?.id ?? body;
+
+    /**
+     * Report the stored rows and route to /no-workspace. Only the batch that
+     * settles last may do this: an overlapping media batch still has to report
+     * its own rows first, and the last one out performs the redirect.
+     */
+    const routeLostLocalBatch = () => {
+      if (localBatchFinishedRef.current) {
+        return;
+      }
+      localBatchFinishedRef.current = true;
+      setLockedRef.current(false);
+      fileOrderIndex = 0;
+      const persisted = sortedPersistedBodies();
+      if (persisted.length > 0) {
+        // Same contract as the Transloadit save path: record what already
+        // persisted before any host callback can navigate, hand it to the
+        // host, then route with the notice.
+        stashNoWorkspaceSavedMedia(persisted.length);
+        const unreported = persisted.filter(
+          (body) => !localReportedRef.current.has(reportedKey(body)),
+        );
+        if (unreported.length > 0) {
+          callbacksRef.current.onUploadSuccess(unreported);
+        }
+      }
+      releaseLocalBatch();
+      markNoWorkspaceRedirectPending();
+      if (consumeNoWorkspaceRedirectPending()) {
+        navigateToNoWorkspace();
+      }
+    };
 
     // check for valid file types it can be something like this image/*,video/mp4.
     // If it's an image, I need to replace image/* with image/png, image/jpeg, image/jpeg, image/gif (separately)
@@ -259,7 +404,23 @@ export function useUppyUploader(props: {
       transloaditRef.current.length > 0 ? 'transloadit' : 'local',
       fetchRef.current,
       backendUrlRef.current,
-      transloaditRef.current
+      transloaditRef.current,
+      {
+        // A lost workspace will never succeed on retry. Fail once so the
+        // upload-error handler can report the files that persisted instead of
+        // leaving the tab holding the redirect for four timed retries.
+        shouldRetry: (xhr: XMLHttpRequest) =>
+          !isNoWorkspaceUploadResponse(xhr),
+        // XHRUpload reports the raw response before its `upload-error`/`error`
+        // events. Record the revoked workspace here so the `error` handler
+        // knows to keep the batch (and its file metadata) until `complete`
+        // reports every row that stored.
+        onAfterResponse: (xhr: XMLHttpRequest) => {
+          if (isLocalUpload() && isNoWorkspaceUploadResponse(xhr)) {
+            localLostWorkspaceRef.current = true;
+          }
+        },
+      }
     );
 
     uppy.use(plugin, options);
@@ -282,13 +443,55 @@ export function useUppyUploader(props: {
       });
     });
     uppy.on('error', (result) => {
+      if (isLocalUpload() && localLostWorkspaceRef.current) {
+        // The workspace was revoked mid-upload. Keep the batch's files (and
+        // its deferral): a sibling request may already be accepted and store
+        // its row after this error, and `complete` needs the remaining file
+        // metadata to report every stored row in composer order. It owns the
+        // redirect, so neither clear nor release here.
+        return;
+      }
       uppy.clear();
       setLockedRef.current(false);
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
+      // `complete` is the normal settlement path, but an aborted or rejected
+      // run may end here without it. Leaving the batch marked would both defer
+      // every other request's redirect and keep the next local upload from
+      // arming its own deferral.
+      releaseLocalBatch();
+    });
+    uppy.on('cancel-all', () => {
+      // The user (or the host) ended the batch before it could complete;
+      // nothing is left to report, so drop the deferral immediately.
+      releaseLocalBatch();
     });
     uppy.on('upload-start', () => {
+      beginLocalBatch();
       callbacksRef.current.onStart();
+    });
+    uppy.on('upload-error', (_file, _error, response) => {
+      // The workspace was revoked while this local batch was uploading. Some
+      // files may already be stored, and a sibling request that was accepted
+      // before the revocation can still store its row after this error, so do
+      // not report yet: `complete` hands the host every stored row in composer
+      // order and then routes.
+      if (
+        isLocalUpload() &&
+        isNoWorkspaceUploadResponse(response as unknown as XMLHttpRequest)
+      ) {
+        localLostWorkspaceRef.current = true;
+        markNoWorkspaceRedirectPending();
+      }
+    });
+    uppy.on('upload-progress', () => {
+      // A local upload can outlive the fixed deferral window (a 1 GB video on
+      // a slow connection). Renew only while bytes are actually moving, so a
+      // stalled upload still expires and cannot pin the tab.
+      const batch = localBatchRef.current;
+      if (localBatchActiveRef.current && batch) {
+        renewNoWorkspaceSaveBatchDeferral(batch);
+      }
     });
     uppy.on('complete', async (result) => {
       for (const file of [...result.successful]) {
@@ -405,11 +608,52 @@ export function useUppyUploader(props: {
         return;
       }
 
+      if (localBatchFinishedRef.current) {
+        // The upload itself already reported the lost workspace and released
+        // the batch; there is nothing left to hand to the host.
+        return;
+      }
+
+      const persisted = sortedSuccessful.map((p) => p.response.body);
+      const lostWorkspace =
+        // The upload itself answered NO_WORKSPACE, or a poll (or another
+        // request the upload deferred) may be the only one that noticed the
+        // lost workspace while this batch was uploading.
+        localLostWorkspaceRef.current || isNoWorkspaceRedirectPending();
+
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+
+      if (lostWorkspace) {
+        // Wait for the last concurrent upload; it reports every stored row and
+        // owns the redirect.
+        if (!hasActiveUploads()) {
+          routeLostLocalBatch();
+        }
+        return;
+      }
+
+      callbacksRef.current.onUploadSuccess(persisted);
+      // These rows are with the host now. A later row in this batch losing the
+      // workspace must not hand them over a second time.
+      for (const body of persisted) {
+        localReportedRef.current.add(reportedKey(body));
+      }
+      if (!hasActiveUploads()) {
+        releaseLocalBatch();
+      }
     });
     uppy.on('upload-success', (file, response) => {
+      if (isLocalUpload() && response?.body) {
+        // `/files/upload-server` returns the stored row. Keep it here too: the
+        // completion result can omit rows once Uppy's error handling settles
+        // the run, and the lost-workspace report must still name every row
+        // that persisted.
+        localPersistedRef.current.push({
+          body: response.body,
+          order: +((file as any).meta?.addedOrder ?? 0),
+        });
+      }
       // @ts-ignore
       uppy.setFileState(file.id, {
         // @ts-ignore

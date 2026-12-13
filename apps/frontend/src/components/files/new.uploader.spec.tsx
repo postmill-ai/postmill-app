@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
@@ -16,6 +17,7 @@ const h = vi.hoisted(() => ({
   setLocked: vi.fn(),
   toast: vi.fn(),
   navigateToNoWorkspace: vi.fn(),
+  pluginArgs: [] as any[],
 }));
 
 vi.mock('@uppy/core', () => {
@@ -23,6 +25,7 @@ vi.mock('@uppy/core', () => {
 
   class Uppy {
     files: Record<string, any> = {};
+    currentUploads: Record<string, any> = {};
     handlers: Record<string, ((...args: any[]) => any)[]> = {};
 
     constructor() {
@@ -52,10 +55,12 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, currentUploads: this.currentUploads };
     }
 
-    clear() {}
+    clear() {
+      this.files = {};
+    }
 
     emit(event: string, ...args: any[]) {
       return Promise.all(
@@ -76,7 +81,10 @@ vi.mock('@uppy/react', () => ({
 }));
 
 vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
-  getUppyUploadPlugin: () => ({ plugin: class Plugin {}, options: {} }),
+  getUppyUploadPlugin: (...args: any[]) => {
+    h.pluginArgs = args;
+    return { plugin: class Plugin {}, options: {} };
+  },
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -443,5 +451,456 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+});
+
+const noWorkspaceXhr = () =>
+  ({
+    status: 403,
+    responseText: JSON.stringify({
+      statusCode: 403,
+      error: 'NO_WORKSPACE',
+      message: 'Your account is not a member of an active workspace',
+    }),
+  }) as unknown as XMLHttpRequest;
+
+const otherForbiddenXhr = () =>
+  ({
+    status: 403,
+    responseText: JSON.stringify({ error: 'FORBIDDEN' }),
+  }) as unknown as XMLHttpRequest;
+
+const localResultFile = (id: string, name: string, order: number) => ({
+  id,
+  name,
+  meta: { addedOrder: String(order) },
+  response: { body: savedMedia(`media-${id}`, name) },
+});
+
+const renderLocalUploader = async () => {
+  h.transloadit = [];
+  const callbacks = renderUploader();
+  await act(async () => {});
+  return { uppy: h.instances[h.instances.length - 1], ...callbacks };
+};
+
+const emitLocalUploadSuccess = async (
+  uppy: any,
+  file: ReturnType<typeof localResultFile>,
+) => {
+  uppy.files[file.id] = {
+    id: file.id,
+    name: file.name,
+    meta: file.meta,
+    progress: {},
+  };
+  await act(async () => {
+    await uppy.emit('upload-success', uppy.files[file.id], {
+      status: 200,
+      body: file.response.body,
+    });
+  });
+};
+
+describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
+  it('defers other requests for the whole local batch', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-1', 'a.png', 0)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+  });
+
+  it('reports the files that stored when the upload itself loses the workspace', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+    const stored = localResultFile('file-1', 'a.png', 0);
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await emitLocalUploadSuccess(uppy, stored);
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-2', name: 'b.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+
+    // The batch is not over: a sibling request may still be storing its row,
+    // so nothing is reported and the deferral stays armed until it settles.
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [stored],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    // The row that already stored is handed to the host and named in the
+    // notice instead of being left as a passive Files row.
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('reports a row whose success lands after the upload lost the workspace', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // One request answers NO_WORKSPACE first...
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-2', name: 'b.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+    // ...while a sibling request was already accepted and stores its row after
+    // the error. Reporting at the error would miss this row.
+    const stored = localResultFile('file-1', 'a.png', 0);
+    await emitLocalUploadSuccess(uppy, stored);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [stored],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a row twice when an earlier upload already completed', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+    const first = localResultFile('file-1', 'a.png', 0);
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await emitLocalUploadSuccess(uppy, first);
+    // A concurrent upload (autoProceed creates one per add) is still running,
+    // so the batch does not end with this completion.
+    uppy.currentUploads = { 'upload-2': { fileIDs: ['file-2'] } };
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [first],
+        failed: [],
+        transloadit: [],
+      });
+    });
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+
+    const second = localResultFile('file-2', 'b.png', 1);
+    await emitLocalUploadSuccess(uppy, second);
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-3', name: 'c.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [second],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    // The first row was already handed to the host; only the row that stored
+    // after the loss is reported, but both count in the notice because the
+    // composer state is about to be unloaded.
+    expect(onUploadSuccess).toHaveBeenLastCalledWith([
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(2);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the stored files in the order the user added them', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // Concurrent XHRs finish out of order; the host still gets composer order.
+    await emitLocalUploadSuccess(
+      uppy,
+      localResultFile('file-2', 'b.png', 1),
+    );
+    await emitLocalUploadSuccess(
+      uppy,
+      localResultFile('file-1', 'a.png', 0),
+    );
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-3', name: 'c.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [
+          localResultFile('file-2', 'b.png', 1),
+          localResultFile('file-1', 'a.png', 0),
+        ],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes without a notice when no local file stored', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-1', name: 'a.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+    expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps the batch when Uppy raises its error event for a lost workspace', async () => {
+    const { uppy } = await renderLocalUploader();
+    uppy.files['file-1'] = { id: 'file-1', name: 'a.png', meta: {}, progress: {} };
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // XHRUpload calls onAfterResponse before it emits `error`; the uploader
+    // records the revoked workspace there so the error handler does not clear
+    // the file metadata a sibling's late success still needs.
+    h.pluginArgs[4].onAfterResponse(noWorkspaceXhr());
+    await act(async () => {
+      await uppy.emit('error', new Error('Failed to upload b.png'));
+    });
+
+    expect(uppy.files['file-1']).toBeDefined();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+  });
+
+  it('renews the deferral while a long local upload still makes progress', async () => {
+    vi.useFakeTimers();
+    try {
+      const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+      await act(async () => {
+        await uppy.emit('upload-start');
+      });
+      expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+      // Two progress signals, each just inside the cap, carry the batch past
+      // it: a 1 GB video may legitimately take minutes to upload.
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1000);
+      await act(async () => {
+        await uppy.emit(
+          'upload-progress',
+          { id: 'file-1', name: 'a.png' },
+          { bytesUploaded: 1, bytesTotal: 2 },
+        );
+      });
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1000);
+
+      // Past the original cap, but the upload is still moving bytes, so a
+      // poll's NO_WORKSPACE redirect stays deferred until the batch settles.
+      expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+      await act(async () => {
+        await uppy.emit('complete', {
+          successful: [localResultFile('file-1', 'a.png', 0)],
+          failed: [],
+          transloadit: [],
+        });
+      });
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+      expect(onUploadSuccess).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('routes when only a poll saw the lost workspace during the upload', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // The app-wide poll answered NO_WORKSPACE while the upload was in flight;
+    // the layout recorded the deferred redirect because the batch was active.
+    markNoWorkspaceRedirectPending();
+    await emitLocalUploadSuccess(
+      uppy,
+      localResultFile('file-1', 'a.png', 0),
+    );
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-1', 'a.png', 0)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('does not send a lost-workspace upload four times', async () => {
+    await renderLocalUploader();
+
+    const localOptions = h.pluginArgs[4];
+    expect(h.pluginArgs[0]).toBe('local');
+    expect(localOptions.shouldRetry(noWorkspaceXhr())).toBe(false);
+    // Other failures keep Uppy's default retry behaviour.
+    expect(localOptions.shouldRetry(otherForbiddenXhr())).toBe(true);
+    expect(
+      localOptions.shouldRetry({
+        status: 500,
+        responseText: '{}',
+      } as unknown as XMLHttpRequest),
+    ).toBe(true);
+  });
+
+  it('hands the retry hook to XHRUpload', async () => {
+    const actual = await vi.importActual<
+      typeof import('@postmill-ai/react/helpers/uppy.upload')
+    >('@postmill-ai/react/helpers/uppy.upload');
+    const onAfterResponse = vi.fn();
+    const configured = actual.getUppyUploadPlugin(
+      'local',
+      null,
+      'http://backend.test',
+      [],
+      { shouldRetry: (xhr) => xhr.status !== 403, onAfterResponse },
+    ) as any;
+
+    expect(configured.options.shouldRetry({ status: 403 })).toBe(false);
+    expect(configured.options.shouldRetry({ status: 500 })).toBe(true);
+    configured.options.onAfterResponse({ status: 403 });
+    expect(onAfterResponse).toHaveBeenCalledWith({ status: 403 });
+  });
+
+  it('releases the deferral when the batch ends without completing', async () => {
+    const { uppy } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // A cancelled batch never emits `complete`; the marker must not survive it.
+    await act(async () => {
+      await uppy.emit('cancel-all');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+
+    // The next batch still gets its own deferral.
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    await act(async () => {
+      await uppy.emit('error', new Error('upload failed'));
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps the deferral while another local upload is still running', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    uppy.currentUploads = { 'upload-2': { fileIDs: ['file-2'] } };
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-1', 'a.png', 0)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    // The first upload finished, but the batch is not over.
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-2', 'b.png', 1)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(onUploadSuccess).toHaveBeenCalledTimes(2);
   });
 });
