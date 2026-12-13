@@ -116,7 +116,7 @@ Base: `/public/v1`
 - `image-to-video` requires `customParams.imageUrl`, and `video-to-video` requires `customParams.videoUrl`. A request missing its matching source URL is rejected with `400` before a provider is invoked.
 - `outputOrientationApplied` reports whether the selected provider and model honoured `output`. It is `true` only when the request was mapped to an aspect/size parameter, and `false` when the output frame cannot be changed:
   - **Fixed-frame providers** — **D-ID** (the talking-avatar source image fixes the output geometry), **Tavus** (the replica/source frame), **Higgsfield** (DoP and Speak follow the source image), **Stability AI image-to-video** (the output follows the source frame), **Reel.Farm** (slideshow geometry is a local conversion setting, not a generation input), and **MiniMax** (the video API exposes no aspect/size parameter).
-  - **Models or operations without an aspect parameter** — image-to-video on Kling, fal, Wan and Qwen (the source frame fixes the output), and Replicate, ElevenLabs or fal models whose schema does not declare `aspect_ratio`.
+  - **Models or operations without an aspect parameter** — image-to-video on Kling, fal, Wan and Qwen (the source frame fixes the output), and Replicate, ElevenLabs or fal models whose schema does not declare `aspect_ratio`. A Replicate model can also declare `aspect_ratio` for text-to-video while its image-to-video entry omits it or documents that the field is ignored once a source image is supplied (for example `kwaivgi/kling-v2.5-turbo-pro` and `bytedance/seedance-1-pro`); those requests report `false` and send no `aspect_ratio`.
 
 ## Integrations
 

@@ -239,8 +239,9 @@ export interface MediaCapability {
    * specific model/operation in `options`. Only consulted when the provider's
    * `capabilities.videoOrientation` is not false. Return false for a request
    * whose selected model/operation has no aspect/size input (e.g. Kling/fal/
-   * Wan/Qwen image-to-video, or a Replicate/ElevenLabs/fal model that does not
-   * declare `aspect_ratio`); the caller then sends no orientation settings and
+   * Wan/Qwen image-to-video, a Replicate/ElevenLabs/fal model that does not
+   * declare `aspect_ratio`, or a Replicate image-to-video model that ignores it
+   * once a source image is supplied); the caller then sends no orientation settings and
    * reports `outputOrientationApplied: false` instead of pretending it applied.
    */
   videoOrientationApplies?(options: MediaGenerateOptions): boolean;

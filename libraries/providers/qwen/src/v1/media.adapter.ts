@@ -151,7 +151,7 @@ export class QwenMediaAdapter implements MediaProviderAdapter {
     // a source-driven call is never submitted to a text-to-video model.
     const source = resolveSourceUrl(options, ['img_url']);
     const model = options?.model || (source ? 'wan2.2-i2v-plus' : 'wan2.2-t2v-plus');
-    const input = source ? { ...options?.input, img_url: source } : { ...(options?.input || {}) };
+    const input: Record<string, MediaInputValue> = source ? { ...options?.input, img_url: source } : { ...(options?.input || {}) };
     // DashScope takes explicit `size` dimensions; the caller's orientation wins
     // over a stored default. Image-to-video must keep the source frame.
     if (!isImageToVideoModel(model, input, options?.sourceUrl)) {

@@ -47,14 +47,14 @@ Key option/result types: `MediaGenerateOptions extends MediaCredentialOptions` (
 | LTX | `resolution` (`1920x1080` / `1080x1920`) |
 | Luma | `aspect_ratio` |
 | Qwen / Wan text-to-video | `parameters.size` (`1280*720` / `720*1280`) |
-| Replicate (models whose declared schema has `aspect_ratio`) | `input.aspect_ratio` |
-| Runway image-to-video | `ratio` (`1280:720` / `720:1280`) |
+| Replicate (operation's declared schema has an honoured `aspect_ratio`) | `input.aspect_ratio` |
+| Runway image-to-video | `ratio` (`1280:720` / `720:1280`; `gen3a_turbo` `1280:768` / `768:1280`) |
 | SiliconFlow | `image_size` (`1280x720` / `720x1280`) |
 | Together AI | `width`/`height` (`1280x720` / `720x1280`) |
 
 Some adapters cannot change the frame because it is fixed by the source/avatar or the API has no aspect control. Set `capabilities.videoOrientation = false` on those adapters; `AiMediaService` then sends no aspect settings and the public response reports `outputOrientationApplied: false` instead of silently implying the request changed the output. Current fixed providers: **D-ID**, **Tavus**, **Higgsfield**, **Stability AI image-to-video** (follow their source frame), **Reel.Farm** (slideshow geometry is a local conversion setting), and **MiniMax** (no aspect/size parameter). Never add a public 400 for these — existing callers already send `output`.
 
-`outputOrientationApplied` is also `false` when the selected model or operation has no aspect parameter even though the provider supports orientation elsewhere. Implement the optional `videoOrientationApplies(options)` hook on the adapter with the same guard the body builder uses (model, input, `sourceUrl`); `AiMediaService` then sends no orientation settings for that request. Current cases: image-to-video on **Kling**, **fal**, **Wan** and **Qwen** (the source frame fixes the output), plus **Replicate**, **ElevenLabs** and **fal** models that do not declare `aspect_ratio`.
+`outputOrientationApplied` is also `false` when the selected model or operation has no aspect parameter even though the provider supports orientation elsewhere. Implement the optional `videoOrientationApplies(options)` hook on the adapter with the same guard the body builder uses (model, input, `sourceUrl`); `AiMediaService` then sends no orientation settings for that request. Current cases: image-to-video on **Kling**, **fal**, **Wan** and **Qwen** (the source frame fixes the output), plus **Replicate**, **ElevenLabs** and **fal** models that do not declare `aspect_ratio`. Replicate additionally scopes the declaration to the operation that runs: `kwaivgi/kling-v2.5-turbo-pro` declares `aspect_ratio` only for text-to-video, and `bytedance/seedance-1-pro` documents that its image-to-video `aspect_ratio` is ignored once an image is used, so both report `false` and send no `aspect_ratio` for image-to-video.
 
 Poll semantics (enforced across adapters, see `libraries/providers/kernel/src/domains/media-guards.ts`):
 - 429/5xx on a status poll is **transient** → **throw** (`isTransientStatus`); the lifecycle retries. A returned `{status:'failed'}` is terminal.

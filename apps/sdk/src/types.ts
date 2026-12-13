@@ -93,7 +93,9 @@ export interface PostListResponse {
  *   the required `output` orientation. `false` when the output frame cannot be
  *   changed: source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability
  *   image-to-video, Reel.Farm), MiniMax, image-to-video on Kling/fal/Wan/Qwen,
- *   and Replicate/ElevenLabs/fal models that do not declare aspect_ratio. So
+ *   Replicate/ElevenLabs/fal models that do not declare aspect_ratio, and
+ *   Replicate image-to-video models whose schema ignores aspect_ratio once a
+ *   source image is supplied (e.g. Kling v2.5 and Seedance 1 Pro). So
  *   callers can tell the request's orientation was not applied. `null` only for
  *   legacy jobs created before the flag was recorded.
  *
