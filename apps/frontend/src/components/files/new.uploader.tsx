@@ -638,6 +638,19 @@ export function useUppyUploader(props: {
           );
         }
 
+        if (savedRows.some((file) => file?.destinationFallback)) {
+          // The server could not copy into the folder's storage provider and
+          // filed the row at the root instead; name the destination so the
+          // user can find it.
+          toastRef.current.show(
+            tRef.current(
+              'upload_saved_to_all_files',
+              'Upload finished — saved to All Files.'
+            ),
+            'warning'
+          );
+        }
+
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {

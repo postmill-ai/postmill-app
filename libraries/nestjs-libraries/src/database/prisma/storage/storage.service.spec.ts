@@ -2136,6 +2136,50 @@ describe('StorageService — operator-selected S3 base', () => {
     );
   });
 
+  it('resolves a platform public URL to the base adapter', async () => {
+    const repo = makeRepo({ findByOrg: vi.fn().mockResolvedValue([localConfig]) });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForPathWithConfigId(
+      'org-1',
+      'https://postmill.fsn1.your-objectstorage.com/2026/a.png'
+    );
+
+    expect(result.configId).toBeNull();
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({ orgId: 'org-1' })
+    );
+  });
+
+  it('resolves a mounted provider public URL to that provider', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      publicUrl: 'https://cdn.example.com',
+      mounted: true,
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig, cloud]),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForPathWithConfigId(
+      'org-1',
+      'https://cdn.example.com/2026/a.png'
+    );
+
+    expect(result.configId).toBe('r2-1');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' })
+    );
+  });
+
   it('continues accepting direct bucket URLs after rollback to local', async () => {
     process.env.STORAGE_PROVIDER = 'local';
     const service = makeStorageService(makeRepo());

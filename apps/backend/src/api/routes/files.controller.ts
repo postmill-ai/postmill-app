@@ -267,15 +267,23 @@ export class FilesController {
       return false;
     }
     try {
-      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-      return await this._fileService.saveFile(
+      const imported = await this._fileService.importFromPath(
+        org.id,
+        body.path,
+        body.folderId
+      );
+      const saved = await this._fileService.saveFile(
         org.id,
         body.name,
-        body.path,
+        imported.path,
         body.originalName || undefined,
-        body.folderId,
-        fileSize
+        imported.folderId ?? undefined,
+        imported.fileSize
       );
+      await this._fileService.removeImportedPathSource(imported.cleanupSource);
+      return imported.destinationFallback
+        ? { ...saved, destinationFallback: true }
+        : saved;
     } catch (err) {
       // The Transloadit export is already written to storage before this route
       // runs. A refused save (quota, folder ownership, DB error) must not leave
@@ -484,13 +492,28 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
-      body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
-      })
+    const imports = await Promise.all(
+      body.items.map((item) =>
+        this._fileService.importFromPath(org.id, item.path, item.folderId)
+      )
+    ) as Awaited<ReturnType<FileService['importFromPath']>>[];
+    const items = body.items.map((item, index) => ({
+      ...item,
+      path: imports[index].path,
+      folderId: imports[index].folderId ?? undefined,
+      fileSize: imports[index].fileSize,
+    }));
+    const saved = await this._fileService.bulkSave(org.id, items);
+    await Promise.all(
+      imports.map((imported) =>
+        this._fileService.removeImportedPathSource(imported.cleanupSource)
+      )
     );
-    return this._fileService.bulkSave(org.id, items);
+    return saved.map((row, index) =>
+      imports[index].destinationFallback
+        ? { ...row, destinationFallback: true }
+        : row
+    );
   }
 
   @Post('/:id/usage')

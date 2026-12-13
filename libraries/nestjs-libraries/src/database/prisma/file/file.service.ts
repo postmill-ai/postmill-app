@@ -16,9 +16,22 @@ import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/m
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
 
+export interface ImportedPathSource {
+  adapter: IStorageAdapter;
+  path: string;
+}
+
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Path the saved row must use: the source path or a cross-provider copy. */
+  path: string;
+  /** Effective folder; `null` files the row at the library root. */
+  folderId: string | null;
+  /** Set when copying into the folder failed and the row stayed at the root. */
+  destinationFallback?: boolean;
+  /** Source object to remove once the copied row is persisted. */
+  cleanupSource?: ImportedPathSource;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -952,6 +965,12 @@ export class FileService {
    * Validate a client-supplied storage path belongs to the org and read the object.
    * Throws HttpException(400) when the path does not match an org-owned prefix and
    * HttpException(404) when the object cannot be read.
+   *
+   * The object is read through the adapter that owns its path, which is not
+   * necessarily the folder's provider: a Transloadit export lands on the
+   * platform provider while the open folder may be mounted on a BYO bucket.
+   * In that case the bytes are copied into the folder's provider so the saved
+   * row is readable through its folder.
    */
   async importFromPath(
     orgId: string,
@@ -964,23 +983,103 @@ export class FileService {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
+    const source = await this._storageService.resolveAdapterForPathWithConfigId(
       orgId,
+      filePath,
     );
+    const destination =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
+
     let buffer: Buffer;
     try {
-      buffer = await adapter.readFile(filePath);
+      buffer = await source.adapter.readFile(filePath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
-    // Quota failures (402) are real billing responses, not missing objects — let
-    // them through unchanged instead of collapsing them into a 404.
-    await this._storageService.assertWithinQuota(orgId, buffer.length);
-    return { buffer, fileSize: buffer.length };
+
+    if (source.configId === destination.configId) {
+      await this._storageService.assertWithinProviderQuota(
+        destination.adapter,
+        orgId,
+        buffer.length,
+        destination.configId,
+      );
+      return {
+        buffer,
+        fileSize: buffer.length,
+        path: filePath,
+        folderId: folderId ?? null,
+      };
+    }
+
+    try {
+      await this._storageService.assertWithinProviderQuota(
+        destination.adapter,
+        orgId,
+        buffer.length,
+        destination.configId,
+      );
+      const copiedPath = await destination.adapter.writeBuffer(buffer);
+      return {
+        buffer,
+        fileSize: buffer.length,
+        path: copiedPath,
+        folderId: folderId ?? null,
+        cleanupSource: { adapter: source.adapter, path: filePath },
+      };
+    } catch (err) {
+      // A mounted provider can be read-only, full, or misconfigured. Never
+      // lose a completed upload: file it at the library root (readable through
+      // the source's own provider) and tell the client where it landed. A
+      // source on a mounted provider has no root fallback, so surface it.
+      if (source.configId !== null) {
+        throw new HttpException(
+          `Could not copy the file into the folder's storage: ${(err as Error).message}`,
+          502,
+        );
+      }
+      this._logger.warn(
+        `save-media cross-provider copy failed for org=${orgId}; filing at root: ${(err as Error).message}`
+      );
+      const base = await this._storageService.resolveAdapterForFolderWithConfigId(
+        null,
+        orgId,
+      );
+      await this._storageService.assertWithinProviderQuota(
+        base.adapter,
+        orgId,
+        buffer.length,
+        base.configId,
+      );
+      return {
+        buffer,
+        fileSize: buffer.length,
+        path: filePath,
+        folderId: null,
+        destinationFallback: true,
+      };
+    }
+  }
+
+  /**
+   * Remove the source object after a cross-provider save-media copy was
+   * persisted. warn-only: the row already points at the copied object.
+   */
+  async removeImportedPathSource(cleanup?: ImportedPathSource) {
+    if (!cleanup) return;
+    try {
+      await cleanup.adapter.removeFile(cleanup.path);
+    } catch (err) {
+      this._logger.warn(
+        `Could not remove imported source object ${cleanup.path}: ${(err as Error).message}`
+      );
+    }
   }
 
   /**
@@ -1009,10 +1108,11 @@ export class FileService {
         return false;
       }
 
-      const adapter = await this._storageService.resolveAdapterForFolder(
-        folderId,
-        orgId
-      );
+      const { adapter } =
+        await this._storageService.resolveAdapterForPathWithConfigId(
+          orgId,
+          filePath,
+        );
       await adapter.removeFile(filePath);
       return true;
     } catch (err) {
