@@ -131,6 +131,51 @@ describe('ApiKeysSection list load', () => {
     ).toBeNull();
   });
 
+  it('keeps the error card and re-enables Try again when a retry fails, then recovers on the next one', async () => {
+    let listCalls = 0;
+    mockFetchFn.mockImplementation((url: string) => {
+      if (url === '/user/api-keys') {
+        listCalls += 1;
+        if (listCalls < 3) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({ statusCode: 500, message: 'Request failed' }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [apiKey],
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    render(<ApiKeysSection />, { wrapper });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(listCalls).toBe(2));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Try again' }).hasAttribute('disabled')
+      ).toBe(false)
+    );
+
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(
+      screen.queryByText('No API keys yet. Create one to get started.')
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByText('CI key')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByText('Failed to load API keys')).toBeNull()
+    );
+    expect(listCalls).toBe(3);
+  });
+
   it('keeps the error card and Create action mounted while the retry request is pending', async () => {
     const pendingList = deferredResponse();
     let listCalls = 0;
