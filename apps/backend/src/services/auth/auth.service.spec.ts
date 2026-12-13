@@ -49,6 +49,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
 }));
 
 import { AuthService, DUMMY_PASSWORD_HASH } from './auth.service';
+import walletProviderModules from '@postmill-ai/provider-wallet';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -1937,6 +1938,42 @@ describe('AuthService (backend)', () => {
       await expect(service.checkExists('GOOGLE', 'code')).rejects.toBe(failure);
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
+
+    it('checkExists turns an empty provider token into a recoverable 400 before any account lookup', async () => {
+      providerInstance.getToken.mockResolvedValue('');
+
+      await expect(service.checkExists('WALLET', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '%%%',
+      Buffer.from('not json').toString('base64'),
+      Buffer.from('null').toString('base64'),
+    ])(
+      'checkExists turns an undecodable WALLET callback %j into a 400, not a 500 (KAN-1629)',
+      async (code) => {
+        // Exercise the real adapter: its JSON.parse used to throw before any
+        // guard, so the endpoint answered 500 and reported to Sentry.
+        providerManager.getProvider.mockReturnValue(
+          walletProviderModules[0].create({
+            extras: {
+              redis: { get: vi.fn(), set: vi.fn().mockResolvedValue('OK') },
+            },
+          } as never)
+        );
+
+        await expect(service.checkExists('WALLET', code)).rejects.toMatchObject({
+          status: 400,
+        });
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
 
     it('checkExists flags emailRequired when the provider user has no email', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');

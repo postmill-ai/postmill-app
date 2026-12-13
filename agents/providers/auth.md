@@ -40,6 +40,10 @@ export interface AuthCapability {
 
 **Token verification belongs to `getUser`.** The public `/auth/register` endpoint passes the browser-supplied `providerToken` straight into `getUser`, so an adapter that receives a signed token must validate it cryptographically before trusting any claim. Apple's `id_token` is verified against Apple's JWKS with the expected issuer, audience (`clientId`), RS256 algorithm, and expiry; forged/expired/wrong-audience/wrong-issuer tokens return `false` and never reach an identity lookup. Never use `jwt.decode` alone for a token that can originate from the client.
 
+### Malformed callback payloads
+
+A callback `code`/`providerToken` is attacker-controlled. Adapters that wrap state in it (Wallet's `{publicKey, challenge, signature}` base64 JSON) must parse it defensively: non-base64/non-JSON input, JSON `null`/primitives, missing or blank fields, and undecodable keys or signatures all fail closed as `''` from `getToken`, never as an escaping `SyntaxError`/`TypeError`. `AuthService.checkExists` turns an empty token into a recoverable `400` before it resolves the adapter's user or touches the account table, so `POST /auth/oauth/:provider/exists` answers `400` rather than `500` (and reports nothing to Sentry) for a bot probe or a truncated/expired callback.
+
 ### Missing-email providers (`emailRequired`)
 
 Most adapters must return an email (X/Facebook mint a synthetic `*.login.postmill.local`

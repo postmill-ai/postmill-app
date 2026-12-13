@@ -613,9 +613,12 @@ export class AuthService {
       }
       throw error;
     }
-    // A one-time credential that was already consumed or has expired (Wallet)
-    // yields no token; fail with the same recoverable 400, never a 500.
-    if (!token) {
+    // An adapter returns '' when it could not verify the caller (Wallet's
+    // missing/expired/consumed challenge or bad signature, or a callback
+    // payload that is not decodable JSON). That is a recoverable client error,
+    // never a 500, and must never let getUser('') reach the account lookup
+    // (KAN-1629).
+    if (!token || !token.trim()) {
       throw new BadRequestException(
         'Sign-in could not be completed. Please restart the sign-in and try again.'
       );
