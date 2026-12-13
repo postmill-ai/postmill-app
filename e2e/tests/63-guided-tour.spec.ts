@@ -40,10 +40,19 @@ test('Create Post tour persists Skip, suppresses every tour, and replays from He
     'step card should not overlap the opened channel picker'
   ).toBe(false);
 
+  // Pick a channel in the open picker, then advance without pressing Done.
+  // Leaving the step must commit the draft and close the picker, otherwise it
+  // paints over the step-2 editor and sits outside the step's focus scope.
+  const option = picker.getByRole('option').first();
+  await option.click();
+  await expect(option).toHaveAttribute('aria-selected', 'true');
+
   await tour.getByRole('button', { name: 'Next' }).click();
   await expect(
     page.getByRole('dialog', { name: 'Write your post' })
   ).toBeVisible();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByText(/Post To · 1 channel/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(tour).toHaveCount(0);
 

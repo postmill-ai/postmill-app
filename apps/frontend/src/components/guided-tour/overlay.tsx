@@ -55,6 +55,19 @@ export const getGuidedTourTargetDialogs = (target: HTMLElement) =>
     (dialog) => isVisibleElement(dialog)
   );
 
+/**
+ * Transient UI opened from a step (the channel picker behind "Edit channels",
+ * for example) belongs to that step. When the tour leaves the step, commit it
+ * through the control the component marks with `data-tour-commit`, so the next
+ * step is not covered by a dismissed-but-still-open dialog and the user's draft
+ * is preserved instead of silently dropped.
+ */
+export const commitGuidedTourStep = (target: HTMLElement) => {
+  for (const dialog of getGuidedTourTargetDialogs(target)) {
+    dialog.querySelector<HTMLElement>('[data-tour-commit]')?.click();
+  }
+};
+
 export const getGuidedTourTargetBounds = (target: HTMLElement): Rect => {
   const rect = target.getBoundingClientRect();
   let left = rect.left;
@@ -74,53 +87,52 @@ export const getGuidedTourTargetBounds = (target: HTMLElement): Rect => {
 export const resolveGuidedTourSteps = (definition: GuidedTourDefinition) =>
   definition.steps.filter((step) => getGuidedTourTarget(step));
 
+const overlaps = (a: Rect, b: Rect) =>
+  a.x < b.x + b.width &&
+  a.x + a.width > b.x &&
+  a.y < b.y + b.height &&
+  a.y + a.height > b.y;
+
+const overlapArea = (a: Rect, b: Rect) => {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > 0 && height > 0 ? width * height : 0;
+};
+
 const cardPosition = (target: Rect, cardWidth: number, cardHeight: number): Rect => {
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
   const gap = 18;
-  const below = viewportHeight - (target.y + target.height + gap);
-  const above = target.y - gap;
-  const after = viewportWidth - (target.x + target.width + gap);
-  const before = target.x - gap;
-
-  if (below >= cardHeight) {
-    return {
-      x: clamp(target.x, 12, viewportWidth - cardWidth - 12),
-      y: target.y + target.height + gap,
-      width: cardWidth,
-      height: cardHeight,
-    };
-  }
-  if (above >= cardHeight) {
-    return {
-      x: clamp(target.x, 12, viewportWidth - cardWidth - 12),
-      y: target.y - cardHeight - gap,
-      width: cardWidth,
-      height: cardHeight,
-    };
-  }
-  if (after >= cardWidth) {
-    return {
-      x: target.x + target.width + gap,
-      y: clamp(target.y, 12, viewportHeight - cardHeight - 12),
-      width: cardWidth,
-      height: cardHeight,
-    };
-  }
-  if (before >= cardWidth) {
-    return {
-      x: target.x - cardWidth - gap,
-      y: clamp(target.y, 12, viewportHeight - cardHeight - 12),
-      width: cardWidth,
-      height: cardHeight,
-    };
-  }
-  return {
-    x: viewportWidth - cardWidth - 12,
-    y: viewportHeight - cardHeight - 12,
+  const margin = 12;
+  const place = (x: number, y: number): Rect => ({
+    x: clamp(x, margin, viewportWidth - cardWidth - margin),
+    y: clamp(y, margin, viewportHeight - cardHeight - margin),
     width: cardWidth,
     height: cardHeight,
-  };
+  });
+  // Prefer the four sides, then fall back to a corner. Every candidate is
+  // measured against the full spotlight, including any dialog opened from the
+  // target, so the card never paints under the control the step just opened.
+  const candidates = [
+    place(target.x, target.y + target.height + gap),
+    place(target.x, target.y - cardHeight - gap),
+    place(target.x + target.width + gap, target.y),
+    place(target.x - cardWidth - gap, target.y),
+    place(margin, margin),
+    place(viewportWidth - cardWidth - margin, margin),
+    place(margin, viewportHeight - cardHeight - margin),
+    place(viewportWidth - cardWidth - margin, viewportHeight - cardHeight - margin),
+  ];
+  return (
+    candidates.find((candidate) => !overlaps(candidate, target)) ??
+    // A viewport too small for a clear placement still gets the least-covered
+    // corner rather than the previous fixed bottom-right slot.
+    candidates.reduce((best, candidate) =>
+      overlapArea(candidate, target) < overlapArea(best, target)
+        ? candidate
+        : best
+    )
+  );
 };
 
 export const GuidedTourOverlay: FC<{
@@ -297,6 +309,7 @@ export const GuidedTourOverlay: FC<{
 
   const move = (direction: 'forward' | 'backward') => {
     directionRef.current = direction;
+    if (target) commitGuidedTourStep(target);
     setTarget(null);
     const increment = direction === 'forward' ? 1 : -1;
     let next = currentIndex + increment;

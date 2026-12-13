@@ -86,6 +86,7 @@ const Harness: React.FC<{
   prepareReplay?: () => void;
   onReplayClose?: () => void;
   withPicker?: boolean;
+  onCommitPicker?: () => void;
 }> = ({
   definition = DEFAULT_DEFINITION,
   enabled = true,
@@ -93,6 +94,7 @@ const Harness: React.FC<{
   prepareReplay,
   onReplayClose,
   withPicker = false,
+  onCommitPicker,
 }) => {
   useGuidedTourRegistration({
     definition,
@@ -110,7 +112,13 @@ const Harness: React.FC<{
               {withPicker && step.id === 'one' && (
                 <div role="dialog" aria-label="Channels">
                   <input aria-label="Search channels" />
-                  <button type="button">Done</button>
+                  <button
+                    type="button"
+                    data-tour-commit="channels"
+                    onClick={onCommitPicker}
+                  >
+                    Done
+                  </button>
                 </div>
               )}
             </div>
@@ -378,6 +386,17 @@ describe('guided tour engine', () => {
     expect(document.activeElement?.getAttribute('role')).toBe('checkbox');
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(done);
+  });
+
+  it('commits a dialog opened from the departing step before advancing', async () => {
+    const commitPicker = vi.fn();
+    renderTour(<Harness withPicker onCommitPicker={commitPicker} />);
+    await screen.findByRole('dialog', { name: 'First step' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    expect(commitPicker).toHaveBeenCalledTimes(1);
+    await screen.findByRole('dialog', { name: 'Second step' });
   });
 
   it('does not start over a modal and closes if one opens', async () => {
