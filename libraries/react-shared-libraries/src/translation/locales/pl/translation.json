@@ -4479,6 +4479,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Maksymalny dozwolony rozmiar to {{size}}MB.",
   "upload_save_failed": "Nie udało się zapisać przesłanego pliku „{{file}}”.",
+  "upload_complete_failed": "Przesyłanie zakończone, ale nie udało się dodać plików. Przed ponowną próbą sprawdź stronę Pliki.",
   "upload_save_partial": "Zapisano {{saved}} z {{total}} plików. Nie udało się zapisać: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "Obraz AI",

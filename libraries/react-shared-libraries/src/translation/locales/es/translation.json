@@ -4470,6 +4470,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "El tamaño máximo permitido es {{size}} MB.",
   "upload_save_failed": "No se pudieron guardar los medios subidos \"{{file}}\".",
+  "upload_complete_failed": "La carga terminó, pero no se pudieron añadir los archivos. Revisa la página de Archivos antes de volver a intentarlo.",
   "upload_save_partial": "Se guardaron {{saved}} de {{total}} archivos. No se pudieron guardar: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "Imagen con IA",

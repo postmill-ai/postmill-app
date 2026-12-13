@@ -4477,6 +4477,7 @@
   "file_size_mb": "{{size}} МБ",
   "upload_max_size_toast": "Максимальный размер — {{size}} МБ.",
   "upload_save_failed": "Не удалось сохранить загруженный файл \"{{file}}\".",
+  "upload_complete_failed": "Загрузка завершена, но файлы не удалось добавить. Проверьте страницу «Файлы», прежде чем повторить попытку.",
   "upload_save_partial": "Сохранено {{saved}} из {{total}} файлов. Не удалось сохранить: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI-изображение",

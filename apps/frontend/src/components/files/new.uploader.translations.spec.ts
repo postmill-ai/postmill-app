@@ -33,6 +33,7 @@ describe('uploader save-failure translation', () => {
   it('resolves the save-failure keys in every UI locale', () => {
     assertLocalized('upload_save_failed');
     assertLocalized('upload_save_partial');
+    assertLocalized('upload_complete_failed');
   });
 
   it('keeps the partial-save placeholders in every locale', () => {

@@ -4483,6 +4483,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Maximum size allowed is {{size}}MB.",
   "upload_save_failed": "Could not save the uploaded media \"{{file}}\".",
+  "upload_complete_failed": "The upload finished, but the files could not be added. Check the Files page before trying again.",
   "upload_save_partial": "Saved {{saved}} of {{total}} files. Could not save: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI Image",
