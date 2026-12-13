@@ -314,7 +314,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
                 </span>
               )}
               {ready > 0 && (
-                <span className="rounded-full bg-positive/10 text-positive px-[8px] py-[3px]">
+                <span className="rounded-full bg-(--positive)/10 text-(--positive) px-[8px] py-[3px]">
                   {t(
                     'before_post_accounts_ready',
                     '{{count}} accounts ready',
@@ -368,7 +368,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
             </div>
           )}
           {groups.length === 0 && (
-            <p className="text-[13px] text-positive">
+            <p className="text-[13px] text-(--positive)">
               {t(
                 'before_post_ready_message',
                 'Your post is ready for every selected platform.',

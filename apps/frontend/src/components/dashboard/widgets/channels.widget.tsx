@@ -160,7 +160,7 @@ export const ChannelsWidget: FC = () => {
                         ? 'text-dangerText'
                         : integration.disabled || integration.inBetweenSteps
                           ? 'text-newTableText'
-                          : 'text-positive'
+                          : 'text-(--positive)'
                     }`}
                   >
                     {status}

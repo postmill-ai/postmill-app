@@ -406,7 +406,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             </span>
             <span className="text-[14px] font-semibold">
               {knowledgeEnabled ? (
-                <span className="text-positive">{t('enabled', 'Enabled')}</span>
+                <span className="text-(--positive)">{t('enabled', 'Enabled')}</span>
               ) : (
                 <span className="text-newTableText">{t('disabled', 'Disabled')}</span>
               )}
