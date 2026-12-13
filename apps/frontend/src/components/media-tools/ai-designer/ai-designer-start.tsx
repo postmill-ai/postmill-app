@@ -561,7 +561,7 @@ export const AiDesignerStart: React.FC<AiDesignerStartProps> = ({
                 type="button"
                 onClick={() => setShowCustomSizes((v) => !v)}
                 aria-expanded={showCustomSizes}
-                aria-controls="ai-designer-custom-sizes"
+                aria-controls={showCustomSizes ? 'ai-designer-custom-sizes' : undefined}
                 className={`flex items-center gap-2.5 p-3 rounded-xl border border-dashed text-left transition-colors ${
                   showCustomSizes || customSizes.length > 0
                     ? 'border-designerAccent bg-designerAccent/10'
