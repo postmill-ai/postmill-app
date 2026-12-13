@@ -192,6 +192,10 @@ export class DemoSeeder {
       return;
     }
     const { orgId, userId } = target;
+    await this._prisma.organization.updateMany({
+      where: { id: orgId, setupCompletedAt: null },
+      data: { setupCompletedAt: new Date() },
+    });
 
     if (!reset && (await this._ledger.wasApplied(LEDGER_KEY))) {
       this._logger.log(

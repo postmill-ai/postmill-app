@@ -11,7 +11,7 @@ const GB = 1024 * MB;
 
 export const UPLOAD_LIMITS = {
   image: {
-    maxBytes: 10 * MB,
+    maxBytes: 50 * MB,
   },
   video: {
     maxBytes: 1 * GB,

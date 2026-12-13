@@ -35,6 +35,8 @@ export interface ProviderManifest<Caps = unknown> {
   keysUrl?: string;
   /** Provider offers a usable free tier — surfaced as a badge in the settings UI. */
   freeTier?: boolean;
+  /** Human-written cost guidance; never a structured price or pricing guarantee. */
+  costNote?: string;
   /** Domain-specific UI hints. */
   setupNotes?: string;
   authType?: 'none' | 'apiKey' | 'oauth2';

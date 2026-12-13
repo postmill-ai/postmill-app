@@ -1,6 +1,7 @@
 import React from 'react';
+import dayjs from 'dayjs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -9,9 +10,35 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// ChannelAvatar pulls in provider-icon assets; stub to keep the row render lean.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => <div data-testid="channel-avatar">{name}</div>,
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ providerName, accountName }: { providerName: string; accountName: string }) => (
+    <div data-testid="channel-identity">{providerName} / {accountName}</div>
+  ),
+}));
+
+vi.mock('../kit/refresh-button', () => ({
+  RefreshButton: ({ label }: { label: string }) => <button>{label}</button>,
+}));
+
+const mockReconnect = vi.hoisted(() => vi.fn());
+vi.mock('../kit/reconnect-button', () => ({
+  ReconnectButton: (props: { integrationId: string }) => {
+    mockReconnect(props);
+    return <button>Reconnect {props.integrationId}</button>;
+  },
+}));
+
+const mockPermissions = { isResolved: true, canUpdate: true };
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: mockPermissions.isResolved,
+    hasPermission: () => mockPermissions.canUpdate,
+  }),
+}));
+
+const mockIntegrations = { data: [], isLoading: false };
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
+  useIntegrationList: () => mockIntegrations,
 }));
 
 const mockUseHealth = vi.fn();
@@ -31,8 +58,32 @@ function stub(over: any = {}) {
   });
 }
 
+function row(overrides: Record<string, unknown> = {}) {
+  return {
+    integrationId: 'fresh',
+    name: 'Postmill AI',
+    identifier: 'instagram',
+    providerName: 'Instagram',
+    picture: null,
+    supportsAnalytics: true,
+    lastSnapshotDate: dayjs().format('YYYY-MM-DD'),
+    lastSyncedAt: dayjs().toISOString(),
+    coverage: 5 / 7,
+    stale: false,
+    refreshNeeded: false,
+    disabled: false,
+    ...overrides,
+  };
+}
+
 describe('HealthSection', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPermissions.isResolved = true;
+    mockPermissions.canUpdate = true;
+    mockIntegrations.data = [];
+    mockIntegrations.isLoading = false;
+  });
 
   it('renders the loading skeleton', () => {
     stub({ isLoading: true });
@@ -43,8 +94,10 @@ describe('HealthSection', () => {
   it('renders the error state with retry', () => {
     const mutate = vi.fn();
     stub({ error: new Error('boom'), mutate });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/Failed to load channel health/i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('error');
     expect(screen.getByText('boom')).toBeTruthy();
     fireEvent.click(screen.getByText(/Try again/i));
     expect(mutate).toHaveBeenCalled();
@@ -52,58 +105,81 @@ describe('HealthSection', () => {
 
   it('renders the empty state when no channels', () => {
     stub({ data: [] });
-    render(<HealthSection />);
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
     expect(screen.getByText(/No channels connected/i)).toBeTruthy();
+    expect(screen.getByText(/Connect a channel to start collecting analytics\./i)).toBeTruthy();
+    expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
-  it('renders supported, stale, unsupported and no-snapshot rows', () => {
+  it('renders plain statuses, platform-first identity, and the correct actions', () => {
     stub({
       data: [
-        {
-          integrationId: 'a',
-          name: 'Insta',
-          identifier: 'instagram',
-          picture: null,
-          supportsAnalytics: true,
-          lastSnapshotDate: '2026-07-01',
-          coverage: 0.86,
+        row(),
+        row({
+          integrationId: 'stale',
+          name: 'Sunny Bakery',
+          identifier: 'facebook',
+          providerName: 'Facebook',
+          lastSnapshotDate: dayjs().subtract(3, 'day').format('YYYY-MM-DD'),
           stale: true,
-        },
-        {
-          integrationId: 'b',
-          name: 'My Discord',
+        }),
+        row({ integrationId: 'empty', lastSnapshotDate: null, stale: true, coverage: 0 }),
+        row({
+          integrationId: 'unsupported',
           identifier: 'discord',
-          picture: null,
+          providerName: 'Discord',
           supportsAnalytics: false,
           lastSnapshotDate: null,
           coverage: 0,
-          stale: false,
-        },
-        {
-          integrationId: 'c',
-          name: 'Fresh X',
-          identifier: 'x',
-          picture: null,
-          supportsAnalytics: true,
-          lastSnapshotDate: null,
-          coverage: 0,
-          stale: false,
-        },
+        }),
+        row({ integrationId: 'paused', disabled: true }),
+        row({ integrationId: 'disconnected', refreshNeeded: true, stale: true }),
       ],
     });
+    const onContentStatus = vi.fn();
+    const { container } = render(<HealthSection onContentStatus={onContentStatus} />);
+
+    expect(onContentStatus).toHaveBeenCalledWith('content');
+    expect(screen.getAllByTestId('channel-identity')[0].textContent).toBe('Instagram / Postmill AI');
+    expect(within(screen.getByTestId('health-row-fresh')).getByText('Up to date')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-stale')).getByText('Not updated for 3 days')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-empty')).getByText('No data collected yet')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-unsupported')).getByText('Analytics not supported by Discord')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-paused')).getByText('Paused')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-disconnected')).getByText('Disconnected: reconnect to resume')).toBeTruthy();
+
+    expect(within(screen.getByTestId('health-row-disconnected')).getByText('Reconnect disconnected')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-disconnected')).queryByText('Refresh now')).toBeNull();
+    expect(within(screen.getByTestId('health-row-stale')).getByText('Refresh now')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-paused')).getByText('Refresh now')).toBeTruthy();
+    expect(within(screen.getByTestId('health-row-unsupported')).queryByText('Refresh now')).toBeNull();
+    expect(screen.getAllByText('Data for 5 of the last 7 days')).toHaveLength(4);
+    expect(container.textContent).not.toMatch(/snapshot|coverage|STALE/);
+  });
+
+  it('hides Refresh now without analytics:update but keeps Reconnect', () => {
+    mockPermissions.canUpdate = false;
+    stub({
+      data: [
+        row(),
+        row({ integrationId: 'disconnected', refreshNeeded: true }),
+      ],
+    });
+    const onContentStatus = vi.fn();
+    render(<HealthSection onContentStatus={onContentStatus} />);
+
+    expect(screen.queryByText('Refresh now')).toBeNull();
+    expect(screen.getByText('Reconnect disconnected')).toBeTruthy();
+  });
+
+  it('passes custom-credential metadata to Reconnect', () => {
+    const customFields = [{ key: 'service', label: 'Service', validation: '/.*/', type: 'text' }];
+    mockIntegrations.data = [{ id: 'disconnected', customFields }] as any;
+    stub({ data: [row({ integrationId: 'disconnected', refreshNeeded: true })] });
     render(<HealthSection />);
 
-    // supported + stale row: stale badge, last-snapshot line, coverage %
-    expect(screen.getByText('Stale')).toBeTruthy();
-    expect(screen.getByText(/Last snapshot 2026-07-01/i)).toBeTruthy();
-    expect(screen.getByText('86%')).toBeTruthy();
-
-    // unsupported row: labeled, never zeros
-    expect(
-      screen.getByText(/Analytics not supported by Discord/i)
-    ).toBeTruthy();
-
-    // supported but no snapshot yet
-    expect(screen.getByText(/No snapshot collected yet/i)).toBeTruthy();
+    expect(screen.getByText('Reconnect disconnected')).toBeTruthy();
+    expect(mockReconnect).toHaveBeenCalledWith(expect.objectContaining({ customFields }));
   });
 });

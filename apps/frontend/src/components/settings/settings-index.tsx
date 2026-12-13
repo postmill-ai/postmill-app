@@ -9,6 +9,11 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useDashboardSummary } from '@postmill-ai/frontend/components/dashboard/hooks/useDashboardSummary';
 import {
+  SettingsNavExternalLabel,
+  settingsNavAccessibleLabel,
+  settingsNavLabel,
+} from '@postmill-ai/frontend/components/settings/settings-nav-label';
+import {
   SETTINGS_SECTION_ORDER,
   visibleSettingsNav,
   type SettingsNavItem,
@@ -21,8 +26,8 @@ import {
  * see here and what you can see in the rail are always the same set — including
  * `campaigns`, which deliberately links out of /settings.
  *
- * Titles and descriptions reuse the nav's existing i18n keys verbatim; no new
- * copy is invented for them.
+ * Titles and descriptions reuse the nav's existing i18n keys; external items
+ * also carry the shared destination hint and accessible name.
  */
 
 /** How a status line reads: done, worth attention, or simply informational. */
@@ -48,6 +53,7 @@ const SettingsCard: React.FC<{
 }> = ({ item, status, t }) => (
   <Link
     href={item.href}
+    aria-label={item.external ? settingsNavAccessibleLabel(item, t) : undefined}
     className="group flex items-start gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] hover:border-[#2B5CD3]/50 transition-colors"
   >
     <span className="mt-px w-[18px] h-[18px] shrink-0 flex items-center justify-center text-newTableText group-hover:text-btnPrimaryAccent transition-colors">
@@ -55,7 +61,11 @@ const SettingsCard: React.FC<{
     </span>
     <span className="min-w-0 flex flex-col gap-[5px]">
       <span className="text-[14px] font-[600] text-textColor">
-        {t(item.labelKey, item.labelDefault)}
+        {item.external ? (
+          <SettingsNavExternalLabel item={item} t={t} />
+        ) : (
+          settingsNavLabel(item, t)
+        )}
       </span>
       <span className="text-[13px] leading-[1.5] text-newTableText">
         {t(item.descKey, item.descDefault)}
