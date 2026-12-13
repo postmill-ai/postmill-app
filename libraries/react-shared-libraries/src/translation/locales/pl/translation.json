@@ -8751,5 +8751,8 @@
   "transcript_empty": "Nie wykryto mowy",
   "telegram_bot_webhook_conflict": "Ten bot już odbiera wiadomości czatu w innym obszarze roboczym lub wdrożeniu. Telegram pozwala botowi albo odbierać aktualizacje czatu, albo publikować w kanale — nie oba naraz. Utwórz osobnego bota przez @BotFather dla tego kanału.",
   "telegram_bot_in_use_by_channel": "Ten bot jest już połączony jako kanał publikacji w innym obszarze roboczym lub wdrożeniu. Czat potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla czatu.",
-  "telegram_bot_in_use_by_comms": "Ten bot już odbiera wiadomości czatu w tym lub innym obszarze roboczym. Ten kanał potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla tego kanału."
+  "telegram_bot_in_use_by_comms": "Ten bot już odbiera wiadomości czatu w tym lub innym obszarze roboczym. Ten kanał potrzebuje własnego bota. Utwórz osobnego bota przez @BotFather dla tego kanału.",
+  "failed_to_remove_member": "Nie udało się usunąć członka zespołu",
+  "failed_to_remove_selected_members": "Nie udało się usunąć wybranych członków zespołu",
+  "failed_to_update_member_role": "Nie udało się zaktualizować roli członka"
 }

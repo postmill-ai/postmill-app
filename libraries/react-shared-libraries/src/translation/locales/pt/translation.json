@@ -8585,5 +8585,8 @@
   "transcript_empty": "Nenhuma fala foi detectada",
   "telegram_bot_webhook_conflict": "Este bot já recebe mensagens de chat em outro espaço de trabalho ou implantação. O Telegram permite que um bot receba atualizações de chat ou publique em um canal, mas não ambos. Crie um bot separado com @BotFather para este canal.",
   "telegram_bot_in_use_by_channel": "Este bot já está conectado como canal de publicação em outro espaço de trabalho ou implantação. O chat precisa de seu próprio bot. Crie um bot separado com @BotFather para o chat.",
-  "telegram_bot_in_use_by_comms": "Este bot já recebe mensagens de chat neste ou em outro espaço de trabalho. Este canal precisa de seu próprio bot. Crie um bot separado com @BotFather para este canal."
+  "telegram_bot_in_use_by_comms": "Este bot já recebe mensagens de chat neste ou em outro espaço de trabalho. Este canal precisa de seu próprio bot. Crie um bot separado com @BotFather para este canal.",
+  "failed_to_remove_member": "Não foi possível remover o membro da equipe",
+  "failed_to_remove_selected_members": "Não foi possível remover os membros da equipe selecionados",
+  "failed_to_update_member_role": "Não foi possível atualizar a função do membro"
 }

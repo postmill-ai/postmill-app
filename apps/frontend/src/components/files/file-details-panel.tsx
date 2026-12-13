@@ -119,7 +119,11 @@ export const FileDetailsPanel: FC<{
         body: JSON.stringify({ name: name.trim() }),
       });
       if (!res.ok) {
-        await reportMutationError(res, t('failed_to_rename_file', 'Failed to rename file'));
+        // The shared response handler already shows the localized rate-limit
+        // notice; a second toast would replace it with the raw throttler text.
+        if (res.status !== 429) {
+          await reportMutationError(res, t('failed_to_rename_file', 'Failed to rename file'));
+        }
         return;
       }
     } catch {

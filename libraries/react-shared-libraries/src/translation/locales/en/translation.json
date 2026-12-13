@@ -8579,5 +8579,8 @@
   "transcript_empty": "No speech was detected.",
   "telegram_bot_webhook_conflict": "This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.",
   "telegram_bot_in_use_by_channel": "This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.",
-  "telegram_bot_in_use_by_comms": "This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel."
+  "telegram_bot_in_use_by_comms": "This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.",
+  "failed_to_remove_member": "Failed to remove team member",
+  "failed_to_remove_selected_members": "Failed to remove the selected team members",
+  "failed_to_update_member_role": "Failed to update member role"
 }

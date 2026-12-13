@@ -8579,5 +8579,8 @@
   "transcript_empty": "Es wurde keine Sprache erkannt",
   "telegram_bot_webhook_conflict": "Dieser Bot empfängt bereits Chatnachrichten in einem anderen Workspace oder einer anderen Bereitstellung. Telegram erlaubt einem Bot entweder Chat-Updates oder das Posten in einen Kanal, nicht beides. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
   "telegram_bot_in_use_by_channel": "Dieser Bot ist bereits als Posting-Kanal in einem anderen Workspace oder einer anderen Bereitstellung verbunden. Chat benötigt einen eigenen Bot. Erstelle für den Chat einen separaten Bot mit @BotFather.",
-  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather."
+  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
+  "failed_to_remove_member": "Team-Mitglied konnte nicht entfernt werden",
+  "failed_to_remove_selected_members": "Die ausgewählten Teammitglieder konnten nicht entfernt werden",
+  "failed_to_update_member_role": "Rolle des Mitglieds konnte nicht geändert werden"
 }

@@ -25,8 +25,20 @@ import {
   getTeamMemberStatus,
   type TeamMemberStatus,
 } from '@postmill-ai/frontend/components/settings/team-status';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 const PAGE_SIZE = 25;
+
+type TeamMember = {
+  roleId: string | null;
+  disabled?: boolean;
+  user: {
+    email: string;
+    id: string;
+    activated?: boolean;
+    profile?: { name?: string | null; pictureId?: string | null } | null;
+  };
+};
 
 const STATUS_DISPLAY: Record<
   TeamMemberStatus,
@@ -173,19 +185,10 @@ export const TeamsComponent = () => {
   );
 
   const loadTeam = useCallback(async () => {
-    return (await (await fetch('/settings/team')).json()).users as Array<{
-      roleId: string | null;
-      disabled?: boolean;
-      user: {
-        email: string;
-        id: string;
-        activated?: boolean;
-        profile?: { name?: string | null; pictureId?: string | null } | null;
-      };
-    }>;
+    return (await (await fetch('/settings/team')).json()).users as TeamMember[];
   }, [fetch]);
 
-  const { data, mutate, isLoading, error } = useSWR('/api/teams', loadTeam, {
+  const { data, mutate, isLoading, error } = useSWR<TeamMember[]>('/api/teams', loadTeam, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
   });
 
@@ -239,27 +242,105 @@ export const TeamsComponent = () => {
 
   const remove = useCallback((toRemove: { user: { id: string } }) => async () => {
     if (!(await deleteDialog(t('are_you_sure_remove_team_member', 'Are you sure you want to remove this team member?')))) return;
-    await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
+    const res = await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
+    // A handled 402/403/429 resolves here without throwing and carries no data;
+    // refresh only when the server accepted the removal.
+    if (!res.ok) {
+      // The shared response handler already shows the localized rate-limit
+      // notice; a second toast would replace it with the raw throttler text.
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('failed_to_remove_member', 'Failed to remove team member')),
+          'warning'
+        );
+      }
+      // 404 means the member was removed elsewhere (stale row); reconcile the
+      // list so it disappears instead of staying until a manual reload.
+      if (res.status === 404) {
+        try {
+          await mutate();
+        } catch {
+          // The refusal is already surfaced; a failed refresh must not hide it.
+        }
+      }
+      return;
+    }
     await mutate();
-  }, [fetch, mutate, t]);
+  }, [fetch, mutate, t, toast]);
 
   const changeRole = useCallback((member: { user: { id: string } }) => async (e: React.ChangeEvent<HTMLSelectElement>) => {
     if (!e.target.value) return;
-    await fetch(`/settings/roles/team/${member.user.id}/role`, {
+    const res = await fetch(`/settings/roles/team/${member.user.id}/role`, {
       method: 'PUT',
       body: JSON.stringify({ roleId: e.target.value }),
     });
+    if (!res.ok) {
+      // 429 already has the shared localized notice; don't overwrite it.
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('failed_to_update_member_role', 'Failed to update member role')),
+          'warning'
+        );
+      }
+      // Revalidate so the select shows the role the server still has, not the
+      // one the user picked.
+      try {
+        await mutate();
+      } catch {
+        // The refusal is already surfaced; a failed refresh must not hide it.
+      }
+      return;
+    }
     await mutate();
-  }, [fetch, mutate]);
+  }, [fetch, mutate, t, toast]);
 
   const bulkRemove = useCallback(async () => {
     if (!(await deleteDialog(t('remove_selected_confirm', 'Are you sure you want to remove the selected members?')))) return;
+    let refusal = '';
+    const failed = new Set<string>();
+    const gone = new Set<string>();
     for (const id of selected) {
-      await fetch(`/settings/team/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/settings/team/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        failed.add(id);
+        // 404 means the member is already gone; a retained id has no row left
+        // to uncheck. 429 is already covered by the shared localized notice.
+        if (res.status === 404) {
+          gone.add(id);
+        }
+        if (res.status !== 429) {
+          refusal ||= await readErrorMessage(
+            res,
+            t('failed_to_remove_selected_members', 'Failed to remove the selected team members')
+          );
+        }
+      }
     }
-    setSelected(new Set());
-    await mutate();
-  }, [fetch, selected, mutate, t]);
+    // Surface the refusal before revalidating so a rejected list read cannot
+    // swallow the only notice.
+    if (refusal) {
+      toast.show(refusal, 'warning');
+    }
+    let fresh: TeamMember[] | undefined;
+    try {
+      fresh = await mutate();
+    } catch {
+      // The refusal is already surfaced; fall back to keeping retryable
+      // failures selected because the refreshed rows are unavailable.
+    }
+    const presentIds = Array.isArray(fresh)
+      ? new Set(fresh.map((member) => member.user.id))
+      : null;
+    // Keep only refusals the user can retry: not already gone, and still
+    // present in the refreshed list. This drops phantom selections.
+    setSelected(
+      new Set(
+        [...failed].filter(
+          (id) => !gone.has(id) && (!presentIds || presentIds.has(id))
+        )
+      )
+    );
+  }, [fetch, selected, mutate, t, toast]);
 
   const memberRoleDisplay = useCallback((roleId: string | null) => {
     if (!roleId) return '—';
