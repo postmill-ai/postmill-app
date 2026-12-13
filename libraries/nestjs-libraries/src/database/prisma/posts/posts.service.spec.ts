@@ -1236,6 +1236,20 @@ describe('bulkCreate — per-provider validation + media_url import', () => {
     expect(rows[0]).toMatchObject({ success: true, postId: 'post-1' });
   });
 
+  it('accepts a zone-less future scheduleAt on a positive-offset host', async () => {
+    const { service, createSpy } = setup();
+    // Bulk import documents zone-less times as UTC. Two hours from now in UTC is
+    // still in the future, but a positive-offset host would parse it as past.
+    const scheduleAt = dayjs.utc().add(2, 'hour').format('YYYY-MM-DDTHH:mm:00');
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [{ content: 'hello', channels: ['int-1'], scheduleAt }],
+    } as any);
+
+    expect(rows[0]).toMatchObject({ success: true, postId: 'post-1' });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('imports media_url into the org media library and attaches it to the post', async () => {
     const importFromUrl = vi
       .fn()
