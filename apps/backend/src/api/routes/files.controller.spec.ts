@@ -454,6 +454,32 @@ describe('FilesController', () => {
       ]);
       expect(result).toHaveLength(2);
     });
+
+    it('discards copies made by fulfilled imports when a sibling import fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      const failure = new HttpException('Storage object not found', 404);
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://r2.example.com/copied.png',
+          cleanup,
+        })
+        .mockRejectedValueOnce(failure);
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
+            { name: 'b.png', path: 'https://cdn.example.com/missing.png', folderId: 'f-1' },
+          ],
+        } as any)
+      ).rejects.toBe(failure);
+
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(mockBulkSave).not.toHaveBeenCalled();
+    });
   });
 
   // ---------------------------------------------------------------------------

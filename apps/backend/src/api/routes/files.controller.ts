@@ -57,6 +57,13 @@ import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limit
 const TMP_UPLOAD_DIR = path.join(tmpdir(), 'postmill-uploads');
 try { mkdirSync(TMP_UPLOAD_DIR, { recursive: true }); } catch {}
 
+/** A bulk-save item after its storage import resolved the persisted path. */
+type BulkSaveMediaItem = BulkSaveMediaDto['items'][number] & {
+  fileSize: number;
+  /** Remove a cross-provider copy if the batch or row save fails. */
+  cleanup?: () => Promise<void>;
+};
+
 @ApiTags('Files')
 @Controller('/files')
 export class FilesController {
@@ -473,18 +480,47 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
+    // Track the first rejection in the order it happens: that is the error
+    // `Promise.all` surfaced before this settled fan-out.
+    let firstFailure: { error: unknown } | undefined;
+    const settled = await Promise.allSettled(
       body.items.map(async (item) => {
-        const imported = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return {
-          ...item,
-          path: imported.path,
-          fileSize: imported.fileSize,
-          ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
-        };
+        try {
+          const imported = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+          return {
+            ...item,
+            path: imported.path,
+            fileSize: imported.fileSize,
+            ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+          };
+        } catch (err) {
+          firstFailure ??= { error: err };
+          throw err;
+        }
       })
     );
-    return this._fileService.bulkSave(org.id, items);
+
+    const fulfilled: BulkSaveMediaItem[] = [];
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        fulfilled.push(result.value);
+      }
+    }
+
+    if (firstFailure) {
+      // Imports run concurrently, so a later item can fail after an earlier
+      // cross-provider import already copied bytes into the destination
+      // provider. Remove those copies before surfacing the first failure so
+      // the rejected batch leaves no orphaned objects behind.
+      await Promise.all(
+        fulfilled.map((item) =>
+          item.cleanup ? item.cleanup().catch(() => undefined) : undefined
+        )
+      );
+      throw firstFailure.error;
+    }
+
+    return this._fileService.bulkSave(org.id, fulfilled);
   }
 
   @Post('/:id/usage')
