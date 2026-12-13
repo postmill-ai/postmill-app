@@ -195,4 +195,41 @@ describe('customFetch afterRequest', () => {
       response
     );
   });
+
+  it('leaves the refusal body readable for the caller after the handler reads it', async () => {
+    const response = makeResponse(402, { message: 'Payment required' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchWithDialog = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, observed) => {
+        // The dialog consumes its copy of the message without cloning again.
+        await observed.json();
+        return false;
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithDialog('/files/save-media', { method: 'POST' })
+    );
+
+    await expect(settled.json()).resolves.toEqual({
+      message: 'Payment required',
+    });
+  });
+
+  it('does not clone a successful response', async () => {
+    const response = makeResponse(200, { id: 'saved' });
+    const clone = vi.spyOn(response, 'clone');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchOk = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => true,
+    });
+
+    await settleWithin(fetchOk('/files/save-media', { method: 'POST' }));
+
+    expect(clone).not.toHaveBeenCalled();
+  });
 });

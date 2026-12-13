@@ -31,6 +31,10 @@ export interface Params {
    * dialogs). Its boolean return value is legacy: the wrapper always settles
    * with the response, so a handled refusal still reaches the caller, which
    * must check `response.ok`. Returning `false` must never strand a caller.
+   *
+   * Failure responses are passed as a clone, so a handler that reads the body
+   * (the payment dialog needs the server's message) cannot consume it for the
+   * caller — the caller still needs that body to explain the refusal.
    */
   afterRequest?: (
     url: string,
@@ -76,14 +80,24 @@ export const customFetch = (
         : {}),
     });
 
+    if (params?.afterRequest) {
+      // Hand the handler a clone of failure responses: it may read the body
+      // (the billing dialog shows the server's message) and the caller must
+      // still be able to read the same body to explain the refusal after the
+      // dialog closes. Success responses are left alone — cloning a streamed
+      // download (the export dialog fetches files through this wrapper) would
+      // buffer it.
+      const observed = fetchRequest.ok ? fetchRequest : fetchRequest.clone();
+      await params.afterRequest(url, options, observed);
+    }
+
     // `afterRequest` may already have acted on the response (402 payment
     // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
     // mean "handled". The caller still needs a settled promise so it can clear
     // its in-progress UI; returning a never-settling promise left composer
     // locks, "Merging…" states and the Designer's generating spinner stuck
     // until the user cancelled or reloaded the original tab. Hand back the
-    // response instead; handlers must clone before reading the body.
-    await params?.afterRequest?.(url, options, fetchRequest);
+    // response instead.
     return fetchRequest;
   };
 };

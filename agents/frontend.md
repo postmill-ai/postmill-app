@@ -67,7 +67,10 @@ What the fetch wrapper does automatically:
   **406 → finish-trial dialog**. The wrapper always settles and returns the response once
   `afterRequest` finishes; its boolean no longer controls whether the caller sees the response.
   After a 402/403/406 dialog or redirect the caller receives the response, so check `res.ok` and
-  reset any in-progress UI. Handlers must clone before reading the body.
+  reset any in-progress UI (a Transloadit save-media batch confirms the files that persisted and
+  releases the composer lock). `afterRequest` receives a clone of a failure response, so a handler
+  may read the body (the dialog message) without consuming it for the caller; success responses
+  are not cloned.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
