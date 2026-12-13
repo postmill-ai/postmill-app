@@ -85,6 +85,7 @@ export default defineConfig({
       'src/components/launches/continue.integration.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.options.spec.{ts,tsx}',
+      'src/components/launches/ai.trigger.background.spec.{ts,tsx}',
       'src/components/preview/*.spec.{ts,tsx}',
       'src/components/layout/set.timezone.spec.{ts,tsx}',
       'src/components/layout/support.spec.{ts,tsx}',
