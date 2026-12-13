@@ -547,6 +547,35 @@ export class NotificationService {
     );
   }
 
+  /**
+   * A synchronous generation endpoint saved its output to Files. The caller's
+   * request may already be gone (the panel unmounted or the tab navigated
+   * away), so this in-app row is the only durable proof that the paid image
+   * landed. It links straight to the file, so `/files?fileId=<id>` opens the
+   * exact preview instead of a generic library landing.
+   */
+  async notifyGeneratedImageSaved(
+    orgId: string,
+    userId: string,
+    file: { id: string; name: string; path?: string }
+  ) {
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Your generated image is ready',
+      message: `${file.name} was saved to Files.`,
+      link: `/files?fileId=${encodeURIComponent(file.id)}`,
+      metadata: {
+        fileId: file.id,
+        name: file.name,
+        path: file.path,
+        source: 'generated-image',
+      },
+      targetUserIds: [userId],
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyMediaProviderQuota(orgId: string, provider: string) {
     const team = await this._organizationRepository.getTeam(orgId);
     const ownerIds = (team?.users ?? [])
