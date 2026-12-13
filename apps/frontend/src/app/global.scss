@@ -434,18 +434,6 @@ div div .set-font-family {
   font-weight: 400 !important;
 }
 
-.col-calendar:hover:before {
-  content: 'Date passed';
-  color: var(--new-btn-text);
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  white-space: nowrap;
-  opacity: 30%;
-  font-size: 14px;
-}
-
 .loading-shimmer {
   position: relative;
   color: rgba(255, 255, 255, 0.5);
@@ -630,6 +618,19 @@ html[dir='rtl'] [dir='ltr'] {
 .ProseMirror .mention {
   font-weight: bold;
   color: var(--new-btn-primary);
+}
+
+.ProseMirror .social-text-token,
+.preview-social-text {
+  color: var(--new-btn-primary);
+}
+
+[data-text-style='script'] {
+  font-family: cursive;
+}
+
+[data-text-style='small-caps'] {
+  font-variant-caps: small-caps;
 }
 
 /* Inline AI completion. Rendered as a ProseMirror decoration, so it is never

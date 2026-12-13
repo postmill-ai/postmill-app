@@ -30,6 +30,7 @@ import {
 } from './video-element-registry';
 import { captionWordStates } from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
 import { applyTextReveal } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
+import { textForOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import {
   pointsForShape,
   flattenPoints,
@@ -800,7 +801,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
     const clip = output?.tracks.find((track) => track.id === recording.trackId)?.clips
       .find((item) => item.id === clipId);
     if (recordingMovedRef.current && (clip?.motionPath?.points.length ?? 0) >= 2) {
-      state.pushHistory('Record motion path');
+      state.pushHistory('record_motion_path');
       state.finishMotionPathRecording();
     } else {
       state.cancelMotionPathRecording();
@@ -936,7 +937,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
           maskEnabled: true,
         });
       });
-      store.getState().pushHistory('Edit clip geometry');
+      store.getState().pushHistory('edit_clip_geometry');
     }, undefined, () => gestureClipRef.current?.token === token).finally(() => {
       if (commitTokenRef.current === token) commitTokenRef.current = null;
       if (gestureClipRef.current?.token === token) gestureClipRef.current = null;
@@ -1104,11 +1105,14 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
         }
 
         if (trackType === 'text') {
-          const text = applyTextReveal(
-            clip.text || '',
-            clip.textReveal,
-            Math.max(0, playheadMs - clip.startMs),
-            clip.endMs - clip.startMs
+          const text = textForOrientation(
+            applyTextReveal(
+              clip.text || '',
+              clip.textReveal,
+              Math.max(0, playheadMs - clip.startMs),
+              clip.endMs - clip.startMs
+            ),
+            clip.textOrientation
           );
           const fontStyle = `${clip.fontStyle === 'italic' ? 'italic ' : ''}${clip.fontWeight ?? 400}`;
           const hasGradient = !!clip.fillGradient?.stops?.length;
@@ -1310,7 +1314,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
                 }
               }}
               onDragEnd={() => {
-                if (pointMovedRef.current) store.getState().pushHistory('Move motion path point');
+                if (pointMovedRef.current) store.getState().pushHistory('move_motion_path_point');
                 pointMovedRef.current = false;
                 endClipGesture();
                 gestureClipRef.current = null;

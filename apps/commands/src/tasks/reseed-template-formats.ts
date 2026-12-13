@@ -35,6 +35,7 @@ const consistencySummary = (doc: DesignerDoc) => {
   const consistency = analyzeImageFormatConsistency(doc);
   return {
     offCanvasText: consistency.offCanvasText.length,
+    safeZoneOverlaps: consistency.safeZoneOverlaps.length,
     missingLinkedElements: consistency.missingLinkedElements.length,
     unassessed: consistency.unassessed.length,
   };
