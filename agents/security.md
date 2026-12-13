@@ -319,6 +319,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Enforcement: `CollaborationGateway.initialize` and
   `apps/frontend/src/components/media-tools/designer/collaboration.ts`.
 
+## API keys — the membership is the grant
+
+- An API key authenticates only while its granting user has an **enabled**
+  `UserOrganization` row in the key's own organization. `ApiKeysRepository.findActiveByHash`
+  returns `null` otherwise (removed membership = no row, seat-disabled = `disabled: true`),
+  and `resolveApiKeyRole` maps the membership's real role — never synthesize a
+  `member`/`owner` fallback in the middleware or MCP resolver. A membership in a
+  different org never keeps a key alive.
+- Removing a teammate (`OrganizationRepository.deleteTeamMember`) revokes their active
+  API keys for that org in the same transaction as the membership delete, so a later
+  re-invite cannot revive the old credential.
+
 ## Federation (Postmill ID)
 
 - `id_token`s for first-party SSO are **RS256** with the auto-generated instance key

@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { resolveApiKeyRole } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-key.membership';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
@@ -168,15 +169,22 @@ export class PublicAuthMiddleware implements NestMiddleware {
         const userOrg = apiKey.user.organizations?.find(
           (o) => o.organizationId === apiKey.organizationId,
         );
-        const roleKey =
-          userOrg?.roleRef?.key ??
-          (apiKey.user.isSuperAdmin ? 'owner' : 'member');
+        // Fail closed: no enabled membership in the key's own org means the
+        // credential no longer grants an organization context. Never synthesize
+        // a member/owner role for a removed or seat-disabled member.
+        const roleKey = resolveApiKeyRole(apiKey);
+        if (!userOrg || !roleKey) {
+          res
+            .status(HttpStatus.UNAUTHORIZED)
+            .json({ msg: 'Invalid API key' });
+          return;
+        }
         // @ts-ignore
         req.authSource = 'api-key' satisfies PublicAuthSource;
         // @ts-ignore
         req.org = {
           ...apiKey.organization,
-          users: [{ roleId: userOrg?.roleId ?? undefined, users: { role: roleKey } }],
+          users: [{ roleId: userOrg.roleId ?? undefined, users: { role: roleKey } }],
         };
         // @ts-ignore
         req.user = apiKey.user;
