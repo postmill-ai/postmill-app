@@ -181,6 +181,26 @@ describe('video output actions', () => {
     });
   });
 
+  it('selects the inserted hold instead of leaving the primary on the removed clip', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setPlayhead(1500);
+    store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'source' });
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const hold = output.tracks[0].clips[1];
+    // The inspector follows selectedClip, so it must name a live clip; the
+    // original id was replaced by the split and no longer resolves.
+    expect(store.getState().selectedClip).toEqual({
+      outputIndex: 0, trackId, clipId: hold.id,
+    });
+    expect(store.getState().selectedClips).toEqual([{ trackId, clipId: hold.id }]);
+    expect(
+      output.tracks[0].clips.some((clip) => clip.id === store.getState().selectedClip?.clipId)
+    ).toBe(true);
+  });
+
   it('rejects Freeze Frame on a frozen output without history changes', () => {
     const { store, trackId } = videoStore();
     store.getState().setPlayhead(1500);
