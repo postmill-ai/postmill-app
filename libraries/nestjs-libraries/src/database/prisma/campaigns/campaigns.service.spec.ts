@@ -695,6 +695,69 @@ describe('CampaignsService', () => {
     ]);
   });
 
+  it('excludes posts on disconnected channels from summary follower goals', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: null,
+            goals: [{ metric: 'followers', target: 10 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: 'i1',
+            integration: { deletedAt: null },
+            state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+          {
+            id: 'p2',
+            campaignId: 'c1',
+            integrationId: 'disconnected',
+            integration: { deletedAt: new Date('2026-01-15') },
+            state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+          {
+            id: 'p3',
+            campaignId: 'c1',
+            integrationId: null,
+            integration: null,
+            state: 'DRAFT',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue([
+          { entityType: 'INTEGRATION', entityId: 'i2' },
+        ]),
+      },
+      analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(5) },
+    });
+
+    await service.getSummaries('org1', 6);
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1', 'i2'],
+      expect.any(Date),
+      expect.any(Date),
+    );
+  });
+
   it('uses dated clicks, published posts, and post analytics in dashboard goals', async () => {
     const { service, campaignsRepository } = makeService({
       campaignsRepository: {

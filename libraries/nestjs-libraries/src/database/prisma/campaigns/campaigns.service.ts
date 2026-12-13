@@ -343,11 +343,16 @@ export class CampaignsService {
       const taggedItems = hasFollowerGoal
         ? await this._campaignItems.listByCampaign(campaign.id, organizationId)
         : [];
+      // A disconnected channel keeps its historical posts and analytics
+      // snapshots. The summary goal must only follow channels that are still
+      // connected, matching the dashboard/report channel set.
+      const livePostChannelIds = campaignPosts
+        .filter((post) => post.integration?.deletedAt == null)
+        .map((post) => post.integrationId)
+        .filter((id): id is string => typeof id === 'string');
       const integrationIds = [
         ...new Set([
-          ...campaignPosts
-            .map((post) => post.integrationId)
-            .filter((id): id is string => typeof id === 'string'),
+          ...livePostChannelIds,
           ...taggedItems
             .filter((item) => item.entityType === 'INTEGRATION')
             .map((item) => item.entityId),
