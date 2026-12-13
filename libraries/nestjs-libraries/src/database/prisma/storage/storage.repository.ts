@@ -111,7 +111,10 @@ export class StorageRepository {
   // Source = files whose bytes live on that backend. File.storageProviderId is
   // the provenance recorded at write time; null means the platform base. Folder
   // ancestry is deliberately NOT used: a folder can be detached from its mount
-  // without moving the bytes.
+  // without moving the bytes, and a descendant folder with no direct provider id
+  // inherits the nearest mount root at runtime. Because the File row records the
+  // backend that actually holds the bytes, selecting on it includes those
+  // descendant-folder files instead of stopping at the mount root (KAN-1244).
   #sourceMediaWhere(
     orgId: string,
     source: { id: string; type: StorageProviderType }
