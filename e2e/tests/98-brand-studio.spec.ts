@@ -410,6 +410,7 @@ test('editor uses two Brand Kits, Knowledge, and persistent Designer modes', asy
   await expect(page.getByText('Off-brand elements detected', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Remove logo', exact: true }).click();
+  // toggleLogo persists the change without awaiting the PUT, so wait for the refreshed brand list.
   await expect.poll(
     () => state.brands.find((brand) => brand.id === 'brand-b')?.logoFileIds,
   ).toEqual([]);
