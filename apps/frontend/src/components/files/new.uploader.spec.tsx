@@ -214,6 +214,26 @@ describe('useUppyUploader', () => {
     expect(FakeXMLHttpRequest.requests).toHaveLength(0);
   });
 
+  it('shows an oversized file name literally instead of HTML-escaping it', async () => {
+    const { uppy } = setup({
+      validateBeforeAdd: true,
+      allowedFileTypes: 'application/pdf',
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    expect(() =>
+      uppy.addFile(
+        makeFile('R&D <final>.pdf', 'application/pdf', 60 * 1024 ** 2)
+      )
+    ).toThrow();
+
+    const message = 'R&D <final>.pdf is 60 MB; the document limit is 50 MB.';
+    expect(uppy.getState().info).toContainEqual(
+      expect.objectContaining({ type: 'error', message })
+    );
+    expect(mockToast).toHaveBeenCalledWith(message, 'warning');
+  });
+
   it('uses the composer allowlist instead of claiming MOV and WebM are supported', async () => {
     const { uppy } = setup({
       validateBeforeAdd: true,
