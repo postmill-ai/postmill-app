@@ -145,6 +145,24 @@ describe('resolveToolShortcut', () => {
     );
   });
 
+  it('cycles away from a hidden AI-only tool when AI is unavailable', () => {
+    // Object Selection can still be active when AI is turned off — it was
+    // selectable from the selection toolbar while AI was on — so Shift+W must
+    // leave it for the group's AI-free tool instead of cycling in place.
+    expect(resolveToolShortcut('w', true, 'object-select', { 'select-object': 'object-select' }, false)).toBe(
+      'quick-select'
+    );
+  });
+
+  it('never resolves an AI-only tool for any group when AI is unavailable', () => {
+    for (const group of TOOL_GROUPS) {
+      for (const shiftKey of [false, true]) {
+        const next = resolveToolShortcut(group.shortcut, shiftKey, group.tools[0].id, {}, false);
+        if (next) expect(getTool(next)?.requiresAi).toBeFalsy();
+      }
+    }
+  });
+
   it('still resolves AI-only tools when AI is available', () => {
     expect(resolveToolShortcut('w', false, 'move', noMemory)).toBe('object-select');
     expect(resolveToolShortcut('w', false, 'move', noMemory, true)).toBe('object-select');
