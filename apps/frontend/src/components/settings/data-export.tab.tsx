@@ -91,7 +91,7 @@ export const DataExportTab: React.FC = () => {
         title={t('data_export', 'Organization export')}
         description={t('data_export_description', 'Download a restorable archive of your organization, including files and provider credentials protected by your passphrase.')}
       />
-      <form onSubmit={createExport} className="max-w-[560px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
+      <form method="post" onSubmit={createExport} className="max-w-[560px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
         <Input
           name="passphrase"
           type="password"

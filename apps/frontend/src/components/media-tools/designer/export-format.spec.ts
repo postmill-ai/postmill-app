@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DesignerExportError,
   EXPORT_REQUEST_TIMEOUT_MS,
-  MAX_UPLOAD_BYTES,
+  MAX_EXPORT_BYTES,
   RENDER_RETRY_BACKOFF_MS,
   getDefaultFormat,
   renderOutputWithFallback,
@@ -48,9 +48,19 @@ afterEach(() => {
 });
 
 describe('renderWithFormatFallback', () => {
+  it('keeps the requested scale for a render between 10 and 50 MB', async () => {
+    const render = vi.fn().mockResolvedValue(blob(20 * 1024 * 1024));
+
+    const result = await renderWithFormatFallback('png', 0.92, 3, render);
+
+    expect(result).toMatchObject({ usedScale: 3, usedQuality: 0.92 });
+    expect(render).toHaveBeenCalledOnce();
+    expect(render).toHaveBeenCalledWith('png', 0.92, 3);
+  });
+
   it('keeps PNG selected while reducing scale', async () => {
     const render = vi.fn()
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(blob(100));
 
     const result = await renderWithFormatFallback('png', 0.92, 3, render);
@@ -64,7 +74,7 @@ describe('renderWithFormatFallback', () => {
 
   it('reduces JPEG quality before reducing scale', async () => {
     const render = vi.fn()
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(blob(100));
 
     const result = await renderWithFormatFallback('jpeg', 0.92, 3, render);
@@ -77,8 +87,8 @@ describe('renderWithFormatFallback', () => {
 
   it('keeps transparent PNG selected down to 1x', async () => {
     const render = vi.fn()
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(blob(100));
 
     const result = await renderWithFormatFallback('transparent', 0.92, 3, render);
@@ -93,10 +103,10 @@ describe('renderWithFormatFallback', () => {
   });
 
   it('fails with an actionable message instead of substituting JPEG', async () => {
-    const render = vi.fn().mockResolvedValue(blob(MAX_UPLOAD_BYTES + 1));
+    const render = vi.fn().mockResolvedValue(blob(MAX_EXPORT_BYTES + 1));
 
     await expect(renderWithFormatFallback('png', 0.92, 3, render)).rejects.toThrow(
-      'Could not reduce PNG under 10 MB. Choose a smaller scale or JPEG.'
+      'Could not reduce PNG under 50 MB. Choose a smaller scale or JPEG.'
     );
     expect(render).toHaveBeenCalledTimes(3);
     expect(render.mock.calls.every(([format]) => format === 'png')).toBe(true);
@@ -128,7 +138,7 @@ describe('renderOutputWithFallback', () => {
 
   it('preserves JPEG while reducing quality before scale', async () => {
     const fetchFn = vi.fn()
-      .mockResolvedValueOnce(responseBlob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(responseBlob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(responseBlob(100));
     const result = await renderOutputWithFallback(doc, output, 'jpeg', 0.92, 3, fetchFn);
     const qualities = fetchFn.mock.calls.map(([, init]) => JSON.parse(init.body).quality);
@@ -140,7 +150,7 @@ describe('renderOutputWithFallback', () => {
   });
 
   it('keeps JPEG at 3x when the actual blob is within the upload limit', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(responseBlob(MAX_UPLOAD_BYTES));
+    const fetchFn = vi.fn().mockResolvedValue(responseBlob(MAX_EXPORT_BYTES));
 
     const result = await renderOutputWithFallback(doc, output, 'jpeg', 0.92, 3, fetchFn);
 

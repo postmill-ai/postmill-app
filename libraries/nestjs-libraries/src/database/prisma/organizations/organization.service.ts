@@ -89,6 +89,18 @@ export class OrganizationService {
     return this._organizationRepository.getOrgById(id);
   }
 
+  getPauseState(id: string) {
+    return this._organizationRepository.getPauseState(id);
+  }
+
+  pause(id: string, userId: string, pausedAt: Date) {
+    return this._organizationRepository.pause(id, userId, pausedAt);
+  }
+
+  resume(id: string) {
+    return this._organizationRepository.resume(id);
+  }
+
   getUserOrg(id: string) {
     return this._organizationRepository.getUserOrg(id);
   }

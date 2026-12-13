@@ -54,6 +54,28 @@ describe('shared video text style controls', () => {
     });
   });
 
+  it('writes gradient drifts silently and commits once on release', () => {
+    const set = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <FillSection
+        element={{ fillGradient: {
+          type: 'linear', angle: 0,
+          stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+        } }}
+        set={set}
+        onCommit={onCommit}
+      />
+    );
+    const stop = screen.getByRole('button', { name: 'Gradient stop 1' });
+    fireEvent.pointerDown(stop, { pointerId: 1, clientX: 20 });
+    fireEvent.pointerMove(stop, { pointerId: 1, clientX: 30 });
+    expect(set).toHaveBeenLastCalledWith(expect.anything(), false);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.pointerUp(stop, { pointerId: 1 });
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
+
   it.each(['#000000', '#FFFFFF'])('uses the caller default %s for an empty text fill', (defaultColor) => {
     const setFill = vi.fn();
     render(<FillSection element={{}} set={setFill} defaultColor={defaultColor} />);

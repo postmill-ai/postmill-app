@@ -135,7 +135,7 @@ export async function openDesign(page: Page, designId: string): Promise<unknown>
   expect(response.status(), 'the saved design must load').toBe(200);
   const payload: unknown = await response.json();
   await expect(page.getByLabel('Design name', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved', { timeout: 90_000 });
   return payload;
 }
 
@@ -199,7 +199,7 @@ export async function saveDesign(
   const response = await responsePromise;
   expect(response.status(), 'the design save must succeed').toBe(200);
   const payload: unknown = response.request().postDataJSON();
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Design save status' })).toContainText('Saved');
   return payload;
 }
 

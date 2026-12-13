@@ -538,6 +538,7 @@ ${stripExportsNamespace(mediaGeometrySource())}
     const gradientCtx = buffer ? textScratchCtx : ctx;
     const textOptions = {
       text,
+      textOrientation: clip.textOrientation,
       width: props.width,
       height: props.height,
       fontSize: props.fontSize,
