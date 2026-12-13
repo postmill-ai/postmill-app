@@ -89,6 +89,7 @@ import { useUppyUploader } from './new.uploader';
 
 const renderUploader = (folderId: string | null = null) => {
   const onUploadSuccess = vi.fn();
+  const onFileUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
   const hook = renderHook(() =>
@@ -96,11 +97,12 @@ const renderUploader = (folderId: string | null = null) => {
       folderId,
       allowedFileTypes: 'image/*',
       onUploadSuccess,
+      onFileUploadSuccess,
       onStart,
       onEnd,
     })
   );
-  return { ...hook, onUploadSuccess, onStart, onEnd };
+  return { ...hook, onUploadSuccess, onFileUploadSuccess, onStart, onEnd };
 };
 
 const transloaditComplete = (items: Array<{ name: string; userMeta?: Record<string, unknown> }>) => ({
@@ -193,7 +195,7 @@ describe('useUppyUploader — Transloadit saves', () => {
       });
     });
 
-    const { onUploadSuccess, onEnd } = renderUploader();
+    const { onUploadSuccess, onFileUploadSuccess, onEnd } = renderUploader();
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
 
     await hoisted.FakeUppy.instance.emit(
@@ -204,6 +206,7 @@ describe('useUppyUploader — Transloadit saves', () => {
     // The error envelope is not a File row, so the host is never told the
     // upload succeeded and the user gets a sticky notice naming the file.
     expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
     expect(toastShow).toHaveBeenCalledWith(
       expect.stringContaining('asset.jpg'),
       'warning',
@@ -266,7 +269,7 @@ describe('useUppyUploader — Transloadit saves', () => {
       });
     });
 
-    const { onUploadSuccess } = renderUploader();
+    const { onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
 
     await hoisted.FakeUppy.instance.emit(
@@ -278,6 +281,11 @@ describe('useUppyUploader — Transloadit saves', () => {
     expect(onUploadSuccess.mock.calls[0][0]).toEqual([
       { id: 'id-saved.png', name: 'saved.png', path: '/uploads/saved.png' },
     ]);
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith({
+      id: 'id-saved.png',
+      name: 'saved.png',
+    });
     expect(toastShow).toHaveBeenCalledTimes(1);
     expect(toastShow.mock.calls[0][0]).toContain('missing.png');
     expect(toastShow.mock.calls[0][0]).not.toContain('saved.png');
@@ -342,7 +350,7 @@ describe('useUppyUploader — Transloadit saves', () => {
       });
     });
 
-    const { onUploadSuccess } = renderUploader();
+    const { onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
 
     await hoisted.FakeUppy.instance.emit(
@@ -350,6 +358,11 @@ describe('useUppyUploader — Transloadit saves', () => {
       transloaditComplete([{ name: 'first.png' }, { name: 'second.png' }])
     );
 
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(1, {
+      id: 'id-first.png',
+      name: 'first.png',
+    });
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
     expect(onUploadSuccess.mock.calls[0][0]).toEqual([
       { id: 'id-first.png', name: 'first.png', path: '/uploads/first.png' },
