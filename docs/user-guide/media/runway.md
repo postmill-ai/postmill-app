@@ -22,7 +22,7 @@ The studio follows the standard Studio Kit flow: pick inputs, click **Generate**
 ## Caveats
 
 - **Image → Video requires a source image** — there is no raw text-to-video tab.
-- **Gen-3 Alpha Turbo is retired.** Runway retired `gen3a_turbo` on July 30, 2026; requests using that model fail. The studio offers Gen-4 Turbo, and a saved Gen-3 Alpha Turbo default falls back to Gen-4 Turbo.
+- **Gen-3 Alpha Turbo is retired.** Runway retired `gen3a_turbo` on July 30, 2026; requests using that model fail. The studio offers Gen-4 Turbo. A saved Gen-3 Alpha Turbo default is auto-resolved again — to Gen-4 Turbo when Runway is your auto-selected image-to-video provider, or to your other auto-selected provider otherwise.
 - Video jobs are async and complete via polling; Runway does not send a webhook.
 - **Text → Image** runs on Runway's task API, but the studio polls internally so the result appears synchronous.
 - Requests are pinned to Runway API version `2024-11-06`.
