@@ -96,6 +96,26 @@ describe('ApiKeysSection list load', () => {
     }
   );
 
+  it('shows the error state when the list request rejects at the network level', async () => {
+    mockFetchFn.mockImplementation((url: string) => {
+      if (url === '/user/api-keys') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    render(<ApiKeysSection />, { wrapper });
+
+    expect(await screen.findByText('Failed to load API keys')).toBeTruthy();
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Try again' })
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('No API keys yet. Create one to get started.')
+    ).toBeNull();
+  });
+
   it('retries the list and renders the keys after a transient failure', async () => {
     let listCalls = 0;
     mockFetchFn.mockImplementation((url: string) => {
