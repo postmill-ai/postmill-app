@@ -24,6 +24,7 @@ import {
   UpdateNotificationPreferenceDto,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
+import { DesignerExportCompleteDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/designer-export-complete.dto';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 
 @ApiTags('Notifications')
@@ -89,6 +90,21 @@ export class NotificationsController {
     @GetOrgFromRequest() organization: Organization
   ) {
     await this._notificationsService.markAllAsRead(organization.id, user.id);
+    return { success: true };
+  }
+
+  @Post('/designer-export-complete')
+  async designerExportComplete(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() organization: Organization,
+    @Body() body: DesignerExportCompleteDto
+  ) {
+    await this._notificationsService.notifyDesignerExportCompleted(
+      organization.id,
+      user.id,
+      body.count,
+      body.folderId
+    );
     return { success: true };
   }
 

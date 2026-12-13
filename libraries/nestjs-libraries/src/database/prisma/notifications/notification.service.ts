@@ -536,6 +536,32 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A Designer static export finished after its dialog closed. The files are
+   * already in the Files library, but the dialog can no longer show its
+   * results list, so leave the initiator a persistent in-app notice (the
+   * frontend also shows an immediate toast with a Files link).
+   */
+  async notifyDesignerExportCompleted(
+    orgId: string,
+    userId: string,
+    count: number,
+    folderId?: string
+  ) {
+    const link = folderId ? `/files?folderId=${encodeURIComponent(folderId)}` : '/files';
+    const noun = count === 1 ? 'file' : 'files';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Designer export finished',
+      message: `${count} exported ${noun} finished saving to Files after the export dialog closed.`,
+      link,
+      metadata: { count, source: 'designer-export', ...(folderId ? { folderId } : {}) },
+      targetUserIds: [userId],
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;
