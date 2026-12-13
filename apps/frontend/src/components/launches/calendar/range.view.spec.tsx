@@ -11,16 +11,27 @@ import {
 import { render, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import timezonePlugin from 'dayjs/plugin/timezone';
 import utc from 'dayjs/plugin/utc';
 import { RangeView } from './range.view';
 
 dayjs.extend(isoWeek);
+dayjs.extend(timezonePlugin);
 dayjs.extend(utc);
 
-const state = { start: '2026-11-01', end: '2026-11-07' };
+const state = {
+  start: '2026-11-01',
+  end: '2026-11-07',
+  timezone: 'America/Los_Angeles',
+};
 
 vi.mock('./context', () => ({
-  useCalendar: () => ({ startDate: state.start, endDate: state.end }),
+  useCalendar: () => ({
+    startDate: state.start,
+    endDate: state.end,
+    timezone: state.timezone,
+    userTimezone: state.timezone,
+  }),
 }));
 
 vi.mock('./grid', () => ({
@@ -32,6 +43,17 @@ vi.mock('./grid', () => ({
 vi.mock('./helpers', () => ({
   convertTimeFormatBasedOnLocality: (time: number) => `${time}:00`,
   hours: Array.from({ length: 24 }, (_, i) => i),
+}));
+
+// The time axis is what reads each column's base date. Expose the instants it
+// receives so the spec can assert each column starts at midnight in its zone.
+vi.mock('./time-axis', () => ({
+  TimeAxisLabel: ({ dates }: { dates: dayjs.Dayjs[] }) => (
+    <div
+      data-testid="time-axis"
+      data-instants={dates.map((date) => date.valueOf()).join(',')}
+    />
+  ),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -55,9 +77,18 @@ const expectedDates = (start: string, end: string) => {
   );
 };
 
+const renderedColumnStarts = () =>
+  (screen.getAllByTestId('time-axis')[0].getAttribute('data-instants') as string)
+    .split(',')
+    .map(Number);
+
+const midnightIn = (date: string, calendarZone: string) =>
+  dayjs.tz(`${date}T00:00`, calendarZone).valueOf();
+
 const renderRange = (start: string, end: string, calendarZone: string) => {
   state.start = start;
   state.end = end;
+  state.timezone = calendarZone;
   vi.stubGlobal('localStorage', { getItem: () => calendarZone });
   render(<RangeView />);
   return renderedDates();
@@ -83,6 +114,7 @@ describe('RangeView', () => {
     vi.unstubAllGlobals();
     state.start = '2026-11-01';
     state.end = '2026-11-07';
+    state.timezone = 'America/Los_Angeles';
   });
 
   it('renders distinct day columns across the DST change', () => {
@@ -128,6 +160,26 @@ describe('RangeView', () => {
       expect(dates).toEqual(expected);
       expect(screen.getAllByTestId('calendar-day')).toHaveLength(
         expected.length * 24
+      );
+    }
+  );
+
+  // Stepping days from one zoned value keeps its starting offset, so after a
+  // shift each column's hour rows start an hour off midnight. Rebuilding every
+  // column from its calendar date fixes the instant the time axis and hour rows
+  // see, not just its label.
+  it.each([
+    ['Europe/Berlin', '2026-10-25', '2026-10-28'],
+    ['Europe/Berlin', '2026-03-29', '2026-04-01'],
+    ['America/Los_Angeles', '2026-11-01', '2026-11-04'],
+    ['Antarctica/Troll', '2026-03-28', '2026-03-31'],
+  ])(
+    '%s range %s..%s starts every column at midnight in the calendar zone',
+    (calendarZone, start, end) => {
+      renderRange(start, end, calendarZone);
+      const expected = expectedDates(start, end);
+      expect(renderedColumnStarts()).toEqual(
+        expected.map((date) => midnightIn(date, calendarZone))
       );
     }
   );
