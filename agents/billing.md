@@ -51,7 +51,8 @@ Effective limits merge in exactly one place: **`mergeEffectiveLimits(base, subsc
 each `ADDONS[type]` extra column + manual overrides (overrides win last, replacing base+add-ons).
 Channels are special: the persisted `totalChannels` column is the base, not `options.channel`.
 All four readers go through it: `PermissionsService` enforcement, the storage upload quota
-(`storage.service.ts` `assertWithinQuota`), the channel-enable gate
+(`storage.service.ts` `assertWithinQuota`, after resolving the subscription through
+`isSubscriptionLive`), the channel-enable gate
 (`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
 (`dashboard.service.ts`). Never re-implement the merge at a call site.
 
@@ -88,7 +89,10 @@ organization's grace state or tier. Recovery clears the marker in `PaymentsServi
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
-Adapters must never translate an outage into `null`.
+Adapters must never translate an outage into `null`. The storage quota applies the shared
+`isSubscriptionLive` rule (lapsed grace, soft-delete, or more than 24h past `cancelAt`) before
+merging add-ons and overrides, so the generation pre-flight refuses at the same tier boundary as
+the STORAGE billing policy.
 
 ## Super-admin scope
 
