@@ -335,7 +335,18 @@ export class MediaController {
       return false;
     }
     const output = (image as { output: string }).output;
-    const saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    let saved: { id: string; path: string; name: string };
+    try {
+      saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    } catch (err) {
+      // The provider call is already paid for by the time the save runs, so a
+      // failed save must leave a durable, requester-targeted record instead of
+      // only a transient error. The image itself was discarded (saveUrlToFile
+      // removes a written object it could not file), and this notice is the
+      // retry guidance.
+      await this._notifyGeneratedImageNotSaved(org.id, user?.id, err);
+      throw err;
+    }
     try {
       // The caller may have closed the panel or navigated away while this
       // synchronous request was still running, so leave a durable in-app row
@@ -348,6 +359,28 @@ export class MediaController {
       );
     }
     return saved;
+  }
+
+  private async _notifyGeneratedImageNotSaved(
+    orgId: string,
+    userId: string | undefined,
+    err: unknown
+  ) {
+    if (!userId) return;
+    const quotaRefusal =
+      err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+    try {
+      await this._notificationService.notifyGeneratedImageNotSaved(
+        orgId,
+        userId,
+        quotaRefusal ? 'storage-quota' : 'save-failed'
+      );
+    } catch (notifyErr) {
+      // Never mask the save failure because the notice failed.
+      this._logger.warn(
+        `Generated image loss notification failed: ${(notifyErr as Error).message}`
+      );
+    }
   }
 
   @Post('/remove-background')

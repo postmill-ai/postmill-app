@@ -649,6 +649,38 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A synchronous generation route was billed by the provider, but the result
+   * could not be filed: the organization was over its hosted storage cap, or
+   * the save itself failed. The output is discarded, so this in-app row is the
+   * only durable record the requester gets — it explains that the generation
+   * was paid for and how to retry. Callers treat it as best-effort.
+   */
+  async notifyGeneratedImageNotSaved(
+    orgId: string,
+    userId: string,
+    reason: 'storage-quota' | 'save-failed'
+  ) {
+    const overQuota = reason === 'storage-quota';
+    const title = overQuota
+      ? 'Generated image not saved — storage is full'
+      : 'Generated image not saved';
+    const message = overQuota
+      ? 'Your image was generated and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then generate again.'
+      : 'Your image was generated and billed, but saving it to Files failed, so nothing was kept. Generate again when storage is available.';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title,
+      message,
+      link: overQuota ? '/billing' : '/files',
+      metadata: { reason, requestedBy: userId },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;
