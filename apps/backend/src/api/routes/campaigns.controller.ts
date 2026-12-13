@@ -10,6 +10,7 @@ import {
   Put,
   Query,
   Res,
+  StreamableFile,
 } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
 import { Response } from 'express';
@@ -237,7 +238,18 @@ export class CampaignsController {
     @Query('format') format: 'json' | 'csv' | 'pdf' = 'json',
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this._reportService.dispatchReport(id, org.id, format, res);
+    const report = await this._reportService.dispatchReport(id, org.id, format, res);
+    if (format === 'pdf') {
+      // A raw Buffer returned through the Express adapter's object branch is
+      // JSON-serialized (`{ type: 'Buffer', data: [...] }`) even though the
+      // Content-Type is application/pdf. StreamableFile takes the adapter's
+      // binary path, so the response body is the actual PDF bytes.
+      return new StreamableFile(report, {
+        type: 'application/pdf',
+        disposition: `attachment; filename="campaign-${id}.pdf"`,
+      });
+    }
+    return report;
   }
 
   @Post('/:id/copy')
