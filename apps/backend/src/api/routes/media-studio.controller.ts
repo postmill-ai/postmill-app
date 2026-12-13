@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Query, UseFilters } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { ApiTags } from '@nestjs/swagger';
@@ -10,6 +10,7 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { Organization, User } from '@prisma/client';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
 import { MediaStudioGenerateDto } from '@postmill-ai/nestjs-libraries/dtos/media-studio/media-studio.generate.dto';
+import { ReplicateBudgetFilter } from '@postmill-ai/backend/api/routes/replicate-budget.filter';
 
 // Generic studio endpoint shared by every descriptor-driven provider studio (Runway,
 // Luma, MiniMax, Kling, …). No provider-specific code — the adapter + descriptor carry
@@ -62,6 +63,10 @@ export class MediaStudioController {
   @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 15, ttl: 60000 } })
+  // A Replicate generation on this generic route is budget-gated by
+  // MediaStudioService (KAN-1621); map the refusal to the same 429 envelope as
+  // /media/replicate/run/*. Other providers never raise BudgetExceeded here.
+  @UseFilters(ReplicateBudgetFilter)
   async generate(
     @Param('provider') provider: string,
     @Body() body: MediaStudioGenerateDto,

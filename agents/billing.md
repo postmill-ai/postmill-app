@@ -192,7 +192,10 @@ super-admin branch to the billing path.
   media facade's conservative per-operation estimate, so an unpriced community model still
   reserves and records spend. `AIMediaJob.costUsd` is written only after that spend row
   exists, so a rejected submission stays uncharged and the reversal path leaves the ledger
-  untouched.
+  untouched. The generic descriptor-driven studio route
+  (`POST /media/studio/replicate/generate` → `MediaStudioService.generate`) is a second
+  entrance to the same org key and applies the same admission/charge/reversal contract; a
+  storage failure after provider completion keeps the charge.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
