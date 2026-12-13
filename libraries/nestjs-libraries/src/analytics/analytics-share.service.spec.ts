@@ -88,6 +88,7 @@ describe('AnalyticsShareService (7.6)', () => {
           integrationId: 'i1', // internal id — MUST NOT leak
           name: 'My Instagram',
           identifier: 'instagram',
+          providerName: 'Instagram',
           picture: 'https://cdn/secret.png', // MUST NOT leak
           kpis: [{ metric: 'followers', total: 100 }],
         },
@@ -117,11 +118,12 @@ describe('AnalyticsShareService (7.6)', () => {
     expect(serialized).not.toContain('integrationId');
     expect(serialized).not.toContain('secret.png');
 
-    // byChannel entries expose only name + identifier + kpis.
+    // byChannel entries expose only name + identifier + providerName + kpis.
     expect(report!.byChannel).toEqual([
       {
         name: 'My Instagram',
         identifier: 'instagram',
+        providerName: 'Instagram',
         kpis: [{ metric: 'followers', total: 100 }],
       },
     ]);

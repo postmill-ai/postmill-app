@@ -12,7 +12,9 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 const createMockInngestModule = (functionCount = 5) =>
   ({
-    getFunctions: vi.fn().mockReturnValue(Array.from({ length: functionCount })),
+    getFunctions: vi.fn().mockReturnValue(Array.from({ length: functionCount }, (_, index) => ({
+      id: () => index === 0 ? 'template-store-submission' : `function-${index}`,
+    }))),
   } as never);
 
 const runRepoMock = { getAllLatest: vi.fn() };
@@ -161,6 +163,7 @@ describe('HealthService', () => {
         fallbackKeyPresent: false,
         serveHandlerRegistered: true,
         functionsRegistered: 5,
+        missingRequiredFunctions: [],
         eventApiReachable: true,
         healthy: true,
       });
@@ -271,6 +274,21 @@ describe('HealthService', () => {
       const result = await service.getHealth();
 
       expect(result.inngest.fallbackKeyPresent).toBe(true);
+    });
+
+    it('reports unhealthy when the template-store submission handler is missing', async () => {
+      safeFetchMock.mockResolvedValue({ ok: true } as Response);
+
+      const service = createHealthService({
+        inngestService: {
+          getFunctions: vi.fn().mockReturnValue([{ id: () => 'media-jobs-poll' }]),
+        },
+      });
+      const result = await service.getHealth();
+
+      expect(result.inngest.serveHandlerRegistered).toBe(true);
+      expect(result.inngest.missingRequiredFunctions).toEqual(['template-store-submission']);
+      expect(result.inngest.healthy).toBe(false);
     });
 
     it('reports unhealthy when no functions are registered', async () => {

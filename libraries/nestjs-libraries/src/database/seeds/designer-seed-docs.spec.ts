@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
+import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/designer-doc/safe-zones';
+import type { DesignerOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import {
   SYSTEM_DESIGN_TEMPLATES,
   DEMO_DESIGNS,
@@ -25,6 +27,26 @@ describe('designer seed docs', () => {
     const out = svc.validate(doc).outputs[0] as { width: number; height: number };
     expect(out.width).toBeGreaterThan(0);
     expect(out.height).toBeGreaterThan(0);
+  });
+
+  it('keeps the Announcement Story CTA above the platform CTA Bar', () => {
+    const template = SYSTEM_DESIGN_TEMPLATES.find((candidate) =>
+      candidate.name === 'Announcement — Instagram Story'
+    )!;
+    const output = template.doc.outputs[0] as DesignerOutput;
+    const zones = getEnforcedSafeZones(output.formatId, output.width, output.height)
+      .filter((zone) => zone.kind === 'obstruction');
+
+    for (const id of ['r-cta', 't-cta']) {
+      const element = output.children.find((candidate) => candidate.id === id)!;
+      for (const zone of zones) {
+        const intersects = element.x < zone.x + zone.width &&
+          element.x + element.width > zone.x &&
+          element.y < zone.y + zone.height &&
+          element.y + element.height > zone.y;
+        expect(intersects, `${id} intersects ${zone.label}`).toBe(false);
+      }
+    }
   });
 
   it('system template names are unique (idempotent upsert key)', () => {
