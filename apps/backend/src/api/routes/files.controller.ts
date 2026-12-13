@@ -106,6 +106,10 @@ export class FilesController {
       query.sort,
       query.order,
       query.limit,
+      // AI-designer intermediates stay hidden for a highlight link too: the
+      // eleven-argument service signature keeps this slot explicit, so the
+      // highlight id can never land in the designer-inclusion flag.
+      undefined,
       query.highlight
     );
   }

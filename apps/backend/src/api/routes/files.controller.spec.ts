@@ -648,6 +648,9 @@ describe('FilesController — listing highlight passthrough', () => {
       undefined,
       undefined,
       undefined,
+      // AI-designer inclusion stays off for a highlight link…
+      undefined,
+      // …and the id reaches the dedicated highlight slot.
       'file-1'
     );
   });
