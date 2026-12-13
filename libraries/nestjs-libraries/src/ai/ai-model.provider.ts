@@ -1077,7 +1077,16 @@ export class AIModelProvider {
               }
               if (value?.type === 'finish') {
                 finishUsage = value.usage;
-                if (value.finishReason === 'error') {
+                // AI SDK v2 emits `finishReason` as a string; v3 adapters
+                // (deepseek, togetherai, fireworks, gateway, …) emit
+                // `{ unified, raw }`, and some map upstream failures to
+                // `unified: 'error'` without an error part. Normalize both
+                // shapes so an error completion is never recorded as success.
+                const finishReason =
+                  typeof value.finishReason === 'string'
+                    ? value.finishReason
+                    : value.finishReason?.unified;
+                if (finishReason === 'error') {
                   // Terminal part with an error reason but no thrown error and
                   // no preceding error part: still a failed attempt.
                   await settleFailure(streamPartError(value));

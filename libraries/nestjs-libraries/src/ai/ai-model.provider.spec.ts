@@ -1329,6 +1329,38 @@ describe('AIModelProvider', () => {
       expect(budget.recordSpend).not.toHaveBeenCalled();
       expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
     });
+
+    it('treats an AI SDK v3 finish part with unified reason error as a failure', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      // v3 adapters (deepseek, togetherai, fireworks, gateway, …) report the
+      // finish reason as `{ unified, raw }` and may map an upstream outage to
+      // `unified: 'error'` without emitting a separate error part.
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: partsStream([
+          { type: 'text-delta', delta: 'partial' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'error', raw: 'insufficient_system_resource' },
+            usage: { inputTokens: 4, outputTokens: 0 },
+          },
+        ]),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        const response = await (model as any).doStream({ prompt: [] });
+        await drain(response.stream);
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
   });
 
   describe('imageModel', () => {
