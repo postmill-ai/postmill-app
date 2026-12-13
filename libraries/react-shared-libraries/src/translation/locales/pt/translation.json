@@ -4932,6 +4932,10 @@
   "failed_to_load_templates": "Falha ao carregar modelos",
   "upload_in_progress": "O upload está em andamento, aguarde e tente novamente.",
   "media_upload_not_available": "Não é possível adicionar mídia a este campo. Adicione-a à sua publicação.",
+  "media_saved_to_files_notice": "A mídia foi salva em Arquivos porque este campo não pode anexá-la.",
+  "media_saved_to_files_inline": "{{count}} envio(s) foram salvos em Arquivos porque este campo não pode anexar mídia.",
+  "thread_finisher_text_only": "Encerramentos de thread publicam apenas texto. As mídias salvas aqui anteriormente estão em Arquivos.",
+  "open_files": "Abrir Arquivos",
   "invalid_value": "Valor inválido",
   "failed_to_update_plug": "Falha ao atualizar plug",
   "plug_updated": "Plug atualizado",
@@ -8956,5 +8960,5 @@
   "designer_submenu_sharpen": "Nitidez",
   "designer_submenu_stylize": "Estilização",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
+  "billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste."
 }

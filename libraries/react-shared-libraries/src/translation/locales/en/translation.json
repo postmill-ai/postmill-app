@@ -4944,6 +4944,10 @@
   "failed_to_load_templates": "Failed to load templates",
   "upload_in_progress": "Upload current in progress, please wait and then try again.",
   "media_upload_not_available": "Media can't be added to this field. Add it to your post instead.",
+  "media_saved_to_files_notice": "Media was saved to Files because this field cannot attach it.",
+  "media_saved_to_files_inline": "{{count}} upload(s) were saved to Files because this field cannot attach media.",
+  "thread_finisher_text_only": "Thread finishers publish text only. Media saved here previously is in Files.",
+  "open_files": "Open Files",
   "invalid_value": "Invalid value",
   "failed_to_update_plug": "Failed to update plug",
   "plug_updated": "Plug updated",
@@ -8950,5 +8954,5 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
+  "billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
 }

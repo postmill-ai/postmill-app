@@ -80,6 +80,18 @@ export const ThreadFinisher = () => {
               </div>
             </div>
           </div>
+          {/* The finisher stores text only, so media dropped here is persisted
+              to the Files library instead of the post. Keep that destination
+              visible — including for rows saved before this notice existed. */}
+          <p className="mt-[8px] text-[12px] text-newTableText">
+            {t(
+              'thread_finisher_text_only',
+              'Thread finishers publish text only. Media added here is saved to Files rather than attached.'
+            )}{' '}
+            <a href="/files" className="font-medium text-btnPrimaryAccent underline">
+              {t('open_files', 'Open Files')}
+            </a>
+          </p>
         </div>
       </div>
     </div>

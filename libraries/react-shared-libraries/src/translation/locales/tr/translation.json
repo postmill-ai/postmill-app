@@ -4927,6 +4927,10 @@
   "failed_to_load_templates": "Şablonlar yüklenemedi",
   "upload_in_progress": "Yükleme devam ediyor, lütfen bekleyin ve tekrar deneyin.",
   "media_upload_not_available": "Bu alana medya eklenemez. Bunun yerine gönderinize ekleyin.",
+  "media_saved_to_files_notice": "Bu alan ekleyemediği için medya Dosyalar'a kaydedildi.",
+  "media_saved_to_files_inline": "Bu alan medya ekleyemediği için {{count}} yükleme Dosyalar'a kaydedildi.",
+  "thread_finisher_text_only": "Konu bitiricileri yalnızca metin yayınlar. Daha önce buraya kaydedilen medya Dosyalar bölümündedir.",
+  "open_files": "Dosyalar'ı aç",
   "invalid_value": "Geçersiz değer",
   "failed_to_update_plug": "Eklenti güncellenemedi",
   "plug_updated": "Eklenti güncellendi",
@@ -8950,5 +8954,5 @@
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
+  "billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
 }

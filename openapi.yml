@@ -4243,6 +4243,25 @@ paths:
           description: ""
       tags:
         - Files
+  /files/saved-notice:
+    post:
+      operationId: FilesController_savedMediaNotice
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SavedMediaNoticeDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        A completed upload whose destination cannot hold media is already a File
+        row (and quota). Record a persistent in-app notice for the uploader so the
+        media is discoverable later instead of only in the passive Files list.
+      tags:
+        - Files
   /files/information:
     post:
       operationId: FilesController_saveMediaInformation
@@ -13265,6 +13284,17 @@ components:
       required:
         - name
         - path
+    SavedMediaNoticeDto:
+      type: object
+      properties:
+        fileIds:
+          minItems: 1
+          maxItems: 50
+          type: array
+          items:
+            type: string
+      required:
+        - fileIds
     SaveMediaInformationDto:
       type: object
       properties:

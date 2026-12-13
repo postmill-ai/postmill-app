@@ -1493,3 +1493,96 @@ describe('FileService — discarding a refused import', () => {
     ).resolves.toBe(false);
   });
 });
+
+describe('FileService — saved-media notice', () => {
+  const rows = [
+    { id: 'file-1', name: 'photo.png', originalName: 'holiday.png' },
+    { id: 'file-2', name: 'clip.mp4', originalName: null },
+  ];
+
+  it('notifies only the uploader about every owned file that was saved', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue(rows) };
+    const notifications = { notify: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      notifications as any
+    );
+
+    const result = await service.notifySavedWithoutDestination(
+      'org-1',
+      'user-1',
+      ['file-1', 'file-2', 'file-1']
+    );
+
+    expect(result).toEqual({ notified: true });
+    expect(repository.getByIds).toHaveBeenCalledWith('org-1', [
+      'file-1',
+      'file-2',
+    ]);
+    expect(notifications.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Media saved to Files',
+        link: '/files',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({
+          reason: 'no-media-destination',
+          fileIds: ['file-1', 'file-2'],
+        }),
+      })
+    );
+    expect(notifications.notify.mock.calls[0][0].message).toContain(
+      'holiday.png, clip.mp4'
+    );
+  });
+
+  it('never announces ids that are not owned by the organization', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([]) };
+    const notifications = { notify: vi.fn() };
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      notifications as any
+    );
+
+    const result = await service.notifySavedWithoutDestination(
+      'org-1',
+      'user-1',
+      ['someone-elses-file']
+    );
+
+    expect(result).toEqual({ notified: false });
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('stays best-effort when the notification chokepoint fails', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([rows[0]]) };
+    const notifications = {
+      notify: vi.fn().mockRejectedValue(new Error('smtp down')),
+    };
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      notifications as any
+    );
+
+    await expect(
+      service.notifySavedWithoutDestination('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });
+  });
+
+  it('supports direct construction without a notification service', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([rows[0]]) };
+    const service = new FileService(repository as any, {} as any);
+
+    await expect(
+      service.notifySavedWithoutDestination('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });  });
+});

@@ -4959,6 +4959,10 @@
   "failed_to_load_templates": "فشل تحميل القوالب",
   "upload_in_progress": "الرفع قيد التقدم، يرجى الانتظار ثم المحاولة مرة أخرى.",
   "media_upload_not_available": "لا يمكن إضافة الوسائط إلى هذا الحقل. أضفها إلى منشورك بدلاً من ذلك.",
+  "media_saved_to_files_notice": "تم حفظ الوسائط في الملفات لأن هذا الحقل لا يستطيع إرفاقها.",
+  "media_saved_to_files_inline": "تم حفظ {{count}} من عمليات الرفع في الملفات لأن هذا الحقل لا يمكنه إرفاق الوسائط.",
+  "thread_finisher_text_only": "تنشر منشورات إنهاء السلسلة النص فقط. الوسائط المحفوظة هنا سابقًا موجودة في الملفات.",
+  "open_files": "فتح الملفات",
   "invalid_value": "قيمة غير صالحة",
   "failed_to_update_plug": "فشل تحديث المكون",
   "plug_updated": "تم تحديث المكون",
@@ -9278,5 +9282,5 @@
   "designer_submenu_sharpen": "حدة",
   "designer_submenu_stylize": "تنميط",
   "designer_submenu_video": "فيديو",
-"billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
+  "billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
 }

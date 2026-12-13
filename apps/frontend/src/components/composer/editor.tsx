@@ -738,6 +738,8 @@ export const Editor: FC<{
   }, [emojiPickerOpen]);
   const t = useT();
   const toaster = useToaster();
+  const fetch = useFetch();
+  const [savedNotice, setSavedNotice] = useState<{ count: number } | null>(null);
   const [editorInstance, setEditorInstance] = useState<any>(null);
   const editorRef = useCallback(
     (instance: { editor: any } | null) => {
@@ -760,6 +762,42 @@ export const Editor: FC<{
     );
   }, [toaster, t]);
 
+  // Some hosts (the thread finisher) intentionally have no media destination
+  // and a host's append handler can fail after the upload has already persisted
+  // the File row. Surface the media instead of losing it silently: toast +
+  // inline notice + a persistent in-app notification that links to Files.
+  const notifySavedToFiles = useCallback(
+    async (result: any[]) => {
+      const saved = (Array.isArray(result) ? result : []).filter(
+        (item) => item && typeof item.id === 'string'
+      );
+      setSavedNotice({ count: Math.max(saved.length, 1) });
+      toaster.show(
+        t(
+          'media_saved_to_files_notice',
+          'Media was saved to Files because this field cannot attach it.'
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+
+      if (!saved.length) {
+        return;
+      }
+
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: saved.map((item) => item.id) }),
+        });
+      } catch {
+        // The toast and inline notice still tell the user where the file went.
+      }
+    },
+    [fetch, toaster, t]
+  );
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
@@ -770,15 +808,22 @@ export const Editor: FC<{
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
-      const attached = appendImages?.(result) !== false;
-      if (!attached) {
-        toaster.show(
-          t(
-            'upload_target_removed',
-            'The post this upload belonged to was removed, so the attachment was not added to another post.'
-          ),
-          'warning'
-        );
+      try {
+        const attached = appendImages?.(result) !== false;
+        if (!attached) {
+          toaster.show(
+            t(
+              'upload_target_removed',
+              'The post this upload belonged to was removed, so the attachment was not added to another post.'
+            ),
+            'warning'
+          );
+        }
+      } catch (error) {
+        // A host append handler can fail after the row was saved (see
+        // KAN-1814). Never lose the media silently when that happens.
+        console.error('Failed to attach uploaded media', error);
+        void notifySavedToFiles(result);
       }
       // The uploader removes only the completed batch's successful files.
       // Clearing the whole queue here would delete a second batch that is
@@ -1130,6 +1175,26 @@ export const Editor: FC<{
             <div>{childButton}</div>
           </div>
         </div>
+        {savedNotice && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-[6px] rounded-[6px] border border-newTableBorder bg-newBgColorInner px-[10px] py-[8px] text-[12px] text-textColor"
+          >
+            <span>
+              {t(
+                'media_saved_to_files_inline',
+                '{{count}} upload(s) were saved to Files because this field cannot attach media.',
+                { count: savedNotice.count }
+              )}
+            </span>
+            <a
+              href="/files"
+              className="font-medium text-btnPrimaryAccent underline"
+            >
+              {t('open_files', 'Open Files')}
+            </a>
+          </div>
+        )}
       </div>
     </div>
     </Fragment>

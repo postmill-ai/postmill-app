@@ -4927,6 +4927,10 @@
   "failed_to_load_templates": "Vorlagen konnten nicht geladen werden",
   "upload_in_progress": "Upload läuft gerade. Bitte warten und erneut versuchen.",
   "media_upload_not_available": "Medien können diesem Feld nicht hinzugefügt werden. Füge sie stattdessen deinem Beitrag hinzu.",
+  "media_saved_to_files_notice": "Medien wurden in Dateien gespeichert, da dieses Feld sie nicht anhängen kann.",
+  "media_saved_to_files_inline": "{{count}} Upload(s) wurden in Dateien gespeichert, da dieses Feld keine Medien anhängen kann.",
+  "thread_finisher_text_only": "Thread-Finisher veröffentlichen nur Text. Zuvor hier gespeicherte Medien befinden sich in Dateien.",
+  "open_files": "Dateien öffnen",
   "invalid_value": "Ungültiger Wert",
   "failed_to_update_plug": "Plug konnte nicht aktualisiert werden",
   "plug_updated": "Plug aktualisiert",
@@ -8950,5 +8954,5 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
+  "billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden."
 }
