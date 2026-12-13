@@ -337,12 +337,24 @@ const NON_COLUMN_OBJECT = new Set(
   )
 );
 
+// PostgreSQL scans identifiers byte by byte too (`scan.l`: `ident_start`
+// `[A-Za-z\200-\377_]`, `ident_cont` `[A-Za-z\200-\377_0-9$]`), so an unquoted
+// name may start with ANY non-ASCII code point - a symbol (`©col`), an emoji or
+// a non-ASCII digit (`٣col`) - not only a Unicode letter. A `\p{L}` start class
+// would treat those names as non-identifiers and miss them. An ASCII digit may
+// not start a name, and `$` may only continue one.
+const IDENTIFIER_WORD = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u;
+const IDENTIFIER = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*$/u;
+// The same classes for text that may also hold whitespace, dots, a quoted
+// identifier or an inheritance `*` (the relation head of an ALTER TABLE).
+const RELATION_HEAD_REST = /^[A-Za-z0-9_$.\s"*\u0080-\u{10FFFF}]*$/u;
+
 // The next token at or after `index` in the original SQL, skipping whitespace
 // and comments: `"` for a quoted identifier (consumed whole), an upper-cased
 // word, or the next character. Reads the original text because masking blanks
 // quoted identifiers, which would make `ADD "y" "Enum" NOT NULL` look like
-// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII letters, so the
-// word pattern is Unicode-aware (`RENAME café TO …`).
+// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII characters, so
+// the word pattern is Unicode-aware (`RENAME café TO …`, `DROP ©col`).
 function tokenAt(sql, index) {
   let i = index;
   for (;;) {
@@ -381,7 +393,7 @@ function tokenAt(sql, index) {
     }
     return { token: '"', start, end: j };
   }
-  const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 128));
+  const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
   return word
     ? { token: word[0].toUpperCase(), start, end: i + word[0].length }
     : { token: sql[i] ?? '', start, end: i + 1 };
@@ -390,7 +402,7 @@ function tokenAt(sql, index) {
 // True when `token` is an identifier: a quoted identifier or a word (PostgreSQL
 // keywords are identifiers in the action operand position too).
 function isIdentifierToken(token) {
-  return token === '"' || /^[\p{L}_][\p{L}\p{N}_$]*$/u.test(token);
+  return token === '"' || IDENTIFIER.test(token);
 }
 
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
@@ -420,7 +432,7 @@ function startsAlterTableAction(masked, index) {
   const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/.exec(head);
   if (!alterTable) return false;
   const rest = head.slice(alterTable.index + alterTable[0].length);
-  return /,\s*$/.test(rest) || /^[\p{L}\p{N}_$.\s"*]*$/u.test(rest);
+  return /,\s*$/.test(rest) || RELATION_HEAD_REST.test(rest);
 }
 
 // True when the string literal / dollar-quoted body at `index` executes at

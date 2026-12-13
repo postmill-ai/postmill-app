@@ -549,6 +549,42 @@ test('does not widen non-column operations for unquoted non-ASCII names', () => 
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('flags names that start with a non-ASCII symbol or digit', () => {
+  // Regression for KAN-1665: PostgreSQL identifies names byte by byte, so any
+  // non-ASCII code point may start an unquoted name (`©col`, `٣col`), not just a
+  // Unicode letter. The `[\p{L}_]` start class treated those names as
+  // non-identifiers, so the optional-COLUMN and rename checks missed them.
+  const sql =
+    'ALTER TABLE ©t DROP ©col;\n' +
+    'ALTER TABLE ٣t ADD ٣col TEXT NOT NULL;\n' +
+    'ALTER TABLE ©t ALTER ©col SET NOT NULL;\n' +
+    'ALTER TABLE ©t RENAME ©a TO "b";\n' +
+    'ALTER TABLE ٣t RENAME TO "z";\n' +
+    'ALTER TABLE ©t DROP "quoted";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /٣col TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 6\)/);
+});
+
+test('does not widen non-column operations for symbol-led names', () => {
+  const sql =
+    'ALTER TABLE ©t ALTER "col" DROP NOT NULL;\n' +
+    'ALTER TABLE ٣t ALTER "col" DROP DEFAULT;\n' +
+    'ALTER TABLE ©t ADD CONSTRAINT "check" CHECK (true);';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('still flags the explicit COLUMN forms', () => {
   const sql =
     'ALTER TABLE "X" DROP COLUMN "gone";\n' +
