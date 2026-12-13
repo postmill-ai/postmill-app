@@ -41,7 +41,7 @@ function callSpans(src: string, name: string): [number, number][] {
     if (idx === -1) break;
     // skip type/method declarations like `pushHistory: (label) =>`
     const lineStart = src.lastIndexOf('\n', idx) + 1;
-    if (/^\s*(pushHistory|commitActivePage|commitVideoOutput)\s*:/.test(src.slice(lineStart, idx + name.length))) {
+    if (/^\s*(pushHistory|commitElementGesture|commitActivePage|commitVideoOutput)\s*:/.test(src.slice(lineStart, idx + name.length))) {
       i = idx + name.length;
       continue;
     }
@@ -98,7 +98,7 @@ function pushedLabels(): { file: string; labels: string[] }[] {
   for (const file of walk(srcRoot)) {
     const src = fs.readFileSync(file, 'utf8');
     const labels: string[] = [];
-    for (const name of ['pushHistory', 'replaceElements', 'commitActivePage', 'commitVideoOutput'] as const) {
+    for (const name of ['pushHistory', 'replaceElements', 'commitElementGesture', 'commitActivePage', 'commitVideoOutput'] as const) {
       for (const [cs, ce] of callSpans(src, name)) {
         const args = argRanges(src, cs + name.length, ce - 1);
         if (!args.length) continue;
@@ -106,7 +106,9 @@ function pushedLabels(): { file: string; labels: string[] }[] {
           ? args[0]
           : name === 'replaceElements'
             ? args[2]
-            : args[args.length - 1];
+            : name === 'commitElementGesture'
+              ? args[1]
+              : args[args.length - 1];
         if (as === undefined || ae === undefined) continue;
         let argText = src.slice(as, ae);
         // history-labels.ts provides the defaults map itself; its literals
