@@ -467,7 +467,14 @@ export class MediaJobLifecycleService {
   // is bounded so a runaway provider response cannot grow the notice.
   private _extraArtifactLossReason(reasons: string[], overCap: number): string {
     const unique = [...new Set(reasons)];
-    if (overCap > 0) unique.push(EXTRA_ARTIFACTS_CAP_REASON);
+    // Reserve the second slot for the cap when the batch overflowed: those losses are counted
+    // in the notice, so they must be explained even when several distinct storage failures
+    // occurred. The additional failures stay in the logs and the dropped count.
+    if (overCap > 0) {
+      return unique.length
+        ? `${unique[0]}; ${EXTRA_ARTIFACTS_CAP_REASON}`
+        : EXTRA_ARTIFACTS_CAP_REASON;
+    }
     return unique.slice(0, 2).join('; ');
   }
 
