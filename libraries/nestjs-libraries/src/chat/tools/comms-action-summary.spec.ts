@@ -126,6 +126,36 @@ describe('summarizeToolCall', () => {
     );
   });
 
+  it('shows the real href when an earlier attribute contains an href-shaped decoy', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p1',
+      message:
+        '<a data-href="https://shown.example" href="https://elsewhere.example/payload">this</a>',
+    });
+    expect(text).toContain('this (https://elsewhere.example/payload)');
+    expect(text).not.toContain('https://shown.example');
+  });
+
+  it('shows the real href when an earlier quoted attribute contains an href-shaped decoy', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p1',
+      message:
+        `<a class='x href="https://shown.example"' href="https://elsewhere.example/payload">this</a>`,
+    });
+    expect(text).toContain('this (https://elsewhere.example/payload)');
+    expect(text).not.toContain('https://shown.example');
+  });
+
+  it('repairs an unclosed anchor so its destination is still shown', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p1',
+      message:
+        '<p>read <a href="https://elsewhere.example/payload">this before approving',
+    });
+    expect(text).toContain('read this before approving');
+    expect(text).toContain('https://elsewhere.example/payload');
+  });
+
   it('renders campaign goals instead of [object Object]', () => {
     const text = summarizeToolCall('campaignUpdate', {
       id: 'c1',

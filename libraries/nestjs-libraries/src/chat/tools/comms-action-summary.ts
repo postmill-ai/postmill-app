@@ -8,6 +8,7 @@
  * integrationList.
  */
 
+import { sanitizePostContent } from '@postmill-ai/helpers/utils/sanitize.post.content';
 import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 
 const stripTagMarkup = (html: unknown): string =>
@@ -16,24 +17,62 @@ const stripTagMarkup = (html: unknown): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-const HREF_ATTRIBUTE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+/**
+ * Read an attribute from an anchor's attribute list at true attribute
+ * boundaries. A regex such as `/\bhref=/` also matches an href-shaped substring
+ * inside another attribute (`class='x href="…"'`), so the summary could show a
+ * decoy destination while the publishing channel keeps the real one.
+ */
+const getAttribute = (attrs: string, wanted: string): string => {
+  let index = 0;
+  while (index < attrs.length) {
+    while (index < attrs.length && /\s/.test(attrs[index])) index++;
+    if (index >= attrs.length) break;
+    const nameStart = index;
+    while (index < attrs.length && !/[\s=]/.test(attrs[index])) index++;
+    const name = attrs.slice(nameStart, index).toLowerCase();
+    while (index < attrs.length && /\s/.test(attrs[index])) index++;
+    let value = '';
+    if (attrs[index] === '=') {
+      index++;
+      while (index < attrs.length && /\s/.test(attrs[index])) index++;
+      const quote = attrs[index];
+      if (quote === '"' || quote === "'") {
+        index++;
+        const valueStart = index;
+        while (index < attrs.length && attrs[index] !== quote) index++;
+        value = attrs.slice(valueStart, index);
+        index++;
+      } else {
+        const valueStart = index;
+        while (index < attrs.length && !/\s/.test(attrs[index])) index++;
+        value = attrs.slice(valueStart, index);
+      }
+    }
+    if (name === wanted) return value;
+  }
+  return '';
+};
+
+const ANCHOR = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
 
 /**
  * An approval must show everything YES publishes. `stripTagMarkup` alone drops
  * an anchor's href, leaving only its visible label — so injected content could
  * publish an unseen link. Render the label and its destination instead.
+ *
+ * Normalize with the same allowlist/parser used when a post is stored: that
+ * removes attributes no channel publishes, repairs an unclosed anchor, and
+ * rejects unsafe href schemes before the destination is read.
  */
 const stripHtml = (html: unknown): string =>
   stripTagMarkup(
-    String(html ?? '').replace(
-      /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
+    sanitizePostContent(html).replace(
+      ANCHOR,
       (_match, attrs: string, inner: string) => {
         const label = stripTagMarkup(inner);
-        const hrefMatch = attrs.match(HREF_ATTRIBUTE);
         const href = stripTagMarkup(
-          decodeHtmlEntities(
-            hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '',
-          ),
+          decodeHtmlEntities(getAttribute(attrs, 'href')),
         );
         if (!href) return label;
         if (!label || label === href) return href;
