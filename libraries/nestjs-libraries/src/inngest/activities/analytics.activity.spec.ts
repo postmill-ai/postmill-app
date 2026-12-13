@@ -93,6 +93,7 @@ import type { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/
 import type { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
@@ -107,6 +108,7 @@ describe('AnalyticsActivity', () => {
   let webhooksService: any;
   let watchlistService: any;
   let notificationService: any;
+  let channelEgress: { resolve: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -182,6 +184,7 @@ describe('AnalyticsActivity', () => {
       notifyAnalyticsAnomaly: vi.fn().mockResolvedValue(undefined),
       notifyWeeklyAnalyticsSummary: vi.fn().mockResolvedValue(undefined),
     };
+    channelEgress = { resolve: vi.fn().mockResolvedValue(undefined) };
     watchlistService = {
       getEnabledAccounts: vi.fn().mockResolvedValue([]),
       probeAndRecord: vi.fn().mockResolvedValue(undefined),
@@ -220,7 +223,8 @@ describe('AnalyticsActivity', () => {
       {
         recordSent: vi.fn().mockResolvedValue(undefined),
       } as unknown as EmailLogService,
-      notificationService as any
+      notificationService as any,
+      channelEgress as any
     );
   });
 
@@ -363,6 +367,26 @@ describe('AnalyticsActivity', () => {
       await activity.collectChannelSnapshots(orgId, daysBack);
 
       expect(provider.analytics).toHaveBeenCalledWith('fb-page-1', 'access-token-1', 7, expect.anything());
+    });
+
+    it('runs account analytics inside the channel VPN dispatcher', async () => {
+      const dispatcher = { id: 'vpn' } as any;
+      channelEgress.resolve.mockResolvedValue(dispatcher);
+      const integrations = [buildIntegration({ providerConfigId: 'config-1' })];
+      const provider = stubProvider();
+      provider.analytics.mockImplementation(() => {
+        expect(getVpnDispatcher()).toBe(dispatcher);
+        return Promise.resolve([]);
+      });
+      (integrationService.getIntegrationsList as any).mockResolvedValue(integrations);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      await activity.collectChannelSnapshots(orgId, daysBack);
+
+      expect(channelEgress.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'int-1', providerIdentifier: 'facebook' })
+      );
+      expect(provider.analytics).toHaveBeenCalledTimes(1);
     });
 
     it('uses custom daysBack argument', async () => {
@@ -789,6 +813,25 @@ describe('AnalyticsActivity', () => {
       );
     });
 
+    it('runs post analytics inside the channel VPN dispatcher', async () => {
+      const dispatcher = { id: 'vpn' } as any;
+      channelEgress.resolve.mockResolvedValue(dispatcher);
+      const provider = stubProvider();
+      provider.postAnalytics.mockImplementation(() => {
+        expect(getVpnDispatcher()).toBe(dispatcher);
+        return Promise.resolve([]);
+      });
+      (analyticsRepository.findPostsForSnapshots as any).mockResolvedValue([buildPost()]);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      await activity.collectPostSnapshots(orgId, daysBack);
+
+      expect(channelEgress.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'int-1', providerIdentifier: 'instagram' })
+      );
+      expect(provider.postAnalytics).toHaveBeenCalledTimes(1);
+    });
+
     it('skips posts with releaseId === "missing"', async () => {
       const posts = [
         buildPost({ id: 'p1', releaseId: 'missing' }),
@@ -1137,6 +1180,26 @@ describe('AnalyticsActivity', () => {
       // is loaded — and is skipped entirely when the integration is absent.
       expect(providerConfigManager.ensureFresh).toHaveBeenCalledOnce();
       expect(providerConfigManager.ensureFresh).toHaveBeenCalledWith('org-1');
+    });
+
+    it('runs the 90-day backfill inside the channel VPN dispatcher', async () => {
+      const dispatcher = { id: 'vpn' } as any;
+      channelEgress.resolve.mockResolvedValue(dispatcher);
+      const integration = buildIntegration();
+      const provider = stubProvider();
+      provider.analytics.mockImplementation(() => {
+        expect(getVpnDispatcher()).toBe(dispatcher);
+        return Promise.resolve([]);
+      });
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      await activity.backfillIntegration({ integrationId, organizationId });
+
+      expect(channelEgress.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'int-1', providerIdentifier: 'facebook' })
+      );
+      expect(provider.analytics).toHaveBeenCalledTimes(1);
     });
 
     it('fetches integration by ID', async () => {

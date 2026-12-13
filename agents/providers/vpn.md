@@ -92,6 +92,17 @@ Channel opt-in: `OrgProviderConfiguration.vpnSelection` (`schema.prisma:875`) �
 
 Out-of-publish provider calls must resolve the same per-channel selection and run inside `runWithVpnDispatcher()`; otherwise they egress from the server IP. The authenticated dynamic tool dispatch in `IntegrationManager.callTool` (backing `/integrations/function` and mention autocomplete) follows this pattern.
 
+### Every provider call, not just publish
+
+The dispatcher travels in an `AsyncLocalStorage` (`vpn.context.ts`) and is only applied when the provider call runs inside `runWithVpnDispatcher()`. **Publish is not the only entry point that calls a provider API.** Any out-of-publish call — thread/first comments, published-post imports, analytics snapshots and backfill, comment sync, inbox replies/likes, plugs/auto-reposts, mention lookups, dynamic channel tools and token refresh — must resolve the channel's dispatcher and wrap the provider invocation:
+
+```ts
+const dispatcher = await this._channelEgressService.resolve(integration);
+return runWithVpnDispatcher(dispatcher, () => provider.someApiCall(...));
+```
+
+`ChannelEgressService.resolve` is non-fatal: no selection or any resolution failure returns `undefined`, and `runWithVpnDispatcher(undefined, fn)` keeps direct egress, so a VPN misconfig never blocks the action. When adding a new provider call site outside `PostActivity.postSocial`, add the wrapper and a test asserting `getVpnDispatcher()` inside the provider call.
+
 ## Backend runtime path (no new code needed)
 
 - Resolution: `ProviderResolutionService.resolveVpn` (`libraries/nestjs-libraries/src/providers/provider-resolution.service.ts`) — kernel is the sole path.

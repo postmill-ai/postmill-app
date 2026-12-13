@@ -14,6 +14,11 @@ import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+
+const channelEgress = () => ({
+  resolve: vi.fn().mockResolvedValue(undefined),
+});
 
 describe('SocialCommentsService — controller-moved logic', () => {
   let service: SocialCommentsService;
@@ -53,6 +58,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       {},
       {},
       {},
+      channelEgress() as any,
       guardrails as any,
       { getBrand: vi.fn() } as any,
       undefined,
@@ -269,6 +275,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         {},
+        channelEgress() as any,
         guardrails as any,
         { getBrand: vi.fn() } as any,
         resolution as any,
@@ -292,6 +299,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         {},
+        channelEgress() as any,
         guardrails as any,
         { getBrand: vi.fn() } as any,
         resolution as any,
@@ -348,6 +356,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         {},
+        channelEgress() as any,
         guardrails as any,
         brands as any,
         undefined,
@@ -377,6 +386,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         {},
+        channelEgress() as any,
         guardrails as any,
         brands as any,
         undefined,
@@ -599,6 +609,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationService,
         { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
         {},
+        channelEgress() as any,
         guardrails as any,
         { getBrand: vi.fn() } as any,
         undefined,
@@ -713,6 +724,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {},
         {},
         {},
+        channelEgress() as any,
         guardrails as any,
         { getBrand: vi.fn() } as any,
         defaultsResolution,
@@ -921,11 +933,33 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationService,
         syncWebhooksService,
         {},
+        channelEgress() as any,
         guardrails as any,
         { getBrand: vi.fn() } as any,
         undefined,
         undefined,
       );
+    });
+
+    it('runs comment sync inside the channel VPN dispatcher', async () => {
+      const dispatcher = { id: 'vpn' } as any;
+      (syncService as any)._channelEgressService.resolve.mockResolvedValue(dispatcher);
+      provider.fetchComments.mockImplementation(() => {
+        expect(getVpnDispatcher()).toBe(dispatcher);
+        return Promise.resolve({ comments: [] });
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(
+        (syncService as any)._channelEgressService.resolve
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'integration-1',
+          providerIdentifier: 'linkedin',
+        })
+      );
+      expect(provider.fetchComments).toHaveBeenCalledTimes(1);
     });
 
     it('does not reconcile deletions after a transient fetch failure', async () => {
@@ -1463,6 +1497,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { refreshNeeded: vi.fn(), disconnectChannel: vi.fn() },
         { dispatchEvent: vi.fn() },
         {},
+        channelEgress() as any,
         { checkOutput: vi.fn() } as any,
         { getBrand: vi.fn() } as any,
         undefined,

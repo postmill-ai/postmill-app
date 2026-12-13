@@ -36,6 +36,8 @@ import {
 import { Post, Integration } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const CommentStatus = {
   NEEDS_REPLY: 'needs_reply',
@@ -82,6 +84,7 @@ export class SocialCommentsService {
     private _integrationService: IntegrationService,
     private _webhooksService: WebhooksService,
     private _orgProviderConfigManager: OrgProviderConfigManager,
+    private _channelEgressService: ChannelEgressService,
     private _guardrails: GuardrailService,
     private _brands: BrandsService,
     @Optional()
@@ -89,6 +92,23 @@ export class SocialCommentsService {
     @Optional()
     private _aiModelProvider?: AIModelProvider,
   ) {}
+
+  // Comment sync runs on a schedule outside publish, but still calls the
+  // provider API. Scope it to the channel's VPN exit when one is configured;
+  // non-VPN channels resolve to `undefined` and keep direct egress.
+  private async _withChannelEgress<T>(
+    integration: {
+      organizationId: string;
+      providerIdentifier: string;
+      providerConfigId?: string | null;
+    },
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const dispatcher = await this._channelEgressService.resolve(
+      integration as Integration
+    );
+    return runWithVpnDispatcher(dispatcher, fn);
+  }
 
   // The org's output guardrail is ALWAYS enforced on outward replies — enforcement
   // decided by the caller is not enforcement. It is a no-op for orgs with no output
@@ -730,13 +750,15 @@ export class SocialCommentsService {
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
-        const result = await provider.fetchComments(
-          this._commentTargetId(post),
-          token,
-          post.releaseId,
-          cursor,
-          post.integration,
-          clientInformation,
+        const result = await this._withChannelEgress(post.integration, () =>
+          provider.fetchComments!(
+            this._commentTargetId(post),
+            token,
+            post.releaseId,
+            cursor,
+            post.integration,
+            clientInformation
+          )
         );
 
         const comments = result.comments ?? [];
