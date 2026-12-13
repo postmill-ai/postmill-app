@@ -698,6 +698,24 @@ describe('RagService', () => {
       expect(result.indexed).toBeGreaterThanOrEqual(0);
     });
 
+    it('logs the number processed separately from the number indexed', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content: 'Indexed content.', title: '', description: '' },
+        { id: 'p2', content: '', title: '', description: '' },
+      ]);
+      const service = createService();
+      const log = vi
+        .spyOn((service as any)._logger, 'log')
+        .mockImplementation(() => undefined);
+
+      const result = await service.backfill('org-1');
+
+      expect(result.indexed).toBe(1);
+      expect(log).toHaveBeenCalledWith('Backfill: processed 2/2 posts (1 indexed)');
+    });
+
     it('skips posts with empty content', async () => {
       enableRag();
       mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));

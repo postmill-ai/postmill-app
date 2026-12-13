@@ -665,7 +665,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         const content = [post.title, post.description, post.content].filter(Boolean).join('\n\n');
         indexed += await this._backfillOne(organizationId, 'post', post.id, content, userId, brandProfileId);
       }
-      this._logger.log(`Backfill: indexed ${Math.min(i + BACKFILL_BATCH_SIZE, posts.length)}/${posts.length} posts`);
+      this._logger.log(
+        `Backfill: processed ${Math.min(i + BACKFILL_BATCH_SIZE, posts.length)}/${posts.length} posts (${indexed} indexed)`,
+      );
     }
 
     if (brandProfileId) return { indexed };
@@ -680,7 +682,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         const content = [m.alt, m.name, m.originalName].filter(Boolean).join('\n\n');
         indexed += await this._backfillOne(organizationId, 'media', m.id, content, userId, brandProfileId);
       }
-      this._logger.log(`Backfill: indexed ${Math.min(i + BACKFILL_BATCH_SIZE, media.length)}/${media.length} media`);
+      this._logger.log(
+        `Backfill: processed ${Math.min(i + BACKFILL_BATCH_SIZE, media.length)}/${media.length} media (${indexed} indexed)`,
+      );
     }
 
     return { indexed };
