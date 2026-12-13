@@ -18,6 +18,7 @@ import {
   runClipArrangement,
 } from './clip-arrangement-actions';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
+import { deselectAllLayers, selectAllLayers } from './selection-actions';
 import {
   getContextMenuPlacement,
   getSubmenuPlacement,
@@ -310,6 +311,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, targetType, elem
           { label: '-', action: null },
           { label: t('delete', 'Delete'), action: () => s.removeElement(el.id) },
           { label: '-', action: null },
+          { label: t('designer_action_select_all_layers_select_all_layers', 'Select All Layers'), action: () => selectAllLayers(store) },
+          { label: t('designer_action_select_deselect_layers_deselect_layers', 'Deselect Layers'), action: () => deselectAllLayers(store) },
+          { label: '-', action: null },
           { label: t('designer_action_bring_front_bring_to_front', 'Bring to Front'), action: () => s.reorder([el.id], 'front') },
           { label: t('designer_action_bring_forward_bring_forward', 'Bring Forward'), action: () => s.reorder([el.id], 'forward') },
           { label: t('designer_action_send_backward_send_backward', 'Send Backward'), action: () => s.reorder([el.id], 'backward') },
@@ -354,7 +358,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, targetType, elem
       : [
           { label: t('designer_action_paste_paste', 'Paste'), action: () => s.paste(canvasPoint) },
           { label: '-', action: null },
-          { label: t('designer_action_select_all_select_all', 'Select All'), action: () => s.setSelectedIds(imageOut?.children.map((c) => c.id) ?? []) },
+          { label: t('designer_action_select_all_layers_select_all_layers', 'Select All Layers'), action: () => selectAllLayers(store) },
+          { label: t('designer_action_select_deselect_layers_deselect_layers', 'Deselect Layers'), disabled: !s.selectedIds.length, action: () => deselectAllLayers(store) },
           { label: '-', action: null },
           { label: t('designer_context_add_text', 'Add Text'), action: () => addText(store, {}, { at: { x: 100, y: 100 } }) },
           { label: t('designer_context_add_shape', 'Add Shape'), action: () => s.addElement({ id: '', type: 'shape', x: 100, y: 100, width: 200, height: 200, rotation: 0, opacity: 1, locked: false, hidden: false, shape: 'rect' }) },

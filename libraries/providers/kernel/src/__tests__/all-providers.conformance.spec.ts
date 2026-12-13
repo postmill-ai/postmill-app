@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import { runDomainConformance } from '../testing/conformance';
+import { SCHEDULED_COMMENT_PROVIDERS } from '../domains/social-capabilities';
 
 /**
  * Universal provider conformance gate (plan B2 + B3).
@@ -93,6 +94,22 @@ describe('H5 — consolidated base classes', () => {
   });
 });
 
+describe('scheduled comment capabilities', () => {
+  it('matches the social adapters that implement comment', () => {
+    const socialModules = providerModules.filter(
+      (providerModule) => providerModule.manifest.domain === 'social'
+    );
+
+    for (const providerModule of socialModules) {
+      const capability = providerModule.create(fakeRuntime);
+      expect(
+        SCHEDULED_COMMENT_PROVIDERS.has(providerModule.manifest.providerId),
+        providerModule.manifest.providerId
+      ).toBe(!!capability.comment);
+    }
+  });
+});
+
 describe.each(providerModules)(
   '$manifest.domain/$manifest.providerId@$manifest.version',
   (m) => {
@@ -107,6 +124,14 @@ describe.each(providerModules)(
       it('implements all required domain methods', () => {
         runDomainConformance(m.manifest.domain, m, { requiredMethods }, {});
       });
+      if (m.manifest.domain === 'social') {
+        it('keeps the optional deletePost flag and method in sync', () => {
+          const capability = m.create(fakeRuntime) as any;
+          expect(!!m.manifest.capabilities.deletePost).toBe(
+            typeof capability.deletePost === 'function'
+          );
+        });
+      }
     } else {
       it.fails(
         `has no required-method list for unknown domain "${m.manifest.domain}"`,

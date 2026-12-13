@@ -146,6 +146,7 @@ export const gatewayAiModule: ProviderModule<any, any> = {
     status: 'active',
     credentialFields: (adapter as any).credentialFields || [],
     capabilities: (adapter as any).capabilities,
+    costNote: 'You pay Vercel directly for AI Gateway usage.',
   },
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);

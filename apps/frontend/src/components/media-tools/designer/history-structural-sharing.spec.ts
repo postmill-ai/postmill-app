@@ -175,7 +175,7 @@ describe('structurally shared history', () => {
       src: '/uploads/video.mp4',
     });
     store.getState().updateClipSilent(0, output.tracks[0].id, 'clip-1', { x: 20 });
-    store.getState().pushHistory('Move clip');
+    store.getState().pushHistory('move_clip');
     const firstMove = store.getState().doc;
 
     store.getState().updateClipSilent(0, output.tracks[0].id, 'clip-1', { x: 60 });

@@ -9,19 +9,25 @@ const mocks = vi.hoisted(() => ({
   aiImageToImage: vi.fn(),
   aiUpscale: vi.fn(),
   aiInpaint: vi.fn(),
+  aiDetectSubject: vi.fn(),
+  aiActive: true,
+  toasterShow: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: mocks.toasterShow }),
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mocks.fetch,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => ({
   useMediaToolsStatus: () => ({ operationAvailable: () => true }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
+  useAiActive: () => mocks.aiActive,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn() }),
@@ -30,6 +36,7 @@ vi.mock('../ai-image-actions', () => ({
   aiImageToImage: mocks.aiImageToImage,
   aiUpscale: mocks.aiUpscale,
   aiInpaint: mocks.aiInpaint,
+  aiDetectSubject: mocks.aiDetectSubject,
   aiRemoveBackground: vi.fn(),
   applyAiRemoveBackground: vi.fn(),
 }));
@@ -65,6 +72,9 @@ beforeEach(() => {
   mocks.aiImageToImage.mockReset();
   mocks.aiUpscale.mockReset();
   mocks.aiInpaint.mockReset();
+  mocks.aiDetectSubject.mockReset();
+  mocks.toasterShow.mockReset();
+  mocks.aiActive = true;
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -146,5 +156,33 @@ describe('ImageAiTools', () => {
     const body = mocks.fetch.mock.calls[0][1].body as FormData;
     expect(body.get('file')).toBeInstanceOf(Blob);
     expect(body.get('internal')).toBe('design-asset');
+  });
+
+  it('auto-detects the subject for the selected image when AI is active', async () => {
+    render(<ImageAiTools element={element()} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject', exact: true }));
+    expect(screen.getByText('Find the main subject and set the focal point so crops and frames keep it in view.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+
+    await waitFor(() => expect(mocks.aiDetectSubject).toHaveBeenCalledTimes(1));
+    expect(mocks.aiDetectSubject).toHaveBeenCalledWith(
+      expect.objectContaining({ elementId: 'image-1' })
+    );
+  });
+
+  it('hides the Auto-detect Subject card when AI is inactive', () => {
+    mocks.aiActive = false;
+    render(<ImageAiTools element={element()} store={store} />);
+    expect(screen.queryByRole('button', { name: 'Auto-detect Subject', exact: true })).toBeNull();
+  });
+
+  it('reports subject detection failures', async () => {
+    mocks.aiDetectSubject.mockRejectedValue(new Error('upstream exploded'));
+    render(<ImageAiTools element={element()} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+
+    await waitFor(() => expect(mocks.toasterShow).toHaveBeenCalledWith('upstream exploded', 'warning'));
+    expect(mocks.aiDetectSubject).toHaveBeenCalledTimes(1);
   });
 });
