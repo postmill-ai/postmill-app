@@ -293,7 +293,14 @@ const VALID_OK = [
 const renderModal = (overrides: Partial<any> = {}) =>
   render(
     <ManageModal
-      {...({ mutate: vi.fn(), dummy: false, ...overrides } as any)}
+      {...({
+        mutate: vi.fn(),
+        dummy: false,
+        // The edit page filters its channel list to the stored integration, so
+        // a connected edit sees exactly that channel.
+        integrations: [{ id: 'int1', identifier: 'x-provider', name: 'X' }],
+        ...overrides,
+      } as any)}
     />
   );
 
@@ -703,7 +710,7 @@ describe('ManageModal', () => {
         media: [],
       },
     ];
-    renderModal();
+    renderModal({ integrations: [] });
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
@@ -721,6 +728,85 @@ describe('ManageModal', () => {
     ]);
     // A recovery must not carry the old group id: the server soft-deletes every
     // post left in the supplied group, which would delete the healthy channels.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
+  it('keeps the stored group when the edited channel is still connected', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+        },
+      ],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    expect(postedBody.posts[0].group).toBe('group-1');
+  });
+
+  it('saves a template applied on a disconnected-post recovery under a fresh group', async () => {
+    // A recovery page passes an empty channel list because the stored channel is
+    // gone. Applying a template selects a healthy channel, so the selection is
+    // non-empty — the recovery decision must still come from the missing stored
+    // channel, not from an empty selection.
+    h.existing = {
+      group: 'group-1',
+      integration: 'channel-1',
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+        },
+      ],
+    };
+    h.state.selectedIntegrations = [
+      {
+        integration: { id: 'int1', providerName: 'X' },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.global = [
+      { id: 'template-1', content: '<p>Template body</p>', delay: 0, media: [] },
+    ];
+    h.getAllValues = [
+      {
+        id: 'int1',
+        identifier: 'x-provider',
+        settings: {},
+        values: [{ id: 'v1', content: 'Template body', delay: 0, media: [] }],
+      },
+    ];
+    renderModal({ integrations: [] });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    // The server soft-deletes every post in the supplied group, so a recovery
+    // save must never send the stored group even when a template selected a
+    // healthy channel.
     expect(postedBody.posts[0].group).not.toBe('group-1');
   });
 
