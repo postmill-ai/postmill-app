@@ -20,6 +20,10 @@ import {
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import {
+  reportSaveMediaFailures,
+  saveMediaBatch,
+} from '@postmill-ai/frontend/components/files/save-media-batch';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -556,55 +560,18 @@ export function useUppyUploader(props: {
         // media row without `id`/`path` to the composer — previews read
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
-        const settledResults = await Promise.allSettled(
-          toSave.map(async ({ name, path, originalName, order, folderId }) => {
-            const response = await fetchRef.current('/files/save-media', {
-              method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-                // Without the folder the server files the row at the
-                // library root, so refreshing the open folder never shows
-                // the completed upload. A root upload omits the field so
-                // the server keeps its existing root behavior.
-                ...(folderId ? { folderId } : {}),
-              }),
-            });
-
-            if (!response.ok) {
-              return { name, order, file: null };
-            }
-
-            const file = await response.json();
-            // A saved row always carries an id and a path. Anything else is
-            // not safe for the composer to render or post.
-            if (!file?.id || !file?.path) {
-              return { name, order, file: null };
-            }
-
-            return { name, order, file };
-          })
+        // and name the refused files in a warning. saveMediaBatch also settles
+        // non-2xx, unreadable bodies, and rejected requests independently.
+        const { saved, failed } = await saveMediaBatch(
+          toSave,
+          fetchRef.current
         );
 
-        // Settle every save independently: a rejected request for one file
-        // must not discard rows the server already persisted for the others.
-        const saveResults = settledResults.map((result, index) =>
-          result.status === 'fulfilled'
-            ? result.value
-            : { name: toSave[index].name, order: toSave[index].order, file: null }
-        );
-
-        const savedRows = saveResults
-          .flatMap((result) =>
-            result.file ? [{ file: result.file, order: result.order }] : []
-          )
-          .sort((a, b) => a.order - b.order)
-          .map((row) => row.file);
-
-        const refusedNames = saveResults
-          .flatMap((result) => (result.file ? [] : [result.name]));
+        if (failed.length > 0) {
+          // Report before the disposed check: a navigation or remount while
+          // the save was in flight must still leave the durable notice.
+          void reportSaveMediaFailures(fetchRef.current, failed);
+        }
 
         if (disposedRef.current) return;
         setLockedRef.current(false);
@@ -612,15 +579,15 @@ export function useUppyUploader(props: {
 
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
+        if (failed.length > 0) {
+          const refused = failed.map((failure) => failure.name).join(', ');
           toastRef.current.show(
             toSave.length > 1
               ? tRef.current(
                   'upload_save_partial',
                   'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
                   {
-                    saved: savedRows.length,
+                    saved: saved.length,
                     total: toSave.length,
                     files: refused,
                     interpolation: { escapeValue: false },
@@ -640,12 +607,13 @@ export function useUppyUploader(props: {
 
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
-        if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
+        if (saved.length > 0) {
+          for (const savedFile of saved) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
           }
-          callbacksRef.current.onUploadSuccess(savedRows);
+          callbacksRef.current.onUploadSuccess(saved);
         }
+
         return;
       }
 

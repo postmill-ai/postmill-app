@@ -25,6 +25,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
 import { DesignerExportCompleteDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/designer-export-complete.dto';
+import { ReportSaveMediaFailureDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/report-save-media-failure.dto';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 
 @ApiTags('Notifications')
@@ -72,6 +73,27 @@ export class NotificationsController {
       organization.id,
       user.id
     );
+  }
+
+  // The uploader reports save-media refusals the server never saw (a billing
+  // 402 raised by the guard, a dropped connection, a body without a File row).
+  // Store one durable in-app notice for the uploading user; the toast is only
+  // immediate feedback and is lost on reload.
+  @Post('/media-save-failed')
+  @Throttle({ default: { limit: 60, ttl: 3600000 } })
+  async mediaSaveFailed(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() organization: Organization,
+    @Body() body: ReportSaveMediaFailureDto
+  ) {
+    await this._notificationsService.notifyMediaSaveFailed({
+      orgId: organization.id,
+      userId: user.id,
+      files: body.files,
+      total: body.total,
+      status: body.status,
+    });
+    return { success: true };
   }
 
   @Patch('/:id/read')

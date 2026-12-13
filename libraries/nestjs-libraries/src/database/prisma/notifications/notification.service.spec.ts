@@ -941,6 +941,77 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyMediaSaveFailed', () => {
+    it('records one durable in-app media notice for the uploader and escapes names', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'user-1', email: 'a@b.com' } },
+          { user: { id: 'user-2', email: 'b@b.com' } },
+        ],
+      });
+      mockEnsureDefaultsForUsers.mockResolvedValue({
+        'user-1': {
+          masters: { email: true, push: true, inApp: true },
+          categories: {
+            media: { email: false, push: false, inApp: true },
+          },
+        },
+        'user-2': {
+          masters: { email: true, push: true, inApp: true },
+          categories: {
+            media: { email: false, push: false, inApp: true },
+          },
+        },
+      });
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        files: [
+          'a.png',
+          '<img src=x onerror=alert(1)>.png',
+          'https://evil.example/x.png',
+          'd.png',
+        ],
+        total: 6,
+        status: 402,
+      });
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          // Private to the uploader: another org member must not see the names.
+          targetUserId: 'user-1',
+          type: 'media',
+          title: 'Files were not added to your media library',
+          link: '/files',
+          content: expect.stringContaining(
+            'a.png, &lt;img src=x onerror=alert(1)&gt;.png, https&#58;//evil.example/x.png +3'
+          ),
+          metadata: expect.objectContaining({
+            source: 'save-media',
+            total: 6,
+            status: 402,
+          }),
+        })
+      );
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(mockCommsSendToUsers).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the client reports no files', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        files: [],
+      });
+
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);

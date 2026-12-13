@@ -75,7 +75,7 @@ Convenience senders already on the service — use them when they fit instead of
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
+`notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
@@ -113,6 +113,13 @@ only completions that returned true; a failed completion whose row cannot be re-
 dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
 aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
 notify.
+
+`notifyMediaSaveFailed(orgId, userId, files, total?, status?)` records the uploader's
+client-observed `/files/save-media` refusals as one durable in-app `media` notification
+for that user (link `/files`; email/push/comms off). The uploader calls it after a
+non-2xx, a body without a persisted File row, or a dropped connection — failures the
+server never sees, such as the billing guard's 402. The short toast is immediate
+feedback only; this row is what survives a reload or a later toast.
 
 ## The 10 categories — three lockstep places
 

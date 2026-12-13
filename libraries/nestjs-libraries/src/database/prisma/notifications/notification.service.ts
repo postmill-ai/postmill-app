@@ -649,6 +649,48 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A completed upload whose /files/save-media call did not create a File row.
+   * The uploader's sticky/in-memory toast dies on reload, so the failure is
+   * recorded as a durable in-app notification for the user who uploaded it.
+   * Email/push/comms are off: this is a library-state notice, not a campaign.
+   */
+  async notifyMediaSaveFailed(params: {
+    orgId: string;
+    userId: string;
+    files: string[];
+    total?: number;
+    status?: number;
+  }) {
+    if (params.files.length === 0) return;
+
+    const total = Math.max(params.total ?? params.files.length, params.files.length);
+    const visible = params.files
+      .slice(0, 3)
+      // Escape markup and defuse URL schemes: the notification list linkifies
+      // bare URLs, and a file name must never turn into a clickable phish.
+      .map((name) => this._escapeHtml(name).replace(/:\/\//g, '&#58;//'))
+      .join(', ');
+    const files = total > 3 ? `${visible} +${total - 3}` : visible;
+
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title: 'Files were not added to your media library',
+      message: `These files were uploaded but could not be added to your media library: ${files}. Re-upload them if you still need them in Files.`,
+      link: '/files',
+      metadata: {
+        source: 'save-media',
+        files: params.files,
+        total,
+        ...(params.status !== undefined ? { status: params.status } : {}),
+      },
+      targetUserIds: [params.userId],
+      inAppTargetUserId: params.userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;
