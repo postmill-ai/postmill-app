@@ -398,6 +398,88 @@ describe('FileManager upload destination notice', () => {
     expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
   });
 
+  const openBrandAssets = async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+  };
+
+  const searchFor = async (term: string) => {
+    fireEvent.change(screen.getByPlaceholderText('Search files by name, tags...'), {
+      target: { value: term },
+    });
+    await waitFor(() => expect(lastFilesQuery()).toContain(`search=${term}`));
+  };
+
+  it('keeps a destination notice when a search hides a same-folder batch', async () => {
+    await openBrandAssets();
+    await searchFor('no-match');
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('keeps a destination notice when a type filter hides a same-folder batch', async () => {
+    await openBrandAssets();
+
+    fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'video' } });
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=video'));
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('keeps a destination notice when a same-folder batch lands on another page', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 3 }) });
+    });
+    await openBrandAssets();
+
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('page=2'));
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('keeps a destination notice when the order can put a new row on another page', async () => {
+    await openBrandAssets();
+
+    fireEvent.change(screen.getByLabelText('Sort files'), { target: { value: 'name-asc' } });
+    await waitFor(() => expect(lastFilesQuery()).toContain('sort=name'));
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('widens the narrowed listing when the notice opens the same folder', async () => {
+    await openBrandAssets();
+    await searchFor('no-match');
+    fireEvent.change(screen.getByLabelText('Filter by file type'), { target: { value: 'video' } });
+    await waitFor(() => expect(lastFilesQuery()).toContain('type=video'));
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open folder' }));
+
+    await waitFor(() => {
+      const query = lastFilesQuery();
+      expect(query).toContain('folderId=d1');
+      expect(query).toContain('page=1');
+      expect(query).not.toContain('search=');
+      expect(query).not.toContain('type=');
+    });
+    expect((screen.getByPlaceholderText('Search files by name, tags...') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Filter by file type') as HTMLSelectElement).value).toBe('');
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
   it('names All Files when a root batch finishes while a folder is open', async () => {
     renderManager();
     await openFolder('Brand assets');
