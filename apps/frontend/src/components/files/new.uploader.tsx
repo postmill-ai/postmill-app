@@ -285,10 +285,49 @@ export function useUppyUploader(props: {
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
 
+    // Release the caller's loading state when a selection has nothing left to
+    // upload, so it is not left spinning until an empty run finishes.
+    const releaseIdle = () => {
+      setLockedRef.current(false);
+      callbacksRef.current.onEnd();
+      fileOrderIndex = 0;
+    };
+
     const uppy = new Uppy({
       autoProceed: true,
       restrictions: {
         maxFileSize: DEFAULT_LIMITS.maxBytes,
+      },
+      // `autoProceed` schedules a run for every batch Uppy accepted, even when
+      // the `file-added` handler removed all of its files. A run with no files
+      // still reaches the uploader pre-processors: Transloadit would POST an
+      // assembly with num_expected_upload_files=0 and watch it run. Refuse such
+      // a run before any pre-processor executes.
+      onBeforeUpload: (files: Record<string, UploadFile>) => {
+        const queued = Object.values(files);
+        const currentUploads = uppy.getState().currentUploads;
+        const inFlight = new Set(
+          Object.values(currentUploads).flatMap((upload: any) => upload.fileIDs)
+        );
+        // A file's `progress.uploadStarted` stays null while a provider
+        // pre-processor (e.g. the Transloadit assembly handshake) is creating
+        // the upload, so `currentUploads` is what identifies files that already
+        // belong to an in-flight run.
+        const waiting = queued.filter(
+          (file) =>
+            file.progress?.uploadStarted == null && !inFlight.has(file.id)
+        );
+        if (waiting.length > 0) {
+          return true;
+        }
+        // Nothing is left to start. If no run is in flight either, release the
+        // caller's loading state immediately instead of waiting for an empty
+        // run. Otherwise the in-flight run owns the lock and will release it
+        // when it completes.
+        if (Object.keys(currentUploads).length === 0) {
+          releaseIdle();
+        }
+        return false;
       },
       onBeforeFileAdded: (file: UploadFile, files: Record<string, UploadFile>) => {
         if (Object.hasOwn(files, file.id)) return false;
@@ -326,31 +365,6 @@ export function useUppyUploader(props: {
       uppy.once('thumbnail:all-generated' as any, remove);
     };
 
-    uppy.addPreProcessor((fileIDs) => {
-      return new Promise<void>((resolve, reject) => {
-        const files = uppy.getFiles();
-        for (const file of files) {
-          if (!fileIDs.includes(file.id)) continue;
-          const message = uploadValidationError(
-            file,
-            allowedFileTypesRef.current,
-            limitsRef.current,
-            transloaditRef.current,
-            tRef.current
-          );
-          if (!message) continue;
-
-          const error = new Error(message);
-          uppy.log(message, 'error');
-          uppy.info(message, 'error', 5000);
-          toastRef.current.show(message, 'warning');
-          uppy.removeFile(file.id);
-          return reject(error);
-        }
-        resolve();
-      });
-    });
-
     const { plugin, options } = getUppyUploadPlugin(
       transloaditRef.current.length > 0 ? 'transloadit' : 'local',
       fetchRef.current,
@@ -367,8 +381,29 @@ export function useUppyUploader(props: {
         quality: 1,
       });
     }
-    // Set additional metadata when a file is added
+    // Per-file validation belongs on `file-added`, not in a pre-processor.
+    // A pre-processor rejection is a whole-run error in Uppy, so one rejected
+    // file would abort the run and the error handler would clear the other
+    // valid files queued with it.
     uppy.on('file-added', (file) => {
+      if (!validateBeforeAddRef.current) {
+        const message = uploadValidationError(
+          file,
+          allowedFileTypesRef.current,
+          limitsRef.current,
+          transloaditRef.current,
+          tRef.current
+        );
+        if (message) {
+          uppy.log(message, 'error');
+          uppy.info(message, 'error', 5000);
+          toastRef.current.show(message, 'warning');
+          // Remove only this file. Rejecting the upload run instead would let
+          // Uppy's whole-run error clear every other file queued with it.
+          uppy.removeFile(file.id);
+          return;
+        }
+      }
       setLockedRef.current(true);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
@@ -416,6 +451,16 @@ export function useUppyUploader(props: {
       removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
       callbacksRef.current.onEnd();
+      // Rejecting every file in a selection leaves Uppy with an empty upload
+      // run. It still emits `complete` with no files, which must not be
+      // reported as a successful batch or read as a Transloadit assembly.
+      if (!result.successful.length && !(result.failed?.length ?? 0)) {
+        if (uppy.getFiles().length === 0) {
+          setLockedRef.current(false);
+          fileOrderIndex = 0;
+        }
+        return;
+      }
       // Sort results by original add order to maintain file sequence
       const sortedSuccessful = [...result.successful].sort((a, b) => {
         const orderA = +((a.meta as any)?.addedOrder ?? 0);
