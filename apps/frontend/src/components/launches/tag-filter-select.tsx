@@ -124,7 +124,7 @@ export const TagFilterSelect: FC<{
                     aria-selected={selected}
                     onClick={() => onToggle(tag.id)}
                     className={clsx(
-                      'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-left transition-colors',
+                      'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-start transition-colors',
                       selected
                         ? 'bg-[#2B5CD3]/15 text-textColor'
                         : 'hover:bg-boxHover text-textColor'
