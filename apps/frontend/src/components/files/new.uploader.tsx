@@ -20,11 +20,13 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import {
   NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
+  clearNoWorkspacePendingMedia,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
+  stashNoWorkspacePendingMedia,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -330,13 +332,17 @@ export function useUppyUploader(props: {
         // same moment, which would otherwise unload the tab before the notice
         // below is stashed.
         //
-        // Count rows as each call lands and register that counter as the
-        // batch's notice flusher. If another save in this batch never settles,
-        // the batch overruns its deferral bound and the layout redirects; the
-        // flusher reports the rows that already persisted even though the
-        // settle-time stash below never runs.
+        // Count rows as each call lands and register the batch's notice flusher.
+        // If another save never settles, the batch overruns its deferral bound
+        // and the layout redirects. The flusher reports the rows that already
+        // persisted *and* the saves that are still unresolved: the server can
+        // commit one of those after the tab stops observing the response, so
+        // the workspace-lost page must tell the user to check Files instead of
+        // presenting the confirmed count as the whole outcome.
         let savedCount = 0;
         let reportedCount = 0;
+        let settledCount = 0;
+        let reportedPending = 0;
         const reportSavedMedia = () => {
           const delta = savedCount - reportedCount;
           if (delta <= 0) {
@@ -345,42 +351,66 @@ export function useUppyUploader(props: {
           stashNoWorkspaceSavedMedia(delta);
           reportedCount = savedCount;
         };
+        const reportBatchNotice = () => {
+          reportSavedMedia();
+          const pending = toSave.length - settledCount;
+          if (pending > 0) {
+            stashNoWorkspacePendingMedia(pending);
+            reportedPending = pending;
+          }
+        };
         const settled = await (async () => {
           const batch = beginNoWorkspaceBatch(
             NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
-            reportSavedMedia,
+            reportBatchNotice,
           );
           try {
             return await Promise.allSettled(
               toSave.map(async ({ name, path, originalName, order }) => {
-                const init: DeferredNoWorkspaceRedirectInit = {
-                  method: 'POST',
-                  deferNoWorkspaceRedirect: true,
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                };
-                const response = await fetchRef.current(
-                  '/files/save-media',
-                  init
-                );
-                const body = await response.json().catch(() => null);
-                if (response.status === 403 && body?.error === 'NO_WORKSPACE') {
-                  return { noWorkspace: true as const, order };
+                try {
+                  const init: DeferredNoWorkspaceRedirectInit = {
+                    method: 'POST',
+                    deferNoWorkspaceRedirect: true,
+                    body: JSON.stringify({
+                      name,
+                      originalName,
+                      path,
+                    }),
+                  };
+                  const response = await fetchRef.current(
+                    '/files/save-media',
+                    init
+                  );
+                  const body = await response.json().catch(() => null);
+                  if (
+                    response.status === 403 &&
+                    body?.error === 'NO_WORKSPACE'
+                  ) {
+                    return { noWorkspace: true as const, order };
+                  }
+                  if (body == null) {
+                    throw new Error(
+                      'save-media returned an unreadable response'
+                    );
+                  }
+                  savedCount += 1;
+                  return { file: body, order };
+                } finally {
+                  settledCount += 1;
                 }
-                if (body == null) {
-                  throw new Error('save-media returned an unreadable response');
-                }
-                savedCount += 1;
-                return { file: body, order };
               })
             );
           } finally {
-            endNoWorkspaceBatch(reportSavedMedia, batch);
+            endNoWorkspaceBatch(reportBatchNotice, batch);
           }
         })();
+        // If a save that was still pending during the cap flush settles before
+        // the tab leaves, its row is now accounted for; drop that batch's share
+        // of the uncertain notice so it cannot contradict the saved count.
+        if (reportedPending > 0) {
+          clearNoWorkspacePendingMedia(reportedPending);
+          reportedPending = 0;
+        }
 
         const outcomes = settled.flatMap((result) =>
           result.status === 'fulfilled' ? [result.value] : []

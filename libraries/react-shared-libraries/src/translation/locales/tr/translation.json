@@ -5438,5 +5438,9 @@
   "sell_status_unknown": "Bilinmeyen durum",
   "no_workspace_saved_media_title": "Yüklemeniz dosya kitaplığına ulaştı",
   "no_workspace_saved_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse onu dosya kitaplığında bulacaksınız.",
-  "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız."
+  "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız.",
+  "no_workspace_pending_media_title": "Bazı yüklemeler hâlâ kaydediliyordu",
+  "no_workspace_pending_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değiştiğinde hâlâ kaydediliyordu. Dosya kitaplığına kaydı tamamlanabilir; erişiminiz geri verilirse oradan kontrol edin.",
+  "no_workspace_pending_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değiştiğinde hâlâ kaydediliyordu. Dosya kitaplığına kayıtları tamamlanabilir; erişiminiz geri verilirse oradan kontrol edin.",
+  "open_files": "Dosyaları aç"
 }

@@ -94,7 +94,12 @@ What the fetch wrapper does automatically:
   `beginNoWorkspaceBatch()`; the layout calls `flushExpiredNoWorkspaceBatchNotices()` before a
   cap-triggered redirect so those files are reported even though the batch never settled. Track that
   count as each row/output lands, not only when the batch returns, and pass the same flusher to
-  `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice.
+  `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. The
+  uploader's flusher also reports saves that are still unresolved: the server can commit a
+  `/files/save-media` row after the tab stops observing the response, so `/no-workspace` shows a
+  separate "still saving" notice and an Open Files link instead of presenting the confirmed count as
+  the whole outcome. A late settlement subtracts its share of that uncertain notice before adding the
+  row to the confirmed count, so the two notices never disagree or double count.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

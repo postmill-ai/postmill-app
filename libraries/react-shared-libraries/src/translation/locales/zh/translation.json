@@ -5438,5 +5438,9 @@
   "sell_status_unknown": "未知状态",
   "no_workspace_saved_media_title": "你的上传已保存到文件库",
   "no_workspace_saved_media_description_one": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。",
-  "no_workspace_saved_media_description_other": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。"
+  "no_workspace_saved_media_description_other": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。",
+  "no_workspace_pending_media_title": "部分上传仍在保存中",
+  "no_workspace_pending_media_description_one": "工作区权限变更时，仍有 {{count}} 个文件正在保存。它们可能随后保存到文件库；如果权限恢复，请前往文件库查看。",
+  "no_workspace_pending_media_description_other": "工作区权限变更时，仍有 {{count}} 个文件正在保存。它们可能随后保存到文件库；如果权限恢复，请前往文件库查看。",
+  "open_files": "打开文件"
 }

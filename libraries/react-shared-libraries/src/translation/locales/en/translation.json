@@ -5437,5 +5437,9 @@
   "sell_status_unknown": "Unknown status",
   "no_workspace_saved_media_title": "Your upload reached the Files library",
   "no_workspace_saved_media_description_one": "{{count}} file finished saving just before your workspace access changed. If your access is restored, you will find it in the Files library.",
-  "no_workspace_saved_media_description_other": "{{count}} files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library."
+  "no_workspace_saved_media_description_other": "{{count}} files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library.",
+  "no_workspace_pending_media_title": "Some uploads were still saving",
+  "no_workspace_pending_media_description_one": "{{count}} file was still saving when your workspace access changed. It may finish saving to the Files library; check there if your access is restored.",
+  "no_workspace_pending_media_description_other": "{{count}} files were still saving when your workspace access changed. They may finish saving to the Files library; check there if your access is restored.",
+  "open_files": "Open Files"
 }
