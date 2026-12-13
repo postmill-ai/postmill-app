@@ -181,7 +181,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
           items={[
             { label: t('edit', 'Edit'), onClick: openEditModal },
             { label: t('copy', 'Copy'), onClick: openCopyModal },
-            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
+            { label: t('inbox', 'Inbox'), href: `/replies?campaignId=${campaign.id}` },
             { label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign },
             ...(shareEnabled && publicUrl
               ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
