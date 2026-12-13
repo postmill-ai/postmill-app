@@ -11,7 +11,10 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { uniqBy } from 'lodash';
+import {
+  collectSaveMediaItems,
+  toSaveMediaBody,
+} from '@postmill-ai/frontend/components/files/transloadit-save-items';
 import {
   checkUploadLimit,
   UPLOAD_ALLOWED_MIME_TYPES,
@@ -461,22 +464,11 @@ export function useUppyUploader(props: {
           );
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
-          // @ts-ignore
-          Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              // Transloadit documents `user_meta` as optional: a derived
-              // result may omit it or send an empty object. Read it
-              // defensively so one unannotated result cannot reject the whole
-              // completion before the other rows are saved.
-              order: +(item.user_meta?.addedOrder ?? 0),
-            }));
-          }),
-          (item) => item.name
-        );
+        // The folder open when the file was added rides along as Uppy metadata
+        // and comes back on each result — it must also go on the save-media
+        // body, or the server files the rows at the library root and the
+        // folder-scoped refresh never shows them.
+        const toSave = collectSaveMediaItems(allRes, folderIdRef.current);
 
         // Each result is saved on its own. A handled refusal (a 402 whose
         // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
@@ -487,14 +479,11 @@ export function useUppyUploader(props: {
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
         const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
+          toSave.map(async (item) => {
+            const { name, order } = item;
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
+              body: JSON.stringify(toSaveMediaBody(item)),
             });
 
             if (!response.ok) {

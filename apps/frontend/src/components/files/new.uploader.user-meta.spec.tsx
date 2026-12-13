@@ -298,14 +298,14 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
 
     expect(saveMediaBodies()).toEqual([
       {
-        name: 'a.png',
-        originalName: 'a.png',
-        path: 'https://cdn.test/a.png',
-      },
-      {
         name: 'b.png',
         originalName: 'b.png',
         path: 'https://cdn.test/b.png',
+      },
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
       },
     ]);
     expect(onUploadSuccess).toHaveBeenCalledWith(
