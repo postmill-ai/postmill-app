@@ -24,6 +24,14 @@ import type { GeneratedMediaMetadata } from '../studio-kit/types';
 // DynamicForm and inline progress. The dialog's prompt box drives the schema's
 // prompt field; the finished asset is handed back through onGenerated.
 
+// The run's API operation comes from the selected CATEGORY, not the hosting
+// dialog's medium. The audio dialog's Speech to Text category is a sync `stt`
+// run; posting the dialog medium (`audio`) to /run/sync is rejected with 400
+// (KAN-1716). Every other category runs as its medium (image/video/audio).
+function operationForCategory(category: CategoryDefinition): 'image' | 'stt' | 'video' | 'audio' {
+  return category.key === 'stt' ? 'stt' : category.medium;
+}
+
 function useReplicateStatus() {
   const fetch = useFetch();
   return useSWR('replicate-status', async () => {
@@ -110,6 +118,9 @@ export const CompactReplicate: FC<{
   const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Synchronous STT runs resolve to a transcript, not a media URL — show it
+  // inline (the hosting dialog only knows how to land audio/video artifacts).
+  const [transcript, setTranscript] = useState<string | null>(null);
   const fail = useCallback(
     (message: string) => {
       setError(message);
@@ -117,6 +128,12 @@ export const CompactReplicate: FC<{
     },
     [onError]
   );
+
+  // A transcript belongs to one model/category run — clear it when either
+  // changes so a stale result can't be mistaken for the current selection.
+  useEffect(() => {
+    setTranscript(null);
+  }, [selectedCategory, selectedModel?.id]);
 
   const schema = selectedModel?.inputSchema as InputSchema | null | undefined;
   const sharedReferences = useMemo(
@@ -249,10 +266,11 @@ export const CompactReplicate: FC<{
     // Unset optional controls are never sent (a present-but-empty optional
     // counts as SET server-side — kling's `end_image requires mode 'pro'`).
     const input = sanitizeModelInput(raw, schema);
+    const endpoint = categoryDef.execution === 'sync' ? '/run/sync' : '/run/async';
     setStarting(true);
     setError(null);
+    setTranscript(null);
     try {
-      const endpoint = categoryDef.execution === 'sync' ? '/run/sync' : '/run/async';
       const res = await fetch(`/media/replicate${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -260,7 +278,7 @@ export const CompactReplicate: FC<{
           modelId: selectedModel.id,
           versionId: selectedModel.versionId || undefined,
           input,
-          operation,
+          operation: operationForCategory(categoryDef),
           folderId: null,
         }),
       });
@@ -269,6 +287,12 @@ export const CompactReplicate: FC<{
       }
       const data = await res.json();
       if (data.status === 'succeeded') {
+        // STT returns `kind: 'text'` with no artifact URL. Render the transcript
+        // inline instead of trying to persist it or hand it to the host dialog.
+        if (data.kind === 'text' || typeof data.text === 'string') {
+          setTranscript(typeof data.text === 'string' ? data.text : '');
+          return;
+        }
         const url = (data.urls || [])[0] as string | undefined;
         if (!url) throw new Error(t('generation_failed', 'Generation failed'));
         // Sync runs resolve to a transient provider URL — persist it to Files
@@ -394,6 +418,20 @@ export const CompactReplicate: FC<{
           </span>
         )}
       </div>
+
+      {transcript !== null && (
+        <div
+          className="rounded-lg border border-studioBorder bg-newBgColorInner p-3"
+          aria-live="polite"
+        >
+          <div className="text-xs uppercase tracking-wider text-newTextColor/70 mb-1.5">
+            {t('transcript_label', 'Transcript')}
+          </div>
+          <p className="text-sm text-textColor whitespace-pre-wrap max-h-[30vh] overflow-y-auto">
+            {transcript || t('transcript_empty', 'No speech was detected.')}
+          </p>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="text-[12px] text-dangerText">
