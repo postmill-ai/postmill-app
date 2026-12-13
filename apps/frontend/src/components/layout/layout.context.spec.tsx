@@ -1,6 +1,12 @@
 import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
+import {
+  beginNoWorkspaceSaveBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceSaveBatch,
+  isNoWorkspaceSaveBatchActive,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
@@ -167,6 +173,10 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 
   afterEach(() => {
+    while (isNoWorkspaceSaveBatchActive()) {
+      endNoWorkspaceSaveBatch();
+    }
+    consumeNoWorkspaceRedirectPending();
     window.history.pushState({}, '', '/');
     vi.restoreAllMocks();
   });
@@ -207,6 +217,38 @@ describe('LayoutContext afterRequest — no workspace', () => {
     // before the tab leaves; it owns the redirect from here.
     expect(result).toBe(true);
     expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('defers an unmarked request while a save batch is in flight', async () => {
+    window.history.pushState({}, '', '/files');
+    beginNoWorkspaceSaveBatch();
+    try {
+      // The app-wide unread-count poll carries no marker. It must not unload
+      // the tab before the uploader can stash what the batch already saved.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(true);
+      expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+    } finally {
+      endNoWorkspaceSaveBatch();
+    }
+
+    // The deferred poll recorded the lost workspace for the settling batch.
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+
+    const afterBatch = await capturedAfterRequest(
+      '/notifications',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    // Once the batch settles, ordinary requests route as before.
+    expect(afterBatch).toBe(false);
+    expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
   });
 });
 

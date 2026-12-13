@@ -13,6 +13,10 @@
  * finishes its work and calls `navigateToNoWorkspace` itself, first stashing a
  * notice that /no-workspace renders so the saved rows are not left for the user
  * to discover manually.
+ *
+ * The uploader also marks the whole batch with `beginNoWorkspaceSaveBatch`, so
+ * every other in-flight request (app-wide polls included) defers too. Without
+ * that, an unmarked 403 could still unload the tab mid-batch.
  */
 
 /** Session key holding the count of rows saved just before the redirect. */
@@ -38,6 +42,60 @@ export function shouldDeferNoWorkspaceRedirect(
     (options as DeferredNoWorkspaceRedirectInit | null | undefined)
       ?.deferNoWorkspaceRedirect === true
   );
+}
+
+/**
+ * Number of save batches currently in flight.
+ *
+ * A per-request marker alone is not enough: app-wide polls (the unread-count
+ * poll revalidates every 30s and on focus) can receive `NO_WORKSPACE` while a
+ * batch is still saving and would unload the tab before the uploader stashes
+ * what already persisted. While any save batch is active, every request
+ * defers the redirect, and the uploader owns the route out when the batch
+ * settles.
+ */
+let activeSaveBatches = 0;
+let pendingRedirect = false;
+
+/**
+ * Mark a media-save batch as in flight. Always pair with
+ * {@link endNoWorkspaceSaveBatch} in a `finally` block so a failed batch cannot
+ * leave the redirect deferred forever.
+ */
+export function beginNoWorkspaceSaveBatch(): void {
+  activeSaveBatches += 1;
+}
+
+/** Mark a media-save batch as settled. Never goes below zero. */
+export function endNoWorkspaceSaveBatch(): void {
+  activeSaveBatches = Math.max(0, activeSaveBatches - 1);
+}
+
+/** Whether a media-save batch is still in flight. */
+export function isNoWorkspaceSaveBatchActive(): boolean {
+  return activeSaveBatches > 0;
+}
+
+/**
+ * Remember that a request deferred its `NO_WORKSPACE` redirect while a batch
+ * was active. The uploader consumes this when the batch settles: a poll can be
+ * the only request that noticed the lost workspace, and the deferred response
+ * would otherwise never route anywhere.
+ */
+export function markNoWorkspaceRedirectPending(): void {
+  pendingRedirect = true;
+}
+
+/** Read and clear the deferred redirect flag, once every batch has settled. */
+export function consumeNoWorkspaceRedirectPending(): boolean {
+  // Overlapping batches: the first to settle must not unload the tab before
+  // the others can stash the rows they saved.
+  if (activeSaveBatches > 0) {
+    return false;
+  }
+  const pending = pendingRedirect;
+  pendingRedirect = false;
+  return pending;
 }
 
 /** Send the tab to the no-workspace screen, unless it is already there. */

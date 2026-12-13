@@ -15,6 +15,8 @@ import {
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import {
+  isNoWorkspaceSaveBatchActive,
+  markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   shouldDeferNoWorkspaceRedirect,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -104,7 +106,16 @@ function LayoutContextInner(params: { children: ReactNode }) {
           // A media-save batch can have already persisted rows when a later
           // call reports NO_WORKSPACE. Let that request settle so its caller
           // can confirm them, then route with a notice reporting what was saved.
-          if (shouldDeferNoWorkspaceRedirect(options)) {
+          // The marker covers the save calls themselves; the batch-wide flag
+          // covers any other request (e.g. the unread-count poll) that loses
+          // the workspace at the same moment.
+          if (
+            shouldDeferNoWorkspaceRedirect(options) ||
+            isNoWorkspaceSaveBatchActive()
+          ) {
+            // A poll may be the only request that sees the lost workspace.
+            // Record it so the settling batch still routes away.
+            markNoWorkspaceRedirectPending();
             return true;
           }
           if (window.location.pathname !== '/no-workspace') {

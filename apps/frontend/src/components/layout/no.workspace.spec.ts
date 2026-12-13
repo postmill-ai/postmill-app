@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   NO_WORKSPACE_SAVED_MEDIA_KEY,
+  beginNoWorkspaceSaveBatch,
   clearNoWorkspaceSavedMedia,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceSaveBatch,
+  isNoWorkspaceSaveBatchActive,
+  markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
@@ -25,6 +30,53 @@ describe('NO_WORKSPACE redirect opt-out', () => {
         deferNoWorkspaceRedirect: false,
       } as RequestInit),
     ).toBe(false);
+  });
+});
+
+describe('NO_WORKSPACE save batch', () => {
+  afterEach(() => {
+    while (isNoWorkspaceSaveBatchActive()) {
+      endNoWorkspaceSaveBatch();
+    }
+    consumeNoWorkspaceRedirectPending();
+  });
+
+  it('stays active until every overlapping batch settles', () => {
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+
+    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceSaveBatch();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    endNoWorkspaceSaveBatch();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    endNoWorkspaceSaveBatch();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('never goes below zero on an unbalanced end', () => {
+    endNoWorkspaceSaveBatch();
+    endNoWorkspaceSaveBatch();
+
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    beginNoWorkspaceSaveBatch();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+  });
+
+  it('holds a deferred redirect until the last batch settles', () => {
+    beginNoWorkspaceSaveBatch();
+    beginNoWorkspaceSaveBatch();
+    markNoWorkspaceRedirectPending();
+
+    endNoWorkspaceSaveBatch();
+    expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+    // Still saved for the batch that is in flight.
+    expect(consumeNoWorkspaceRedirectPending()).toBe(false);
+
+    endNoWorkspaceSaveBatch();
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(false);
   });
 });
 
