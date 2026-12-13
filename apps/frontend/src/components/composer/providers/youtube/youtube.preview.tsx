@@ -4,7 +4,7 @@ import { FC } from 'react';
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
-import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
@@ -19,16 +19,7 @@ export const YoutubePreview: FC<{
   const t = useT();
 
   const renderContent = topValue.map((p) => {
-    const newContent = stripHtmlValidation(
-      'normal',
-      p.content.replace(
-        /<span.*?data-mention-id="([.\s\S]*?)"[.\s\S]*?>([.\s\S]*?)<\/span>/gi,
-        (match, match1, match2) => {
-          return `[[[${match2}]]]`;
-        }
-      ),
-      true
-    );
+    const newContent = toPreviewText(p.content, integration?.editor);
 
     const { start, end } = textSlicer(
       integration?.identifier || '',
