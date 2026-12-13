@@ -114,12 +114,13 @@ describe('MobileToolsSheet', () => {
   });
 
   it('falls back to a working tool when Perspective Crop was remembered', () => {
+    const onSelect = vi.fn();
     render(
       <MobileToolsSheet
         activeTool="move"
         lastToolPerGroup={{ [railMemoryKey('select')]: 'crop-perspective' }}
         aiAvailable
-        onSelect={vi.fn()}
+        onSelect={onSelect}
         activeToolOptions={{}}
         onToolOptionChange={vi.fn()}
         onOpenBrand={vi.fn()}
@@ -131,7 +132,14 @@ describe('MobileToolsSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show Select tools', exact: true }));
     const pending = screen.getByRole('button', { name: /Perspective Crop/ });
     expect(pending.hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: /^Crop\b/ }).hasAttribute('disabled')).toBe(false);
+    expect(pending.getAttribute('data-tooltip-content')).toContain('not available yet');
+    expect(pending.getAttribute('data-tooltip-content')).not.toContain('(C)');
+    fireEvent.click(pending);
+    expect(onSelect).not.toHaveBeenCalled();
+    const workingCrop = screen.getByRole('button', { name: /^Crop\b/ });
+    expect(workingCrop.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(workingCrop);
+    expect(onSelect).toHaveBeenCalledWith('crop');
   });
 
   it('exposes non-default members with their own shortcuts and hints', () => {
