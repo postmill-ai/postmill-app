@@ -15,7 +15,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 
-import { useCampaigns } from './campaign.hooks';
+import { useCampaigns, useCampaignEngagement } from './campaign.hooks';
 
 // Mirrors the app-wide policy from LayoutContext: only transient errors retry.
 const wrapper = ({ children }: { children: ReactNode }) => (
@@ -69,6 +69,31 @@ describe('useCampaigns', () => {
 
     await waitFor(() => expect(result.current.error).toBeTruthy());
     expect(result.current.error).not.toBeInstanceOf(PaymentRequiredError);
+    expect(isPaymentRequiredError(result.current.error)).toBe(false);
+    await waitFor(() => expect(mockFetch.mock.calls.length).toBeGreaterThan(1));
+  });
+});
+
+describe('useCampaignEngagement', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('marks a 402 from the engagement loader non-retryable', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 402, json: async () => ({}) });
+
+    const { result } = renderHook(() => useCampaignEngagement('c1'), { wrapper });
+
+    await waitFor(() => expect(result.current.error).toBeTruthy());
+    expect(result.current.error).toBeInstanceOf(PaymentRequiredError);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a transient engagement failure retryable', async () => {
+    mockFetch.mockResolvedValue({ ok: false, status: 503, json: async () => ({}) });
+
+    const { result } = renderHook(() => useCampaignEngagement('c1'), { wrapper });
+
+    await waitFor(() => expect(result.current.error).toBeTruthy());
     expect(isPaymentRequiredError(result.current.error)).toBe(false);
     await waitFor(() => expect(mockFetch.mock.calls.length).toBeGreaterThan(1));
   });

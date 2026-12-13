@@ -4,7 +4,7 @@ import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
@@ -13,6 +13,7 @@ import dayjs from 'dayjs';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
 import { CampaignCard } from '@postmill-ai/frontend/components/campaigns/index/campaign-card';
+import { useCampaigns } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import {
   CampaignFilterBar,
   DEFAULT_CAMPAIGN_FILTERS,
@@ -22,7 +23,6 @@ import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campai
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
-import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import { FilterIcon, TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const PAGE_SIZE = 25;
@@ -43,13 +43,7 @@ export const CampaignsPage: FC = () => {
   const [filters, setFilters] = useState<CampaignFilters>(DEFAULT_CAMPAIGN_FILTERS);
   const [page, setPage] = useState(0);
 
-  const { data: campaigns, error, isLoading } = useSWR<Campaign[]>(
-    '/campaigns',
-    () =>
-      loadCampaignCatalog(fetch, () => {
-        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-      }),
-  );
+  const { data: campaigns, error, isLoading } = useCampaigns();
 
   // Full filtered + sorted result set (pagination is applied after).
   const results = useMemo(() => {

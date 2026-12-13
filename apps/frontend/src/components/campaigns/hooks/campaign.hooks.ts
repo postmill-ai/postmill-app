@@ -17,6 +17,23 @@ export interface OrgEntityOption {
   subtitle?: string;
 }
 
+export interface CampaignEngagement {
+  totalViews: number;
+  totalLikes: number;
+  totalComments: number;
+  avgViews: number;
+  avgLikes: number;
+  avgComments: number;
+  topPost: {
+    id: string;
+    title: string;
+    lastViews: number | null;
+    lastLikes: number | null;
+    lastComments: number | null;
+    integration: string;
+  } | null;
+}
+
 // One hook per resource (rules-of-hooks). Loaders throw on !res.ok (repo convention).
 // A 402 is already surfaced by LayoutContext.afterRequest, so mark it with a
 // PaymentRequiredError: the app-wide SWRConfig then skips retries instead of
@@ -31,12 +48,25 @@ export const useCampaigns = () => {
   const t = useT();
   const loader = useCallback(
     () =>
-      loadCampaignCatalog(fetch, (response) => {
-        throwLoadError(response, t('failed_to_load_campaigns', 'Failed to load campaigns'));
-      }),
+      loadCampaignCatalog(fetch, (response) =>
+        throwLoadError(response, t('failed_to_load_campaigns', 'Failed to load campaigns'))
+      ),
     [fetch, t]
   );
   return useSWR<Campaign[]>('/campaigns', loader, { revalidateOnFocus: false });
+};
+
+export const useCampaignEngagement = (id: string) => {
+  const fetch = useFetch();
+  const t = useT();
+  const loader = useCallback(async () => {
+    const r = await fetch(`/campaigns/${id}/engagement`);
+    if (!r.ok) throwLoadError(r, t('failed_to_load_campaign_engagement', 'Failed to load campaign engagement'));
+    return r.json();
+  }, [fetch, id, t]);
+  return useSWR<CampaignEngagement>(id ? `campaign-engagement-${id}` : null, loader, {
+    revalidateOnFocus: false,
+  });
 };
 
 export const useCampaign = (id: string) => {

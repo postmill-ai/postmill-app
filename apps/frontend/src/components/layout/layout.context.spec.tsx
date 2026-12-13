@@ -558,6 +558,25 @@ describe('LayoutContext afterRequest — 402 payment prompt', () => {
     expect(json).not.toHaveBeenCalled();
   });
 
+  it('keeps suppressing retries whose budget outlives one prompt window', async () => {
+    let now = 5_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    mockDeleteDialog.mockResolvedValue(false);
+    renderContext();
+    const url = '/kan-1691-refresh/campaigns';
+
+    await capturedAfterRequest(url, {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+    // A late SWR retry inside the window is suppressed and refreshes it.
+    now += 59_000;
+    await capturedAfterRequest(url, {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+    // More than 60 s after the first prompt, but inside the refreshed window.
+    now += 59_000;
+    await capturedAfterRequest(url, {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+  });
+
   it('still prompts for a different endpoint', async () => {
     vi.spyOn(window, 'open').mockReturnValue(null);
     mockDeleteDialog.mockResolvedValue(false);

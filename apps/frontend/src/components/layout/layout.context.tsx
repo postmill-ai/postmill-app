@@ -66,7 +66,7 @@ function isResponseHandlingExempt(pathname: string): boolean {
 // paywalled page mounts several SWR resources at once, and SWR retries a failing
 // loader. Without coordination each pass stacked another modal and opened another
 // /billing tab. Concurrent responses share the dialog that is already open, and a
-// later response from the same endpoint is suppressed, and each suppressed retry
+// later response from the same endpoint is suppressed; each suppressed retry
 // refreshes the window, so a retry budget longer than one window still cannot
 // re-prompt. Module scope, like the 429 toast window above, because afterRequest
 // is rebuilt whenever its deps change.
