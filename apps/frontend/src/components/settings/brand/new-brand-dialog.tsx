@@ -65,7 +65,7 @@ export const NewBrandDialog = ({ close, onCreated }: {
   const submit = form.handleSubmit(async (values) => {
     if (saving) return;
     if (!values.name.trim()) {
-      form.setError('name', { message: t('name_required', 'Name is required') });
+      form.setError('name', { message: t('brand_name_missing', 'Name is required') });
       return;
     }
     setSaving(true);
@@ -94,7 +94,7 @@ export const NewBrandDialog = ({ close, onCreated }: {
             'You do not have permission to create brands.',
           )))
           || message
-          || t('create_failed', 'Failed to create brand'),
+          || t('brand_create_failed', 'Failed to create brand'),
         );
         return;
       }
@@ -106,7 +106,7 @@ export const NewBrandDialog = ({ close, onCreated }: {
       }
       close();
     } catch {
-      setError(t('create_failed', 'Failed to create brand'));
+      setError(t('brand_create_failed', 'Failed to create brand'));
     } finally {
       setSaving(false);
     }
