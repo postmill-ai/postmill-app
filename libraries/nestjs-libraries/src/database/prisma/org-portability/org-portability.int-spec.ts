@@ -84,6 +84,7 @@ describe('organization portability across two deployments', () => {
     const encryption = new EncryptionService();
     const audit = { record: vi.fn(async () => undefined) };
     const organizations = { inviteTeamMember: vi.fn(async () => ({ url: 'https://example.test/invite' })) };
+    const notifications = { notify: vi.fn(async () => undefined) };
     const designerDoc = { stripIds: (doc: any) => doc, assignIdsAndNormalize: (doc: any) => doc };
     let sourceAsset = '';
     try {
@@ -309,6 +310,7 @@ describe('organization portability across two deployments', () => {
         organizations as any,
         { assertCanAssignRole: async (): Promise<void> => undefined } as any,
         audit as any,
+        notifications as any,
       );
       const upload = await importer.createUpload(destinationOrg.id, destinationOwner.id);
       await importer.appendChunk(destinationOrg.id, destinationOwner.id, upload.id, 0, archive.toString('base64'));
@@ -432,6 +434,15 @@ describe('organization portability across two deployments', () => {
       expect(importedJob.spoolPath).toBeNull();
       expect(organizations.inviteTeamMember).toHaveBeenCalledTimes(2);
       expect(importedJob.progress.invitations).toEqual({ sent: 2, skipped: [] });
+      expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: destinationOrg.id,
+        category: 'announcements',
+        title: 'Organization import finished',
+        link: '/dashboard',
+        targetUserIds: [destinationOwner.id],
+        channels: { email: false, push: false, inApp: true },
+        metadata: { orgImportJobId: upload.id, outcome: 'completed' },
+      }));
 
       await importer.processImport(upload.id);
       expect(await destination.integration.count({ where: { organizationId: destinationOrg.id } })).toBe(1);

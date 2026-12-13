@@ -11,6 +11,8 @@ const makeService = () =>
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
+    {} as any,
   );
 
 const makeMaps = () => ({
