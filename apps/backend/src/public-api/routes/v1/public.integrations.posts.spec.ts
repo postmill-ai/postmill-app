@@ -472,20 +472,27 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     expect(res.outputOrientationApplied).toBe(false);
   });
 
-  it('rejects an unsupported type with a 400 before invoking any provider', async () => {
-    const { ctrl, aiDefaults } = make();
-    await expect(
-      ctrl.generateVideo(org, {
-        type: 'text-to-vidoe',
-        output: 'vertical',
-        customParams: { prompt: 'Launch announcement' },
-      } as any),
-    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+  it.each([
+    ['prompt only', { prompt: 'Launch announcement' }],
+    ['imageUrl', { prompt: 'Launch announcement', imageUrl: 'https://cdn/frame.png' }],
+    ['videoUrl', { prompt: 'Launch announcement', videoUrl: 'https://cdn/source.mp4' }],
+  ])(
+    'rejects an unsupported type with a 400 before invoking any provider (%s)',
+    async (_label, customParams) => {
+      const { ctrl, aiDefaults } = make();
+      await expect(
+        ctrl.generateVideo(org, {
+          type: 'text-to-vidoe',
+          output: 'vertical',
+          customParams,
+        } as any),
+      ).rejects.toThrow(expect.objectContaining({ status: 400 }));
 
-    expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
-    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
-    expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
-  });
+      expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+      expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+      expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
+    },
+  );
 
   it('maps DefaultNotConfiguredError to a 409 conflict', async () => {
     const { ctrl, aiDefaults } = make();
