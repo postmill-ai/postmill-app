@@ -37,6 +37,28 @@ const DEFAULT_LIMITS: UploadLimits = {
   document: { maxBytes: 50 * MB },
 };
 
+// Rejected save-media calls are reconciled against the Files library. The
+// lookup can stall indefinitely (a slow connection, or a fetch wrapper that
+// never settles), so it is bounded: a timed-out probe counts as an unknown
+// result, which releases the uploader and shows the unconfirmed notice.
+export const SAVE_MEDIA_LOOKUP_TIMEOUT_MS = 5000;
+
+const LOOKUP_TIMED_OUT = Symbol('save-media-lookup-timeout');
+
+const raceLookupTimeout = <T,>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<T | typeof LOOKUP_TIMED_OUT> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof LOOKUP_TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(LOOKUP_TIMED_OUT), timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+};
+
 export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   override async prepareUpload(fileIDs: string[]) {
     const { files } = this.uppy.getState();
@@ -292,22 +314,32 @@ export function useUppyUploader(props: {
     ): Promise<
       { status: 'found'; file: any } | { status: 'missing' | 'unknown' }
     > => {
-      try {
-        const response = await fetchRef.current(
-          `/files/search?q=${encodeURIComponent(name)}`
-        );
-        if (!response.ok) {
+      const lookup = (async (): Promise<
+        { status: 'found'; file: any } | { status: 'missing' | 'unknown' }
+      > => {
+        try {
+          const response = await fetchRef.current(
+            `/files/search?q=${encodeURIComponent(name)}`
+          );
+          if (!response.ok) {
+            return { status: 'unknown' };
+          }
+          const rows = await response.json();
+          if (!Array.isArray(rows)) {
+            return { status: 'unknown' };
+          }
+          const file = rows.find((row) => row?.path === path);
+          return file ? { status: 'found', file } : { status: 'missing' };
+        } catch {
           return { status: 'unknown' };
         }
-        const rows = await response.json();
-        if (!Array.isArray(rows)) {
-          return { status: 'unknown' };
-        }
-        const file = rows.find((row) => row?.path === path);
-        return file ? { status: 'found', file } : { status: 'missing' };
-      } catch {
-        return { status: 'unknown' };
-      }
+      })();
+
+      const result = await raceLookupTimeout(
+        lookup,
+        SAVE_MEDIA_LOOKUP_TIMEOUT_MS
+      );
+      return result === LOOKUP_TIMED_OUT ? { status: 'unknown' } : result;
     };
 
     uppy.on('complete', async (result) => {
