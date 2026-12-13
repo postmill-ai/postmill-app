@@ -26,8 +26,8 @@ vi.mock('dayjs', () => {
 });
 
 vi.mock('./comment.composer', () => ({
-  CommentComposer: ({ onClose, onSubmitted, postId, replyToCommentId, integrationName, parentCommentText }: any) => (
-    <div data-testid="comment-composer" data-postid={postId} data-replyto={replyToCommentId || ''} data-integration={integrationName} data-parent-comment={parentCommentText || ''}>
+  CommentComposer: ({ onClose, onSubmitted, postId, replyToCommentId, integrationName, postContent, parentCommentText }: any) => (
+    <div data-testid="comment-composer" data-postid={postId} data-replyto={replyToCommentId || ''} data-integration={integrationName} data-post-content={postContent || ''} data-parent-comment={parentCommentText || ''}>
       CommentComposer
       <button data-testid="composer-close" onClick={onClose}>Close</button>
       <button data-testid="composer-submitted" onClick={onSubmitted}>Submit</button>
@@ -434,6 +434,7 @@ describe('CommentThread', () => {
         integrationId="i1"
         releaseId="r1"
         integrationName="Twitter"
+        postContent="Original post body"
       />
     );
     await act(async () => {
@@ -443,6 +444,8 @@ describe('CommentThread', () => {
     expect(composer.getAttribute('data-postid')).toBe('p1');
     expect(composer.getAttribute('data-replyto')).toBe('c1');
     expect(composer.getAttribute('data-integration')).toBe('Twitter');
+    expect(composer.getAttribute('data-post-content')).toBe('Original post body');
+    expect(composer.getAttribute('data-parent-comment')).toBe('Great post!');
   });
 
   it('shows time ago text for comment', () => {

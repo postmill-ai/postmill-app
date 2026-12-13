@@ -1918,6 +1918,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 integrationId={activePost?.integration?.id || ''}
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
+                postContent={activePost?.content || ''}
               />
             )}
           </div>
