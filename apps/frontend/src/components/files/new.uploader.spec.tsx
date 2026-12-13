@@ -128,6 +128,18 @@ const nonJsonResponse = () => ({
   },
 });
 
+const searchResponse = (rows: unknown[]) => ({
+  ok: true,
+  status: 200,
+  json: async () => rows,
+});
+
+const searchFailure = () => ({
+  ok: false,
+  status: 503,
+  json: async () => ({ message: 'Service unavailable' }),
+});
+
 const transloaditBatch = (
   files: { id: string; name: string; order: number }[]
 ) => ({
@@ -159,12 +171,26 @@ const savedMedia = (name: string) => ({
   type: 'image',
 });
 
+// The row the server persisted for a Transloadit artifact: save-media stores
+// the artifact URL as the File.path.
+const persistedMedia = (name: string) => ({
+  ...savedMedia(name),
+  path: `https://cdn.test/${name}`,
+});
+
+type SaveHandler = (name: string) => Promise<any> | any;
+
 const saveByName = (
-  handler: (name: string) => Promise<any> | any
+  handler: SaveHandler,
+  search?: (name: string) => Promise<any> | any
 ) =>
   vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/files/limits') {
       return { json: async () => limits };
+    }
+    if (url.startsWith('/files/search?')) {
+      const name = new URL(url, 'http://backend.test').searchParams.get('q') || '';
+      return search ? search(name) : searchResponse([]);
     }
     const { name } = JSON.parse(String(init?.body));
     return handler(name);
@@ -244,9 +270,12 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
     ]);
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(onEnd).toHaveBeenCalled();
+    expect(h.fetch).toHaveBeenCalledWith('/files/search?q=b.png');
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 2 of 3 files. Could not save: b.png',
-      'warning'
+      'Saved 2 of 3 files. Could not confirm: b.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
     );
   });
 
@@ -267,12 +296,78 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
     ]);
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 2 of 3 files. Could not save: b.png',
-      'warning'
+      'Saved 2 of 3 files. Could not confirm: b.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
     );
   });
 
-  it('reports a single failed save without confirming an empty batch', async () => {
+  it('surfaces a row persisted by a save whose 2xx body cannot be parsed', async () => {
+    h.fetch = saveByName(
+      (name) =>
+        name === 'b.png' ? nonJsonResponse() : jsonResponse(savedMedia(name)),
+      (name) => searchResponse([persistedMedia(name)])
+    );
+
+    const { onUploadSuccess } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    // The rejected call's row already committed server-side, so it is confirmed
+    // to the composer and the user is not told the save failed.
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a row persisted before a dropped connection', async () => {
+    h.fetch = saveByName(
+      (name) => {
+        if (name === 'b.png') {
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return jsonResponse(savedMedia(name));
+      },
+      (name) => searchResponse([persistedMedia(name)])
+    );
+
+    const { onUploadSuccess } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('does not confirm a same-named row whose artifact path differs', async () => {
+    h.fetch = saveByName(
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      (name) =>
+        searchResponse([{ ...savedMedia(name), path: 'https://cdn.test/other.png' }])
+    );
+
+    const { onUploadSuccess } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+    ]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+  });
+
+  it('reports a single unconfirmed save without confirming an empty batch', async () => {
     h.fetch = saveByName(() => Promise.reject(new TypeError('Failed to fetch')));
 
     const { onUploadSuccess } = await completeBatch([
@@ -282,13 +377,18 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).toHaveBeenCalledWith(
-      'Could not save the uploaded media.',
-      'warning'
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
     );
   });
 
-  it('releases the lock and reports every file when no row saved', async () => {
-    h.fetch = saveByName(() => Promise.reject(new TypeError('Failed to fetch')));
+  it('reports every file as unconfirmed when the library lookup fails', async () => {
+    h.fetch = saveByName(
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      () => searchFailure()
+    );
 
     const { onUploadSuccess } = await completeBatch([
       { id: 'file-1', name: 'a.png', order: 0 },
@@ -298,8 +398,32 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 0 of 2 files. Could not save: a.png, b.png',
-      'warning'
+      'Saved 0 of 2 files. Could not confirm: a.png, b.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
+    );
+  });
+
+  it('reports every file as unconfirmed when the library lookup throws', async () => {
+    h.fetch = saveByName(
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      () => {
+        throw new TypeError('Failed to fetch');
+      }
+    );
+
+    const { onUploadSuccess } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not confirm: a.png, b.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
     );
   });
 });

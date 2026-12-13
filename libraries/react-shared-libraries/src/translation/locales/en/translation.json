@@ -5435,6 +5435,6 @@
   "sell_mode_image": "Image design",
   "sell_mode_video": "Video design",
   "sell_status_unknown": "Unknown status",
-  "upload_save_failed": "Could not save the uploaded media.",
-  "upload_save_partial": "Saved {{saved}} of {{total}} files. Could not save: {{files}}"
+  "upload_save_failed": "Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.",
+  "upload_save_partial": "Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there."
 }

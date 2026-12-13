@@ -5481,6 +5481,6 @@
   "sell_mode_image": "Projekt graficzny",
   "sell_mode_video": "Projekt wideo",
   "sell_status_unknown": "Nieznany status",
-  "upload_save_failed": "Nie udało się zapisać przesłanego pliku.",
-  "upload_save_partial": "Zapisano {{saved}} z {{total}} plików. Nie udało się zapisać: {{files}}"
+  "upload_save_failed": "Nie udało się potwierdzić zapisania {{file}}. Plik może już znajdować się w bibliotece plików; sprawdź tam przed ponownym przesłaniem.",
+  "upload_save_partial": "Zapisano {{saved}} z {{total}} plików. Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być."
 }

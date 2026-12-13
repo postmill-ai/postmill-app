@@ -5436,6 +5436,6 @@
   "sell_mode_image": "Design de imagem",
   "sell_mode_video": "Design de vídeo",
   "sell_status_unknown": "Status desconhecido",
-  "upload_save_failed": "Não foi possível salvar o arquivo enviado.",
-  "upload_save_partial": "Salvos {{saved}} de {{total}} arquivos. Não foi possível salvar: {{files}}"
+  "upload_save_failed": "Não foi possível confirmar que {{file}} foi salvo. Ele pode já estar na biblioteca de arquivos; verifique lá antes de enviá-lo novamente.",
+  "upload_save_partial": "Salvos {{saved}} de {{total}} arquivos. Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá."
 }

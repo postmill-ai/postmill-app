@@ -5436,6 +5436,6 @@
   "sell_mode_image": "Progetto immagine",
   "sell_mode_video": "Progetto video",
   "sell_status_unknown": "Stato sconosciuto",
-  "upload_save_failed": "Impossibile salvare il file caricato.",
-  "upload_save_partial": "Salvati {{saved}} file su {{total}}. Impossibile salvare: {{files}}"
+  "upload_save_failed": "Impossibile confermare che {{file}} sia stato salvato. Potrebbe essere già nella libreria File; controlla lì prima di caricarlo di nuovo.",
+  "upload_save_partial": "Salvati {{saved}} file su {{total}}. Impossibile confermare: {{files}}. Controlla la tua libreria File prima di caricarli di nuovo: potrebbero essere già lì."
 }

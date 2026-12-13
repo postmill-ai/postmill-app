@@ -280,6 +280,36 @@ export function useUppyUploader(props: {
     uppy.on('upload-start', () => {
       callbacksRef.current.onStart();
     });
+
+    // A /files/save-media call that rejects does not prove the row was not
+    // persisted: the server may answer 2xx with a body the client cannot parse,
+    // or the connection may drop after the insert commits. The File row is the
+    // source of truth, so look it up by the artifact path before reporting a
+    // failed save. The exact path (not just the name) identifies this upload.
+    const findPersistedMedia = async (
+      name: string,
+      path: string
+    ): Promise<
+      { status: 'found'; file: any } | { status: 'missing' | 'unknown' }
+    > => {
+      try {
+        const response = await fetchRef.current(
+          `/files/search?q=${encodeURIComponent(name)}`
+        );
+        if (!response.ok) {
+          return { status: 'unknown' };
+        }
+        const rows = await response.json();
+        if (!Array.isArray(rows)) {
+          return { status: 'unknown' };
+        }
+        const file = rows.find((row) => row?.path === path);
+        return file ? { status: 'found', file } : { status: 'missing' };
+      } catch {
+        return { status: 'unknown' };
+      }
+    };
+
     uppy.on('complete', async (result) => {
       for (const file of [...result.successful]) {
         uppy.removeFile(file.id);
@@ -329,18 +359,36 @@ export function useUppyUploader(props: {
           }))
         );
 
-        const loadAllMedia = settled
-          .flatMap((result) =>
-            result.status === 'fulfilled' ? [result.value] : []
-          )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+        const loadAllMedia: any[] = [];
+        const unconfirmedNames: string[] = [];
 
-        const failedNames = settled.flatMap((result, index) =>
-          result.status === 'rejected' ? [toSave[index].name] : []
+        // Settle every save, then probe the Files library for any call that
+        // rejected. A row the server already persisted is surfaced like a
+        // successful save; only a file that cannot be found is reported as
+        // unconfirmed, and that notice points at the Files library instead of
+        // claiming the save failed outright.
+        const outcomes = await Promise.all(
+          settled.map(async (result, index) => {
+            if (result.status === 'fulfilled') {
+              return { status: 'saved' as const, ...result.value };
+            }
+
+            const { name, path, order } = toSave[index];
+            const probe = await findPersistedMedia(name, path);
+            if (probe.status === 'found') {
+              return { status: 'saved' as const, file: probe.file, order };
+            }
+            return { status: 'unconfirmed' as const, name, order };
+          })
         );
+
+        for (const outcome of outcomes.sort((a, b) => a.order - b.order)) {
+          if (outcome.status === 'saved') {
+            loadAllMedia.push(outcome.file);
+          } else {
+            unconfirmedNames.push(outcome.name);
+          }
+        }
 
         setLockedRef.current(false);
         fileOrderIndex = 0;
@@ -349,23 +397,29 @@ export function useUppyUploader(props: {
           callbacksRef.current.onUploadSuccess(loadAllMedia);
         }
 
-        if (failedNames.length > 0) {
+        if (unconfirmedNames.length > 0) {
+          // The row may still be in the library (e.g. the insert committed but
+          // the response was lost). Tell the user where to check instead of
+          // asserting the save failed, so a retry does not duplicate the file.
           toastRef.current.show(
             toSave.length > 1
               ? tRef.current(
                   'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                  'Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.',
                   {
                     saved: loadAllMedia.length,
                     total: toSave.length,
-                    files: failedNames.join(', '),
+                    files: unconfirmedNames.join(', '),
                   }
                 )
               : tRef.current(
                   'upload_save_failed',
-                  'Could not save the uploaded media.'
+                  'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
+                  { file: unconfirmedNames[0] }
                 ),
-            'warning'
+            'warning',
+            '/files',
+            tRef.current('files', 'Files')
           );
         }
         return;
