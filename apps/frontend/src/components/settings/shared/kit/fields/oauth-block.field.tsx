@@ -1,4 +1,5 @@
 'use client';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, { useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -46,7 +47,17 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
         return;
       }
       const { url } = await res.json();
-      sessionStorage.setItem(sessionKey, identifier);
+      if (!storageSet('session', sessionKey, identifier)) {
+        toaster.show(
+          t(
+            'oauth_storage_unavailable',
+            'Browser storage is unavailable. Enable site storage and try again.',
+          ),
+          'warning',
+        );
+        setConnecting(false);
+        return;
+      }
       window.location.href = url;
     } catch {
       toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');

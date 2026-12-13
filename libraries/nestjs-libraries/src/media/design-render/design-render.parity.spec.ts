@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import sharp from 'sharp';
+import { registerFont } from 'canvas';
+import { resolve } from 'path';
 import { DesignRenderService } from './design-render.service';
 import { videoOutputToPosterOutput } from '../designer-doc/video-poster';
 import { seedChildren } from '../designer-doc/seed-copy';
@@ -26,6 +28,11 @@ class FakeFontLoaderService {
 }
 
 const service = () => new DesignRenderService(new FakeFontLoaderService() as any);
+const PARITY_FONT_FILE = resolve(
+  __dirname,
+  '../../../../../apps/frontend/public/fonts/PlusJakartaSans-VariableFont_wght.ttf'
+);
+registerFont(PARITY_FONT_FILE, { family: 'Parity Sans', weight: '400' });
 
 const doc = (children: any[], overrides: any = {}): any => ({
   version: 2,
@@ -558,6 +565,30 @@ describe('parity: type', () => {
     expect(Math.abs(rich.minX - flat.minX)).toBeLessThanOrEqual(2);
   });
 
+  it('paints curved rich text with the element gradient', async () => {
+    const pixels = await render(doc([text({
+      text: '', curve: 30, width: 180,
+      richText: [{ text: 'AA' }],
+      fillGradient: {
+        type: 'linear', angle: 0,
+        stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#FFFFFF' }],
+      },
+    })]));
+    const solid = await render(doc([text({
+      text: '', curve: 30, width: 180,
+      richText: [{ text: 'AA' }],
+    })]));
+    let changed = 0;
+    for (let y = 0; y < pixels.height; y++) {
+      for (let x = 0; x < pixels.width; x++) {
+        const gradientRgb = pixels.at(x, y);
+        const solidRgb = solid.at(x, y);
+        if (gradientRgb.some((channel, index) => Math.abs(channel - solidRgb[index]) > 20)) changed++;
+      }
+    }
+    expect(changed).toBeGreaterThan(20);
+  });
+
   it('spreads curved text by its letterSpacing', async () => {
     // The canvas hands `letterSpacing` to Konva's TextPath; pin the server
     // half of that contract — the per-glyph advance in `drawCurvedText`.
@@ -580,9 +611,18 @@ describe('parity: type', () => {
   });
 
   it('uppercases BEFORE wrapping, so the break points match', async () => {
-    const lower = await render(doc([text({ text: 'hello', fontSize: 40 })]));
+    const lower = await render(
+      doc([text({ text: 'hello', fontSize: 40, fontFamily: 'Parity Sans' })])
+    );
     const upper = await render(
-      doc([text({ text: 'hello', fontSize: 40, textTransform: 'uppercase' })])
+      doc([
+        text({
+          text: 'hello',
+          fontSize: 40,
+          fontFamily: 'Parity Sans',
+          textTransform: 'uppercase',
+        }),
+      ])
     );
     // Same string, wider ink once uppercased.
     const l = lower.inkBox()!;

@@ -7,12 +7,14 @@ import {
   getSafeZoneInset,
   groupKeyOf,
   reflowBackground,
+  repairSeededLayout,
   roleFontFloorPx,
   smartReflow,
   typeBasisPx,
   typeScaleRatio,
 } from './reflow';
 import type { DesignerElement } from './designer-doc.schema';
+import { seedChildren } from './seed-copy';
 
 // channel-presets.ts `safeZones` are UNSAFE overlay rects (platform UI chrome);
 // the inset box is the canvas minus the edge-hugging zones.
@@ -1888,5 +1890,151 @@ describe('smartReflow stack safe-zone shifts', () => {
       expect(result.y!).toBeGreaterThanOrEqual(safe.top);
       expect(result.y! + result.height!).toBeLessThanOrEqual(safe.bottom);
     }
+  });
+});
+
+
+describe('seeded layout repair', () => {
+  const text = (
+    id: string,
+    y: number,
+    fontSize = 40,
+    x = 100
+  ): DesignerElement => ({
+    id, originId: id, type: 'text', text: id, x, y, width: 500, height: 100,
+    fontSize, rotation: 0, opacity: 1, locked: false, hidden: false,
+  });
+  const source = { width: 1000, height: 1000 };
+
+  it('keeps a long-gap, same-column copy stack together when seeding', () => {
+    const subtitle = text('subtitle', 100, 24);
+    const title = text('title', 300, 72);
+    const body = text('body', 500, 28);
+    const legacy = computeTextStackBoxes([subtitle, title], source);
+    const seeded = computeTextStackBoxes([subtitle, title, body], source, true);
+
+    expect(legacy.size).toBe(0);
+    expect(seeded.get(subtitle)).toBe(seeded.get(title));
+    expect(seeded.get(title)).toBe(seeded.get(body));
+  });
+
+  it('pushes colliding text apart in source order without mutating the source', () => {
+    const elements = [text('subtitle', 300, 24), text('title', 370, 72), text('body', 440, 28)];
+    const target = { width: 1000, height: 500, formatId: 'custom' };
+    const copies = elements.map((el) => ({ ...el, ...smartReflow(el, source, target) }));
+    const before = structuredClone(elements);
+    const repaired = repairSeededLayout(
+      elements,
+      copies,
+      source,
+      { width: 1000, height: 500, formatId: 'custom' }
+    );
+
+    expect(elements).toEqual(before);
+    expect(repaired[1].y).toBeGreaterThanOrEqual(repaired[0].y + repaired[0].height);
+    expect(repaired[2].y).toBeGreaterThanOrEqual(repaired[1].y + repaired[1].height);
+  });
+
+  it('puts the leading title block left and body right on an overcrowded wide format', () => {
+    const elements = [
+      text('subtitle', 50, 24), text('title', 150, 80), text('body', 250, 28),
+      text('details', 350, 28), text('hours', 450, 28), text('footer', 550, 28),
+    ];
+    const target = { width: 1600, height: 200, formatId: 'custom' };
+    const copies = elements.map((el) => ({ ...el, ...smartReflow(el, source, target) }));
+    const repaired = repairSeededLayout(elements, copies, source, target);
+
+    expect(repaired[0].y).toBeLessThan(repaired[1].y);
+    expect(repaired[0].x + repaired[0].width).toBeLessThanOrEqual(repaired[2].x);
+    expect(repaired[1].x + repaired[1].width).toBeLessThanOrEqual(repaired[2].x);
+    expect(repaired.some((el) => el.autoFit === true)).toBe(true);
+    for (const el of repaired.filter((candidate) => candidate.autoFit)) {
+      expect(el.autoFitMinFontSize).toBeGreaterThanOrEqual(1);
+      expect(el.autoFitMinFontSize!).toBeLessThanOrEqual(el.fontSize!);
+    }
+  });
+
+  it('clamps icons and paths into the safe area without changing group containers', () => {
+    const base: DesignerElement = {
+      id: 'decor', type: 'icon', x: 900, y: 900, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    };
+    const target = { width: 1000, height: 1000, formatId: 'custom' };
+    const icon = smartReflow(base, source, target);
+    const smallIcon = smartReflow({
+      ...base, x: 100, y: 100, width: 10, height: 10,
+    }, source, target);
+    const path = smartReflow({
+      ...base, type: 'path', nodes: [{ x: 0, y: 0 }, { x: 40, y: 40 }],
+    }, source, target);
+    const group = smartReflow({
+      ...base, id: 'folder', type: 'group', x: 0, y: 0, width: 0, height: 0,
+    }, source, target);
+
+    for (const result of [icon, path]) {
+      expect(result.x).toBeGreaterThanOrEqual(50);
+      expect(result.y).toBeGreaterThanOrEqual(50);
+      expect(result.x! + result.width!).toBeLessThanOrEqual(950);
+      expect(result.y! + result.height!).toBeLessThanOrEqual(950);
+    }
+    expect(smallIcon.width).toBe(30);
+    expect(smallIcon.height).toBe(30);
+    expect(group).toEqual({});
+  });
+
+  it('keeps an ungrouped backdrop attached when its text is pushed down', () => {
+    const first = text('title', 300, 60);
+    const second = text('body', 440, 28);
+    const plate: DesignerElement = {
+      id: 'plate', type: 'shape', shape: 'rect', fill: '#dddddd',
+      x: 50, y: 390, width: 600, height: 200,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    };
+    const elements = [first, plate, second];
+    const target = { width: 1000, height: 500, formatId: 'custom' };
+    const copies = elements.map((el) => ({ ...el, ...smartReflow(el, source, target) }));
+    const repaired = repairSeededLayout(elements, copies, source, target);
+
+    expect(repaired[2].y - copies[2].y).not.toBe(0);
+    expect(Math.abs((repaired[1].y - copies[1].y) - (repaired[2].y - copies[2].y))).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps a padded backdrop behind its text when the copy stack moves', () => {
+    const base = { rotation: 0, opacity: 1, locked: false, hidden: false };
+    const elements = [
+      { ...base, id: 'plate', originId: 'plate', type: 'shape', fill: '#cfe8cf', x: 110, y: 540, width: 860, height: 380 },
+      { ...base, id: 'subtitle', originId: 'subtitle', type: 'text', text: 'Christmas Eve Menu', fontSize: 40, x: 140, y: 150, width: 800, height: 56 },
+      { ...base, id: 'title', originId: 'title', type: 'text', text: 'Cake', fontSize: 200, x: 140, y: 240, width: 800, height: 240 },
+      { ...base, id: 'body', originId: 'body', type: 'text', text: 'Body copy', fontSize: 40, x: 150, y: 570, width: 780, height: 320 },
+    ] as DesignerElement[];
+
+    for (const target of [
+      { width: 1080, height: 1920, formatId: 'ig-story' },
+      { width: 1080, height: 1350, formatId: 'custom' },
+    ]) {
+      const [plate, , , body] = seedChildren(elements, { width: 1080, height: 1080 }, target, (el) => el.originId);
+      expect(body.y).toBeGreaterThanOrEqual(plate.y);
+      expect(body.y + body.height).toBeLessThanOrEqual(plate.y + plate.height);
+    }
+  });
+
+  it('keeps icons proportional to nearby text on a wide banner', () => {
+    const source = { width: 1080, height: 1080 };
+    const target = { width: 1584, height: 396, formatId: 'custom' };
+    const base = {
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      x: 100, y: 100,
+    };
+    const body = smartReflow({
+      ...base, id: 'body', type: 'text', text: 'Body', width: 500, height: 60, fontSize: 40,
+    } as DesignerElement, source, target);
+    const icon = smartReflow({
+      ...base, id: 'icon', type: 'icon', width: 64, height: 64,
+    } as DesignerElement, source, target);
+
+    expect(body.fontSize).toBe(29);
+    expect(icon.width).toBe(47);
+    expect(icon.height).toBe(47);
+    expect(icon.width! / body.fontSize!).toBeCloseTo(64 / 40, 1);
   });
 });

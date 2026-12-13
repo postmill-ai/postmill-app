@@ -69,13 +69,28 @@ describe('UsageWidget', () => {
     expect(screen.getByTestId('tab-skeleton').getAttribute('data-variant')).toBe('list');
   });
 
-  it('renders the empty state when there is no plan data and no AI data', () => {
+  it('explains a permission failure rather than claiming there is no data', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error('403'),
+    });
     mockedUseAiUsage.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error('ai unavailable'),
     });
 
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('empty-state')).toBeTruthy();
+    expect(screen.getByTestId('empty-title').textContent).toBe('Usage data unavailable');
+    expect(screen.getByTestId('empty-desc').textContent).toBe(
+      'Plan usage and AI spend need billing access. Ask an admin for it.'
+    );
+  });
+
+  it('renders the empty state when there is genuinely no plan data and no AI data', () => {
     render(<UsageWidget />);
 
     expect(screen.getByTestId('empty-state')).toBeTruthy();
@@ -295,6 +310,60 @@ describe('UsageWidget', () => {
     expect(channelsBar.querySelector('[class*="h-[6px]"]')).toBeNull();
   });
 
+  it('shows the skeleton during the initial AI load when no plan is available', () => {
+    mockedUseUsage.mockReturnValue({
+      data: { billingEnabled: false },
+      isLoading: false,
+      error: undefined,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.getByTestId('tab-skeleton')).toBeTruthy();
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+  });
+
+  it('keeps the plan usage visible while the initial AI request is still loading', () => {
+    mockedUseUsage.mockReturnValue({
+      data: {
+        billingEnabled: true,
+        limits: {
+          postsPerMonth: 100,
+          channels: 10,
+          teamMembers: 20,
+          competitors: 5,
+          webhooks: 10,
+          brandKits: 2,
+        },
+        usage: {
+          postsThisCycle: 75,
+          channels: 3,
+          teamMembers: 5,
+          competitors: 2,
+          webhooks: 4,
+          brandKits: 1,
+        },
+      },
+      isLoading: false,
+      error: undefined,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+    });
+
+    render(<UsageWidget />);
+
+    expect(screen.queryByTestId('tab-skeleton')).toBeNull();
+    expect(screen.getByText('75 / 100')).toBeTruthy();
+  });
+
   it('shows the AI loading pulse while AI usage is still loading but already has data', () => {
     mockedUseUsage.mockReturnValue({
       data: { billingEnabled: false },
@@ -352,6 +421,7 @@ describe('UsageWidget', () => {
     render(<UsageWidget />);
 
     expect(screen.getByText('Spend by Provider')).toBeTruthy();
+    expect(screen.getByText('Month to date and today (UTC)')).toBeTruthy();
     expect(screen.getByText('openai')).toBeTruthy();
     // Provider caps are dollars, so they read as dollars — a bare "30 / 50"
     // beside plan counts is ambiguous.
