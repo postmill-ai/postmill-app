@@ -16,11 +16,36 @@ export class DefaultsSeedService {
   ) {}
 
   async seedUnset(orgId: string): Promise<void> {
+    const failures: string[] = [];
     for (const category of AI_MODEL_CATEGORIES) {
-      await this._seedCategory('ai', category, orgId);
+      await this._seedCategorySafely('ai', category, orgId, failures);
     }
     for (const category of AI_MEDIA_CATEGORIES) {
-      await this._seedCategory('media', category, orgId);
+      await this._seedCategorySafely('media', category, orgId, failures);
+    }
+    // Surface partial failure after the whole sweep: the boot backfill must not
+    // mark its one-time step applied while a category is still unset, and the
+    // org is retried on the next boot. One bad category never aborts the rest.
+    if (failures.length > 0) {
+      throw new Error(
+        `Failed to seed ${failures.length} default(s) for org ${orgId}: ${failures.join(', ')}`,
+      );
+    }
+  }
+
+  private async _seedCategorySafely(
+    domain: 'ai' | 'media',
+    category: string,
+    orgId: string,
+    failures: string[],
+  ): Promise<void> {
+    try {
+      await this._seedCategory(domain, category, orgId);
+    } catch (err) {
+      failures.push(`${domain}/${category}`);
+      this._logger.warn(
+        `Failed to seed default ${domain}/${category} for org ${orgId}: ${(err as Error).message}`,
+      );
     }
   }
 
@@ -61,17 +86,11 @@ export class DefaultsSeedService {
       }
     }
 
-    try {
-      await this._repository.upsert(orgId, domain, category, {
-        providerId: resolved.providerId,
-        version: resolved.version,
-        model: resolved.model,
-        settings: resolved.settings,
-      });
-    } catch (err) {
-      this._logger.warn(
-        `Failed to seed default ${domain}/${category} for org ${orgId}: ${(err as Error).message}`,
-      );
-    }
+    await this._repository.upsert(orgId, domain, category, {
+      providerId: resolved.providerId,
+      version: resolved.version,
+      model: resolved.model,
+      settings: resolved.settings,
+    });
   }
 }
