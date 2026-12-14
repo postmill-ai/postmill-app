@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useEffect, useState } from 'react';
+import { FC, useCallback, useEffect, useId, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -26,16 +26,18 @@ const AiVideoModal: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const setLocked = useLaunchStore((p) => p.setLocked);
+  const acquireLock = useLaunchStore((p) => p.acquireLock);
+  const releaseLock = useLaunchStore((p) => p.releaseLock);
+  const lockOwner = `ai-video:${useId()}`;
   const [prompt, setPrompt] = useState('');
   const [polling, setPolling] = useState(false);
 
   useEffect(() => {
     return () => {
-      setLocked(false);
+      releaseLock(lockOwner);
       setLoading(false);
     };
-  }, [setLocked, setLoading]);
+  }, [releaseLock, lockOwner, setLoading]);
 
   const pollJob = useCallback(
     async (jobId: string): Promise<{ id: string; path: string } | null> => {
@@ -84,7 +86,7 @@ const AiVideoModal: FC<{
     }
 
     setLoading(true);
-    setLocked(true);
+    acquireLock(lockOwner);
     setPolling(true);
     close();
 
@@ -121,11 +123,11 @@ const AiVideoModal: FC<{
         'warning'
       );
     } finally {
-      setLocked(false);
+      releaseLock(lockOwner);
       setLoading(false);
       setPolling(false);
     }
-  }, [prompt, fetch, close, setLoading, setLocked, toaster, t, onChange, pollJob]);
+  }, [prompt, fetch, close, setLoading, acquireLock, releaseLock, lockOwner, toaster, t, onChange, pollJob]);
 
   return (
     <div className="flex flex-col gap-[16px]">

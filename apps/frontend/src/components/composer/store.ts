@@ -56,8 +56,17 @@ interface StoreState {
   current: string;
   comments: boolean | 'no-media';
   locked: boolean;
+  /**
+   * The operations currently holding the composer lock. A lock is held while
+   * at least one operation is in flight, and only the owner that acquired it
+   * may release it. `locked` stays true while any owner remains, so a
+   * completion, failure, or unmount in one uploader host cannot unlock another
+   * host whose media is still landing.
+   */
+  lockedBy: string[];
   hide: boolean;
-  setLocked: (locked: boolean) => void;
+  acquireLock: (owner: string) => void;
+  releaseLock: (owner: string) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
@@ -188,6 +197,7 @@ const initialState = {
   isCreateSet: false,
   current: 'global',
   locked: false,
+  lockedBy: [] as string[],
   hide: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
@@ -747,10 +757,27 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
     set((state) => ({
       tab: tab,
     })),
-  setLocked: (locked: boolean) =>
-    set((state) => ({
-      locked: locked,
-    })),
+  acquireLock: (owner: string) =>
+    set((state) =>
+      state.lockedBy.includes(owner)
+        ? state
+        : {
+            lockedBy: [...state.lockedBy, owner],
+            locked: true,
+          }
+    ),
+  releaseLock: (owner: string) =>
+    set((state) => {
+      if (!state.lockedBy.includes(owner)) {
+        return state;
+      }
+
+      const lockedBy = state.lockedBy.filter((id) => id !== owner);
+      return {
+        lockedBy,
+        locked: lockedBy.length > 0,
+      };
+    }),
   setHide: (hide: boolean) =>
     set((state) => ({
       hide: hide,
