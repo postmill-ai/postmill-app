@@ -100,7 +100,11 @@ subscription rather than trusting the payload: a late `RE-ACTIVATED` delivered a
 suspension reports `past_due`, so it is not treated as a recovery.
 
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
-verbatim to the vendor (Pub/Sub, challenge handshakes).
+verbatim to the vendor (Pub/Sub, challenge handshakes). A signature only proves vendor origin,
+not subscription ownership: invoice objects carry no `service` metadata, so the Stripe adapter
+retrieves the invoice's subscription and returns `skipRecord` for every invoice whose
+subscription is not `postmill`-tagged. A foreign app's invoice on a shared Stripe customer must
+never clear grace, open dunning, track a purchase, or apply a pending tier.
 
 ## Env keys
 
