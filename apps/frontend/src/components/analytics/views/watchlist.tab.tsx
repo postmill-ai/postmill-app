@@ -78,6 +78,8 @@ const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) =>
         <LineChart
           series={own}
           comparisonSeries={watched}
+          seriesLabel={t('watchlist_you', 'You')}
+          comparisonLabel={name}
           color={CHART_PALETTE[0]}
           comparisonColor={CHART_PALETTE[3]}
           height={280}

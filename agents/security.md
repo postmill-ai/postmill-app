@@ -105,13 +105,27 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `autopost-process.ts:21` deliberately sends **no** id so hourly hops are not deduped;
   `post-publish.ts:512` keys repeats by post/index/createdAt. See `agents/jobs.md`.
 
+## Authentication — no account enumeration
+
+- `POST /auth/resend-activation` responds `{ success: true }` for every address —
+  unknown, pending, or already activated — and only a pending account sends mail.
+  The enqueue is fire-and-forget, so response timing does not depend on it either.
+- `POST /auth/login` runs the bcrypt compare against
+  `AuthService.DUMMY_PASSWORD_HASH` (a fixed cost-12 hash,
+  `apps/backend/src/services/auth/auth.service.ts`) when the email is unknown, so
+  the bcrypt work is not skipped and response timing does not reveal registration.
+  Both routes return the same body/status for every case, with one exception: login
+  may answer `User is not activated` for a pending account, but only after the
+  password matches, so a caller without the password learns nothing. Specs:
+  `auth.controller.spec.ts`, `auth.service.spec.ts`.
+
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
 - New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
-  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, the
-  collaboration socket in `apps/backend/src/main.ts`) — legacy exp-less session tokens
+  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, including
+  the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
@@ -343,11 +357,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## Channel credentials — org config wins, env fallback is channels-only
 
 - Resolution funnels through `IntegrationManager.getClientInformation(integration,
-  orgId, configId?)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts:345-380`):
-  1. per-org `OrgProviderConfiguration` (encrypted at rest) always wins (:359-367);
+  orgId, configId?, requireEnabledConfig = false)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts`):
+  1. per-org `OrgProviderConfiguration` (encrypted at rest) always wins;
   2. platform OAuth app from deployment env via `getEnvClientInfo`
-     (`libraries/nestjs-libraries/src/integrations/channel-env-credentials.ts`, called
-     at :370) powers click-connect when the org brought no keys.
+     (`libraries/nestjs-libraries/src/integrations/channel-env-credentials.ts`) powers
+     click-connect when the org brought no keys.
+- New connections opt into `requireEnabledConfig`: an explicitly selected config must
+  exist in the org, match the provider, and be enabled before any env fallback.
+  Reconnect and maintenance callers retain the default disabled-config exception.
 - The env path is **live, per-request, presence-based, never persisted** to a tenant
   row — and **channels only**. AI, short-link, and other provider domains get NO env
   fallback (their creds come from encrypted org config rows via the kernel).

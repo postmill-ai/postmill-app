@@ -40,12 +40,9 @@ import { withLoopAnimationVersion, withMotionPathVersion, withTextStrokeVersion 
 import { rescaleMotionPathTimes, splitMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import {
   smartReflow,
-  computeContainerBoxes,
-  computeGroupBoxes,
-  computeTextStackBoxes,
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
-import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
+import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -646,6 +643,29 @@ const uniqueOutputName = (
   }
 };
 
+/**
+ * Keep only the clip selection that still exists in `doc.outputs[outputIndex]`.
+ * The primary survives while its clip does; otherwise the last surviving ref is
+ * promoted, the same rule `removeClips` uses.
+ */
+const reconcileClipSelection = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  selectedClip: DesignerState['selectedClip'],
+  selectedClips: DesignerState['selectedClips'],
+): Pick<DesignerState, 'selectedClip' | 'selectedClips'> => {
+  const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
+  const exists = (ref: { trackId: string; clipId: string }) =>
+    !!vo?.tracks?.some((t) => t.id === ref.trackId && t.clips.some((c) => c.id === ref.clipId));
+  const kept = selectedClips.filter(exists);
+  const primary = selectedClip?.outputIndex === outputIndex && exists(selectedClip)
+    ? selectedClip
+    : kept.length
+      ? { outputIndex, ...kept[kept.length - 1] }
+      : null;
+  return { selectedClip: primary, selectedClips: kept };
+};
+
 export const createDesignerStore = (
   width?: number,
   height?: number,
@@ -813,7 +833,12 @@ export const createDesignerStore = (
       },
       replaceDocTrusted: (doc) => {
         const nextDoc = migrateDoc(doc);
-        rawSet({ doc: nextDoc, isDirty: true });
+        const { currentOutput, selectedClip, selectedClips } = get();
+        rawSet({
+          doc: nextDoc,
+          isDirty: true,
+          ...reconcileClipSelection(nextDoc, currentOutput, selectedClip, selectedClips),
+        });
         reconcileBuffersWithDoc(nextDoc);
       },
       adoptPersistedDoc: (sentDoc, persistedDoc) => {
@@ -1819,7 +1844,13 @@ export const createDesignerStore = (
         const { doc } = get();
         if (index < 0 || index >= doc.outputs.length) return;
         // Pages belong to an output; switching outputs always lands on page 1.
-        mutate({ currentOutput: index, currentPage: 0, selectedIds: [] });
+        mutate({
+          currentOutput: index,
+          currentPage: 0,
+          selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
+        });
       },
 
       setCurrentPage: (pageNumber) => {
@@ -2138,12 +2169,16 @@ export const createDesignerStore = (
         const { doc, currentOutput } = get();
         if (doc.outputs.length <= 1 || isOutputFrozen(doc.outputs[index])) return;
         const outs = doc.outputs.filter((_, i) => i !== index);
-        const nextOutput = Math.max(0, Math.min(currentOutput, outs.length - 1));
+        const nextOutput = index < currentOutput
+          ? currentOutput - 1
+          : Math.min(currentOutput, outs.length - 1);
         mutate({
           doc: { ...doc, outputs: outs },
           currentOutput: nextOutput,
           currentPage: clampPage({ ...doc, outputs: outs } as DesignerDoc, nextOutput, get().currentPage),
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: true,
         });
         get().pushHistory('remove_format');
@@ -2179,39 +2214,7 @@ export const createDesignerStore = (
         }
         if (isVideoMode()) return;
         const imgOut = out as DesignerOutput;
-        const resized: DesignerOutput = { ...imgOut, width, height, formatId: formatId ?? imgOut.formatId, name: resolvedName ?? imgOut.name };
-        const groupBoxes = computeGroupBoxes(imgOut.children, imgOut);
-        const stackBoxes = computeTextStackBoxes(imgOut.children, imgOut);
-        const containerBoxes = computeContainerBoxes(imgOut.children);
-        resized.children = imgOut.children.map((el) =>
-          seedCopy(
-            el,
-            imgOut,
-            resized,
-            el.originId || el.id,
-            stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
-            containerBoxes.get(el)
-          )
-        );
-        // Pages 2+ carry elements in the OLD canvas coordinates — reflow them
-        // too, or a resize leaves every extra page laid out for the old size.
-        resized.pages = imgOut.pages?.map((page) => {
-          const pageBoxes = computeGroupBoxes(page.children, imgOut);
-          const pageStacks = computeTextStackBoxes(page.children, imgOut);
-          const pageContainers = computeContainerBoxes(page.children);
-          return {
-            ...page,
-            children: page.children.map((el) =>
-              seedCopy(
-                el,
-                imgOut,
-                resized,
-                el.originId || el.id,
-                pageStacks.get(el) ?? (el.groupId ? pageBoxes.get(el.groupId) : undefined),
-                pageContainers.get(el)
-              )),
-          };
-        });
+        const resized = resizeImageOutput(imgOut, width, height, formatId, resolvedName);
         const outs = [...doc.outputs]; outs[index] = resized;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
         get().pushHistory();
@@ -2298,7 +2301,7 @@ export const createDesignerStore = (
           if (!out) return {};
           const guides = out.guides || { x: [], y: [] };
           out.guides = { ...guides, [axis]: [...guides[axis], position] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       moveGuide: (axis, index, position) =>
@@ -2314,7 +2317,7 @@ export const createDesignerStore = (
                 ? guides[axis].filter((_: number, i: number) => i !== index)
                 : guides[axis].map((g: number, i: number) => (i === index ? position : g)),
           };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       clearGuides: () =>
@@ -2323,7 +2326,7 @@ export const createDesignerStore = (
           const out = doc.outputs[state.currentOutput] as any;
           if (!out) return {};
           out.guides = { x: [], y: [] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
@@ -2393,7 +2396,10 @@ export const createDesignerStore = (
       },
 
       jumpToHistory: (index) => {
-        const { history, historyIndex, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          history, historyIndex, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
         get().clearElementPreview();
         const nextDoc = history[index];
@@ -2402,6 +2408,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: index,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2413,7 +2420,10 @@ export const createDesignerStore = (
       },
 
       undo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex <= 0) return;
         get().clearElementPreview();
         const newIndex = historyIndex - 1;
@@ -2423,6 +2433,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2431,7 +2442,10 @@ export const createDesignerStore = (
       },
 
       redo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex >= history.length - 1) return;
         get().clearElementPreview();
         const newIndex = historyIndex + 1;
@@ -2441,6 +2455,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),

@@ -45,6 +45,7 @@ import timezone from 'dayjs/plugin/timezone';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
+import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import {
   minifyPostsList,
@@ -546,8 +547,12 @@ export class PostsService {
     ];
   }
 
-  async getPosts(orgId: string, query: GetPostsDto) {
-    return this._postRepository.getPosts(orgId, query);
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    options: { complete?: boolean } = {},
+  ) {
+    return this._postRepository.getPosts(orgId, query, undefined, options);
   }
 
   async getPostsMinified(orgId: string, query: GetPostsDto, userId?: string) {
@@ -818,6 +823,10 @@ export class PostsService {
     const posts = this._stripIntegrationSecrets(
       await this.getPostsRecursively(id, true, orgId, true)
     );
+    if (!posts.length) {
+      throw new NotFoundException('Post not found');
+    }
+
     const list = {
       group: posts?.[0]?.group,
       posts: await Promise.all(
@@ -1325,7 +1334,7 @@ export class PostsService {
         const trailing = url.match(/[).,]+$/)?.[0] || '';
         const core = trailing ? url.slice(0, -trailing.length) : url;
         if (core.includes('utm_campaign')) return url;
-        if (shortLinkDomain && shortLinkDomain !== 'empty' && core.includes(shortLinkDomain)) {
+        if (shortLinkDomain && shortLinkDomain !== 'empty' && isShortLinkUrl(core, shortLinkDomain)) {
           return url;
         }
         const sep = core.includes('?') ? '&' : '?';

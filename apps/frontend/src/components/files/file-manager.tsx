@@ -179,6 +179,8 @@ export const FileManager: FC<{
   const toaster = useToaster();
   const permissions = usePermissions();
   const canCreateMedia = !permissions.isResolved || permissions.hasPermission('media', 'create');
+  const canUpdateMedia = !permissions.isResolved || permissions.hasPermission('media', 'update');
+  const canDeleteMedia = !permissions.isResolved || permissions.hasPermission('media', 'delete');
   const modals = useModals();
   const router = useRouter();
   const pathname = usePathname();
@@ -527,12 +529,14 @@ export const FileManager: FC<{
             { divider: true },
           ] as ContextMenuItem[])
         : []),
-      { label: t('rename', 'Rename'), onClick: () => renameFile(file) },
+      ...(canUpdateMedia
+        ? [{ label: t('rename', 'Rename'), onClick: () => renameFile(file) }]
+        : []),
       {
         label: t('download', 'Download'),
         onClick: () => window.open(mediaDirectory.set(file.path), '_blank'),
       },
-      ...(!onSelect
+      ...(!onSelect && canDeleteMedia
         ? ([
             { divider: true },
             { label: t('delete', 'Delete'), onClick: () => deleteFile(file), danger: true },
@@ -541,6 +545,8 @@ export const FileManager: FC<{
     ],
     [
       onSelect,
+      canUpdateMedia,
+      canDeleteMedia,
       t,
       handleFileClick,
       openFileInDesigner,
@@ -555,11 +561,17 @@ export const FileManager: FC<{
   const folderMenuItems = useCallback(
     (folder: FolderItem): ContextMenuItem[] => [
       { label: t('open', 'Open'), onClick: () => handleFolderSelect(folder.id) },
-      { label: t('rename', 'Rename'), onClick: () => renameFolder(folder) },
-      { divider: true },
-      { label: t('delete', 'Delete'), onClick: () => deleteFolder(folder), danger: true },
+      ...(canUpdateMedia
+        ? [{ label: t('rename', 'Rename'), onClick: () => renameFolder(folder) }]
+        : []),
+      ...(canDeleteMedia
+        ? ([
+            { divider: true },
+            { label: t('delete', 'Delete'), onClick: () => deleteFolder(folder), danger: true },
+          ] as ContextMenuItem[])
+        : []),
     ],
-    [t, handleFolderSelect, renameFolder, deleteFolder]
+    [t, canUpdateMedia, canDeleteMedia, handleFolderSelect, renameFolder, deleteFolder]
   );
 
   const pages = data?.pages || 0;

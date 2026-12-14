@@ -34,6 +34,7 @@ model Organization {
   fileUsageEvents     FileUsageEvent[]
   notifications       Notifications[]
   notificationDigestQueues NotificationDigestQueue[]
+  commentDigestLastNotifiedAt DateTime?
   plugs               Plugs[]
   post                Post[]               @relation("organization")
   socialComments      SocialComment[]

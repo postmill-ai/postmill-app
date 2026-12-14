@@ -48,7 +48,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   },
 }));
 
-import { AuthService } from './auth.service';
+import { AuthService, DUMMY_PASSWORD_HASH } from './auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -118,7 +118,7 @@ describe('AuthService (backend)', () => {
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
       revokeSession: vi.fn().mockResolvedValue(undefined),
-      rotateSessionToken: vi.fn().mockResolvedValue(undefined),
+      rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
       getUserSessions: vi.fn(),
       getSessionById: vi.fn(),
       revokeAllSessionsExcept: vi.fn().mockResolvedValue({ count: 2 }),
@@ -213,6 +213,26 @@ describe('AuthService (backend)', () => {
       expect(prevHash).toBe('current-hash');
       expect(ip).toBe('5.6.7.8');
       expect(ua).toBe('UA2');
+    });
+
+    it('rejects the loser of a concurrent rotation without revoking the session', async () => {
+      usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.rotateSessionToken.mockResolvedValue({ count: 0 });
+      usersService.findSessionByPreviousTokenHash.mockResolvedValue({
+        ...baseSession,
+        tokenHash: 'winner-hash',
+        previousTokenHash: 'current-hash',
+      });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1' });
+
+      await expect(
+        service.refreshAccessToken('a'.repeat(128), 'ip', 'ua')
+      ).rejects.toThrow('Invalid refresh token');
+
+      expect(usersService.findSessionByPreviousTokenHash).not.toHaveBeenCalled();
+      expect(usersService.revokeSession).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown hash that matches no live or rotated session', async () => {
@@ -577,12 +597,28 @@ describe('AuthService (backend)', () => {
       activated: true,
     };
 
-    it('rejects an unknown email', async () => {
+    it('rejects an unknown email and runs the bcrypt compare against the dummy hash', async () => {
       usersService.getUserByEmail.mockResolvedValue(null);
 
       await expect(
         service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
       ).rejects.toThrow('Invalid user name or password');
+
+      expect(authCheckerMock.comparePassword).toHaveBeenCalledTimes(1);
+      expect(authCheckerMock.comparePassword).toHaveBeenCalledWith(
+        'password123',
+        DUMMY_PASSWORD_HASH
+      );
+    });
+
+    it('rejects an unknown email even when the dummy compare reports a match', async () => {
+      usersService.getUserByEmail.mockResolvedValue(null);
+      authCheckerMock.comparePassword.mockReturnValue(true);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
+      ).rejects.toThrow('Invalid user name or password');
+      expect(usersService.createSession).not.toHaveBeenCalled();
     });
 
     it('rejects a wrong password', async () => {
@@ -1130,21 +1166,25 @@ describe('AuthService (backend)', () => {
   });
 
   describe('resendActivationEmail', () => {
-    it('rejects an unknown user', async () => {
+    it('returns the same success for an unknown user and sends nothing', async () => {
       usersService.getUserByEmail.mockResolvedValue(null);
-      await expect(
-        service.resendActivationEmail('x@example.com')
-      ).rejects.toThrow('User not found');
+
+      expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
 
-    it('rejects an already activated account', async () => {
-      usersService.getUserByEmail.mockResolvedValue({ activated: true });
-      await expect(
-        service.resendActivationEmail('x@example.com')
-      ).rejects.toThrow('Account is already activated');
+    it('returns the same success for an already activated account and sends nothing', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: true,
+      });
+
+      expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
 
-    it('re-sends the activation email', async () => {
+    it('re-sends the activation email for a pending account', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',
         email: 'x@example.com',
@@ -1157,6 +1197,52 @@ describe('AuthService (backend)', () => {
         'Activate your account',
         expect.stringContaining('jwt:user-1')
       );
+    });
+
+    it('returns the same result for unknown, pending and activated emails', async () => {
+      const cases = [
+        { user: null, sendsMail: false },
+        { user: { id: 'user-1', email: 'x@example.com', activated: false }, sendsMail: true },
+        { user: { id: 'user-2', email: 'y@example.com', activated: true }, sendsMail: false },
+      ];
+
+      const results: unknown[] = [];
+      for (const testCase of cases) {
+        usersService.getUserByEmail.mockResolvedValue(testCase.user);
+        notificationService.sendEmail.mockClear();
+        results.push(await service.resendActivationEmail('x@example.com'));
+        expect(notificationService.sendEmail).toHaveBeenCalledTimes(
+          testCase.sendsMail ? 1 : 0
+        );
+      }
+
+      expect(new Set(results).size).toBe(1);
+    });
+
+    it('resolves without waiting for the activation email enqueue', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: false,
+      });
+      // Never settles: awaiting the enqueue would hang this request, making a
+      // pending account measurably slower than an unknown one.
+      notificationService.sendEmail.mockReturnValue(new Promise(() => {}));
+
+      expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolves success when the activation email enqueue fails', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: false,
+      });
+      notificationService.sendEmail.mockRejectedValue(new Error('inngest down'));
+
+      expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(1);
     });
   });
 

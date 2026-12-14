@@ -102,8 +102,11 @@ export class IntegrationsController {
   }
 
   @Get('/:identifier/internal-plugs')
-  async getInternalPlugs(@Param('identifier') identifier: string) {
-    return this._integrationManager.getInternalPlugs(identifier);
+  async getInternalPlugs(
+    @Param('identifier') identifier: string,
+    @GetOrgFromRequest() org: Organization
+  ) {
+    return this._integrationManager.getInternalPlugs(identifier, org.id);
   }
 
   @Get('/list')
@@ -216,12 +219,14 @@ export class IntegrationsController {
         ? await this._integrationManager.requireClientInformation(
             integration,
             org.id,
-            config || undefined
+            config || undefined,
+            !refresh
           )
         : await this._integrationManager.getClientInformation(
             integration,
             org.id,
-            config || undefined
+            config || undefined,
+            !refresh
           );
 
       // Campaign-scoped connect/invite: verify ownership before trusting the id.

@@ -38,6 +38,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     commitPendingTier: vi.fn().mockResolvedValue(undefined),
     setCancelAtPeriodEnd: vi.fn(),
     cancelNow: vi.fn().mockResolvedValue(undefined),
+    cancelAddons: vi.fn().mockResolvedValue(undefined),
     manageUrl: vi.fn().mockResolvedValue('https://portal'),
     listAddonQuantities: vi.fn().mockResolvedValue({}),
     upsertAddon: vi.fn().mockResolvedValue(undefined),
@@ -287,6 +288,37 @@ describe('applyEvent — subscription transitions', () => {
     // Teardown is scoped to the provider: a ref string alone must never match another provider's org.
     expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ metadata: { status: 'deleted' } }));
+  });
+
+  it('a base deletion cancels the org’s add-ons before tearing the row down (the adapter skips terminal ones)', async () => {
+    const { service, capability, subscriptionService } = build();
+    await service.applyEvent('stripe', { type: 'subscription.canceled', customerRef: 'cus_1' });
+    expect(capability.cancelAddons).toHaveBeenCalledWith('cus_1');
+    expect(capability.cancelAddons.mock.invocationCallOrder[0]).toBeLessThan(
+      subscriptionService.deleteSubscription.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('keeps a base deletion retryable when add-on cancellation fails, then completes on redelivery', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.cancelAddons.mockRejectedValueOnce(new Error('stripe down'));
+
+    await expect(
+      service.applyEvent('stripe', { type: 'subscription.canceled', customerRef: 'cus_1' }),
+    ).rejects.toThrow('stripe down');
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+
+    // Redelivery: the adapter now finds every add-on terminal and resolves without a vendor error.
+    await service.applyEvent('stripe', { type: 'subscription.canceled', customerRef: 'cus_1' });
+    expect(capability.cancelAddons).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('an add-on’s own end only resyncs quantities and never cancels its siblings', async () => {
+    const { service, capability } = build();
+    await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' });
+    expect(capability.listAddonQuantities).toHaveBeenCalledWith('cus_1');
+    expect(capability.cancelAddons).not.toHaveBeenCalled();
   });
 
   it('audit is non-fatal when the write rejects or no org resolves', async () => {

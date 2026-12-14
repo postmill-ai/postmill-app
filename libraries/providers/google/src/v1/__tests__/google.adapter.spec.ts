@@ -11,6 +11,11 @@ vi.mock('@ai-sdk/google', () => ({
   })),
 }));
 
+vi.mock('@langchain/google-genai', () => ({
+  ChatGoogleGenerativeAI: vi.fn(function() { return {}; }),
+}));
+
+import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { GoogleAdapter } from '../ai.adapter';
 
 describe('GoogleAdapter', () => {
@@ -93,9 +98,21 @@ describe('GoogleAdapter', () => {
   });
 
   describe('createLangchainModel', () => {
-    it('throws an error (not installed)', () => {
-      expect(() => adapter.createLangchainModel({ apiKey: 'AIza-test' }, 'gemini-2.5-flash'))
-        .toThrow('Google Generative AI LangChain integration is not installed');
+    it('creates a Gemini model with credentials and generation options', () => {
+      const model = adapter.createLangchainModel(
+        { apiKey: 'AIza-test' },
+        'gemini-2.5-flash',
+        { temperature: 0.7, topP: 0.8, maxTokens: 123 },
+      );
+
+      expect(model).toBeDefined();
+      expect(ChatGoogleGenerativeAI).toHaveBeenCalledWith({
+        apiKey: 'AIza-test',
+        model: 'gemini-2.5-flash',
+        temperature: 0.7,
+        topP: 0.8,
+        maxOutputTokens: 123,
+      });
     });
   });
 

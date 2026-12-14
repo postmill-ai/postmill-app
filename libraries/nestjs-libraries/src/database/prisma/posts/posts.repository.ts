@@ -183,7 +183,12 @@ export class PostsRepository {
     });
   }
 
-  async getPosts(orgId: string, query: GetPostsDto, userId?: string) {
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    userId?: string,
+    options: { complete?: boolean } = {},
+  ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
     // 4.3b: clamp the window server-side to ~92 days. A caller-supplied multi-year
@@ -235,8 +240,12 @@ export class PostsRepository {
         deletedAt: null,
         parentPostId: null,
       },
-      // 4.3b: bound the base row set feeding the interval expansion.
-      take: 1000,
+      // The public API paginates after expansion and therefore needs the full
+      // window; retain the internal calendar's bounded base query.
+      orderBy: options.complete
+        ? [{ publishDate: 'asc' as const }, { id: 'asc' as const }]
+        : undefined,
+      take: options.complete ? undefined : 1000,
       select: {
         id: true,
         content: true,
@@ -285,6 +294,16 @@ export class PostsRepository {
 
       const addMorePosts = [];
       let startingDate = dayjs.utc(post.publishDate);
+      if (options.complete && startingDate.isBefore(startDate)) {
+        const intervalMs = post.intervalInDays * 24 * 60 * 60 * 1000;
+        const occurrencesToSkip = Math.ceil(
+          dayjs.utc(startDate).diff(startingDate) / intervalMs,
+        );
+        startingDate = startingDate.add(
+          occurrencesToSkip * post.intervalInDays,
+          'days',
+        );
+      }
       while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
         if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
           addMorePosts.push({
@@ -299,6 +318,14 @@ export class PostsRepository {
 
       return [...all, ...addMorePosts];
     }, [] as any[]);
+
+    if (options.complete) {
+      posts.sort(
+        (a, b) =>
+          dayjs.utc(a.publishDate).valueOf() - dayjs.utc(b.publishDate).valueOf() ||
+          a.id.localeCompare(b.id),
+      );
+    }
 
     if (userId) {
       await this._enrichWithUnreadComments(posts, userId);

@@ -250,6 +250,86 @@ describe('CampaignsService', () => {
     expect(campaignsRepository.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      data: { endDate: new Date('2023-12-01') },
+      description: 'an end date before the stored start date',
+    },
+    {
+      data: { startDate: new Date('2024-02-01') },
+      description: 'a start date after the stored end date',
+    },
+  ])('rejects $description on a partial update', async ({ data }) => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          startDate: new Date('2024-01-01'),
+          endDate: new Date('2024-01-31'),
+        }),
+      },
+    });
+
+    await expect(service.update('c1', 'org1', data)).rejects.toThrow(
+      'endDate must be after startDate'
+    );
+    expect(campaignsRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('allows a one-sided date update within the stored range', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          startDate: new Date('2024-01-01'),
+          endDate: new Date('2024-01-31'),
+        }),
+      },
+    });
+
+    await service.update('c1', 'org1', { endDate: new Date('2024-02-15') });
+
+    expect(campaignsRepository.update).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.objectContaining({ endDate: new Date('2024-02-15') })
+    );
+  });
+
+  it('allows an explicit null to clear one side of a stored range', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'c1',
+          organizationId: 'org1',
+          startDate: new Date('2024-01-01'),
+          endDate: new Date('2024-01-31'),
+        }),
+      },
+    });
+
+    await service.update('c1', 'org1', { startDate: null });
+
+    expect(campaignsRepository.update).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.objectContaining({ startDate: null })
+    );
+  });
+
+  it('returns not found for a date update on a missing or foreign campaign', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: { findById: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(
+      service.update('c1', 'org1', { endDate: new Date('2024-02-15') })
+    ).rejects.toThrow('Campaign not found');
+    expect(campaignsRepository.update).not.toHaveBeenCalled();
+  });
+
   it('strips shareToken/shareEnabled from single get', async () => {
     const { service } = makeService();
     const result = await service.get('c1', 'org1');
@@ -409,6 +489,90 @@ describe('CampaignsService', () => {
     );
     expect(result[0].goals).toEqual([
       { metric: 'followers', target: 10, current: 5, pct: 50 },
+    ]);
+  });
+
+  it('ignores channelless posts when collecting summary follower channels', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: null,
+            goals: [{ metric: 'followers', target: 10 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: null,
+            state: 'DRAFT',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+          {
+            id: 'p2',
+            campaignId: 'c1',
+            integrationId: 'i1',
+            state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue([
+          { entityType: 'INTEGRATION', entityId: 'i2' },
+        ]),
+      },
+    });
+
+    await service.getSummaries('org1', 6);
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1', 'i2'],
+      expect.any(Date),
+      expect.any(Date),
+    );
+  });
+
+  it('returns zero follower growth for summaries with only channelless posts', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: null,
+            goals: [{ metric: 'followers', target: 10 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: null,
+            state: 'DRAFT',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+    });
+
+    const result = await service.getSummaries('org1', 6);
+
+    expect(analyticsService.getFollowerGrowth).not.toHaveBeenCalled();
+    expect(result[0].goals).toEqual([
+      { metric: 'followers', target: 10, current: 0, pct: 0 },
     ]);
   });
 

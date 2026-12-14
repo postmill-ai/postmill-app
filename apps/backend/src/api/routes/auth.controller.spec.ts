@@ -40,6 +40,7 @@ function makeController(overrides: {
     routeAuth: vi.fn(),
     refreshAccessToken: vi.fn(),
     createSession: vi.fn(),
+    resendActivationEmail: vi.fn().mockResolvedValue(true),
     ...overrides.authService,
   } as unknown as AuthService;
 
@@ -257,6 +258,35 @@ describe('AuthController — F1 behavioural tests', () => {
     });
   });
 
+  describe('POST /resend-activation', () => {
+    it('returns an identical success response for unknown, pending and activated emails', async () => {
+      const outcomes: Array<{ label: string; impl: ReturnType<typeof vi.fn> }> = [
+        { label: 'unknown', impl: vi.fn().mockResolvedValue(true) },
+        { label: 'pending', impl: vi.fn().mockResolvedValue(true) },
+        { label: 'activated', impl: vi.fn().mockResolvedValue(true) },
+        // A delivery failure must not become an enumeration signal either.
+        { label: 'unknown (legacy reject)', impl: vi.fn().mockRejectedValue(new Error('User not found')) },
+        { label: 'activated (legacy reject)', impl: vi.fn().mockRejectedValue(new Error('Account is already activated')) },
+        { label: 'delivery failure', impl: vi.fn().mockRejectedValue(new Error('smtp down')) },
+      ];
+
+      const responses: unknown[] = [];
+      for (const outcome of outcomes) {
+        const { controller } = makeController({
+          authService: { resendActivationEmail: outcome.impl } as any,
+        });
+
+        responses.push(await controller.resendActivation({ email: 'a@b.com' }));
+        expect(outcome.impl).toHaveBeenCalledWith('a@b.com');
+      }
+
+      expect(responses).toHaveLength(outcomes.length);
+      for (const response of responses) {
+        expect(response).toEqual({ success: true });
+      }
+    });
+  });
+
   describe('GET /providers', () => {
     it('delegates provider-list composition to AuthProviderManager', async () => {
       const { controller, authProviderManager } = makeController({
@@ -352,7 +382,7 @@ describe('AuthController — F1 behavioural tests', () => {
         findSessionByTokenHash: vi
           .fn()
           .mockResolvedValue({ id: 'sess-1', userId: 'u1', tokenHash: 'old-hash', revokedAt: null, expiresAt: new Date(Date.now() + 86400000) }),
-        rotateSessionToken: vi.fn().mockResolvedValue(undefined),
+        rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
         getUserById: vi.fn().mockResolvedValue({ id: 'u1', email: 'a@b.com' }),
       };
       const service = makeAuthServiceWithUsers(users);

@@ -6,6 +6,7 @@ import { SWRConfig } from 'swr';
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
 let mockPermissionAllowed = true;
+let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files' };
 
@@ -21,7 +22,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
     isResolved: true,
-    hasPermission: () => mockPermissionAllowed,
+    hasPermission: (resource: string, action: string) =>
+      mockPermissionOverrides?.[`${resource}:${action}`] ?? mockPermissionAllowed,
   }),
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
@@ -102,6 +104,7 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockReplace.mockReset();
   mockPermissionAllowed = true;
+  mockPermissionOverrides = null;
   mockPushState.mockClear();
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
@@ -451,5 +454,42 @@ describe('FileManager Designer context action', () => {
     fireEvent.contextMenu(name.closest('[role="button"]')!, { clientX: 20, clientY: 30 });
 
     expect(await screen.findByRole('menuitem', { name: 'Open in Designer' })).toBeTruthy();
+  });
+});
+
+describe('FileManager mutation permissions', () => {
+  it('preserves read actions while hiding file and folder mutations from read-only roles', async () => {
+    mockPermissionOverrides = { 'media:update': false, 'media:delete': false };
+    renderManager();
+
+    const fileName = await screen.findByText('alpha.png');
+    fireEvent.contextMenu(fileName.closest('[role="button"]')!, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Preview' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Download' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    const folder = screen.getByLabelText('Open folder Brand assets');
+    fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Open' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+  });
+
+  it('gates rename and delete independently', async () => {
+    mockPermissionOverrides = { 'media:update': false, 'media:delete': true };
+    renderManager();
+
+    const fileName = await screen.findByText('alpha.png');
+    fireEvent.contextMenu(fileName.closest('[role="button"]')!, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    const folder = screen.getByLabelText('Open folder Brand assets');
+    fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
   });
 });

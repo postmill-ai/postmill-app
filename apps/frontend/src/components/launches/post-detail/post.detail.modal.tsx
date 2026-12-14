@@ -1312,13 +1312,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 )}
             </div>
             <div className="flex flex-wrap gap-[8px] mt-[8px]">
-              <Button
-                secondary
-                loading={retryingPostId === activePost?.id}
-                onClick={() => retryPost(activePost.id)}
-              >
-                {t('retry', 'Retry')}
-              </Button>
+              {canUpdate && (
+                <Button
+                  secondary
+                  loading={retryingPostId === activePost?.id}
+                  onClick={() => retryPost(activePost.id)}
+                >
+                  {t('retry', 'Retry')}
+                </Button>
+              )}
               {integration?.refreshNeeded && (
                 <Button
                   secondary

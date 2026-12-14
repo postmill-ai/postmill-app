@@ -30,6 +30,64 @@ describe('EnvatoContentPack', () => {
     expect(mockFetch.mock.calls[1][0]).toContain('site=videohive.net');
   });
 
+  it('maps video previews separately from image thumbnails', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        total_hits: 1,
+        matches: [{
+          id: 10,
+          name: 'Intro',
+          previews: {
+            icon_with_video_preview: {
+              video_url: 'https://e/intro.mp4',
+              landscape_url: 'https://e/intro-thumb.jpg',
+            },
+            landscape_preview: { landscape_url: 'https://e/fallback-thumb.jpg' },
+          },
+        }],
+      })
+    );
+
+    const res = await pack.search('videos', 'intro', 1);
+    expect(res.results[0]).toMatchObject({
+      id: '10',
+      url: 'https://e/intro.mp4',
+      thumbUrl: 'https://e/intro-thumb.jpg',
+    });
+  });
+
+  it('resolves video downloads to the video preview instead of an image', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        id: 10,
+        previews: {
+          icon_with_video_preview: {
+            video_url: 'https://e/intro.mp4',
+            landscape_url: 'https://e/intro-thumb.jpg',
+          },
+          landscape_preview: { landscape_url: 'https://e/fallback-thumb.jpg' },
+        },
+      })
+    );
+
+    await expect(pack.resolveDownload('10', 'videos')).resolves.toBe('https://e/intro.mp4');
+  });
+
+  it('rejects videos without a video preview instead of returning an image', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        total_hits: 1,
+        matches: [{
+          id: 11,
+          previews: { landscape_preview: { landscape_url: 'https://e/still.jpg' } },
+        }],
+      })
+    );
+
+    await expect(pack.search('videos', 'intro', 1))
+      .rejects.toThrow('Envato video response did not include a video URL');
+  });
+
   it('sends a Bearer token and maps matches', async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse({
