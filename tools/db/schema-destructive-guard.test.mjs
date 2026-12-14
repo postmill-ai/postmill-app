@@ -746,6 +746,75 @@ test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides rename findings', () => {
   assert.match(result.stderr, /overriding/);
 });
 
+test('flags unquoted keyword-named columns in bare DROP operations', () => {
+  // These are unreserved words: PostgreSQL accepts them as column names, so
+  // `ALTER TABLE "T" DROP type` is a column drop, not a `DROP TYPE` statement.
+  for (const name of [
+    'type',
+    'value',
+    'identity',
+    'role',
+    'language',
+    'event',
+    'access',
+    'server',
+    'policy',
+    'rule',
+    'domain',
+    'schema',
+  ]) {
+    const result = runGuard(`ALTER TABLE "T" DROP ${name};`);
+    assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/, name);
+  }
+});
+
+test('flags unquoted keyword-named columns in bare ADD and ALTER operations', () => {
+  const sql =
+    'ALTER TABLE "T" ADD type TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ADD value TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ADD identity TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER type SET NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER value SET NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER identity SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 3, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 3, result.stderr);
+});
+
+test('matches bare column operations case-insensitively', () => {
+  const result = runGuard('alter table "T" drop type, add value TEXT NOT NULL, alter identity SET NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+});
+
+test('standalone object statements and ALTER COLUMN DROP subactions stay clean', () => {
+  const sql =
+    'DROP TYPE "T";\n' +
+    'DROP ROLE r;\n' +
+    'DROP POLICY p ON "T";\n' +
+    'DROP LANGUAGE l;\n' +
+    "ALTER TYPE \"T\" ADD VALUE 'x';\n" +
+    'ALTER TYPE "T" ADD ATTRIBUTE a TEXT;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP DEFAULT;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP EXPRESSION;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP IDENTITY;\n' +
+    'ALTER TABLE "T" ALTER COLUMN unquoted DROP NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER unquoted DROP DEFAULT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('optional COLUMN support does not change results for committed migrations', () => {
   const migrationsRoot = join(
     dirname(fileURLToPath(import.meta.url)),
