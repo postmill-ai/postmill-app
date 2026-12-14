@@ -4,15 +4,15 @@ import './register-provider-paths';
 import { NestFactory } from '@nestjs/core';
 import { CommandModule } from './command.module';
 import { CommandService } from 'nestjs-command';
-import { configureCommandBootstrap } from './command-bootstrap';
-
-configureCommandBootstrap();
+import { createCommandApplicationContext } from './command-bootstrap';
 
 async function bootstrap() {
   // some comment again
-  const app = await NestFactory.createApplicationContext(CommandModule, {
-    logger: ['error', 'warn', 'log'],
-  });
+  const app = await createCommandApplicationContext(() =>
+    NestFactory.createApplicationContext(CommandModule, {
+      logger: ['error', 'warn', 'log'],
+    }),
+  );
 
   try {
     await app.select(CommandModule).get(CommandService).exec();
