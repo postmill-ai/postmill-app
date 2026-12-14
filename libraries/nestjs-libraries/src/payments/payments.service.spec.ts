@@ -374,6 +374,42 @@ describe('upcoming payment reminders', () => {
     expect(notificationService.notify).toHaveBeenCalledTimes(1);
   });
 
+  it('releases the claim when no active owner is available so a later run can send', async () => {
+    const { service, subscriptionService, notificationService, organizationService, paymentEventRepository } =
+      build();
+    subscriptionService.getSubscription.mockResolvedValue(reminderSubscription());
+    organizationService.getTeam.mockResolvedValueOnce({
+      users: [
+        {
+          disabled: true,
+          roleRef: { key: 'owner' },
+          user: { id: 'owner-1', activated: true },
+        },
+        {
+          disabled: false,
+          roleRef: { key: 'member' },
+          user: { id: 'member-1', activated: true },
+        },
+      ],
+    });
+
+    await expect(service.applyEvent('stripe', upcoming())).resolves.toEqual({
+      ok: true,
+      reminded: false,
+    });
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).toHaveBeenCalledWith(
+      'reminder:stripe:db_sub_1:trial_end:2030-01-15T00:00:00.000Z',
+    );
+
+    // The next delivery (the default team has an active owner) sends once.
+    await expect(service.applyEvent('stripe', upcoming())).resolves.toEqual({
+      ok: true,
+      reminded: true,
+    });
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+  });
+
   it('reminds for yearly renewal but not monthly renewal, cancellation, or disabled billing', async () => {
     const annual = build();
     annual.subscriptionService.getSubscription.mockResolvedValue(
