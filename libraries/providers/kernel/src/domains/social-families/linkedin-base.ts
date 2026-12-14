@@ -1056,7 +1056,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         {
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${accessToken}`,
           },
         }
