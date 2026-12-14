@@ -21,9 +21,13 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mocks.fetch,
 }));
-vi.mock('@postmill-ai/frontend/lib/safe-storage', () => ({
-  storageSet: mocks.storageSet,
-}));
+vi.mock(
+  '@postmill-ai/frontend/lib/safe-storage',
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    storageSet: mocks.storageSet,
+  })
+);
 vi.mock('swr', () => ({
   default: () => ({ data: { providers: mocks.providers }, error: undefined }),
 }));
