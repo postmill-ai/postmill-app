@@ -4122,6 +4122,7 @@
   "designer_unlink": "取消关联",
   "designer_apply_to_all_formats": "应用到所有格式",
   "ai_panel_generation_failed_retry": "图片生成失败。请重试。",
+  "image_generation_storage_full": "存储空间已满，无法保存生成的图片。请释放空间或在账单中添加存储空间。",
   "ai_panel_generation_blocked_empty": "图片生成被阻止或返回了空结果。",
   "ai_panel_image_generated": "图片已生成",
   "ai_panel_generation_failed_retry_short": "生成失败。请重试。",

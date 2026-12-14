@@ -4161,6 +4161,7 @@
   "designer_unlink": "Unlink",
   "designer_apply_to_all_formats": "Apply to All Formats",
   "ai_panel_generation_failed_retry": "Image generation failed. Please try again.",
+  "image_generation_storage_full": "Your storage is full, so the generated image cannot be saved. Free up space or add storage in Billing.",
   "ai_panel_generation_blocked_empty": "Image generation was blocked or returned empty.",
   "ai_panel_image_generated": "Image generated",
   "ai_panel_generation_failed_retry_short": "Generation failed. Please try again.",

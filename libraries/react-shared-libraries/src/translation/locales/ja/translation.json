@@ -4122,6 +4122,7 @@
   "designer_unlink": "リンク解除",
   "designer_apply_to_all_formats": "すべてのフォーマットに適用",
   "ai_panel_generation_failed_retry": "画像の生成に失敗しました。もう一度お試しください。",
+  "image_generation_storage_full": "ストレージがいっぱいのため、生成した画像を保存できません。容量を空けるか、請求ページでストレージを追加してください。",
   "ai_panel_generation_blocked_empty": "画像の生成がブロックされたか、結果が空でした。",
   "ai_panel_image_generated": "画像を生成しました",
   "ai_panel_generation_failed_retry_short": "生成に失敗しました。もう一度お試しください。",

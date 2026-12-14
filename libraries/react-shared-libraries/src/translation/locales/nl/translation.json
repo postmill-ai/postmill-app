@@ -4151,6 +4151,7 @@
   "designer_unlink": "Ontkoppelen",
   "designer_apply_to_all_formats": "Op alle formaten toepassen",
   "ai_panel_generation_failed_retry": "Afbeelding genereren mislukt. Probeer het opnieuw.",
+  "image_generation_storage_full": "Je opslag is vol, dus de gegenereerde afbeelding kan niet worden opgeslagen. Maak ruimte vrij of voeg opslag toe in Facturering.",
   "ai_panel_generation_blocked_empty": "Afbeelding genereren werd geblokkeerd of gaf een leeg resultaat.",
   "ai_panel_image_generated": "Afbeelding gegenereerd",
   "ai_panel_generation_failed_retry_short": "Genereren mislukt. Probeer het opnieuw.",

@@ -59,6 +59,7 @@ export default defineConfig({
       'src/components/launches/deletion-translations.spec.{ts,tsx}',
       'src/components/launches/merge.post.spec.{ts,tsx}',
       'src/components/launches/import-debug-post.modal.spec.{ts,tsx}',
+      'src/components/launches/ai.image.spec.{ts,tsx}',
       'src/components/launches/time.table.spec.{ts,tsx}',
       'src/components/launches/information.component.spec.{ts,tsx}',
       'src/components/launches/settings.modal.spec.{ts,tsx}',

@@ -313,7 +313,14 @@ export class MediaController {
   }
 
   @Post('/generate-image-with-prompt')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // The route always persists the generated image, so the hosted storage meter
+  // is part of the billing gate: an org with no storage headroom must be
+  // refused here, before the provider call is billed and the artifact is
+  // thrown away by the save-time quota check. MEDIA itself is never paywalled.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   async generateImageFromText(
     @GetOrgFromRequest() org: Organization,

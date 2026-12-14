@@ -4122,6 +4122,7 @@
   "designer_unlink": "Bỏ liên kết",
   "designer_apply_to_all_formats": "Áp dụng cho mọi định dạng",
   "ai_panel_generation_failed_retry": "Tạo hình ảnh thất bại. Vui lòng thử lại.",
+  "image_generation_storage_full": "Dung lượng lưu trữ của bạn đã đầy nên không thể lưu hình ảnh được tạo. Hãy giải phóng dung lượng hoặc thêm dung lượng lưu trữ trong Thanh toán.",
   "ai_panel_generation_blocked_empty": "Việc tạo hình ảnh bị chặn hoặc trả về kết quả trống.",
   "ai_panel_image_generated": "Đã tạo hình ảnh",
   "ai_panel_generation_failed_retry_short": "Tạo thất bại. Vui lòng thử lại.",

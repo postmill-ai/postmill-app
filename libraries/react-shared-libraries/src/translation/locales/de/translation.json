@@ -4122,6 +4122,7 @@
   "designer_unlink": "Verknüpfung aufheben",
   "designer_apply_to_all_formats": "Auf alle Formate anwenden",
   "ai_panel_generation_failed_retry": "Bildgenerierung fehlgeschlagen. Bitte versuche es erneut.",
+  "image_generation_storage_full": "Dein Speicher ist voll, daher kann das generierte Bild nicht gespeichert werden. Gib Speicherplatz frei oder füge in der Abrechnung Speicher hinzu.",
   "ai_panel_generation_blocked_empty": "Die Bildgenerierung wurde blockiert oder lieferte kein Ergebnis.",
   "ai_panel_image_generated": "Bild generiert",
   "ai_panel_generation_failed_retry_short": "Generierung fehlgeschlagen. Bitte versuche es erneut.",

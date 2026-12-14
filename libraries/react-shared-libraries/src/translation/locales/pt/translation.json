@@ -4125,6 +4125,7 @@
   "designer_unlink": "Desvincular",
   "designer_apply_to_all_formats": "Aplicar a Todos os Formatos",
   "ai_panel_generation_failed_retry": "Falha ao gerar a imagem. Tente novamente.",
+  "image_generation_storage_full": "Seu armazenamento está cheio, então a imagem gerada não pode ser salva. Libere espaço ou adicione armazenamento em Cobrança.",
   "ai_panel_generation_blocked_empty": "A geração de imagem foi bloqueada ou retornou vazia.",
   "ai_panel_image_generated": "Imagem gerada",
   "ai_panel_generation_failed_retry_short": "Falha na geração. Tente novamente.",

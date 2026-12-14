@@ -4163,6 +4163,7 @@
   "designer_unlink": "Odłącz",
   "designer_apply_to_all_formats": "Zastosuj do wszystkich formatów",
   "ai_panel_generation_failed_retry": "Generowanie obrazu nie powiodło się. Spróbuj ponownie.",
+  "image_generation_storage_full": "Brak wolnego miejsca na pliki, więc wygenerowanego obrazu nie można zapisać. Zwolnij miejsce lub dodaj miejsce w Płatnościach.",
   "ai_panel_generation_blocked_empty": "Generowanie obrazu zostało zablokowane lub zwróciło pusty wynik.",
   "ai_panel_image_generated": "Wygenerowano obraz",
   "ai_panel_generation_failed_retry_short": "Generowanie nie powiodło się. Spróbuj ponownie.",

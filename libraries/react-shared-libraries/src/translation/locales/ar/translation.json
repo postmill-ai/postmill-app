@@ -4142,6 +4142,7 @@
   "designer_unlink": "إلغاء الربط",
   "designer_apply_to_all_formats": "تطبيق على جميع التنسيقات",
   "ai_panel_generation_failed_retry": "فشل توليد الصورة. يرجى المحاولة مرة أخرى.",
+  "image_generation_storage_full": "مساحة التخزين ممتلئة، لذا لا يمكن حفظ الصورة المُنشأة. أفرغ بعض المساحة أو أضف مساحة تخزين من الفوترة.",
   "ai_panel_generation_blocked_empty": "تم حظر توليد الصورة أو أعاد نتيجة فارغة.",
   "ai_panel_image_generated": "تم توليد الصورة",
   "ai_panel_generation_failed_retry_short": "فشل التوليد. يرجى المحاولة مرة أخرى.",

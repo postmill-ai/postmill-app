@@ -4151,6 +4151,7 @@
   "designer_unlink": "Lepas tautan",
   "designer_apply_to_all_formats": "Terapkan ke semua format",
   "ai_panel_generation_failed_retry": "Pembuatan gambar gagal. Silakan coba lagi.",
+  "image_generation_storage_full": "Penyimpanan Anda penuh, sehingga gambar yang dihasilkan tidak dapat disimpan. Kosongkan ruang atau tambahkan penyimpanan di Tagihan.",
   "ai_panel_generation_blocked_empty": "Pembuatan gambar diblokir atau hasilnya kosong.",
   "ai_panel_image_generated": "Gambar dibuat",
   "ai_panel_generation_failed_retry_short": "Pembuatan gagal. Silakan coba lagi.",

@@ -4132,6 +4132,7 @@
   "designer_unlink": "Отвязать",
   "designer_apply_to_all_formats": "Применить ко всем форматам",
   "ai_panel_generation_failed_retry": "Не удалось сгенерировать изображение. Повторите попытку.",
+  "image_generation_storage_full": "Хранилище заполнено, поэтому созданное изображение нельзя сохранить. Освободите место или добавьте хранилище в разделе «Оплата».",
   "ai_panel_generation_blocked_empty": "Генерация изображения была заблокирована или вернула пустой результат.",
   "ai_panel_image_generated": "Изображение сгенерировано",
   "ai_panel_generation_failed_retry_short": "Ошибка генерации. Повторите попытку.",

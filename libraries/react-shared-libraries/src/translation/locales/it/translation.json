@@ -4125,6 +4125,7 @@
   "designer_unlink": "Scollega",
   "designer_apply_to_all_formats": "Applica a tutti i formati",
   "ai_panel_generation_failed_retry": "Generazione immagine non riuscita. Riprova.",
+  "image_generation_storage_full": "Il tuo spazio è pieno, quindi l'immagine generata non può essere salvata. Libera spazio o aggiungi spazio in Fatturazione.",
   "ai_panel_generation_blocked_empty": "La generazione dell'immagine è stata bloccata o non ha restituito risultati.",
   "ai_panel_image_generated": "Immagine generata",
   "ai_panel_generation_failed_retry_short": "Generazione non riuscita. Riprova.",

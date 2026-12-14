@@ -4122,6 +4122,7 @@
   "designer_unlink": "Bağlantıyı Kaldır",
   "designer_apply_to_all_formats": "Tüm Formatlara Uygula",
   "ai_panel_generation_failed_retry": "Görsel oluşturma başarısız oldu. Lütfen tekrar deneyin.",
+  "image_generation_storage_full": "Depolama alanınız dolu, bu nedenle oluşturulan görsel kaydedilemiyor. Yer açın veya Faturalandırma bölümünden depolama ekleyin.",
   "ai_panel_generation_blocked_empty": "Görsel oluşturma engellendi veya boş sonuç döndürdü.",
   "ai_panel_image_generated": "Görsel oluşturuldu",
   "ai_panel_generation_failed_retry_short": "Oluşturma başarısız oldu. Lütfen tekrar deneyin.",
