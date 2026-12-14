@@ -137,6 +137,32 @@ const makeSingleOutputStore = () => {
   return store;
 };
 
+const makeVideoStore = () => {
+  const store = createDesignerStore(400, 400);
+  const output = {
+    formatId: 'custom', width: 400, height: 400,
+    fps: 30, durationMs: 2000, tracks: [],
+  };
+  store.setState({
+    designName: 'Test',
+    doc: {
+      version: 14,
+      mode: 'video',
+      outputs: [
+        { ...output, id: 'video-a', name: 'A' },
+        { ...output, id: 'video-b', name: 'B' },
+      ],
+    } as any,
+  });
+  return store;
+};
+
+const startVideoRender = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+};
+
 beforeEach(() => {
   mocks.fetch.mockReset().mockImplementation(async () => ({ ok: true, json: async () => [] }));
   mocks.render.mockReset().mockImplementation(async (_doc, output, format, quality, scale) => ({
@@ -575,6 +601,112 @@ describe('ExportDialog source design provenance', () => {
     ));
     const request = mocks.fetch.mock.calls.find(([url]) => url === '/media/designs/render-video');
     expect(JSON.parse(request![1].body)).toMatchObject({ sourceDesignName: 'Summer Launch' });
+  });
+});
+
+describe('ExportDialog video render recovery', () => {
+  it('keeps a rejected output failed instead of completing a partial batch', async () => {
+    mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const composition = JSON.parse(options!.body!).composition;
+        return composition.id === 'video-a'
+          ? { ok: true, json: async () => ({ id: 'job-a' }) }
+          : { ok: false, json: async () => ({ message: 'Poster exceeds duration' }) };
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'completed', progress: 100, fileId: 'file-a',
+            artifactUrl: '/files/a.mp4', thumbnailUrl: '/files/a.jpg',
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+
+    expect(await screen.findByText('Render Failed')).toBeTruthy();
+    expect(screen.getByText('Poster exceeds duration')).toBeTruthy();
+    expect(screen.queryByText('Render Complete')).toBeNull();
+  });
+
+  it('preserves accepted jobs when a later enqueue throws and retries only the interrupted output', async () => {
+    const renderedOutputIds: string[] = [];
+    mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const composition = JSON.parse(options!.body!).composition;
+        renderedOutputIds.push(composition.id);
+        if (composition.id === 'video-b' && renderedOutputIds.length === 2) {
+          throw new Error('socket closed');
+        }
+        return { ok: true, json: async () => ({ id: composition.id === 'video-a' ? 'job-a' : 'job-b' }) };
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return { ok: true, json: async () => ({ status: 'processing', progress: 40 }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+
+    expect(await screen.findByText('Render Failed')).toBeTruthy();
+    expect(screen.getByText('socket closed')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(renderedOutputIds).toEqual(['video-a', 'video-b', 'video-b']));
+    expect(mocks.fetch.mock.calls.filter(([url]) => url === '/media/designs/render-video/job-a').length).toBeGreaterThan(0);
+  });
+
+  it('keeps a still-running output tracked while retrying a failed sibling', async () => {
+    let completeFirst = false;
+    const renderedOutputIds: string[] = [];
+    mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const composition = JSON.parse(options!.body!).composition;
+        renderedOutputIds.push(composition.id);
+        return { ok: true, json: async () => ({ id: composition.id === 'video-a' ? 'job-a' : renderedOutputIds.length === 2 ? 'job-b' : 'job-b-retry' }) };
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return {
+          ok: true,
+          json: async () => completeFirst
+            ? {
+                status: 'completed', progress: 100, fileId: 'file-a',
+                artifactUrl: '/files/a.mp4', thumbnailUrl: '/files/a.jpg',
+              }
+            : { status: 'processing', progress: 40 },
+        };
+      }
+      if (url === '/media/designs/render-video/job-b' || url === '/media/designs/render-video/job-b-retry') {
+        return { ok: true, json: async () => ({ status: 'failed', errorMessage: 'encoder failed' }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+    expect(await screen.findByText('Render Failed')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(renderedOutputIds).toEqual(['video-a', 'video-b', 'video-b']));
+    completeFirst = true;
+
+    expect(await screen.findByText('1 of 2 renders completed', undefined, { timeout: 3000 })).toBeTruthy();
   });
 });
 
