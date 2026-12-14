@@ -503,6 +503,7 @@ export const PicksSocialsComponent: FC<{
                 </Button>
                 <Button
                   className="h-[32px] px-[12px] text-[13px]"
+                  data-tour-commit="channels"
                   onClick={applyDraft}
                 >
                   {t('done', 'Done')}

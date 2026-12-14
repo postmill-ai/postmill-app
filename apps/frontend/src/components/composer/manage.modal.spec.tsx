@@ -1598,6 +1598,36 @@ describe('ManageModal', () => {
     expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
   });
 
+  it('anchors the Create Post tour on the channel picker for a new post', () => {
+    renderModal();
+
+    const anchors = document.querySelectorAll(
+      '[data-tour="create-post-channels"]'
+    );
+    expect(anchors).toHaveLength(1);
+    expect(
+      anchors[0].querySelector('[data-testid="open-channel-picker"]')
+    ).not.toBeNull();
+  });
+
+  it('anchors the Create Post tour on the channel strip for an existing post', () => {
+    h.existing = {
+      group: 'grp-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', settings: {} }],
+      settings: {},
+    };
+    renderModal();
+
+    const anchors = document.querySelectorAll(
+      '[data-tour="create-post-channels"]'
+    );
+    expect(anchors).toHaveLength(1);
+    expect(
+      anchors[0].querySelector('[data-testid="close-channel-picker"]')
+    ).not.toBeNull();
+  });
+
   it('restores the composer scroll position when the channel picker closes', () => {
     renderModal();
     const content = document.querySelector<HTMLDivElement>('#social-content')!;

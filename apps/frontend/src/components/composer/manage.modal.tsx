@@ -1185,7 +1185,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       enough for both groups side by side. */}
                   <div className="flex w-full items-center gap-[8px] flex-wrap lg:custom:flex-nowrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0 lg:custom:order-1 lg:custom:w-auto lg:custom:flex-1">
-                      <div className="flex min-w-0" data-tour="create-post-channels">
+                      <div
+                        className="flex min-w-0"
+                        data-tour={
+                          existingData.integration
+                            ? 'create-post-channels'
+                            : undefined
+                        }
+                      >
                         {existingData.integration && (
                           <PicksSocialsComponent toolTip={true} />
                         )}
@@ -1259,7 +1266,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
-                    <div className="relative">
+                    <div
+                      className="relative"
+                      data-tour={
+                        existingData.integration
+                          ? undefined
+                          : 'create-post-channels'
+                      }
+                    >
                       {!existingData.integration && (
                         <>
                           <SelectCurrent
