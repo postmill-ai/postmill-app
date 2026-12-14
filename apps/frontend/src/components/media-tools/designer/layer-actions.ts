@@ -182,7 +182,6 @@ export const layerActions = (
     { id: 'layer-rename', label: 'Rename Layer', menu: 'layer', group: 'edit', keywords: ['rename', 'name'], enabled: () => selected().length === 1, run: () => { const el = firstSelected(); if (!el) return; store.getState().requestRename(el.id); } },
 
     // ── Layer Style ▸ ───────────────────────────────────────────────────────
-    { id: 'layer-style-blending', label: 'Blending Options', menu: 'layer', submenuPath: ['Layer Style'], group: 'style-a', keywords: ['blend', 'opacity'], enabled: () => live().hasSelection, run: () => store.getState().setLayerBlend(selected(), 'normal') },
     ...STYLES.map((s) => ({
       id: `layer-style-${s.type}`,
       label: s.label,
