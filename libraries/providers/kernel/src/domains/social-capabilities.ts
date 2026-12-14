@@ -407,7 +407,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   },
   'discourse': {
     analytics: false,
-    comments: true,
+    comments: false,
     firstComment: true,
     poll: false,
     video: true,

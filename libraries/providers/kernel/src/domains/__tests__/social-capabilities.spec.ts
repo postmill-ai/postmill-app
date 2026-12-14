@@ -20,4 +20,11 @@ describe('PROVIDER_CAPABILITIES', () => {
     // badge and a comments entry in the public catalog that never worked.
     expect(PROVIDER_CAPABILITIES['medium'].comments).toBe(false);
   });
+
+  it('does not advertise Discourse comments — the adapter has no comment action', () => {
+    // Same drift as medium: Discourse only implements `comment()` (a reply into
+    // the topic) and never overrides `commentsCapabilities`, so it cannot read
+    // comments and the matrix must not advertise the inbox.
+    expect(PROVIDER_CAPABILITIES['discourse'].comments).toBe(false);
+  });
 });
