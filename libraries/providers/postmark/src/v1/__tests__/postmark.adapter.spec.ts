@@ -6,7 +6,17 @@ vi.mock('postmark', () => ({
   ServerClient: vi.fn(),
 }));
 
+// Wrap the real builtin so the comparison path can be asserted without changing behavior.
+vi.mock('crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('crypto')>();
+  return {
+    ...actual,
+    timingSafeEqual: vi.fn(actual.timingSafeEqual),
+  };
+});
+
 import { ServerClient } from 'postmark';
+import { timingSafeEqual } from 'crypto';
 import { PostmarkAdapter } from '../email.adapter';
 
 describe('PostmarkAdapter', () => {
@@ -187,6 +197,38 @@ describe('PostmarkAdapter', () => {
 
     const result = adapter.verifyWebhook!(Buffer.from('{}'), {});
     expect(result).toBe(false);
+  });
+
+  it('rejects a wrong secret of equal length', () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'shared-secret-123';
+
+    const result = adapter.verifyWebhook!(Buffer.from('{}'), {
+      'x-postmark-secret': 'shared-secret-124',
+    });
+
+    expect(result).toBe(false);
+  });
+
+  it('compares the secret through crypto.timingSafeEqual', () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'shared-secret-123';
+
+    const result = adapter.verifyWebhook!(Buffer.from('{}'), {
+      'x-postmark-secret': 'shared-secret-123',
+    });
+
+    expect(result).toBe(true);
+    expect(vi.mocked(timingSafeEqual)).toHaveBeenCalled();
+  });
+
+  it('rejects a length-mismatched secret without skipping the constant-time compare', () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'shared-secret-123';
+
+    const result = adapter.verifyWebhook!(Buffer.from('{}'), {
+      'x-postmark-secret': 'short',
+    });
+
+    expect(result).toBe(false);
+    expect(vi.mocked(timingSafeEqual)).toHaveBeenCalled();
   });
 
   // --- parseWebhook ---
