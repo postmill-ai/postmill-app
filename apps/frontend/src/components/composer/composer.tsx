@@ -171,7 +171,11 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     setCurrent,
   ]);
 
-  if (existingData.integration && selectedIntegrations.length === 0) {
+  if (
+    existingData.integration &&
+    selectedIntegrations.length === 0 &&
+    props.integrations.some((item) => item.id === existingData.integration)
+  ) {
     return null;
   }
 
@@ -219,6 +223,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     !props.dummy;
 
   const { data: autoSignatures } = useAutoSignatures(isNewPost);
+  const isDisconnectedPost =
+    !!existingData.integration &&
+    !props.integrations.some((item) => item.id === existingData.integration);
 
   useEffect(() => {
     if (!isNewPost) return;
@@ -279,6 +286,14 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     // A plain new post's global value is seeded by the auto-add effect above
     // (it must wait for the signature list); seed the other modes here.
     if (!isNewPost) {
+      // The group endpoint returns every channel's thread. Recovering a
+      // disconnected channel must only take that channel's own posts — copying
+      // the healthy channels too would detach and redraft them on save.
+      const recoveryPosts = isDisconnectedPost
+        ? existingData.posts.filter(
+            (post) => post.integrationId === existingData.integration
+          )
+        : existingData.posts;
       addGlobalValue(
         0,
         props.onlyValues?.length
@@ -308,8 +323,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
               // @ts-ignore
               media: p.image || p.media || [],
             }))
-          : existingData.group && !existingData.integration
-          ? existingData.posts.map((post) => ({
+          : existingData.group &&
+            (!existingData.integration || isDisconnectedPost)
+          ? recoveryPosts.map((post) => ({
               content:
                 post.content.indexOf('<p>') > -1
                   ? post.content
@@ -340,6 +356,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
     props.onlyValues,
     props.set,
     isNewPost,
+    isDisconnectedPost,
     setRepeater,
     setTags,
     setCurrent,

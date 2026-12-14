@@ -325,15 +325,11 @@ const BrandVoiceForm = ({ initial, brandId, onMutate }: { initial?: BrandProfile
         </div>
 
         {channelLoadError ? (
-          <div className="flex items-center gap-[8px] text-[12px] text-(--negative,#f97066)">
+          <div role="alert" className="flex flex-wrap items-center gap-[8px] text-[12px] text-dangerText">
             <span>{channelLoadError}</span>
-            <button
-              type="button"
-              onClick={() => refetchChannels()}
-              className="text-btnPrimaryAccent hover:underline"
-            >
+            <Button secondary size="compact" onClick={() => refetchChannels()}>
               {t('try_again', 'Try again')}
-            </button>
+            </Button>
           </div>
         ) : (
           <div className="w-full md:w-[360px]">

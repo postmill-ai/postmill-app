@@ -211,14 +211,13 @@ export interface DrillState {
 }
 
 export interface ChannelMetricResponse {
-  metric: string;
-  label: string;
-  format: 'count' | 'percent' | 'currency';
-  total: number;
-  previousTotal: number;
-  percentageChange: number | null;
   series: SeriesPoint[];
-  topPosts: Post[];
+  topPosts: {
+    postId: string;
+    content: string;
+    publishedAt: string;
+    value: number;
+  }[];
   byDay: { date: string; value: number }[];
 }
 

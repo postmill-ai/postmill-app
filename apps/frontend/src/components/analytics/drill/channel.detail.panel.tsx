@@ -37,6 +37,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
 }) => {
   const t = useT();
   const [drillMetric, setDrillMetric] = useState<string | null>(null);
+  const drillKpi = data?.kpis.find((kpi) => kpi.metric === drillMetric);
 
   const { data: metricData, isLoading: metricLoading } = useChannelMetric({
     integrationId: drillMetric ? channel.integrationId : '',
@@ -111,7 +112,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
             </div>
           )}
 
-          {drillMetric && metricData ? (
+          {drillMetric && metricData && drillKpi ? (
             <div>
               <button
                 onClick={() => setDrillMetric(null)}
@@ -136,28 +137,28 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
 
               <div className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] mb-[16px]">
                 <span className="text-[13px] font-medium text-newTableText uppercase tracking-wide">
-                  {metricData.label}
+                  {drillKpi.label}
                 </span>
                 <div className="flex items-center justify-between mt-[4px]">
                   <div className="text-[28px] font-semibold tabular-nums">
                     {(() => {
-                      if (metricData.format === 'percent')
-                        return metricData.total.toFixed(1) + '%';
-                      if (metricData.format === 'currency')
+                      if (drillKpi.format === 'percent')
+                        return drillKpi.total.toFixed(1) + '%';
+                      if (drillKpi.format === 'currency')
                         return new Intl.NumberFormat('en-US', {
                           style: 'currency',
                           currency: 'USD',
                           minimumFractionDigits: 0,
-                        }).format(Math.round(metricData.total));
+                        }).format(Math.round(drillKpi.total));
                       return new Intl.NumberFormat().format(
-                        Math.round(metricData.total)
+                        Math.round(drillKpi.total)
                       );
                     })()}
                   </div>
-                  {metricData.percentageChange != null && metricData.percentageChange !== 0 && (
+                  {drillKpi.percentageChange != null && drillKpi.percentageChange !== 0 && (
                     <div
                       className={`flex items-center gap-[4px] text-[12px] font-medium ${
-                        metricData.percentageChange >= 0
+                        drillKpi.percentageChange >= 0
                           ? 'text-(--positive,#32d583)'
                           : 'text-(--negative,#f97066)'
                       }`}
@@ -168,7 +169,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                         viewBox="0 0 12 12"
                         fill="none"
                         className={
-                          metricData.percentageChange >= 0
+                          drillKpi.percentageChange >= 0
                             ? ''
                             : 'rotate-180'
                         }
@@ -180,9 +181,9 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       </svg>
                       <span className="tabular-nums">
                         {Math.abs(
-                          metricData.percentageChange
+                          drillKpi.percentageChange
                         ).toFixed(1)}
-                        {metricData.format === 'percent'
+                        {drillKpi.format === 'percent'
                           ? 'pp'
                           : '%'}
                       </span>
@@ -202,7 +203,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       color={CHART_PALETTE[0]}
                       height={200}
                       format={
-                        metricData.format === 'percent'
+                        drillKpi.format === 'percent'
                           ? 'percent'
                           : 'number'
                       }
@@ -231,20 +232,16 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                             <div className="text-[11px] text-newTableText mt-[4px] flex items-center gap-[4px]">
                               <ChannelIdentity
                                 variant="compact"
-                                identifier={post.integration.identifier}
-                                providerName={post.integration.providerName}
-                                accountName={post.integration.name}
+                                identifier={channel.identifier}
+                                providerName={channel.providerName}
+                                accountName={channel.name}
                                 size={14}
                               />
                               <span>·</span>
                               {new Intl.NumberFormat().format(
-                                Math.round(
-                                  post.metrics[
-                                    metricData.metric
-                                  ] || 0
-                                )
+                                Math.round(post.value)
                               )}{' '}
-                              {metricData.label}
+                              {drillKpi.label}
                             </div>
                           </div>
                         ))}

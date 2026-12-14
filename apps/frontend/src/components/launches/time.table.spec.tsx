@@ -211,5 +211,28 @@ describe('TimeTable', () => {
       const body = JSON.parse(fetchMock.mock.calls[0][1].body);
       expect(body.time).toEqual([{ time: 1020 }]);
     });
+
+    // The display path must also use the configured zone. Two zones whose slot
+    // minutes differ cannot both render as 09:00 through the runtime zone, so
+    // this fails if the list falls back to the host/global zone.
+    it.each([
+      ['America/Los_Angeles', '2026-08-28T12:00:00.000Z', 960],
+      ['Asia/Tokyo', '2026-01-15T12:00:00.000Z', 0],
+    ])(
+      'renders stored slots in the configured timezone (%s)',
+      (tz, now, time) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(now));
+        mockTimezone.value = tz;
+
+        render(
+          <TimeTable integration={integration([{ time }])} mutate={vi.fn()} />
+        );
+
+        expect(document.querySelector('span.tabular-nums')?.textContent).toBe(
+          '09:00'
+        );
+      }
+    );
   });
 });

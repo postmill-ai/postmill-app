@@ -1375,7 +1375,7 @@ export class PostsService {
       const { posts } = await this._postRepository.createOrUpdatePost(
         body.type,
         orgId,
-        body.type === 'now' ? dayjs().format('YYYY-MM-DDTHH:mm:00') : body.date,
+        body.type === 'now' ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00') : body.date,
         post,
         body.tags,
         creationMethod,

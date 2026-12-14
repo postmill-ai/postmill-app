@@ -332,7 +332,7 @@ export class TemplateStoreSubmissionService {
         {
           status: 'failed',
           errorCode: 'handler_unavailable',
-          errorMessage: 'The submission never started processing. The connected Inngest app may not have the template-store handler registered; re-sync it, then resume this submission.',
+          errorMessage: 'The submission did not start processing in time. The connected Inngest app may be missing the template-store handler, or its queue may be busy; re-sync Inngest if needed, then resume this submission.',
           nextAttemptAt: null,
         }
       );

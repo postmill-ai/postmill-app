@@ -4745,8 +4745,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
                   </button>
                   <button
                     onClick={handleFreezeFrameClip}
+                    disabled={!canSplitClipAt(vo, clipMenu.trackId, clipMenu.clipId, store.getState().playheadMs)}
                     title={translate('freeze_frame_hint', 'Hold the frame under the playhead (Ctrl+F)')}
-                    className="w-full text-left px-2 py-1 rounded-sm text-[12px] hover:bg-studioBorder/30 text-textColor"
+                    className="w-full text-left px-2 py-1 rounded-sm text-[12px] hover:bg-studioBorder/30 text-textColor disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {translate('designer_video_freeze_frame', 'Freeze frame at playhead')}
                   </button>

@@ -72,31 +72,37 @@ export const WeekView = () => {
               </div>
             </div>
           ))}
-          {hours.map((hour) => (
-            <Fragment key={hour}>
-              <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
-                <TimeAxisLabel
-                  dates={localizedDays.map((day) => day.date)}
-                  minutes={hour * 60}
-                />
-              </div>
-              {localizedDays.map((day, indexDay) => (
-                <Fragment
-                  key={`${startDate}-${day.date.format('YYYY-MM-DD')}-${hour}`}
-                >
-                  <div className="relative">
-                    {day.date.isSame(now, 'day') && now.hour() === hour && (
-                      <NowLine now={now} />
-                    )}
-                    <CalendarColumn
-                      getDate={hourDate(day.date, hour, timezone)}
-                      getEndDate={hourDate(day.date, hour + 1, timezone)}
-                    />
-                  </div>
-                </Fragment>
-              ))}
-            </Fragment>
-          ))}
+          {hours.map((hour) => {
+            const rowStarts = localizedDays.map((day) =>
+              hourDate(day.date, hour, timezone)
+            );
+            return (
+              <Fragment key={hour}>
+                <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
+                  <TimeAxisLabel
+                    dates={localizedDays.map((day) => day.date)}
+                    minutes={hour * 60}
+                    instants={rowStarts}
+                  />
+                </div>
+                {localizedDays.map((day, indexDay) => (
+                  <Fragment
+                    key={`${startDate}-${day.date.format('YYYY-MM-DD')}-${hour}`}
+                  >
+                    <div className="relative">
+                      {day.date.isSame(now, 'day') && now.hour() === hour && (
+                        <NowLine now={now} />
+                      )}
+                      <CalendarColumn
+                        getDate={rowStarts[indexDay]}
+                        getEndDate={hourDate(day.date, hour + 1, timezone)}
+                      />
+                    </div>
+                  </Fragment>
+                ))}
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     </div>

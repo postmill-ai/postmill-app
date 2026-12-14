@@ -127,8 +127,10 @@ describe('calendar now line', () => {
     expect(screen.getAllByTestId('calendar-cell')).toHaveLength(1);
     let line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('50%');
+    // The synthetic row is a wall time in the calendar zone (New York), so the
+    // cell reads 11:00 there even though the runtime clock is 16:00 UTC.
     expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-16T16:00:00.000Z').hour())
+      '11'
     );
     expect(screen.getByTestId('calendar-cell').getAttribute('data-minute')).toBe('0');
 
@@ -137,7 +139,7 @@ describe('calendar now line', () => {
     line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('0%');
     expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-16T17:00:00.000Z').hour())
+      '12'
     );
   });
 
@@ -151,9 +153,8 @@ describe('calendar now line', () => {
     const cell = line.parentElement?.querySelector(
       '[data-testid="calendar-cell"]'
     );
-    expect(cell?.getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-17T02:00:00.000Z').hour())
-    );
+    // 02:00 UTC on the 17th is 21:00 on the 16th in the calendar zone.
+    expect(cell?.getAttribute('data-hour')).toBe('21');
     expect(cell?.getAttribute('data-minute')).toBe('0');
     expect(line.style.top).toBe('50%');
   });

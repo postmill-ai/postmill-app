@@ -467,6 +467,54 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(aiModelProvider.generateObjectWithModel).not.toHaveBeenCalled();
     });
 
+    it('classifies comments when the low-reasoning default resolves', async () => {
+      // The resolver filters providers by metadata.modelCategories, so a
+      // category outside the catalog (e.g. the old `low_reasoning`) resolves
+      // nothing. Only resolve for canonical categories to prove the requested
+      // value — this fails on the underscore spelling instead of passing
+      // because the mock resolved unconditionally.
+      defaultsResolution.resolve.mockImplementation(
+        (_domain: string, category: string) =>
+          (AI_MODEL_CATEGORIES as readonly string[]).includes(category)
+            ? Promise.resolve({
+                providerId: 'openai',
+                version: 'v1',
+                model: 'gpt-4.1',
+              })
+            : Promise.resolve(null),
+      );
+      classifyRepo.getUnclassifiedComments.mockResolvedValue([
+        { id: 'c1', platformCommentId: 'pc1', content: 'Where is my order?' },
+      ]);
+      aiModelProvider.generateObjectWithModel.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'pc1',
+            sentiment: 'negative',
+            priority: 'high',
+            confidence: 0.9,
+          },
+        ],
+      });
+
+      await classifyService.classifyPostComments('org-1', makePost());
+
+      expect(classifyRepo.getUnclassifiedComments).toHaveBeenCalledWith(
+        'org-1',
+        'post-1',
+        100,
+      );
+      expect(aiModelProvider.generateObjectWithModel).toHaveBeenCalledTimes(1);
+      expect(classifyRepo.updateSentimentForIds).toHaveBeenCalledWith('org-1', [
+        {
+          id: 'c1',
+          sentiment: 'negative',
+          priority: 'high',
+          sentimentConfidence: 0.9,
+        },
+      ]);
+    });
+
     it('persists sentiment, priority, and confidence returned by the AI', async () => {
       defaultsResolution.resolve.mockResolvedValue({
         providerId: 'openai',

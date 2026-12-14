@@ -759,6 +759,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(f.submission.errorCode).toBe('handler_unavailable');
     expect(f.submission.nextAttemptAt).toBeNull();
     expect(f.submission.errorMessage).toMatch(/re-sync/);
+    expect(f.submission.errorMessage).toMatch(/queue may be busy/);
     expect(inngestState.sent).toEqual([]);
   });
 

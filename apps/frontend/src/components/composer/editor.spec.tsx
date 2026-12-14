@@ -374,3 +374,55 @@ describe('EditorWrapper follow-up deletion', () => {
     });
   });
 });
+
+const tiktokChannel = {
+  id: 'channel-2',
+  identifier: 'tiktok',
+  name: 'TikTok channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
+describe('EditorWrapper scheduled comment support note', () => {
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  const renderAllMode = (integrations: any[]) => {
+    useLaunchStore.getState().reset();
+    useLaunchStore.setState({
+      comments: true,
+      current: 'global',
+      editor: 'normal',
+      global: values.map((item) => ({ ...item })),
+      integrations,
+      internal: [],
+      loaded: true,
+      postComment: PostComment.ALL,
+      selectedIntegrations: integrations.map((integration) => ({
+        integration,
+        settings: {},
+      })),
+    });
+    return render(<EditorWrapper totalPosts={values.length} value="" />);
+  };
+
+  it('names the selected platform that does not accept scheduled comments', () => {
+    renderAllMode([channel, tiktokChannel]);
+
+    expect(
+      screen.getAllByText(
+        'Not posted to TikTok: these platforms do not accept comments from Postmill'
+      )
+    ).toHaveLength(2);
+  });
+
+  it('does not show the note when every selected platform accepts comments', () => {
+    renderAllMode([channel]);
+
+    expect(
+      screen.queryByText(/these platforms do not accept comments from Postmill/)
+    ).toBeNull();
+  });
+});

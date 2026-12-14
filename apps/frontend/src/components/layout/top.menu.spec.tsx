@@ -235,6 +235,30 @@ describe('TopMenu', () => {
       );
       expect(screen.queryByTitle('Abrechnung')).toBeNull();
     });
+
+    it('keeps the English Lifetime label and link for lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = true;
+      mockBillingLabel = 'Billing';
+      render(<TopMenu />);
+
+      expect(screen.getByTitle('Lifetime').getAttribute('href')).toBe(
+        '/billing/lifetime'
+      );
+      expect(screen.queryByTitle('Billing')).toBeNull();
+    });
+
+    it('keeps the localized Billing label and link for non-lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = false;
+      mockBillingLabel = 'Abrechnung';
+      render(<TopMenu />);
+
+      expect(screen.getByTitle('Abrechnung').getAttribute('href')).toBe(
+        '/billing'
+      );
+      expect(screen.queryByTitle('Lifetime')).toBeNull();
+    });
   });
 });
 

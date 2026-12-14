@@ -3076,6 +3076,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await fitDesignerCanvas(page);
     const imageCenter = await canvasDocumentPoint(page, 400, 300, 150, 100);
     await page.mouse.click(imageCenter.x, imageCenter.y);
+    // KAN-20 moved the image AI tools behind the Inspector's AI Tools tab. Its
+    // panel stays mounted but hidden, so the role locators below cannot see
+    // Image to Image until the tab is selected.
     await page.getByRole('tab', { name: 'AI Tools', exact: true }).click();
 
     await page.getByRole('button', { name: 'Image to Image', exact: true }).click();

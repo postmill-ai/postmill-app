@@ -21,6 +21,7 @@ const LOCALES_DIR = path.join(
 );
 const UI_LOCALES = ['ar', 'de', 'es', 'fr', 'id', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'tr', 'vi', 'zh'];
 const PLURAL_SUFFIXES = ['_zero', '_one', '_two', '_few', '_many', '_other'];
+const I18N_CONFIG_PATH = path.join(REPO_ROOT, 'i18n.json');
 
 const load = (locale: string): Record<string, string> =>
   JSON.parse(fs.readFileSync(path.join(LOCALES_DIR, locale, 'translation.json'), 'utf8'));
@@ -76,6 +77,26 @@ describe('i18n guard', () => {
     expect(dirs).toEqual(['en', ...UI_LOCALES].sort());
     // valid JSON + non-empty
     for (const d of dirs) expect(Object.keys(load(d)).length).toBeGreaterThan(0);
+  });
+
+  it('lingo translation targets match the shipped non-English locale directories', () => {
+    // i18n.json drives lingo.dev. A missing target makes a future sync silently skip
+    // that catalog, so its strings drift back to English with no CI signal (KAN-330).
+    const config = JSON.parse(fs.readFileSync(I18N_CONFIG_PATH, 'utf8')) as {
+      locale?: { source?: string; targets?: string[] };
+    };
+    const targets = config.locale?.targets ?? [];
+    const localeDirs = fs
+      .readdirSync(LOCALES_DIR, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name !== 'en')
+      .map((d) => d.name)
+      .sort();
+    expect(config.locale?.source, 'lingo source locale').toBe('en');
+    expect(
+      [...targets].sort(),
+      `i18n.json locale.targets must list every shipped UI locale (${localeDirs.join(', ')})`
+    ).toEqual(localeDirs);
+    expect(new Set(targets).size, 'i18n.json has duplicate locale targets').toBe(targets.length);
   });
 
   it('has no duplicate keys in any catalog', () => {

@@ -401,5 +401,31 @@ describe('BottomTabBar', () => {
       expect(lifetime?.getAttribute('href')).toBe('/billing/lifetime');
       expect(screen.queryByText('Abrechnung')).toBeNull();
     });
+
+    it('keeps the English Lifetime label and link for lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = true;
+      mockBillingLabel = 'Billing';
+      render(<BottomTabBar />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+      const lifetime = screen.getByText('Lifetime').closest('a');
+      expect(lifetime?.getAttribute('href')).toBe('/billing/lifetime');
+      expect(screen.queryByText('Billing')).toBeNull();
+    });
+
+    it('keeps the localized Billing label and link for non-lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = false;
+      mockBillingLabel = 'Abrechnung';
+      render(<BottomTabBar />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+      const billing = screen.getByText('Abrechnung').closest('a');
+      expect(billing?.getAttribute('href')).toBe('/billing');
+      expect(screen.queryByText('Lifetime')).toBeNull();
+    });
   });
 });
