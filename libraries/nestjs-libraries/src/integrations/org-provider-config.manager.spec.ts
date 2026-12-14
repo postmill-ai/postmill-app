@@ -4,6 +4,14 @@ import { clearCredentials, getOrgCredential } from './credentials';
 const mockOrgProviderConfigService = {
   getDecryptedConfigs: vi.fn(),
 };
+const mockIoRedis = vi.hoisted(() => ({} as {
+  duplicate?: ReturnType<typeof vi.fn>;
+  publish?: ReturnType<typeof vi.fn>;
+}));
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: mockIoRedis,
+}));
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service',
@@ -49,6 +57,8 @@ describe('OrgProviderConfigManager', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    delete mockIoRedis.duplicate;
+    delete mockIoRedis.publish;
   });
 
   describe('getClientInfo', () => {
@@ -199,5 +209,66 @@ describe('OrgProviderConfigManager', () => {
       expect(getOrgCredential('org-1', 'discord', 'token')).toBeUndefined();
       expect(getOrgCredential('org-1', 'discord', 'clientId')).toBeUndefined();
     });
+  });
+
+  it('disconnects the duplicated connection when SUBSCRIBE is rejected', async () => {
+    const subscriber = {
+      on: vi.fn(),
+      subscribe: vi.fn().mockRejectedValue(new Error('NOPERM')),
+      disconnect: vi.fn(),
+      unsubscribe: vi.fn().mockResolvedValue(1),
+      quit: vi.fn().mockResolvedValue('OK'),
+    };
+    mockIoRedis.duplicate = vi.fn(() => subscriber);
+
+    await manager.onModuleInit();
+
+    await vi.waitFor(() => expect(subscriber.disconnect).toHaveBeenCalledTimes(1));
+
+    await manager.onModuleDestroy();
+
+    // The connection is already released; teardown must not try to quit it again.
+    expect(subscriber.quit).not.toHaveBeenCalled();
+  });
+
+  it('re-reads on another manager after a write invalidates the shared channel', async () => {
+    const messageHandlers = new Set<(channel: string, message: string) => void>();
+    mockIoRedis.duplicate = vi.fn(() => ({
+      on: vi.fn((event: string, handler: (channel: string, message: string) => void) => {
+        if (event === 'message') messageHandlers.add(handler);
+      }),
+      subscribe: vi.fn().mockResolvedValue(1),
+      unsubscribe: vi.fn().mockResolvedValue(1),
+      quit: vi.fn().mockResolvedValue('OK'),
+    }));
+    mockIoRedis.publish = vi.fn(async (channel: string, message: string) => {
+      for (const handler of messageHandlers) handler(channel, message);
+      return messageHandlers.size;
+    });
+
+    let configs = [makeConfig({ enabled: false })];
+    mockOrgProviderConfigService.getDecryptedConfigs.mockImplementation(
+      async () => configs
+    );
+    const writer = new OrgProviderConfigManager(mockOrgProviderConfigService as any);
+    const reader = new OrgProviderConfigManager(mockOrgProviderConfigService as any);
+
+    try {
+      await writer.onModuleInit();
+      await reader.onModuleInit();
+
+      expect(await reader.isEnabled('org-1', 'facebook')).toBe(false);
+      expect(await reader.isEnabled('org-1', 'facebook')).toBe(false);
+      expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(1);
+
+      configs = [makeConfig({ enabled: true })];
+      await writer.invalidateOrg('org-1');
+
+      expect(await reader.isEnabled('org-1', 'facebook')).toBe(true);
+      expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(2);
+    } finally {
+      await writer.onModuleDestroy();
+      await reader.onModuleDestroy();
+    }
   });
 });
