@@ -4,6 +4,10 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
 import {
+  AZURE_RESOURCE_NAME_PATTERN,
+  AZURE_RESOURCE_NAME_SOURCE,
+} from './resource-name';
+import {
   type AiCapability as AIProviderAdapter,
   type AiCredentialField as CredentialField,
   type AiModelInfo as ModelInfo,
@@ -24,7 +28,15 @@ const AZURE_CAPABILITIES: AICapabilities = {
 
 const AZURE_CREDENTIAL_FIELDS: CredentialField[] = [
   { key: 'apiKey', label: 'API Key', type: 'password', required: true, placeholder: '...' },
-  { key: 'resourceName', label: 'Azure Resource Name', type: 'string', required: true, placeholder: 'my-openai-resource' },
+  {
+    key: 'resourceName',
+    label: 'Azure Resource Name',
+    type: 'string',
+    required: true,
+    placeholder: 'my-openai-resource',
+    // Enforced by OrgAiSettingsService before the credentials are persisted.
+    pattern: AZURE_RESOURCE_NAME_SOURCE,
+  },
   { key: 'apiVersion', label: 'API Version', type: 'string', required: false, placeholder: '2024-10-01-preview' },
   // Azure routes inference by DEPLOYMENT name, not by the underlying model id. Deployments
   // are tenant-defined, so a catalog entry such as `gpt-4o` is only the model identity —
@@ -35,9 +47,6 @@ const AZURE_CREDENTIAL_FIELDS: CredentialField[] = [
   { key: 'embeddingDeploymentName', label: 'Embedding Deployment Name', type: 'string', required: false, placeholder: 'text-embedding-3-small (defaults to model ID)' },
 ];
 
-// The resource name becomes the request host for the validation probe — pin it to a DNS
-// label so a hostile value cannot steer the fetch at an arbitrary URL.
-const AZURE_RESOURCE_NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 const AZURE_DEFAULT_API_VERSION = '2024-10-21';
 
 // Deployment names are interpolated into a URL path by the LangChain client, so constrain
@@ -74,19 +83,57 @@ export class AzureAdapter implements AIProviderAdapter {
     description: 'Azure OpenAI Service — OpenAI models via Microsoft Azure',
   };
 
-  // Authentication probing is a tenant-bound GET, so it goes over the injected SSRF-safe
-  // fetch (never the global fetch).
+  // Every Azure call is tenant-bound: the resource name is user-controlled and becomes
+  // the request host. Validation probes, AI-SDK inference, and the LangChain client all
+  // go over the injected SSRF-safe fetch — never the global fetch.
   private _safeFetch?: SafeFetchPort;
 
   setSafeFetch(fetch: SafeFetchPort): void {
     this._safeFetch = fetch;
   }
 
+  // The resource name becomes the request host. Reject anything that is not a DNS label
+  // before it reaches the SDK or the LangChain client, including a hostile value already
+  // persisted by an older release (the save-time check only protects new writes).
+  private _assertResourceName(creds: Record<string, string>): string {
+    if (!creds.resourceName) throw new Error('Azure resource name is required');
+    if (!AZURE_RESOURCE_NAME_PATTERN.test(creds.resourceName)) {
+      throw new Error('Azure resource name is invalid');
+    }
+    return creds.resourceName;
+  }
+
+  // A fetch-compatible wrapper around the SSRF-safe port. The Azure SDK and LangChain
+  // both accept a fetch option, so passing this is what closes the SSRF hole while
+  // preserving `SSRF_ALLOWED_PRIVATE_CIDRS` for self-hosted instances.
+  private _sdkFetch(): typeof globalThis.fetch {
+    const safeFetch = this._safeFetch;
+    if (!safeFetch) throw new Error('Azure OpenAI requires the SSRF-safe fetch');
+    return async (input, init) => {
+      if (input instanceof Request) {
+        const request = new Request(input, init);
+        return safeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          redirect: request.redirect,
+          timeoutMs: 300_000,
+        }) as unknown as Response;
+      }
+      return safeFetch(String(input), {
+        ...(init as Record<string, unknown>),
+        timeoutMs: 300_000,
+      }) as unknown as Response;
+    };
+  }
+
   private _buildProvider(creds: Record<string, string>) {
     return createAzure({
       apiKey: creds.apiKey,
-      resourceName: creds.resourceName,
+      resourceName: this._assertResourceName(creds),
       apiVersion: creds.apiVersion || undefined,
+      fetch: this._sdkFetch(),
     });
   }
 
@@ -152,16 +199,20 @@ export class AzureAdapter implements AIProviderAdapter {
   }
 
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
+    const resourceName = this._assertResourceName(creds);
     return new AzureChatOpenAI({
       azureOpenAIApiKey: creds.apiKey,
-      azureOpenAIApiInstanceName: creds.resourceName,
+      azureOpenAIApiInstanceName: resourceName,
       azureOpenAIApiDeploymentName: this._deploymentName(creds, 'deploymentName', modelId),
-      azureOpenAIBasePath: `https://${creds.resourceName}.openai.azure.com/openai/deployments`,
+      azureOpenAIBasePath: `https://${resourceName}.openai.azure.com/openai/deployments`,
       azureOpenAIApiVersion: creds.apiVersion || AZURE_DEFAULT_API_VERSION,
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,
       maxTokens: opts?.maxTokens,
+      // The OpenAI-compatible client LangChain wraps also accepts a custom fetch;
+      // route it through safeFetch so the tenant host cannot be swapped at runtime.
+      configuration: { fetch: this._sdkFetch() },
     });
   }
 
