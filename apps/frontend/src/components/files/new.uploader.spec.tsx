@@ -340,6 +340,12 @@ describe('useUppyUploader', () => {
       expect.objectContaining({ id: 'saved-2' }),
       expect.objectContaining({ id: failedId })
     );
+    // A single-file retry never emits `complete`; the saved row must still be
+    // forwarded so the host can post its persistent completion notice.
+    expect(onUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(onUploadSuccess).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: 'saved-2' }),
+    ]);
     await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
   });
 

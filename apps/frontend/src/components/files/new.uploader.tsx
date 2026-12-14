@@ -582,9 +582,15 @@ export function useUppyUploader(props: {
       });
       if (transloaditRef.current.length === 0) {
         callbacksRef.current.onFileUploadSuccess?.(response.body, file);
-        // Uppy's single-file retryUpload does not emit `complete`.
+        // Uppy's single-file retryUpload never emits `complete`, so the batch
+        // completion callback would never see a saved retry. Forward the saved
+        // row here so it still produces the persistent, destination-naming
+        // upload notice.
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
+          if (response.body?.id) {
+            callbacksRef.current.onUploadSuccess([response.body]);
+          }
         }
       }
     });

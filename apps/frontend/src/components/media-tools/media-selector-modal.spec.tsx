@@ -774,4 +774,24 @@ describe('MediaSelectorModal upload completion', () => {
       destinations: [{ folderId: 'folder-1', fileCount: 2 }],
     });
   });
+
+  it('persists a notice when a saved per-file retry completes', async () => {
+    render(<MediaSelectorModal open onClose={noop} />);
+
+    await act(async () => {
+      // A single-file retry skips Uppy's `complete` event, so the uploader
+      // forwards the saved row as a one-file completion instead.
+      await mockUploaderProps.current.onUploadSuccess([
+        { id: 'retried-1', folderId: 'folder-1' },
+      ]);
+    });
+
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call).toBeTruthy();
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'folder-1', fileCount: 1 }],
+    });
+  });
 });
