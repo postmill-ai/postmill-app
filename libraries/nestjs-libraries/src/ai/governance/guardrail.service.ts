@@ -405,6 +405,22 @@ export class GuardrailService {
     return this._chainResult(result, content);
   }
 
+  /**
+   * Whether any output guardrail is enabled. Used by the streaming path to skip
+   * buffering (and therefore keep token-by-token streaming) when the output
+   * chain is empty and would pass everything through unchanged.
+   */
+  async hasActiveOutputGuardrails(): Promise<boolean> {
+    const settings = await this._getSettings();
+    const output = settings.outputGuardrails;
+    if (!output) return false;
+    return (
+      this._isActive(output.contentPolicy) ||
+      this._isActive(output.brandSafety) ||
+      this._isActive(output.nsfwDetection)
+    );
+  }
+
   async checkOutput(
     content: string,
     options?: { userId?: string; orgId?: string },
