@@ -26,6 +26,7 @@ import { getTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/s
 import { Brand, useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { expandPosts } from '@postmill-ai/helpers/utils/posts.list.minify';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import {
   usePostPause,
   PostPauseStatus,
@@ -462,11 +463,10 @@ export const CalendarWeekProvider: FC<{
     return (await fetch('/sets')).json();
   }, [fetch]);
 
-  const loadCampaigns = useCallback(async () => {
-    const r = await fetch('/campaigns');
-    if (!r.ok) return [];
-    return r.json();
-  }, [fetch]);
+  const loadCampaigns = useCallback(
+    () => loadCampaignCatalog(fetch, () => []),
+    [fetch]
+  );
 
   const loadTags = useCallback(async () => {
     const r = await fetch('/posts/tags');

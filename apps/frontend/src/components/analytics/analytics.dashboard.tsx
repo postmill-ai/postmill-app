@@ -14,7 +14,7 @@ import { OverviewTab } from './views/overview.tab';
 import { ChannelsTab } from './views/channels.tab';
 import { PostsTab } from './views/posts.tab';
 import { DrillBreadcrumb } from './drill/drill.breadcrumb';
-import { DrillState, OverviewResponse } from './utils';
+import { createFetchError, DrillState, OverviewResponse } from './utils';
 import { usePosts } from './hooks/usePosts';
 import { ErrorBoundary } from './error.boundary';
 import { ExportButton } from './export.button';
@@ -31,6 +31,7 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 function getDefaultFrom(): string {
   return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
@@ -61,8 +62,10 @@ interface CampaignListItem {
 // for the filter dropdown and the overview chart's campaign bands (6.5).
 const useAnalyticsCampaigns = () => {
   const fetch = useFetch();
-  return useSWR<CampaignListItem[]>('/campaigns', (url: string) =>
-    fetch(url).then((r: Response) => r.json())
+  return useSWR<CampaignListItem[]>('/campaigns', () =>
+    loadCampaignCatalog(fetch, () => {
+      throw createFetchError('campaigns_fetch_failed', 'Failed to load campaigns');
+    })
   );
 };
 
@@ -128,7 +131,10 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const { data: campaignData } = useAnalyticsCampaigns();
-  const campaignList = useMemo(() => campaignData || [], [campaignData]);
+  const campaignList = useMemo(
+    () => (Array.isArray(campaignData) ? campaignData : []),
+    [campaignData]
+  );
   const campaigns = useMemo(
     () => campaignList.map((c) => ({ id: c.id, name: c.name })),
     [campaignList]

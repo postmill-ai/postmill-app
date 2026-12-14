@@ -22,6 +22,7 @@ import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campai
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import { FilterIcon, TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const PAGE_SIZE = 25;
@@ -44,11 +45,10 @@ export const CampaignsPage: FC = () => {
 
   const { data: campaigns, error, isLoading } = useSWR<Campaign[]>(
     '/campaigns',
-    async (url: string) => {
-      const r = await fetch(url);
-      if (!r.ok) throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-      return r.json();
-    },
+    () =>
+      loadCampaignCatalog(fetch, () => {
+        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
+      }),
   );
 
   // Full filtered + sorted result set (pagination is applied after).

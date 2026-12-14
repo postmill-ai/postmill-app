@@ -7,6 +7,7 @@ import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 export interface OrgEntityOption {
   id: string;
@@ -20,11 +21,13 @@ export interface OrgEntityOption {
 export const useCampaigns = () => {
   const fetch = useFetch();
   const t = useT();
-  const loader = useCallback(async () => {
-    const r = await fetch('/campaigns');
-    if (!r.ok) throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-    return r.json();
-  }, [fetch, t]);
+  const loader = useCallback(
+    () =>
+      loadCampaignCatalog(fetch, () => {
+        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
+      }),
+    [fetch, t]
+  );
   return useSWR<Campaign[]>('/campaigns', loader, { revalidateOnFocus: false });
 };
 
