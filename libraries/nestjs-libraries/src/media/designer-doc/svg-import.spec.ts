@@ -267,9 +267,13 @@ describe('parseSvgDocument', () => {
     // Every `</x>` matches no frame. Rebuilding the frame-name list for each
     // one made the scan quadratic on malformed documents.
     const depth = 4_000;
-    const svg = `<svg viewBox="0 0 10 10"><g transform="translate(5 0)">${'<g>'.repeat(
-      depth
-    )}${'</x>'.repeat(depth)}<rect width="4" height="4"/></g></svg>`;
+    // An innermost frame carries the only uniquely observable transform, so a
+    // close handler that pops the top frame on a mismatched tag (instead of
+    // leaving the still-open frames alone) lands the rect at the wrong y.
+    const svg =
+      `<svg viewBox="0 0 10 10"><g transform="translate(5 0)">` +
+      `${'<g>'.repeat(depth - 1)}<g transform="translate(0 3)">` +
+      `${'</x>'.repeat(depth)}<rect width="4" height="4"/></g></g></svg>`;
     expect(svg.length).toBeGreaterThanOrEqual(28_000);
     const started = performance.now();
     const result = parseSvgDocument(svg);
@@ -278,9 +282,9 @@ describe('parseSvgDocument', () => {
     expect(result.shapes).toHaveLength(1);
     expect(pathBounds(result.shapes[0].nodes)).toEqual({
       minX: 5,
-      minY: 0,
+      minY: 3,
       maxX: 9,
-      maxY: 4,
+      maxY: 7,
     });
   });
 
