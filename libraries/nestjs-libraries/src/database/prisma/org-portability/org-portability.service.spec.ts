@@ -354,4 +354,16 @@ describe('OrgPortabilityService export', () => {
       else process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES = previous;
     }
   });
+
+  it('lists only export jobs on the organization export surface', async () => {
+    const { service, repository, job } = makeService();
+    repository.listOwnedJobs.mockResolvedValueOnce([
+      job,
+      { ...job, id: 'import-1', kind: 'import', status: 'completed', spoolPath: null },
+    ]);
+
+    const jobs = await service.listJobs('org-1', 'owner-1');
+
+    expect(jobs.map((listed: any) => listed.id)).toEqual(['job-1']);
+  });
 });
