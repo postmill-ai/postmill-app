@@ -164,4 +164,24 @@ describe('PostAnalyticsDrawer', () => {
     render(<PostAnalyticsDrawer postId="p1" open onClose={vi.fn()} />);
     expect(screen.queryByText('Short Links Statistics')).toBeNull();
   });
+
+  it('preserves post detail and offers retry when short-link statistics fail', () => {
+    const retry = vi.fn();
+    mockUsePostDetail.mockReturnValue({
+      data: postDetail,
+      isLoading: false,
+      error: undefined,
+    });
+    mockUsePostShortlinkStats.mockReturnValue({
+      error: new Error('Failed'),
+      mutate: retry,
+    });
+    render(<PostAnalyticsDrawer postId="p1" open onClose={vi.fn()} />);
+
+    expect(screen.getAllByText('Hello world post').length).toBeGreaterThan(0);
+    expect(screen.getByText('Failed to fetch short-link statistics')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith();
+  });
 });

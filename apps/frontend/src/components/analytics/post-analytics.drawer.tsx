@@ -8,6 +8,7 @@ import { usePostShortlinkStats } from './hooks/usePostShortlinkStats';
 import { PostDetailChart } from './post.detail.chart';
 import { Drawer } from './kit/drawer';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { ErrorState } from './kit/states';
 
 interface PostDetailBodyProps {
   postDetail?: PostDetail;
@@ -141,7 +142,11 @@ export const PostAnalyticsDrawer: FC<PostAnalyticsDrawerProps> = ({
     isLoading: postDetailLoading,
     error: postDetailError,
   } = usePostDetail(open ? postId : '');
-  const { data: shortlinkStats } = usePostShortlinkStats(open ? postId : '');
+  const {
+    data: shortlinkStats,
+    error: shortlinkError,
+    mutate: retryShortlinkStats,
+  } = usePostShortlinkStats(open ? postId : '');
 
   const clicks = shortlinkStats?.clicks;
 
@@ -157,6 +162,12 @@ export const PostAnalyticsDrawer: FC<PostAnalyticsDrawerProps> = ({
         error={postDetailError as Error | undefined}
         onClose={onClose}
       />
+      {shortlinkError && (
+        <ErrorState
+          title={t('post_shortlink_stats_fetch_failed', 'Failed to fetch short-link statistics')}
+          onRetry={() => retryShortlinkStats()}
+        />
+      )}
       {clicks && clicks.length > 0 && (
         <div className="px-[20px] pb-[20px] flex flex-col gap-[10px]">
           <h4 className="text-[14px] font-semibold">
