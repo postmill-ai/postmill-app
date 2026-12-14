@@ -179,15 +179,15 @@ describe('SendGridAdapter', () => {
 
   // --- verifyWebhook ---
 
-  it('verifies webhook using ECDSA public key and verification key', async () => {
+  it('verifies webhook using lowercase Node request headers', async () => {
     process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
     mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
     mockVerifySignature.mockReturnValue(true);
 
     const rawBody = Buffer.from('[{"event":"delivered"}]');
     const headers = {
-      'X-Twilio-Email-Event-Webhook-Signature': 'sig123',
-      'X-Twilio-Email-Event-Webhook-Timestamp': '1234567890',
+      'x-twilio-email-event-webhook-signature': 'sig123',
+      'x-twilio-email-event-webhook-timestamp': '1234567890',
     };
 
     const result = await adapter.verifyWebhook!(rawBody, headers);
@@ -200,6 +200,56 @@ describe('SendGridAdapter', () => {
       '1234567890',
     );
     expect(result).toBe(true);
+  });
+
+  it('verifies webhook using canonical mixed-case SendGrid headers', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+    mockVerifySignature.mockReturnValue(true);
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'X-Twilio-Email-Event-Webhook-Signature': 'sig123',
+      'X-Twilio-Email-Event-Webhook-Timestamp': '1234567890',
+    });
+
+    expect(result).toBe(true);
+  });
+
+  it('verifies webhook using uppercase headers', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+    mockVerifySignature.mockReturnValue(true);
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'X-TWILIO-EMAIL-EVENT-WEBHOOK-SIGNATURE': 'sig123',
+      'X-TWILIO-EMAIL-EVENT-WEBHOOK-TIMESTAMP': '1234567890',
+    });
+
+    expect(result).toBe(true);
+  });
+
+  it('returns false without verifying when the signature header is missing', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'x-twilio-email-event-webhook-timestamp': '1234567890',
+    });
+
+    expect(result).toBe(false);
+    expect(mockVerifySignature).not.toHaveBeenCalled();
+  });
+
+  it('returns false without verifying when the timestamp header is missing', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'x-twilio-email-event-webhook-signature': 'sig123',
+    });
+
+    expect(result).toBe(false);
+    expect(mockVerifySignature).not.toHaveBeenCalled();
   });
 
   it('returns false when verification fails', async () => {
