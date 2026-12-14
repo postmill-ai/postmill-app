@@ -170,7 +170,11 @@ vi.mock(
 );
 
 vi.mock('./comment.thread', () => ({
-  CommentThread: () => <div data-testid="comment-thread">CommentThread</div>,
+  CommentThread: ({ postContent }: any) => (
+    <div data-testid="comment-thread" data-post-content={postContent || ''}>
+      CommentThread
+    </div>
+  ),
 }));
 
 import useSWR from 'swr';
@@ -769,6 +773,14 @@ describe('PostDetailModal', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getByTestId('comment-thread')).toBeTruthy();
+  });
+
+  it('gives CommentThread the post body for AI reply drafts', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+    expect(
+      screen.getByTestId('comment-thread').getAttribute('data-post-content'),
+    ).toBe('Hello world');
   });
 
   // Published posts never see the "not yet published" empty state — the thread
