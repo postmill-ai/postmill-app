@@ -82,6 +82,10 @@ export const useDashboardSummary = () => {
 
 Rules:
 
+- A loader that throws on a non-2xx response must attach the response `status` and pass
+  `shouldRetryOnError: shouldRetryReadError` from `components/shared/swr-read-retry.ts`. Final 4xx
+  refusals (notably a handled 402) must not be retried — every pass re-opens the payment dialog —
+  while 5xx and network errors keep the app-wide retry budget.
 - Never add `// eslint-disable-next-line` to a hook; restructure instead (see `react-hooks/rules-of-hooks`).
 - Paged feeds: `useSWRInfinite` from `swr/infinite` — reference implementation:
   `apps/frontend/src/components/media-tools/use-stock-search.ts`.
