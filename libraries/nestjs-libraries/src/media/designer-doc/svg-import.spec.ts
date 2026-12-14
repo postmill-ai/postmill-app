@@ -249,6 +249,20 @@ describe('parseSvgDocument', () => {
     expect(performance.now() - started).toBeLessThan(50);
   });
 
+  it('scans deeply nested containers in linear time', () => {
+    // A well-formed close matches the top frame. Rebuilding the open-frame
+    // name list on every close made the parse quadratic: 22,857 nested groups
+    // (160k characters) took about 1.9 s. The name index keeps it linear.
+    const depth = 22_857;
+    const svg = `<svg viewBox="0 0 10 10">${'<g>'.repeat(depth)}<rect width="5" height="5"/>${'</g>'.repeat(depth)}</svg>`;
+    expect(svg.length).toBeGreaterThanOrEqual(160_000);
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(result.skipped).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(400);
+  });
+
   it('applies a transform on the shape itself', () => {
     const [shape] = parseSvgDocument(
       '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(50 20)"/></svg>'

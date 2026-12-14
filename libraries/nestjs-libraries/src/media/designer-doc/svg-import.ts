@@ -522,6 +522,10 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
   }
 
   const groups: { name: string; matrix: SvgMatrix; hidden: boolean }[] = [];
+  // Open frame indices per element name, so a closing tag finds its nearest
+  // matching ancestor without rescanning the whole stack. Valid documents nest
+  // deeply, and an O(depth) lookup per close makes the parse quadratic.
+  const openByName = new Map<string, number[]>();
   let hiddenDepth = 0;
   const currentMatrix = (): SvgMatrix =>
     groups.length ? groups[groups.length - 1].matrix : IDENTITY;
@@ -530,11 +534,24 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     const { name, raw: tag, closing, selfClosing } = token;
 
     if (closing) {
+      // The top frame is the common case (well-formed nesting). A mismatched
+      // close falls back to the name index, which still finds the nearest
+      // matching ancestor. Either way every frame is pushed and removed once,
+      // so the scan stays linear instead of rebuilding the name list per close.
+      let index = groups.length - 1;
+      if (index < 0 || groups[index].name !== name) {
+        const indices = openByName.get(name);
+        index = indices?.length ? indices[indices.length - 1] : -1;
+      }
       // Drop the matching frame (and any malformed unclosed children with it).
-      const index = groups.map((group) => group.name).lastIndexOf(name);
       if (index !== -1) {
-        for (let i = index; i < groups.length; i++) {
+        for (let i = groups.length - 1; i >= index; i--) {
           if (groups[i].hidden) hiddenDepth -= 1;
+          const indices = openByName.get(groups[i].name);
+          if (indices) {
+            indices.pop();
+            if (!indices.length) openByName.delete(groups[i].name);
+          }
         }
         groups.length = index;
       }
@@ -592,6 +609,9 @@ export const parseSvgDocument = (svg: string): SvgImportResult => {
     // never-closed shape tag must not leak its transform onto later siblings.
     if (!SHAPE_TAGS.includes(name) && !selfClosing) {
       groups.push({ name, matrix: subtreeHidden ? currentMatrix() : matrix, hidden: subtreeHidden });
+      const indices = openByName.get(name);
+      if (indices) indices.push(groups.length - 1);
+      else openByName.set(name, [groups.length - 1]);
       if (subtreeHidden) hiddenDepth += 1;
     }
   }
