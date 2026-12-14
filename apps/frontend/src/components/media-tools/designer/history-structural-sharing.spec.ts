@@ -99,6 +99,31 @@ describe('structurally shared history', () => {
     expect(store.getState().doc.outputs[0].children[0].x).toBe(10);
   });
 
+  it('keeps the saved index when a suppressed commit adopts the live doc', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(rect('shape-1'));
+    store.getState().markSaved();
+    const index = store.getState().historyIndex;
+
+    // A value-identical write (drag away and back) is accepted by the store but
+    // leaves the document value-equal to the cursor. The suppressed commit must
+    // adopt it as the cursor snapshot; otherwise markSaved loses the identity
+    // and records -1.
+    store.getState().updateElement('shape-1', { x: 42 });
+    store.getState().updateElement('shape-1', { x: 10 });
+    store.getState().pushHistory('Move back');
+
+    expect(store.getState().historyIndex).toBe(index);
+    store.getState().markSaved();
+    expect(store.getState().savedHistoryIndex).toBe(index);
+    expect(store.getState().isDirty).toBe(false);
+    expect(store.getState().doc).toBe(store.getState().history[index]);
+
+    store.getState().undo();
+    store.getState().redo();
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('invalidates a saved index discarded by a new edit branch', () => {
     const store = createDesignerStore();
     store.getState().addElement(rect('shape-1'));

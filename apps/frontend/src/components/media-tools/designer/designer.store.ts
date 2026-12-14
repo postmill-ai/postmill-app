@@ -2383,7 +2383,19 @@ export const createDesignerStore = (
         // it would leave an Undo that changes nothing. Shared branches keep this
         // comparison proportional to what the gesture replaced, not to the
         // document, and it never serializes (history stays reference-based).
-        if (structurallyEqual(history[historyIndex], doc)) return;
+        //
+        // Adopt the live doc as the cursor snapshot in place instead of
+        // returning silently: `doc === history[historyIndex]` is the invariant
+        // `markSaved` and the remove-format Undo rely on, and the values are
+        // already identical. This keeps the history ARRAY identity (paid async
+        // result guards depend on it) and adds no entry.
+        if (structurallyEqual(history[historyIndex], doc)) {
+          if (history[historyIndex] !== doc) {
+            history[historyIndex] = doc;
+            set({ history });
+          }
+          return;
+        }
         const newHistory = history.slice(0, historyIndex + 1);
         const newLabels = historyLabels.slice(0, historyIndex + 1);
         newHistory.push(doc);

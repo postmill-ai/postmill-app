@@ -804,6 +804,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   cursor — a stop dragged away and released at its original offset, or the already-active gradient type
   clicked again — so a no-op write never leaves an Undo that changes nothing. The comparison rides
   structural sharing (it compares references before descending) and never serializes the document.
+  A suppressed write adopts the live doc as the cursor snapshot in place, so the
+  `doc === history[historyIndex]` identity `markSaved` and the remove-format Undo depend on survives
+  without adding an entry or changing the history ARRAY identity.
 
 - **Autosave adopts materialized assets.** Create/update responses carry the validated document with
   large inline rasters replaced by stored URLs. `designer-autosave.ts` adopts that document only when
