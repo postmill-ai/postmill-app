@@ -138,6 +138,7 @@ export class PostsController {
   }
 
   @Get('/:id/comments')
+  @RequirePermission('comments', 'read')
   async getComments(
     @GetOrgFromRequest() org: Organization,
     @Param('id', ParseCuidPipe) id: string
