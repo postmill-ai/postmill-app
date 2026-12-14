@@ -1411,6 +1411,42 @@ describe('AiMediaService', () => {
       expect(notify).not.toHaveBeenCalled();
     });
 
+    it('leaves a requester-targeted notice when composition fails after the paid inpaint', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      const inpaint = vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      const compositeError = new Error('composite failed');
+      vi.spyOn(service as any, '_compositeMagicGrab').mockRejectedValue(compositeError);
+      const save = vi.spyOn(service, 'saveUrlToFile');
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(compositeError);
+
+      expect(inpaint).toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith('org-1', 'user-1', 'save-failed');
+    });
+
+    it('still surfaces the composition error when the loss notice itself fails', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      const compositeError = new Error('composite failed');
+      vi.spyOn(service as any, '_compositeMagicGrab').mockRejectedValue(compositeError);
+      (service as any)._notificationService = {
+        notifyMagicGrabBackgroundNotSaved: vi.fn().mockRejectedValue(new Error('notifications down')),
+      };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(compositeError);
+    });
+
     it('cleans up only internal Magic Grab background files owned by the org', async () => {
       const service = bareService();
       const fileService = {

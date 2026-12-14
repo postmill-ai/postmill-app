@@ -538,9 +538,9 @@ export class NotificationService {
 
   /**
    * A Magic Grab run was billed by the inpainting provider, but the
-   * reconstructed background could not be filed. The object is discarded, so
-   * this in-app row is the only durable record the requester gets. Callers
-   * treat it as best-effort and still surface the original save error.
+   * reconstructed background could not be assembled or filed. The object is
+   * discarded, so this in-app row is the only durable record the requester
+   * gets. Callers treat it as best-effort and still surface the original error.
    */
   async notifyMagicGrabBackgroundNotSaved(
     orgId: string,
@@ -553,7 +553,7 @@ export class NotificationService {
       : 'Magic Grab background not saved';
     const message = overQuota
       ? 'The background was reconstructed and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then run Magic Grab again.'
-      : 'The background was reconstructed and billed, but saving it to Files failed, so nothing was kept. Run Magic Grab again when storage is available.';
+      : 'The background was reconstructed and billed, but the finished image could not be saved, so nothing was kept. Run Magic Grab again.';
     await this.notify({
       orgId,
       category: 'media',

@@ -1809,9 +1809,14 @@ export class AiMediaService {
           },
         },
       );
-      const backgroundUrl = await this._compositeMagicGrab(imageUrl, generatedUrl, reconstructionMaskUrl, options.orgId);
       let backgroundFile: { id: string; path: string; name: string };
       try {
+        const backgroundUrl = await this._compositeMagicGrab(
+          imageUrl,
+          generatedUrl,
+          reconstructionMaskUrl,
+          options.orgId
+        );
         backgroundFile = await this.saveUrlToFile(
           options.orgId,
           backgroundUrl,
@@ -1821,8 +1826,9 @@ export class AiMediaService {
       } catch (err) {
         // The inpaint above has already been billed. Without a durable record
         // the requester only sees the transient error, so leave a notice before
-        // rethrowing. Only this final save is covered: a mask failure happens
-        // before the paid provider call and must not claim a loss.
+        // rethrowing. Everything after the paid provider call is covered: a mask
+        // or inpaint failure happens before the paid result exists and must not
+        // claim a loss.
         await this._notifyMagicGrabBackgroundNotSaved(options.orgId, options.userId, err);
         throw err;
       }
