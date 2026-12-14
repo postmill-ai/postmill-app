@@ -1,7 +1,13 @@
 import { JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS } from './add-media-to-timeline';
 import { isArtifactPath } from '@postmill-ai/frontend/components/launches/ai.video';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
-import type { createDesignerStore, VideoOutput } from './designer.store';
+import {
+  clipAt,
+  clipMediaOperationIsLatest,
+  clipMediaSourceMatches,
+  type ClipMediaOperation,
+} from './clip-media';
+import type { createDesignerStore, VideoClip, VideoOutput } from './designer.store';
 
 type StoreApi = ReturnType<typeof createDesignerStore>;
 
@@ -23,6 +29,68 @@ export interface ClipTransformTarget {
   outputIndex: number;
   trackId: string;
   clipId: string;
+}
+
+export interface LandClipTransformArtifactOptions {
+  store: StoreApi;
+  target: ClipTransformTarget;
+  /** The clip the operation started from, captured before the request. */
+  before: VideoClip;
+  operation: ClipMediaOperation;
+  designSession: number;
+  artifactUrl: string;
+  /** Whole-clip transforms swap src only; segment transforms re-time the clip. */
+  wholeClip: boolean;
+  probe: (src: string) => Promise<{ durationMs: number }>;
+  isMounted?: () => boolean;
+}
+
+/**
+ * Land an already-fetched transform artifact on its clip, unless a newer media
+ * edit or transform has superseded the request. Segment regeneration probes the
+ * result before re-timing, so the freshness check also runs after that probe.
+ */
+export async function landClipTransformArtifact(
+  options: LandClipTransformArtifactOptions
+): Promise<boolean> {
+  const { store, target, before, operation, designSession, artifactUrl, wholeClip, probe } = options;
+  const isMounted = options.isMounted ?? (() => true);
+  const resultIsCurrent = () =>
+    store.getState().designSession === designSession &&
+    clipMediaOperationIsLatest(store, target, operation) &&
+    clipMediaSourceMatches(before, clipAt(store, target));
+  if (!resultIsCurrent()) return false;
+  if (wholeClip) {
+    const cur = store.getState();
+    const updated = cur.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
+      src: artifactUrl,
+      fileId: undefined,
+    });
+    if (updated) cur.pushHistory();
+    return updated;
+  }
+  // The transform output duration may differ slightly from the segment —
+  // the clip is re-timed to the probed result (no ripple).
+  const { durationMs } = await probe(artifactUrl);
+  if (!isMounted() || !resultIsCurrent()) return false;
+  const cur = store.getState();
+  const curVo = cur.doc.outputs[target.outputIndex] as VideoOutput;
+  const middle = curVo.tracks
+    .find((t) => t.id === target.trackId)
+    ?.clips.find((c) => c.id === target.clipId);
+  if (!middle) return false;
+  const endMs = middle.startMs + durationMs;
+  if (endMs > curVo.durationMs) {
+    cur.setVideoDuration(target.outputIndex, endMs);
+  }
+  const updated = cur.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
+    src: artifactUrl,
+    fileId: undefined,
+    trimInMs: 0,
+    endMs,
+  });
+  if (updated) cur.pushHistory();
+  return updated;
 }
 
 interface RunClipTransformOptions {
