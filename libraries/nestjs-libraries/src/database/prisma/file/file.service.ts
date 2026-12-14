@@ -178,8 +178,12 @@ export class FileService {
     return this._fileRepository.hardDelete(org, id);
   }
 
-  findVideosWithoutThumbnail(org: string, limit: number) {
-    return this._fileRepository.findVideosWithoutThumbnail(org, limit);
+  findVideosWithoutThumbnail(
+    org: string,
+    limit: number,
+    cursor?: { createdAt: Date; id: string }
+  ) {
+    return this._fileRepository.findVideosWithoutThumbnail(org, limit, cursor);
   }
 
   reclassifyFile(
