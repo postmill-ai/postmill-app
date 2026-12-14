@@ -1,9 +1,18 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  storageSet: vi.fn(),
+}));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: () => mocks.fetch,
+}));
+vi.mock('@postmill-ai/frontend/lib/safe-storage', () => ({
+  storageSet: mocks.storageSet,
 }));
 vi.mock('swr', () => ({
   default: () => ({ data: { providers: [] }, error: undefined }),
@@ -17,11 +26,58 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 import { Login } from './login';
 
+const submitCredentials = () => {
+  fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+    target: { value: 'person@example.test' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('Password'), {
+    target: { value: 'local-password' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+};
+
 describe('Login', () => {
+  beforeEach(() => {
+    mocks.fetch.mockReset();
+    mocks.storageSet.mockReset();
+  });
+
   it('renders a native POST form before hydration', () => {
     const html = renderToString(<Login />);
     const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
+  });
+
+  it('keeps the submit button busy after a successful login', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ login: true }),
+    });
+    render(<Login />);
+
+    submitCredentials();
+
+    await waitFor(() => expect(mocks.storageSet).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Sign in' }).getAttribute('aria-busy')).toBe('true');
+  });
+
+  it.each([
+    ['throttled response', { ok: false, status: 429, text: async () => 'Too many requests' }],
+    ['network failure', new Error('offline')],
+  ])('does not record success and allows retry after a $0', async (_name, result) => {
+    if (result instanceof Error) {
+      mocks.fetch.mockRejectedValue(result);
+    } else {
+      mocks.fetch.mockResolvedValue(result);
+    }
+    render(<Login />);
+
+    submitCredentials();
+
+    await screen.findByText('An error occurred. Please try again.');
+    expect(mocks.storageSet).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Sign in' }).getAttribute('aria-busy')).not.toBe('true');
   });
 });
