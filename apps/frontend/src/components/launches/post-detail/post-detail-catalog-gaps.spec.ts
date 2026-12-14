@@ -17,7 +17,8 @@ const placeholders = (value: string) =>
 // Post-detail strings that were already rendered through t() on main without
 // catalog entries (tracked in KAN-241) — the fallback English reached every
 // non-English user. Placeholder keys must keep the {{...}} shape of English.
-// post_id is intentionally omitted here because KAN-239 / PR #691 adds it.
+// post_id joins the list now that KAN-239 / PR #691 has landed its catalog
+// entries.
 const keys = [
   'approval',
   'approved',
@@ -27,6 +28,7 @@ const keys = [
   'recurring',
   'release',
   'via',
+  'post_id',
   'click_to_copy',
   'change_color',
   'more_channels',
