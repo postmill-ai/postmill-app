@@ -1,7 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   aggregatePostSnapshotTotal,
+  aggregateSnapshots,
+  buildFilledDayMap,
   buildPostSnapshotSeries,
+  buildSeries,
+  buildSparkline,
   computeStockGrowth,
   PostSnapshotLike,
 } from './analytics-aggregation';
@@ -123,6 +127,110 @@ describe('computeStockGrowth', () => {
     ]);
     expect(computeStockGrowth(rows, baselines, ['i1', 'i2'])).toBe(0);
     expect(computeStockGrowth([], new Map(), ['i1'])).toBe(0);
+  });
+});
+
+describe('buildFilledDayMap (percent semantics)', () => {
+  const row = (
+    integrationId: string,
+    metric: string,
+    value: number,
+    date: string
+  ) => ({ integrationId, metric, value, date: new Date(date) });
+
+  // buildFilledDayMap keys days in local time. Use local wall-clock dates so
+  // these cases pass in every timezone, not just UTC.
+  const jan1 = new Date(2026, 0, 1);
+  const jan2 = new Date(2026, 0, 2);
+  const jan1Noon = '2026-01-01T12:00:00';
+  const jan2Noon = '2026-01-02T12:00:00';
+
+  it('averages flow percentages per day instead of summing them', () => {
+    const rows = [
+      row('i1', 'avg_view_percentage', 50, jan1Noon),
+      row('i2', 'avg_view_percentage', 70, jan1Noon),
+    ];
+    const dayMap = buildFilledDayMap(
+      rows,
+      'avg_view_percentage',
+      jan1,
+      jan1,
+      'flow',
+      0
+    );
+    expect(dayMap['2026-01-01']).toBe(60);
+  });
+
+  it('keeps flow count metrics additive', () => {
+    const rows = [
+      row('i1', 'impressions', 50, jan1Noon),
+      row('i2', 'impressions', 70, jan1Noon),
+    ];
+    const dayMap = buildFilledDayMap(
+      rows,
+      'impressions',
+      jan1,
+      jan1,
+      'flow',
+      0
+    );
+    expect(dayMap['2026-01-01']).toBe(120);
+  });
+
+  it('averages the carried levels of stock percentages per day', () => {
+    const rows = [
+      row('i1', 'upvote_ratio', 0.8, jan1Noon),
+      row('i2', 'upvote_ratio', 0.6, jan1Noon),
+      row('i1', 'upvote_ratio', 0.9, jan2Noon),
+    ];
+    const dayMap = buildFilledDayMap(
+      rows,
+      'upvote_ratio',
+      jan1,
+      jan2,
+      'stock',
+      0
+    );
+    // day 1: avg(0.8, 0.6) ; day 2: avg(0.9, 0.6 carried for i2)
+    expect(dayMap['2026-01-01']).toBeCloseTo(0.7, 10);
+    expect(dayMap['2026-01-02']).toBeCloseTo(0.75, 10);
+  });
+
+  it('keeps stock count metrics additive across channels', () => {
+    const rows = [
+      row('i1', 'followers', 1000, jan1Noon),
+      row('i2', 'followers', 500, jan1Noon),
+    ];
+    const dayMap = buildFilledDayMap(
+      rows,
+      'followers',
+      jan1,
+      jan1,
+      'stock',
+      0
+    );
+    expect(dayMap['2026-01-01']).toBe(1500);
+  });
+
+  it('feeds the averaging into sparklines and series', () => {
+    const rows = [
+      row('i1', 'avg_view_percentage', 50, jan1Noon),
+      row('i2', 'avg_view_percentage', 70, jan1Noon),
+    ];
+    expect(buildSparkline(rows, 'avg_view_percentage', jan1, jan1)).toEqual([
+      { date: '2026-01-01', value: 60 },
+    ]);
+    expect(buildSeries(rows, jan1, jan1).avg_view_percentage).toEqual([
+      { date: '2026-01-01', value: 60 },
+    ]);
+  });
+
+  it('matches the KPI total for the multi-channel percent example', () => {
+    const rows = [
+      row('i1', 'avg_view_percentage', 50, jan1Noon),
+      row('i2', 'avg_view_percentage', 70, jan1Noon),
+    ];
+    expect(aggregateSnapshots(rows, 'avg_view_percentage')).toBe(60);
   });
 });
 
