@@ -69,8 +69,9 @@ app's Signing Secret.
    `https://<backend>/webhooks/comms/platform/slack` — it must show
    **Verified** (Slack sends a signed `url_verification` challenge; a red
    error here means the Signing Secret below is not yet set or is from a
-   different app) — and under **Subscribe to bot events** add `message.im`.
-   Save, and reinstall the app if Slack prompts for it.
+   different app) — and under **Subscribe to bot events** add `message.im`
+   (DMs) and `app_mention` (channel @mentions). Save, and reinstall the app if
+   Slack prompts for it.
 7. Under **Basic Information**, copy the **Signing Secret**:
 
 ```yaml

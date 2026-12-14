@@ -56,7 +56,7 @@ describe('TelegramCommsAdapter', () => {
             message: {
               message_id: 42,
               from: { is_bot: false },
-              chat: { id: 777 },
+              chat: { id: 777, type: 'private' },
               text: 'hello',
             },
           }),
@@ -69,7 +69,31 @@ describe('TelegramCommsAdapter', () => {
         externalChannelId: '777',
         text: 'hello',
         messageId: '777:42',
+        isDirectMessage: true,
       });
+    });
+
+    it('marks only private chats as direct messages', () => {
+      const parse = (type: string) => {
+        const [msg] = adapter.parseInbound(
+          Buffer.from(
+            JSON.stringify({
+              message: {
+                message_id: 1,
+                from: { is_bot: false },
+                chat: { id: 777, type },
+                text: 'hello',
+              },
+            }),
+          ),
+          {},
+        );
+        return msg.isDirectMessage;
+      };
+
+      expect(parse('private')).toBe(true);
+      expect(parse('group')).toBe(false);
+      expect(parse('supergroup')).toBe(false);
     });
 
     it('ignores bot messages and non-text updates', () => {
