@@ -40,6 +40,34 @@ export interface RagSettings {
   pineconeHost?: string;
 }
 
+type RagSecretKey = 'qdrantApiKey' | 'pgUrl' | 'pineconeApiKey';
+
+/**
+ * Resolve stored vector-store secrets the way runtime indexing does: the
+ * encrypted secretSettings blob wins, and any legacy plaintext value still
+ * living in ragSettings is the fallback. Shared by the runtime settings reader
+ * and the admin connection test so the two can never disagree.
+ */
+export function resolveStoredRagSecrets(
+  settings:
+    | { secretSettings?: Record<string, any> | null; ragSettings?: any }
+    | null
+    | undefined,
+): Pick<RagSettings, RagSecretKey> {
+  const secret = settings?.secretSettings || {};
+  const legacy = settings?.ragSettings;
+  const plain =
+    legacy && typeof legacy === 'object' && !Array.isArray(legacy) ? legacy : {};
+  const pick = (key: RagSecretKey): string | undefined =>
+    secret[key] ??
+    (typeof plain[key] === 'string' ? plain[key] : undefined);
+  return {
+    qdrantApiKey: pick('qdrantApiKey'),
+    pgUrl: pick('pgUrl'),
+    pineconeApiKey: pick('pineconeApiKey'),
+  };
+}
+
 const EXTERNAL_STORES: VectorStoreKind[] = ['qdrant', 'pgvector-remote', 'pinecone'];
 
 const isExternalStore = (v?: string): v is VectorStoreKind =>
@@ -96,7 +124,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const raw = settings?.ragSettings;
     let result: RagSettings;
     if (raw && typeof raw === 'object' && typeof raw.enabled === 'boolean') {
-      const secret = (settings as any)?.secretSettings || {};
+      const storedSecrets = resolveStoredRagSecrets(settings);
       const vectorStore: VectorStoreKind = [
         'pgvector',
         'pgvector-remote',
@@ -115,10 +143,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         qdrantCollection: typeof raw.qdrantCollection === 'string' ? raw.qdrantCollection : undefined,
         // Secrets come from the decrypted secretSettings blob (fall back to any
         // legacy plaintext value still living in ragSettings).
-        qdrantApiKey: secret.qdrantApiKey ?? (typeof raw.qdrantApiKey === 'string' ? raw.qdrantApiKey : undefined),
-        pgUrl: secret.pgUrl ?? (typeof raw.pgUrl === 'string' ? raw.pgUrl : undefined),
+        qdrantApiKey: storedSecrets.qdrantApiKey,
+        pgUrl: storedSecrets.pgUrl,
         pgTable: typeof raw.pgTable === 'string' ? raw.pgTable : undefined,
-        pineconeApiKey: secret.pineconeApiKey ?? (typeof raw.pineconeApiKey === 'string' ? raw.pineconeApiKey : undefined),
+        pineconeApiKey: storedSecrets.pineconeApiKey,
         pineconeIndex: typeof raw.pineconeIndex === 'string' ? raw.pineconeIndex : undefined,
         pineconeHost: typeof raw.pineconeHost === 'string' ? raw.pineconeHost : undefined,
       };

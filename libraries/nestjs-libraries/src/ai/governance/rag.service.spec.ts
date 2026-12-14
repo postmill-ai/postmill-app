@@ -926,6 +926,25 @@ describe('RagService', () => {
       expect(settings.chunkSize).toBe(1000);
       expect(settings.chunkOverlap).toBe(200);
     });
+
+    it('resolves encrypted secrets first, then legacy plaintext values', async () => {
+      mockAiSettingsManager.getSettings.mockResolvedValue({
+        secretSettings: { qdrantApiKey: 'encrypted-key' },
+        ragSettings: {
+          enabled: true,
+          vectorStore: 'qdrant',
+          qdrantUrl: 'http://qdrant:6333',
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://legacy',
+          pineconeApiKey: 'legacy-pine',
+        },
+      });
+      const service = createService();
+      const settings = await (service as any)._getRagSettings();
+      expect(settings.qdrantApiKey).toBe('encrypted-key');
+      expect(settings.pgUrl).toBe('postgres://legacy');
+      expect(settings.pineconeApiKey).toBe('legacy-pine');
+    });
   });
 
   describe('Qdrant vector store (§3.6 / #25)', () => {

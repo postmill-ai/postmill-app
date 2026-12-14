@@ -222,4 +222,67 @@ describe('RagController Brand Kit contract', () => {
       pineconeApiKey: '',
     });
   });
+
+  it('tests with a legacy plaintext secret that runtime indexing still uses', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: {
+        enabled: true,
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantApiKey: 'legacy-key',
+        pgUrl: 'postgres://legacy',
+        pineconeApiKey: 'legacy-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, { vectorStore: 'qdrant' });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'legacy-key',
+      pgUrl: 'postgres://legacy',
+      pineconeApiKey: 'legacy-pine',
+    });
+  });
+
+  it('prefers encrypted stored secrets over legacy plaintext ones', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'encrypted-key',
+        pgUrl: 'postgres://encrypted',
+        pineconeApiKey: 'encrypted-pine',
+      },
+      ragSettings: {
+        enabled: true,
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantApiKey: 'legacy-key',
+        pgUrl: 'postgres://legacy',
+        pineconeApiKey: 'legacy-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, { vectorStore: 'qdrant' });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'encrypted-key',
+      pgUrl: 'postgres://encrypted',
+      pineconeApiKey: 'encrypted-pine',
+    });
+  });
+
+  it('uses a secret supplied for this test over either stored source', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: { qdrantApiKey: 'encrypted-key' },
+      ragSettings: { enabled: true, qdrantApiKey: 'legacy-key' },
+    });
+
+    await controller.testConnection(superAdmin, {
+      vectorStore: 'qdrant',
+      qdrantApiKey: 'candidate-key',
+    });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'candidate-key',
+    });
+  });
 });
