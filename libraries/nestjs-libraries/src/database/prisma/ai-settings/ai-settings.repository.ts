@@ -267,6 +267,7 @@ export class AiSettingsRepository {
       version?: string | null;
       inputJson?: string | null;
       creditType?: string | null;
+      updatedAt?: Date;
     },
   ) {
     return this._aiMediaJob.model.aIMediaJob.update({

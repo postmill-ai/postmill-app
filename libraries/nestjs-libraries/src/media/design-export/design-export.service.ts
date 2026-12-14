@@ -395,6 +395,7 @@ export class DesignExportService {
     await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
 
     let userId = job.userId ?? undefined;
+    let copiedThumbnailPath: string | undefined;
     try {
       const payload = JSON.parse(raw) as DesignExportPayload;
       userId = payload.userId ?? userId;
@@ -448,6 +449,7 @@ export class DesignExportService {
               thumbnailTimestamp: 0,
             })
           );
+          copiedThumbnailPath = copiedPath;
         } catch (err) {
           this._logger.warn(
             `Design export ${jobId}: preview thumbnail copy failed: ${(err as Error)?.message}`
@@ -455,6 +457,17 @@ export class DesignExportService {
         }
       }
 
+      // Liveness is authoritative: the sweep may have failed this job while the
+      // bundle/artifact was still being written. Re-read the row before the
+      // terminal update so a sweep-failed job is neither resurrected nor
+      // announced as ready — and discard the artifact this runner just wrote.
+      // `pending` is allowed defensively: the pre-claim state carries no
+      // conflicting terminal outcome.
+      const current = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
+      if (current && current.status !== 'processing' && current.status !== 'pending') {
+        await this._discardOrphanArtifact(orgId, jobId, created.id, copiedThumbnailPath);
+        return;
+      }
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'completed',
         artifactUrl: path,
@@ -475,8 +488,45 @@ export class DesignExportService {
     } catch (err) {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
+      // Only the caller that observes the job still pre-terminal owns the
+      // terminal failure notice; a sweep that already failed the job sent its
+      // own notice and its outcome must not be overwritten. `pending` is
+      // allowed defensively for the same reason as the completion guard.
+      const current = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
+      if (current && current.status !== 'processing' && current.status !== 'pending') {
+        this._logger.warn(
+          `Design export job ${jobId}: no longer processing; leaving its terminal outcome untouched`
+        );
+        return;
+      }
       await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
       await this.notifyExportFailed({ ...job, userId }, message);
+    }
+  }
+
+  /** Remove the artifact a runner wrote after losing the terminal transition. */
+  private async _discardOrphanArtifact(
+    orgId: string,
+    jobId: string,
+    fileId: string,
+    thumbnailPath?: string
+  ): Promise<void> {
+    try {
+      await this._fileService.deleteFile(orgId, fileId);
+    } catch (err) {
+      this._logger.warn(
+        `Design export ${jobId}: failed to discard orphan artifact ${fileId}: ${(err as Error)?.message}`
+      );
+    }
+    if (thumbnailPath) {
+      try {
+        const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+        await adapter.removeFile(thumbnailPath);
+      } catch (err) {
+        this._logger.warn(
+          `Design export ${jobId}: failed to discard orphan thumbnail: ${(err as Error)?.message}`
+        );
+      }
     }
   }
 
@@ -580,7 +630,14 @@ export class DesignExportService {
       kind: payload.kind,
       id: payload.sourceId,
     });
-    return this.buildBundleForDoc(orgId, jobId, name, doc, previewPath);
+    return this.buildBundleForDoc(orgId, jobId, name, doc, previewPath, undefined, undefined, {
+      heartbeat: () => this._heartbeatExport(orgId, jobId),
+    });
+  }
+
+  /** Bump the media job's updatedAt without touching its status. */
+  private async _heartbeatExport(orgId: string, jobId: string): Promise<void> {
+    await this._aiSettings.updateMediaJob(orgId, jobId, { updatedAt: new Date() });
   }
 
   private async _renderPreviewEntries(
@@ -615,6 +672,7 @@ export class DesignExportService {
     previewPath: string | null = null,
     cache: DesignExportBundleCache = createDesignExportBundleCache(),
     suppliedPreviews?: DesignExportPreviewEntry[],
+    options?: { heartbeat?: () => Promise<void> },
   ): Promise<{
     name: string;
     bytes: Buffer;
@@ -646,7 +704,7 @@ export class DesignExportService {
         manifestAssets[file.id] = cached.manifest;
         assetEntries.push({ name: cached.manifest.path, data: cached.data });
         done++;
-        await this._writeProgress(jobId, done, total);
+        await this._writeProgress(jobId, done, total, options?.heartbeat);
         continue;
       }
       const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
@@ -669,7 +727,7 @@ export class DesignExportService {
       manifestAssets[file.id] = manifest;
       assetEntries.push({ name: zipPath, data: bytes });
       done++;
-      await this._writeProgress(jobId, done, total);
+      await this._writeProgress(jobId, done, total, options?.heartbeat);
     }
 
     // Custom fonts: bundle every org custom-font entry whose family the doc
@@ -741,8 +799,18 @@ export class DesignExportService {
     return { name, bytes, previewPath, previewBuffer, metadata: designFileMetadata(doc)! };
   }
 
-  private async _writeProgress(jobId: string, done: number, total: number): Promise<void> {
+  private async _writeProgress(
+    jobId: string,
+    done: number,
+    total: number,
+    heartbeat?: () => Promise<void>
+  ): Promise<void> {
     try {
+      // Refresh the DB heartbeat as progress advances: the media-jobs sweep
+      // fails a processing export whose updatedAt is past the wall-clock budget,
+      // and a live runner must never look dead. Only design exports pass a
+      // heartbeat — Bulk Create already heartbeats its shared job per row.
+      if (heartbeat) await heartbeat();
       await ioRedis.set(
         exportProgressKey(jobId),
         JSON.stringify({ done, total, updatedAt: Date.now() } satisfies ExportProgress),

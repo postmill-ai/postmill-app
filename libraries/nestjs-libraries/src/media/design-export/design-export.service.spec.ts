@@ -91,11 +91,15 @@ const makeService = (over: {
   designPreviewService?: any;
 } = {}) => {
   const lifecycle = { createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })) };
+  const job = over.job ? { ...over.job } : undefined;
   const aiSettings = {
-    getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? over.job ?? null : null)),
-    getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? over.job ?? null : null)),
+    getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? job ?? null : null)),
+    getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? job ?? null : null)),
     claimMediaJobStatus: vi.fn(async () => 1),
-    updateMediaJob: vi.fn(async () => undefined),
+    updateMediaJob: vi.fn(async (_org: string, _id: string, data: any) => {
+      if (job) Object.assign(job, data);
+      return job;
+    }),
   };
   const designService = {
     getDesign: vi.fn(async () => over.design ?? null),
@@ -106,6 +110,7 @@ const makeService = (over: {
     getFileById: vi.fn(async (_org: string, id: string) => over.files?.[id] ?? null),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: 'artifact-file-1', ...data })),
     saveMediaInformation: vi.fn(async () => ({})),
+    deleteFile: vi.fn(async (_org: string, id: string) => ({ id })),
   };
   const assetAdapter = { readFile: vi.fn(async () => PNG_BYTES) };
   const localAdapter = {
@@ -441,6 +446,99 @@ describe('DesignExportService.processExport', () => {
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
       })
     );
+  });
+
+  it('refreshes the job heartbeat as progress advances so a live export is not swept', async () => {
+    const { service, aiSettings } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {
+        'file-1': {
+          id: 'file-1',
+          folderId: null,
+          path: 'https://host.test/uploads/org-1/aaaa.png',
+          originalName: 'hero.png',
+          name: 'hero.png',
+          fileSize: PNG_BYTES.length,
+        },
+      },
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      updatedAt: expect.any(Date),
+    });
+  });
+
+  it('does not resurrect or announce success when the sweep failed the job after the artifact was written', async () => {
+    const { service, aiSettings, notificationService, localAdapter, fileService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    // Hold the runner at the artifact write, after the bundle has been built.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const write = localAdapter.writeBuffer.getMockImplementation()!;
+    localAdapter.writeBuffer.mockImplementation(async () => {
+      await gate;
+      return write();
+    });
+
+    const run = service.processExport('job-1');
+    await vi.waitFor(() => expect(localAdapter.writeBuffer).toHaveBeenCalled());
+
+    // The sweep declares the runner dead and sends its persistent failure notice.
+    await aiSettings.updateMediaJob('org-1', 'job-1', {
+      status: 'failed',
+      error: 'sweep declared the runner dead',
+    });
+    await service.notifyExportFailed(
+      { ...pendingExportJob, userId: 'user-1' },
+      'sweep declared the runner dead'
+    );
+
+    release();
+    await run;
+
+    // The runner loses the terminal transition: no resurrection, no ready notice,
+    // and the artifact File + storage object it already wrote are discarded.
+    expect((await aiSettings.getMediaJobById('org-1', 'job-1'))?.status).toBe('failed');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(notificationService.notify.mock.calls[0][0]).toMatchObject({
+      metadata: expect.objectContaining({ exportOutcome: 'failed' }),
+    });
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'artifact-file-1');
+  });
+
+  it('does not send a second failure notice when the sweep already failed the job', async () => {
+    const { service, aiSettings, notificationService, designRenderService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+    designRenderService.renderPageToFormat.mockImplementationOnce(async () => {
+      await aiSettings.updateMediaJob('org-1', 'job-1', {
+        status: 'failed',
+        error: 'sweep declared the runner dead',
+      });
+      throw new Error('bundle failed after the sweep');
+    });
+
+    await service.processExport('job-1');
+
+    expect((await aiSettings.getMediaJobById('org-1', 'job-1'))?.status).toBe('failed');
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
   it('does not notify when another runner holds the claim', async () => {
