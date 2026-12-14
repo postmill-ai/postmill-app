@@ -116,7 +116,18 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
     });
     if (!approved) return;
     try {
-      await fetch(`/user/api-keys/${id}`, { method: 'DELETE' });
+      const response = await fetch(`/user/api-keys/${id}`, {
+        method: 'DELETE',
+      });
+      if (!response.ok) {
+        toaster.show(
+          t('failed_to_revoke_api_key', 'Failed to revoke API key'),
+          'warning'
+        );
+        // Refetch so the row shows the server's state: still active after a 403/429/500, revoked if another session already revoked it (404).
+        mutate('api-keys');
+        return;
+      }
       toaster.show(t('api_key_revoked_toast', 'API key revoked'), 'success');
       mutate('api-keys');
     } catch {
