@@ -414,7 +414,7 @@ export class BackfillService {
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
-    await tx.aISystemSettings.update({
+    await tx.aISystemSettings.updateMany({
       where: { id: aiSettings.id },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
@@ -467,7 +467,7 @@ export class BackfillService {
     }
 
     const { perOrgCaps: _migrated, ...remaining } = budget;
-    await tx.aISystemSettings.update({
+    await tx.aISystemSettings.updateMany({
       where: { id: aiSettings.id },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
