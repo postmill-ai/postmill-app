@@ -151,12 +151,37 @@ vi.mock('./stock-vectors', () => ({ StockVectors: () => <div /> }));
 vi.mock('./stock-stickers', () => ({ StockStickers: () => <div /> }));
 vi.mock('./stock-icons', () => ({ StockIcons: () => <div /> }));
 vi.mock('@postmill-ai/frontend/components/files/file-manager', () => ({
-  FileManager: ({ onSelect, onFileDragStart, onFolderChange, refreshKey }: any) => {
+  FileManager: ({ onSelect, onFileDragStart, onFolderChange, refreshKey, folderRequest, onFoldersLoaded }: any) => {
     const file = { id: 'file-1', path: '/uploads/a.png', name: 'a.png', type: 'image/png' };
+    React.useEffect(() => {
+      onFoldersLoaded?.([
+        {
+          id: 'd1',
+          name: 'Brand assets',
+          color: null,
+          parentId: null,
+          children: [
+            {
+              id: 'd1a',
+              name: 'Logos',
+              color: null,
+              parentId: 'd1',
+              children: [],
+              _count: { files: 0, children: 0 },
+            },
+          ],
+          _count: { files: 0, children: 1 },
+        },
+      ]);
+    }, [onFoldersLoaded]);
     return (
       <div>
         <span data-testid="my-files-refresh-key">{refreshKey}</span>
+        <span data-testid="folder-request">
+          {folderRequest ? `${folderRequest.folderId}:${folderRequest.nonce}` : ''}
+        </span>
         <button data-testid="choose-folder" onClick={() => onFolderChange('folder-1')} />
+        <button data-testid="choose-brand-folder" onClick={() => onFolderChange('d1')} />
         <button
           data-testid="my-file"
           draggable={!!onFileDragStart}
@@ -752,5 +777,126 @@ describe('MediaSelectorModal requireFile', () => {
     // Handing back a fileId-less item is what used to strand picks silently.
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('MediaSelectorModal upload destination receipt', () => {
+  const savedRow = (id: string, name: string, folderId: string | null) => ({
+    id,
+    name,
+    originalName: name,
+    path: `/uploads/${name}`,
+    thumbnail: null,
+    alt: null,
+    thumbnailTimestamp: null,
+    fileSize: 1000,
+    type: 'image',
+    tags: null,
+    description: null,
+    folderId,
+    createdAt: '2026-12-05T00:00:00.000Z',
+  });
+
+  // The picker reads the tree `FileManager` already fetched; the mocked manager
+  // hands it over the same way the real one does.
+  const renderPicker = (props: Record<string, unknown> = {}) =>
+    render(<MediaSelectorModal open onClose={noop} {...props} />);
+
+  it('keeps a durable receipt naming the folder a completed upload went to', async () => {
+    renderPicker();
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', 'd1'),
+        {}
+      );
+    });
+
+    const receipt = await screen.findByText('Files uploaded to “Brand assets”');
+    // The filename toast still fires, but it is not where the folder is named.
+    expect(mockToast).toHaveBeenCalledWith('Uploaded first.png.', 'success');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
+
+    // Not a toast: switching tabs does not erase where the upload went.
+    expect(screen.getByText('Files uploaded to “Brand assets”')).toBe(receipt);
+    expect(screen.getByRole('button', { name: 'Open folder' })).toBeTruthy();
+  });
+
+  it('opens the destination in the embedded file manager', async () => {
+    renderPicker();
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', 'd1a'),
+        {}
+      );
+    });
+    expect(await screen.findByText('Files uploaded to “Brand assets / Logos”')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+
+    // The picker cannot reach into the manager's state; it asks it to navigate.
+    expect(screen.getByTestId('folder-request').textContent).toBe('d1a:1');
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
+  });
+
+  it('names All Files when the batch landed outside the open folder', async () => {
+    renderPicker();
+    fireEvent.click(screen.getByTestId('choose-folder'));
+    expect(mockUploaderProps.current.folderId).toBe('folder-1');
+
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', null),
+        {}
+      );
+    });
+
+    expect(await screen.findByText('Files uploaded to “All Files”')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    expect(screen.getByTestId('folder-request').textContent).toBe('null:1');
+  });
+
+  it('does not announce a batch that is already in the folder on screen', async () => {
+    renderPicker();
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', null),
+        {}
+      );
+    });
+
+    expect(mockToast).toHaveBeenCalledWith('Uploaded first.png.', 'success');
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
+  });
+
+  it('offers no destination link when the folder no longer resolves', async () => {
+    renderPicker();
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', 'deleted'),
+        {}
+      );
+    });
+
+    expect(
+      await screen.findByText('Files uploaded to a folder that is no longer available')
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
+  });
+
+  it('drops the receipt once its destination is opened by hand', async () => {
+    renderPicker();
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', 'd1'),
+        {}
+      );
+    });
+    await screen.findByText('Files uploaded to “Brand assets”');
+
+    // The manager notifies the picker when the user opens a folder itself.
+    fireEvent.click(screen.getByTestId('choose-brand-folder'));
+
+    await waitFor(() => expect(screen.queryByText(/^Files uploaded to/)).toBeNull());
   });
 });

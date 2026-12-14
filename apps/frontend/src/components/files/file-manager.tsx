@@ -12,13 +12,18 @@ import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-pr
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { FileUploader } from '@postmill-ai/frontend/components/files/file-uploader';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import {
+  UploadDestinationNotice,
+  type UploadDestination,
+} from '@postmill-ai/frontend/components/files/upload-destination-notice';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
 import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { ancestorsOf, childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -120,6 +125,13 @@ export type FileItem = {
   folder?: { id: string; name: string } | null;
 };
 
+/**
+ * A request to open a folder from outside the manager — a host acknowledging
+ * an upload receipt, for example. The nonce lets an identical request (the
+ * same folder twice) still act instead of looking unchanged.
+ */
+export type FolderRequest = { folderId: string | null; nonce: number };
+
 const SIDEBAR_STORAGE_KEY = 'files:sidebar';
 
 const readStoredSidebar = () => {
@@ -164,6 +176,17 @@ export const FileManager: FC<{
    * page owns that route — a picker modal must never rewrite the location.
    */
   urlSync?: boolean;
+  /**
+   * Ask the manager to open a folder from outside (e.g. a media-picker upload
+   * receipt). `undefined` leaves navigation entirely with the manager.
+   */
+  folderRequest?: FolderRequest | null;
+  /**
+   * The fetched folder tree, for a host that needs to name a folder it only
+   * knows by id (e.g. the media picker's upload receipt) without a second
+   * `/files/folders` request.
+   */
+  onFoldersLoaded?: (folders: FolderItem[]) => void;
 }> = ({
   standalone,
   onSelect,
@@ -173,6 +196,8 @@ export const FileManager: FC<{
   sidebarMode,
   lockedType,
   urlSync,
+  folderRequest,
+  onFoldersLoaded,
 }) => {
   const fetch = useFetch();
   const t = useT();
@@ -213,6 +238,12 @@ export const FileManager: FC<{
   const browseRef = useRef<HTMLDivElement | null>(null);
   const resolvedHighlightRef = useRef<string | null>(null);
   const scrolledHighlightRef = useRef<string | null>(null);
+  // Folders a finished batch landed in while another folder was on screen.
+  // Held here (not in a toast) so the receipt survives the folder switching
+  // that hid the rows in the first place. `null` is All Files.
+  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>(
+    []
+  );
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -294,11 +325,20 @@ export const FileManager: FC<{
     setSelectedFiles([]);
     setDetailsFile(null);
     setPage(0);
+    // Arriving at a destination makes its rows visible, so its receipt has
+    // done its job. Other receipts (another batch went elsewhere) stay.
+    setUploadDestinations((previous) =>
+      previous.filter((destination) => destination !== selectedFolderId)
+    );
   }
 
   useEffect(() => {
     onFolderChange?.(selectedFolderId);
   }, [selectedFolderId, onFolderChange]);
+
+  useEffect(() => {
+    if (Array.isArray(foldersData)) onFoldersLoaded?.(foldersData);
+  }, [foldersData, onFoldersLoaded]);
 
   // A path that no longer resolves — the folder was renamed or deleted — shows
   // the root, so don't leave the dead path in the address bar.
@@ -464,6 +504,102 @@ export const FileManager: FC<{
     scrolledHighlightRef.current = highlightedFileId;
     tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [highlightedFileId, data]);
+  // A host can point the browse area at a folder it already knows about — the
+  // media picker acknowledging its upload receipt. Apply a non-URL-synced
+  // request during render (the same pattern as the folder-reset above), so the
+  // request is not a second render behind the click that made it.
+  const [handledFolderRequestNonce, setHandledFolderRequestNonce] = useState<
+    number | null
+  >(null);
+  if (
+    !urlSync &&
+    folderRequest &&
+    folderRequest.nonce !== handledFolderRequestNonce
+  ) {
+    setHandledFolderRequestNonce(folderRequest.nonce);
+    setManualFolderId(folderRequest.folderId);
+  }
+
+  // A URL-synced host navigates by pushing the path, which is a side effect
+  // and belongs in an effect. The nonce guard keeps a repeat render inert.
+  const handledUrlFolderRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!urlSync || !folderRequest) return;
+    if (handledUrlFolderRequest.current === folderRequest.nonce) return;
+    handledUrlFolderRequest.current = folderRequest.nonce;
+    const segments = folderPathSegments(foldersData || [], folderRequest.folderId).map(
+      (segment) => encodeURIComponent(segment)
+    );
+    window.history.pushState(
+      null,
+      '',
+      segments.length ? `${FILES_ROUTE}/${segments.join('/')}` : FILES_ROUTE
+    );
+  }, [urlSync, folderRequest, foldersData]);
+
+  /**
+   * An upload is filed into the folder that was open when each file was added,
+   * so a batch can finish after the library has moved elsewhere. Refreshing
+   * the open folder alone then leaves the saved rows out of sight with nothing
+   * saying where they went; name every destination the open folder cannot
+   * show, and keep naming it until the user opens or dismisses the receipt.
+   */
+  const handleUploadComplete = useCallback(
+    (files: UploadedFile[] = []) => {
+      refresh();
+      if (!files.length) return;
+
+      const destinations = new Set<string | null>();
+      for (const file of files) {
+        // A refused save (402/429/4xx/5xx) is an error envelope without an id.
+        // Announcing it would claim a destination nothing reached.
+        if (!file?.id) continue;
+        const folderId = file.folderId ?? null;
+        // Rows in the open folder are already covered by the refresh above.
+        if (folderId === selectedFolderId) continue;
+        destinations.add(folderId);
+      }
+      if (!destinations.size) return;
+
+      setUploadDestinations((previous) => {
+        // Auto-proceed can finish batches back to back; de-duplicating keeps an
+        // earlier destination from being listed twice or erased unseen.
+        const merged = [...previous];
+        for (const folderId of destinations) {
+          if (!merged.includes(folderId)) merged.push(folderId);
+        }
+        return merged;
+      });
+    },
+    [refresh, selectedFolderId]
+  );
+
+  const openUploadDestination = useCallback(
+    (folderId: string | null) => {
+      // Clear immediately for the click that asked for it; the folder-change
+      // guard above covers tree clicks, Back and deep links too.
+      setUploadDestinations((previous) =>
+        previous.filter((destination) => destination !== folderId)
+      );
+      handleFolderSelect(folderId);
+    },
+    [handleFolderSelect]
+  );
+
+  // Resolve names on render, not at completion: the tree may still be
+  // revalidating, and a rename should show up in a receipt that is still open.
+  const uploadDestinationItems: UploadDestination[] = uploadDestinations.map(
+    (folderId) => {
+      if (folderId === null) {
+        return { folderId, name: t('all_files', 'All Files') };
+      }
+      const trail = ancestorsOf(foldersData || [], folderId);
+      return {
+        folderId,
+        name: trail.length ? trail.map((folder) => folder.name).join(' / ') : null,
+      };
+    }
+  );
 
   const moveFileToFolder = useCallback(
     async (fileId: string, folderId: string | null) => {
@@ -764,13 +900,19 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                 />
               ) : undefined
             }
           />
         )}
+
+        <UploadDestinationNotice
+          destinations={uploadDestinationItems}
+          onOpen={openUploadDestination}
+          onDismiss={() => setUploadDestinations([])}
+        />
         <div className="flex flex-wrap items-center gap-[12px] mb-[15px]">
           <div className="flex flex-1 items-center gap-[8px] min-w-0 mobile:flex-none mobile:w-full">
             <div className="flex-1 relative min-w-0">
@@ -932,7 +1074,7 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
                 />
