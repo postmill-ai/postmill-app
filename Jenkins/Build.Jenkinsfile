@@ -42,6 +42,13 @@ pipeline {
 
         // Stage 3: Install dependencies and build the application
         stage('Install and Build') {
+            environment {
+                // The frontend production build bakes this origin into CSP connect-src
+                // and refuses to run without it (apps/frontend/next.config.ts). Same
+                // placeholder as .github/workflows/build.yml, scoped to this stage so a
+                // clean agent needs no controller-level variable.
+                NEXT_PUBLIC_BACKEND_URL = 'http://localhost:3000'
+            }
             steps {
                 sh 'pnpm install'
                 sh 'pnpm run build'
