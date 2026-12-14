@@ -805,9 +805,14 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       };
 
       push('Score', score);
+      // Reddit reports upvote_ratio as a 0–1 fraction; every percent consumer
+      // (KPI tiles, charts, detail panels) expects a 0–100 value. Round to two
+      // decimals so float multiplication noise stays out of the stored string.
       push(
         'Upvote Ratio',
-        ratioCount ? Math.round((ratioSum / ratioCount) * 10000) / 10000 : undefined
+        ratioCount
+          ? Math.round((ratioSum / ratioCount) * 10000) / 100
+          : undefined
       );
       push('Comments', numComments);
 

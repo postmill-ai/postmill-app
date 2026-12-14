@@ -53,19 +53,19 @@ describe('aggregatePostSnapshotTotal (level semantics)', () => {
 
   it('(d) percent metric ⇒ average of per-post last levels, never summed', () => {
     const rows = [
-      ...rowsFor('p1', 'upvote_ratio', '2026-01-01', [0.9, 0.97]),
-      ...rowsFor('p2', 'upvote_ratio', '2026-01-01', [0.8, 0.83]),
+      ...rowsFor('p1', 'upvote_ratio', '2026-01-01', [90, 97]),
+      ...rowsFor('p2', 'upvote_ratio', '2026-01-01', [80, 83]),
     ];
-    // average of lasts (0.97, 0.83) = 0.90 — never 1.80
+    // average of lasts (97, 83) = 90 — never 180
     expect(aggregatePostSnapshotTotal(rows, new Map(), 'upvote_ratio')).toBeCloseTo(
-      0.9,
+      90,
       10
     );
   });
 
   it('(d2) single-post percent ⇒ last level', () => {
-    const rows = rowsFor('p1', 'upvote_ratio', '2026-01-01', [0.9, 0.97]);
-    expect(aggregatePostSnapshotTotal(rows, new Map(), 'upvote_ratio')).toBe(0.97);
+    const rows = rowsFor('p1', 'upvote_ratio', '2026-01-01', [90, 97]);
+    expect(aggregatePostSnapshotTotal(rows, new Map(), 'upvote_ratio')).toBe(97);
   });
 
   it('(e) dipping level ⇒ total = last − baseline (clamped ≥ 0)', () => {
@@ -155,7 +155,7 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
   });
 
   it('(d) percent series = per-day average of carried levels', () => {
-    const rows = rowsFor('p1', 'upvote_ratio', '2026-01-01', [0.9, 0.97]);
+    const rows = rowsFor('p1', 'upvote_ratio', '2026-01-01', [90, 97]);
     const series = buildPostSnapshotSeries(
       rows,
       new Map(),
@@ -163,7 +163,7 @@ describe('buildPostSnapshotSeries (per-day deltas of levels)', () => {
       new Date('2026-01-01T00:00:00.000Z'),
       new Date('2026-01-02T00:00:00.000Z')
     );
-    expect(toArr(series)).toEqual([0.9, 0.97]);
+    expect(toArr(series)).toEqual([90, 97]);
   });
 
   it('(b) two posts summed per day', () => {

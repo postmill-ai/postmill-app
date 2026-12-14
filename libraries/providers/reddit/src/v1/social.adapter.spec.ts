@@ -15,7 +15,7 @@ const makeProvider = (children: any[], capture?: (url: string) => void) => {
 const child = (data: Record<string, unknown>) => ({ kind: 't3', data });
 
 describe('RedditProvider.postAnalytics', () => {
-  it('aggregates all children of a multi-subreddit post (sum score/comments, average ratio)', async () => {
+  it('aggregates all children of a multi-subreddit post (sum score/comments, average ratio in percent)', async () => {
     let calledUrl = '';
     const provider = makeProvider(
       [
@@ -35,7 +35,7 @@ describe('RedditProvider.postAnalytics', () => {
     );
     expect(byLabel['Score']).toBe('500');
     expect(byLabel['Comments']).toBe('15');
-    expect(byLabel['Upvote Ratio']).toBe('0.85');
+    expect(byLabel['Upvote Ratio']).toBe('85');
   });
 
   it('handles a single-child post identically to before', async () => {
@@ -49,7 +49,8 @@ describe('RedditProvider.postAnalytics', () => {
     );
     expect(byLabel['Score']).toBe('42');
     expect(byLabel['Comments']).toBe('3');
-    expect(byLabel['Upvote Ratio']).toBe('0.95');
+    // 0.95 (fraction) → 95 (percent), matching the percent KPI formatters.
+    expect(byLabel['Upvote Ratio']).toBe('95');
   });
 
   it('returns [] when no children are present', async () => {

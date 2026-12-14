@@ -170,7 +170,7 @@ describe('Reddit postAnalytics (7.1)', () => {
       'Upvote Ratio',
       'Comments',
     ]);
-    expect(rows[1].data[0].total).toBe('0.97');
+    expect(rows[1].data[0].total).toBe('97');
   });
 
   it('returns [] when the post is missing', async () => {
