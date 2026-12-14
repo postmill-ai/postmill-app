@@ -10,9 +10,9 @@ import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel
 import { TabSkeleton } from '../kit/states';
 
 const RANGE_PRESETS: { value: string; labelKey: string; fallback: string }[] = [
-  { value: 'last_7d', labelKey: 'share_range_7d', fallback: 'Last 7 days' },
-  { value: 'last_30d', labelKey: 'share_range_30d', fallback: 'Last 30 days' },
-  { value: 'last_90d', labelKey: 'share_range_90d', fallback: 'Last 90 days' },
+  { value: '7d', labelKey: 'share_range_7d', fallback: 'Last 7 days' },
+  { value: '30d', labelKey: 'share_range_30d', fallback: 'Last 30 days' },
+  { value: '90d', labelKey: 'share_range_90d', fallback: 'Last 90 days' },
 ];
 
 // Org-level public share dashboard modal (7.6). Mint/rotate/disable a public
@@ -33,7 +33,7 @@ export const AnalyticsShareModal: FC = () => {
 
   // Fall back to the loaded config until the user edits.
   const selectedChannels = selected ?? data?.config?.integrations ?? [];
-  const range = rangePreset ?? data?.config?.rangePreset ?? 'last_30d';
+  const range = rangePreset ?? data?.config?.rangePreset ?? '30d';
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const publicUrl =

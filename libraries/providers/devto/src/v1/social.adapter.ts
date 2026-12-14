@@ -98,20 +98,32 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
       });
       const data = await response.json() as any[];
 
-      const comments: SocialCommentDTO[] = (data || []).map((c: any) => ({
-        platformCommentId: String(c.id_code),
-        parentPlatformCommentId: c.parent_id ? String(c.parent_id) : undefined,
-        author: {
-          id: String(c.user?.user_id || c.user?.username || ''),
-          name: c.user?.name || '',
-          username: c.user?.username,
-          picture: c.user?.profile_image,
-        },
-        content: c.body_html || c.body_text || '',
-        createdAt: c.created_at,
-        likeCount: c.reactions?.sum || 0,
-        raw: c,
-      }));
+      // Forem returns comments as a threaded tree: replies live in `children`,
+      // not in a flat list with a `parent_id`. Flatten depth-first so every
+      // reply is synced and linked to its parent's id_code.
+      const flatten = (items: any[] | undefined, parentPlatformCommentId?: string): SocialCommentDTO[] =>
+        (items || []).flatMap((c: any) => {
+          const platformCommentId = String(c.id_code);
+          return [
+            {
+              platformCommentId,
+              parentPlatformCommentId,
+              author: {
+                id: String(c.user?.user_id || c.user?.username || ''),
+                name: c.user?.name || '',
+                username: c.user?.username,
+                picture: c.user?.profile_image,
+              },
+              content: c.body_html || c.body_text || '',
+              createdAt: c.created_at,
+              likeCount: c.reactions?.sum || 0,
+              raw: c,
+            },
+            ...flatten(c.children, platformCommentId),
+          ];
+        });
+
+      const comments: SocialCommentDTO[] = flatten(data);
 
       const nextCursor = data?.length === 100 ? String((parseInt(cursor || '1', 10)) + 1) : undefined;
       return { comments, nextCursor };

@@ -307,7 +307,7 @@ describe('withProvider selection lifecycle', () => {
     const threshold = screen.getByLabelText(
       'The amount of likes to trigger the plug'
     ) as HTMLInputElement;
-    const activate = screen.getByRole('button', { name: 'Activate plug' });
+    const activate = screen.getByRole('switch', { name: 'Auto plug post' });
     expect(threshold.value).toBe('');
 
     fireEvent.change(threshold, { target: { value: '25' } });
@@ -337,7 +337,7 @@ describe('withProvider selection lifecycle', () => {
     ) as HTMLInputElement;
     expect(threshold.value).toBe('10');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Activate plug' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Auto plug post' }));
 
     await waitFor(() =>
       expect(mocks.fetch).toHaveBeenCalledWith(

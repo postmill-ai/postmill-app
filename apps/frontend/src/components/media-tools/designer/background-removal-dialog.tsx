@@ -135,6 +135,7 @@ export const BackgroundRemovalDialog: FC<{
                 value={settings.shadow ? 'on' : 'off'}
                 fill={true}
                 onChange={(value) => setSettings((current) => ({ ...current, shadow: value === 'on' }))}
+                ariaLabel={t('designer_sticker_shadow', 'Shadow')}
               />
             </div>
             <div className="flex flex-col gap-2">

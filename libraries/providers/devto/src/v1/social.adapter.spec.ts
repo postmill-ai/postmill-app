@@ -23,6 +23,68 @@ beforeEach(() => {
   } as any);
 });
 
+describe('DevToProvider.fetchComments', () => {
+  it('flattens nested children and links replies to their parent id_code', async () => {
+    const provider = new DevToProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => [
+        {
+          id_code: 'root',
+          body_html: '<p>Root</p>',
+          created_at: '2026-12-10T12:00:00Z',
+          user: { user_id: 1, name: 'Root Author', username: 'root' },
+          children: [
+            {
+              id_code: 'child',
+              body_html: '<p>Child</p>',
+              created_at: '2026-12-10T12:01:00Z',
+              user: { user_id: 2, name: 'Child Author', username: 'child' },
+              children: [
+                {
+                  id_code: 'grandchild',
+                  body_html: '<p>Grandchild</p>',
+                  created_at: '2026-12-10T12:02:00Z',
+                  user: { user_id: 3, name: 'Grandchild Author', username: 'grandchild' },
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id_code: 'second-root',
+          body_html: '<p>Second root</p>',
+          created_at: '2026-12-10T12:03:00Z',
+          user: { user_id: 4, name: 'Second Author', username: 'second' },
+        },
+      ],
+    }));
+
+    const result = await provider.fetchComments(
+      'internal-id',
+      'api-key',
+      'article-1',
+      undefined,
+      {} as any,
+    );
+
+    expect(result.comments.map((c) => ({
+      id: c.platformCommentId,
+      parent: c.parentPlatformCommentId,
+      content: c.content,
+    }))).toEqual([
+      { id: 'root', parent: undefined, content: '<p>Root</p>' },
+      { id: 'child', parent: 'root', content: '<p>Child</p>' },
+      { id: 'grandchild', parent: 'child', content: '<p>Grandchild</p>' },
+      { id: 'second-root', parent: undefined, content: '<p>Second root</p>' },
+    ]);
+    expect((provider as any).fetch).toHaveBeenCalledWith(
+      'https://dev.to/api/comments?a_id=article-1',
+      { headers: { 'api-key': 'api-key' } },
+    );
+  });
+});
+
 describe('DevToProvider.authenticate (S-19)', () => {
   it('accepts a valid apiKey callback', async () => {
     const provider = new DevToProvider();

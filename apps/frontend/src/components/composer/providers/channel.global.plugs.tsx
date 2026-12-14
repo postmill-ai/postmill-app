@@ -325,34 +325,16 @@ const PlugItem: FC<{
           {plug.description}
         </div>
       </div>
-      <button
-        type="button"
+      <Slider
+        value={activated ? 'on' : 'off'}
+        onChange={changeActivated}
+        fill={true}
         disabled={isChanging}
-        aria-busy={isChanging || undefined}
-        aria-label={
-          activated
-            ? t('deactivate_plug', 'Deactivate plug')
-            : t('activate_plug', 'Activate plug')
-        }
-        className="absolute top-[15px] end-[15px] bg-transparent border-0 p-0 m-0 cursor-pointer disabled:opacity-50"
-        onClick={(e) => {
-          e.stopPropagation();
-          changeActivated(activated ? 'off' : 'on');
-        }}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            changeActivated(activated ? 'off' : 'on');
-          }
-        }}
-      >
-        <Slider
-          value={activated ? 'on' : 'off'}
-          onChange={() => {}}
-          fill={true}
-        />
-      </button>
+        ariaBusy={isChanging}
+        className="absolute top-[15px] end-[15px]"
+        onClick={(e) => e.stopPropagation()}
+        ariaLabel={plug.title}
+      />
       <div className="flex flex-col gap-[10px] mt-[15px]">
         {plug.fields
           .filter((field) => field.type !== 'richtext')
