@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CalendarShareRepository, type CalendarShareTarget } from './calendar-share.repository';
 
+// The release page size. Kept literal so the regression still runs (and fails)
+// against the unfixed repository, which does not export the constant.
+const PAGE_SIZE = 1000;
+
 const target = (scope: 'CAMPAIGN' | 'BRAND' | 'ALL'): CalendarShareTarget => ({
   organizationId: 'org-1',
   scope,
@@ -50,11 +54,49 @@ describe('CalendarShareRepository', () => {
       ...(scope === 'CAMPAIGN' ? { campaignId: 'campaign-1' } : {}),
       ...(scope === 'BRAND' ? { brandId: 'brand-1' } : {}),
     });
-    expect(query.take).toBe(1000);
+    expect(query.take).toBe(PAGE_SIZE);
+    expect(query.orderBy).toEqual({ id: 'asc' });
     expect(query.select.integration.select).not.toHaveProperty('token');
     expect(query.select.integration.select).not.toHaveProperty('refreshToken');
     expect(query.select).not.toHaveProperty('settings');
     expect(query.select).not.toHaveProperty('error');
+  });
+
+  it('pages through the whole window instead of dropping posts beyond the first page', async () => {
+    const start = new Date('2026-12-07T00:00:00.000Z');
+    const end = new Date('2026-12-14T00:00:00.000Z');
+    const page = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({
+      id: `post-${String(from + index).padStart(4, '0')}`,
+      publishDate: new Date(start.getTime() + (from + index) * 1000),
+    }));
+    post.findMany
+      .mockResolvedValueOnce(page(0, PAGE_SIZE))
+      .mockResolvedValueOnce(page(PAGE_SIZE, 1));
+
+    const posts = await repository.listPublicPosts(target('ALL'), start, end);
+
+    expect(posts).toHaveLength(PAGE_SIZE + 1);
+    expect(post.findMany).toHaveBeenCalledTimes(2);
+    expect(post.findMany.mock.calls[0][0].where.publishDate).toEqual({ gte: start, lte: end });
+    expect(post.findMany.mock.calls[1][0].where.id).toEqual({ gt: 'post-0999' });
+    expect(post.findMany.mock.calls[1][0].where.publishDate).toEqual({ gte: start, lte: end });
+  });
+
+  it('restores publish-date order after paging by id', async () => {
+    const start = new Date('2026-12-07T00:00:00.000Z');
+    const end = new Date('2026-12-14T00:00:00.000Z');
+    post.findMany
+      .mockResolvedValueOnce(Array.from({ length: PAGE_SIZE }, (_, index) => ({
+        id: `post-${String(index).padStart(4, '0')}`,
+        publishDate: new Date(start.getTime() + (PAGE_SIZE - index) * 60000),
+      })))
+      .mockResolvedValueOnce([{ id: 'post-1000', publishDate: start }]);
+
+    const posts = await repository.listPublicPosts(target('ALL'), start, end);
+
+    expect(posts[0].id).toBe('post-1000');
+    const times = posts.map((post) => post.publishDate?.getTime() ?? 0);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
   it('limits review candidates to pending campaign drafts', async () => {
