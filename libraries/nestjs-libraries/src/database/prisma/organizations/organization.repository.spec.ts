@@ -17,6 +17,7 @@ const mockUserOrg = {
   userOrganization: {
     create: vi.fn(),
     findUnique: vi.fn(),
+    findFirst: vi.fn(),
     update: vi.fn(),
   },
 };
@@ -200,6 +201,18 @@ describe('OrganizationRepository', () => {
       ).resolves.toBe(false);
       expect(userOrgModel.findUnique).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getMemberProfile', () => {
+    it('keeps the query tenant-scoped without selecting email', async () => {
+      userOrgModel.findFirst.mockResolvedValue(null);
+
+      await repository.getMemberProfile('org-1', 'user-2');
+
+      const query = userOrgModel.findFirst.mock.calls[0][0];
+      expect(query.where).toEqual({ organizationId: 'org-1', userId: 'user-2', disabled: false });
+      expect(query.select.user.select).not.toHaveProperty('email');
     });
   });
 

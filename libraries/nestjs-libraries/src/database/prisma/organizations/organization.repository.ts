@@ -608,7 +608,6 @@ export class OrganizationRepository {
         user: {
           select: {
             id: true,
-            email: true,
             profile: {
               select: {
                 name: true,
