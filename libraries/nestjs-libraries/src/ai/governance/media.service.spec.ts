@@ -517,11 +517,48 @@ describe('AiMediaService', () => {
       expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
         expect.objectContaining({
           inputJson: JSON.stringify({
+            operation: 'video',
+            prompt: 'a sunset',
+            input: {},
             orientation: 'vertical',
             orientationApplied: true,
           }),
         }),
       );
+    });
+
+    it('stores the org default settings in inputJson.input on the tracked job', async () => {
+      // The studio path creates its job with `input: rest`; the defaults path
+      // must record the same resolved settings so completion-time work (the
+      // Reel.Farm local MP4 conversion in particular) applies the org's saved
+      // aspect/fit/duration instead of the adapter's built-ins.
+      const adapter = makeAdapter('reelfarm', { video: true });
+      const settings = {
+        aspect_ratio: '9:16',
+        keep_original_aspect_ratio: true,
+        duration: 6,
+      };
+      const defaultsResolution = {
+        resolve: vi.fn().mockResolvedValue({
+          providerId: 'reelfarm',
+          version: 'v1',
+          settings,
+        }),
+      };
+      const { service, lifecycle } = setup([adapter], [], defaultsResolution);
+
+      await service.generateVideo('a sunset', { orgId: 'org-1' });
+
+      expect(adapter.generateVideo).toHaveBeenCalledWith(
+        'a sunset',
+        expect.objectContaining({ input: settings }),
+      );
+      const createdJob = lifecycle.createPendingJob.mock.calls[0][0];
+      expect(JSON.parse(createdJob.inputJson)).toEqual({
+        operation: 'video',
+        prompt: 'a sunset',
+        input: settings,
+      });
     });
 
     it('flags and skips orientation options for adapters with a fixed frame', async () => {
@@ -567,6 +604,9 @@ describe('AiMediaService', () => {
       expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
         expect.objectContaining({
           inputJson: JSON.stringify({
+            operation: 'video',
+            prompt: 'a sunset',
+            input: {},
             orientation: 'vertical',
             orientationApplied: false,
           }),
