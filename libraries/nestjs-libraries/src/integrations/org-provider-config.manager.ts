@@ -29,6 +29,10 @@ type OrgCache = {
   enabledIdentifiers: string[];
   lastRefresh: number;
   refreshPromise: Promise<void> | null;
+  // Bumped on invalidation. A refresh captures it before reading and commits
+  // only if it still matches, so a write that lands mid-refresh cannot be
+  // overwritten by the older snapshot.
+  generation: number;
 };
 
 const REFRESH_INTERVAL_MS = 60_000;
@@ -92,31 +96,42 @@ export class OrgProviderConfigManager implements OnModuleInit, OnModuleDestroy {
   async ensureFresh(orgId: string) {
     let cache = this.orgCaches.get(orgId);
     if (!cache) {
-      cache = { byId: new Map(), configs: new Map(), enabledIdentifiers: [], lastRefresh: 0, refreshPromise: null };
+      cache = {
+        byId: new Map(),
+        configs: new Map(),
+        enabledIdentifiers: [],
+        lastRefresh: 0,
+        refreshPromise: null,
+        generation: 0,
+      };
       this.orgCaches.set(orgId, cache);
     }
 
-    if (Date.now() - cache.lastRefresh <= REFRESH_INTERVAL_MS) return;
-    if (cache.refreshPromise) {
+    // Loop rather than refresh once: an invalidation that lands while the query
+    // is in flight supersedes that refresh, so the waiters must pick up the
+    // next refresh instead of reading a cache that was never populated.
+    while (Date.now() - cache.lastRefresh > REFRESH_INTERVAL_MS) {
+      if (!cache.refreshPromise) {
+        const generation = cache.generation;
+        cache.refreshPromise = this.#doRefresh(orgId, cache, generation).finally(() => {
+          cache.refreshPromise = null;
+        });
+      }
       await cache.refreshPromise;
-      return;
-    }
-
-    cache.refreshPromise = this.#doRefresh(orgId, cache);
-    try {
-      await cache.refreshPromise;
-    } finally {
-      cache.refreshPromise = null;
     }
   }
 
-  async #doRefresh(orgId: string, cache: OrgCache) {
+  async #doRefresh(orgId: string, cache: OrgCache, generation: number) {
     const newById = new Map<string, DecryptedConfig>();
     const newByIdentifier = new Map<string, DecryptedConfig>();
     const newEnabled = new Set<string>();
     const newCredentials = new Map<string, CredentialEntry>();
 
     const allConfigs = await this._orgProviderConfigService.getDecryptedConfigs(orgId);
+
+    // The org was invalidated while the query was in flight. Drop this snapshot;
+    // ensureFresh sees the stale timestamp and refetches with the new generation.
+    if (cache.generation !== generation) return;
 
     for (const config of allConfigs) {
       const entry: DecryptedConfig = {
@@ -194,7 +209,14 @@ export class OrgProviderConfigManager implements OnModuleInit, OnModuleDestroy {
   }
 
   #invalidateLocal(orgId: string) {
-    this.orgCaches.delete(orgId);
+    const cache = this.orgCaches.get(orgId);
+    if (cache) {
+      // Keep the entry (and any in-flight refresh promise) alive: a refresh
+      // already running for the old generation will discard its snapshot and
+      // refetch, so readers never observe a missing cache.
+      cache.generation += 1;
+      cache.lastRefresh = 0;
+    }
     clearOrgCredentials(orgId);
   }
 

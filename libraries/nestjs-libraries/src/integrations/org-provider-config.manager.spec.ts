@@ -231,6 +231,32 @@ describe('OrgProviderConfigManager', () => {
     expect(subscriber.quit).not.toHaveBeenCalled();
   });
 
+  it('returns the refreshed config when an invalidation lands mid-refresh', async () => {
+    let resolveFirstRead: (configs: any[]) => void = () => {};
+    const firstRead = new Promise<any[]>((resolve) => {
+      resolveFirstRead = resolve;
+    });
+    let call = 0;
+    mockOrgProviderConfigService.getDecryptedConfigs.mockImplementation(() => {
+      call += 1;
+      return call === 1
+        ? firstRead
+        : Promise.resolve([makeConfig({ enabled: true })]);
+    });
+
+    const read = manager.isEnabled('org-1', 'facebook');
+    await vi.waitFor(() =>
+      expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(1)
+    );
+
+    await manager.invalidateOrg('org-1');
+    resolveFirstRead([makeConfig({ enabled: false })]);
+
+    await expect(read).resolves.toBe(true);
+    expect(await manager.getConfig('org-1', 'facebook')).toMatchObject({ enabled: true });
+    expect(mockOrgProviderConfigService.getDecryptedConfigs).toHaveBeenCalledTimes(2);
+  });
+
   it('re-reads on another manager after a write invalidates the shared channel', async () => {
     const messageHandlers = new Set<(channel: string, message: string) => void>();
     mockIoRedis.duplicate = vi.fn(() => ({
