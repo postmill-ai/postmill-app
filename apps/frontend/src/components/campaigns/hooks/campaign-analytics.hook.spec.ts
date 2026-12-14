@@ -13,6 +13,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 import {
   useCampaignAnalytics,
+  useOrgEntities,
   resolveCampaignAnalyticsRange,
   CAMPAIGN_SNAPSHOT_WINDOW_DAYS,
 } from './campaign.hooks';
@@ -104,5 +105,37 @@ describe('useCampaignAnalytics', () => {
   it('does not fetch when no campaignId is given', () => {
     renderHook(() => useCampaignAnalytics(undefined));
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('useOrgEntities posts', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('pages through accepted limits instead of requesting the rejected 1000-row page', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          posts: [{ id: 'p1', content: 'First post', publishDate: '2026-01-01T00:00:00.000Z' }],
+          hasMore: true,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          posts: [{ id: 'p2', content: 'Second post', publishDate: '2026-01-02T00:00:00.000Z' }],
+          hasMore: false,
+        }),
+      });
+
+    const { result } = renderHook(() => useOrgEntities('post'));
+
+    await waitFor(() => expect(result.current.data).toHaveLength(2));
+    expect(mockFetch.mock.calls.map((call) => call[0])).toEqual([
+      '/posts/list?state=all&limit=100&page=0',
+      '/posts/list?state=all&limit=100&page=1',
+    ]);
+    expect(result.current.data?.[0]).toMatchObject({ id: 'p1', name: 'First post' });
+    expect(result.current.data?.[1]).toMatchObject({ id: 'p2', name: 'Second post' });
   });
 });
