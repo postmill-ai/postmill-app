@@ -1108,7 +1108,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const openRepeat = useCallback(() => {
     modal.openModal({
-      title: t('repeat_post_every', 'Repeat Post Every...'),
+      title: t('repeat', 'Repeat'),
       children: (
         <div className="min-w-[280px]">
           <RepeatComponent
@@ -1474,7 +1474,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   { label: t('tags', 'Tags'), onClick: openTags },
                   { label: t('post_color', 'Post color'), onClick: openColorPicker },
                   {
-                    label: t('repeat_post_every', 'Repeat Post Every...'),
+                    label: t('repeat', 'Repeat'),
                     onClick: openRepeat,
                   },
                 ]}
