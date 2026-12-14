@@ -60,6 +60,37 @@ function isResponseHandlingExempt(pathname: string): boolean {
   );
 }
 
+type RefusalGate = 'payment' | 'trial';
+
+// A multi-file Transloadit batch persists each artifact through its own POST
+// /files/save-media, all in parallel. An org over its hosting cap (or on trial)
+// therefore gets one 402/406 per artifact at almost the same instant. Without
+// coalescing, every response opens its own decision dialog and every acceptance
+// opens another billing tab. Keep one pending decision per gate at module scope
+// (afterRequest is rebuilt whenever its deps change) and put the billing-tab
+// side effect inside that shared decision, so N waiters still produce one prompt
+// and at most one tab.
+const pendingRefusalDecisions = new Map<RefusalGate, Promise<boolean>>();
+
+function decideRefusal(
+  gate: RefusalGate,
+  ask: () => Promise<boolean>
+): Promise<boolean> {
+  const pending = pendingRefusalDecisions.get(gate);
+  if (pending) {
+    return pending;
+  }
+  const decision = ask();
+  pendingRefusalDecisions.set(gate, decision);
+  const clear = () => {
+    if (pendingRefusalDecisions.get(gate) === decision) {
+      pendingRefusalDecisions.delete(gate);
+    }
+  };
+  decision.then(clear, clear);
+  return decision;
+}
+
 function LayoutContextInner(params: { children: ReactNode }) {
   const returnUrl = useReturnUrl();
   // useReturnUrl returns a fresh object per render, but its getAndClear member is a
@@ -136,20 +167,20 @@ function LayoutContextInner(params: { children: ReactNode }) {
         );
       }
       if (response.status === 406) {
-        if (
-          await deleteDialog(
+        await decideRefusal('trial', async () => {
+          const finishTrial = await deleteDialog(
             t(
               'currently_on_trial_finish_to_use_feature',
               'You are currently on trial, in order to use the feature you must finish the trial'
             ),
             t('finish_the_trial_charge_me_now', 'Finish the trial, charge me now'),
-            t('trial', 'Trial'),
-
-          )
-        ) {
-          window.open('/billing?finishTrial=true', '_blank');
-          return false;
-        }
+            t('trial', 'Trial')
+          );
+          if (finishTrial) {
+            window.open('/billing?finishTrial=true', '_blank');
+          }
+          return finishTrial;
+        });
         return false;
       }
 
@@ -158,19 +189,20 @@ function LayoutContextInner(params: { children: ReactNode }) {
           return true;
         }
         const paymentMessage = (await response.clone().json()).message;
-        if (
-          await deleteDialog(
+        const accepted = await decideRefusal('payment', async () => {
+          const moveToBilling = await deleteDialog(
             t('payment_required_message', '{{message}}', {
               message: paymentMessage,
             }),
             t('move_to_billing', 'Move to billing'),
             t('payment_required', 'Payment Required')
-          )
-        ) {
-          window.open('/billing', '_blank');
-          return false;
-        }
-        return true;
+          );
+          if (moveToBilling) {
+            window.open('/billing', '_blank');
+          }
+          return moveToBilling;
+        });
+        return !accepted;
       }
 
       // Rate limited. Tell the user what happened instead of letting the caller

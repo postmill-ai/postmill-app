@@ -493,3 +493,108 @@ describe('LayoutContext afterRequest — public preview exemption', () => {
     expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
   });
 });
+
+// A multi-file Transloadit batch saves every artifact in parallel, so an account
+// level refusal arrives as one 402/406 per artifact. The user must answer once,
+// and accepting must open at most one billing tab.
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('LayoutContext afterRequest — one decision per refusal batch', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockReset();
+    mockShow.mockClear();
+    window.history.pushState({}, '', '/');
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const startBatch = (status: number, body: Record<string, unknown> = {}) =>
+    Array.from({ length: 5 }, () =>
+      capturedAfterRequest('/files/save-media', { method: 'POST' }, makeResponse(status, {}, body))
+    );
+
+  it('asks once for a parallel 402 batch and opens a single billing tab', async () => {
+    const decision = deferred<boolean>();
+    mockDeleteDialog.mockReturnValue(decision.promise);
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    const pending = startBatch(402, { message: 'Storage limit reached' });
+    await vi.waitFor(() => expect(mockDeleteDialog).toHaveBeenCalledTimes(1));
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'Storage limit reached',
+      'Move to billing',
+      'Payment Required'
+    );
+
+    decision.resolve(true);
+
+    await expect(Promise.all(pending)).resolves.toEqual([false, false, false, false, false]);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledWith('/billing', '_blank');
+  });
+
+  it('delivers the refused 402 to every sibling when the single prompt is declined', async () => {
+    const decision = deferred<boolean>();
+    mockDeleteDialog.mockReturnValue(decision.promise);
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    const pending = startBatch(402, { message: 'Storage limit reached' });
+    await vi.waitFor(() => expect(mockDeleteDialog).toHaveBeenCalledTimes(1));
+
+    decision.resolve(false);
+
+    await expect(Promise.all(pending)).resolves.toEqual([true, true, true, true, true]);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('asks once for a parallel 406 trial batch and opens a single finish-trial tab', async () => {
+    const decision = deferred<boolean>();
+    mockDeleteDialog.mockReturnValue(decision.promise);
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    const pending = startBatch(406);
+    await vi.waitFor(() => expect(mockDeleteDialog).toHaveBeenCalledTimes(1));
+
+    decision.resolve(true);
+
+    await expect(Promise.all(pending)).resolves.toEqual([false, false, false, false, false]);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledWith('/billing?finishTrial=true', '_blank');
+  });
+
+  it('prompts again for a later refusal once the batch decision has settled', async () => {
+    mockDeleteDialog.mockResolvedValue(false);
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    await Promise.all(startBatch(402, { message: 'Storage limit reached' }));
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+
+    const later = await capturedAfterRequest(
+      '/files/save-media',
+      { method: 'POST' },
+      makeResponse(402, {}, { message: 'Storage limit reached' })
+    );
+
+    expect(later).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(2);
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+});
