@@ -82,4 +82,18 @@ export class OrgMediaProviderSettingsRepository {
       where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
     });
   }
+
+  /**
+   * Clear every media provider binding to a storage config. Called when the
+   * config is unmounted so later generations fall back to the org's base
+   * storage instead of writing to a bucket the org has detached. Clearing the
+   * root folder too prevents the next write from resolving a folder that still
+   * belongs to the unmounted provider.
+   */
+  clearStorageBindings(orgId: string, storageProviderId: string) {
+    return this._mediaProviderConfig.model.mediaProviderConfig.updateMany({
+      where: { organizationId: orgId, storageProviderId },
+      data: { storageProviderId: null, storageRootFolderId: null },
+    });
+  }
 }

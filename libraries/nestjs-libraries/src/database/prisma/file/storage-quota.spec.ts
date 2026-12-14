@@ -81,7 +81,8 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       {} as any,
       {} as any,
       subscriptionService as any,
-      fileRepository as any
+      fileRepository as any,
+      { clearStorageBindings: vi.fn() } as any
     );
     return { service, subscriptionService, fileRepository, storageRepository };
   }
