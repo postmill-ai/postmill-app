@@ -23,6 +23,24 @@ import { metadata as providerMetadata } from './metadata';
 
 export const DISCORD_MENTION_MARKER_REGEX = /\[\[\[(@[^\[\]]*)]]]/g;
 
+// Discord returns this when a message already has a thread. A thread started
+// from a message shares the message's id (and no message can have two), so the
+// post id is a valid channel for the existing thread.
+const DISCORD_THREAD_ALREADY_EXISTS = 160004;
+
+function isThreadAlreadyExistsError(error: unknown): boolean {
+  const body = (error as { json?: unknown } | null)?.json;
+  if (typeof body !== 'string') {
+    return false;
+  }
+
+  try {
+    return JSON.parse(body)?.code === DISCORD_THREAD_ALREADY_EXISTS;
+  } catch {
+    return false;
+  }
+}
+
 export class DiscordProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(DiscordProvider.name);
   override maxConcurrentJob = 5; // Discord has generous rate limits for webhook posting
@@ -316,23 +334,33 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
 
     // Create thread if this is the first comment
     if (!lastCommentId) {
-      const { id: threadId } = await (
-        await this.fetch(
-          `https://discord.com/api/channels/${channel}/messages/${postId}/threads`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bot ${botToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              name: 'Thread',
-              auto_archive_duration: 1440,
-            }),
-          }
-        )
-      ).json();
-      threadChannel = threadId;
+      try {
+        const { id: threadId } = await (
+          await this.fetch(
+            `https://discord.com/api/channels/${channel}/messages/${postId}/threads`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bot ${botToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                name: 'Thread',
+                auto_archive_duration: 1440,
+              }),
+            }
+          )
+        ).json();
+        threadChannel = threadId || postId;
+      } catch (err) {
+        // A retried first comment (or a post that already has a follow-up
+        // thread) hits 160004. Post the comment into the existing thread
+        // instead of failing — its channel id is the post message id.
+        if (!isThreadAlreadyExistsError(err)) {
+          throw err;
+        }
+        threadChannel = postId;
+      }
     }
 
     const form = new FormData();

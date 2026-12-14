@@ -85,6 +85,72 @@ describe('DiscordProvider.comment', () => {
       'https://discord.com/channels/guild-1/post-msg-1/comment-2'
     );
   });
+
+  it('posts into the existing thread when thread creation reports 160004', async () => {
+    const provider = new DiscordProvider();
+    const threadAlreadyExists = Object.assign(
+      new Error('A thread has already been created for this message'),
+      {
+        json: JSON.stringify({
+          message: 'A thread has already been created for this message',
+          code: 160004,
+        }),
+        status: 400,
+      }
+    );
+    (provider as any).fetch = vi
+      .fn()
+      .mockRejectedValueOnce(threadAlreadyExists)
+      .mockResolvedValueOnce({ json: async () => ({ id: 'comment-1' }) });
+
+    const result = await provider.comment(
+      'guild-1',
+      'post-msg-1',
+      undefined,
+      'token',
+      [commentPost] as any,
+      {} as any,
+      { token: 'bot-token' } as any
+    );
+
+    expect((provider as any).fetch.mock.calls[0][0]).toBe(
+      'https://discord.com/api/channels/channel-1/messages/post-msg-1/threads'
+    );
+    // The thread already exists, so post into the thread started from the
+    // message — its channel id equals the post message id.
+    expect((provider as any).fetch.mock.calls[1][0]).toBe(
+      'https://discord.com/api/channels/post-msg-1/messages'
+    );
+    expect(result[0].status).toBe('success');
+    expect(result[0].releaseURL).toBe(
+      'https://discord.com/channels/guild-1/post-msg-1/comment-1'
+    );
+  });
+
+  it('surfaces thread creation errors other than 160004', async () => {
+    const provider = new DiscordProvider();
+    const missingAccess = Object.assign(new Error('Missing Access'), {
+      json: JSON.stringify({ message: 'Missing Access', code: 50001 }),
+      status: 403,
+    });
+    (provider as any).fetch = vi
+      .fn()
+      .mockRejectedValueOnce(missingAccess)
+      .mockResolvedValueOnce({ json: async () => ({ id: 'comment-1' }) });
+
+    await expect(
+      provider.comment(
+        'guild-1',
+        'post-msg-1',
+        undefined,
+        'token',
+        [commentPost] as any,
+        {} as any,
+        { token: 'bot-token' } as any
+      )
+    ).rejects.toThrow('Missing Access');
+    expect((provider as any).fetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('DiscordProvider.authenticate', () => {
