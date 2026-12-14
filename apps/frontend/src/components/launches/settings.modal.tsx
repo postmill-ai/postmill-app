@@ -26,6 +26,7 @@ export const Element: FC<{
           onChange(!value);
         }}
         fill={true}
+        ariaLabel={setting.title}
       />
     </div>
   );
