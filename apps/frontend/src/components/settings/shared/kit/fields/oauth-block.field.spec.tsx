@@ -104,4 +104,34 @@ describe('OAuthBlockField', () => {
         .disabled,
     ).toBe(false);
   });
+
+  it('restores the Connect action after a non-OK response and allows a retry', async () => {
+    storageSetMock.mockReturnValue(true);
+    fetchMock
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ url: 'https://provider.example.com/oauth' }),
+      });
+    renderField();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect with Bitly' }));
+
+    await waitFor(() => {
+      expect(showMock).toHaveBeenCalledWith('Failed to start OAuth flow', 'warning');
+    });
+    const retryButton = screen.getByRole('button', {
+      name: 'Connect with Bitly',
+    }) as HTMLButtonElement;
+    expect(retryButton.disabled).toBe(false);
+    expect(storageSetMock).not.toHaveBeenCalled();
+    expect(location.href).toBe('https://app.example.com/settings?tab=shortlinks');
+
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(location.href).toBe('https://provider.example.com/oauth');
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });
