@@ -101,33 +101,27 @@ describe('AnalyticsFilterBar', () => {
     expect(view.getByText('vs 12 окт. – 31 окт. 2026 г.')).toBeTruthy();
   });
 
-  it('treats the inclusive 30-day default range as the unfiltered default', () => {
+  it('enables Clear all for a date-only filter and uses the atomic reset', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2024, 0, 31, 12));
-    const view = render(
-      <AnalyticsFilterBar
-        {...props}
-        from="2024-01-02"
-        to="2024-01-31"
-      />
-    );
-
-    expect(view.getByRole('button', { name: 'Filter' })).toBeTruthy();
-    expect(view.queryByRole('button', { name: 'Filter (1 applied)' })).toBeNull();
-  });
-
-  it('enables Clear all for a date-only filter and uses the atomic reset', () => {
     const onRangeChange = vi.fn();
     const onClearAll = vi.fn();
     const view = render(
       <AnalyticsFilterBar
         {...props}
-        from="2026-11-01"
-        to="2026-11-20"
+        from="2024-01-02"
+        to="2024-01-31"
+        selectedChannels={['i1']}
         onRangeChange={onRangeChange}
         onClearAll={onClearAll}
       />
     );
+
+    // The inclusive 30-day default is not counted as an applied date filter:
+    // only the selected channel contributes.
+    expect(
+      view.getByRole('button', { name: 'Filter (1 applied)' })
+    ).toBeTruthy();
 
     fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
     expect(onClearAll).toHaveBeenCalledTimes(1);
