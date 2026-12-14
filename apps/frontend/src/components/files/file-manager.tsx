@@ -854,7 +854,9 @@ export const FileManager: FC<{
                   type="button"
                   onClick={toggleSidebar}
                   aria-expanded={sidebarOpen}
-                  aria-controls="files-folder-sidebar"
+                  aria-controls={
+                    sidebarOpen ? 'files-folder-sidebar' : undefined
+                  }
                   className={clsx(
                     'hidden lg:flex px-[12px] h-[44px] rounded-[8px] border text-[13px] transition-colors items-center gap-[6px]',
                     sidebarOpen

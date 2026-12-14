@@ -242,11 +242,18 @@ describe('FileManager sidebar', () => {
     renderManager();
     await waitFor(() => expect(screen.getByText('Hide folders')).toBeTruthy());
 
-    fireEvent.click(screen.getByText('Hide folders'));
+    const toggle = screen
+      .getByText('Hide folders')
+      .closest('button') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-controls')).toBe('files-folder-sidebar');
+    expect(document.getElementById('files-folder-sidebar')).not.toBeNull();
+
+    fireEvent.click(toggle);
 
     await waitFor(() => expect(screen.getByText('Show folders')).toBeTruthy());
     expect(localStorage.getItem('files:sidebar')).toBe('collapsed');
     expect(document.getElementById('files-folder-sidebar')).toBeNull();
+    expect(toggle.getAttribute('aria-controls')).toBeNull();
   });
 
   it('starts collapsed when the stored preference says so', async () => {
