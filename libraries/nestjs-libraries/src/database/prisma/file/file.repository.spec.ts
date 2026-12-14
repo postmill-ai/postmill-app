@@ -62,6 +62,37 @@ describe('FileRepository — getFileById', () => {
   });
 });
 
+describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
+  it('finds live page rows stamped with this design id', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', path: '/uploads/page-1.png' },
+      { id: 'file-2', path: '/uploads/page-2.png' },
+    ]);
+
+    const rows = await repo.findAiDesignerDeliveryPreviews('org-1', 'design-1');
+
+    expect(rows).toHaveLength(2);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  });
+});
+
 describe('FileRepository — metadata storage', () => {
   it('stores metadata as a JSON object, not a string', async () => {
     const { repo, model } = makeRepo();
