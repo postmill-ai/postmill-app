@@ -44,6 +44,9 @@ export class PostsRepository {
     const unreadMap = new Map<string, number>();
 
     if (postIds.length > 0) {
+      // Compare against when the comment was first stored (`createdAt`), not the
+      // platform timestamp: comments posted before the post was marked read but
+      // synced afterwards must still show as unread.
       const unreadRows = await this._socialComment.$queryRaw<
         Array<{ post_id: string; unread: number }>
       >`
@@ -57,7 +60,7 @@ export class PostsRepository {
           sc."postId" IN (${Prisma.join(postIds)})
           AND sc."deletedAt" IS NULL
           AND sc."isOwn" = false
-          AND (pcr."lastReadAt" IS NULL OR sc."platformCreatedAt" > pcr."lastReadAt")
+          AND (pcr."lastReadAt" IS NULL OR sc."createdAt" > pcr."lastReadAt")
         GROUP BY sc."postId"
       `;
 

@@ -362,3 +362,118 @@ describe('PostsRepository published-post imports (integration)', () => {
     }
   });
 });
+
+describe('PostsRepository unread comments (integration)', () => {
+  it('bases unread on storage time rather than the platform timestamp', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      {} as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `unread-org-${suffix}`;
+    const integrationId = `unread-integration-${suffix}`;
+    const syncedAfterPostId = `unread-synced-after-${suffix}`;
+    const storedBeforePostId = `unread-stored-before-${suffix}`;
+    const userId = `unread-user-${suffix}`;
+    const markedReadAt = new Date('2026-12-01T12:00:00.000Z');
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Unread list test' },
+      });
+      await prisma.user.create({
+        data: { id: userId, email: `${userId}@example.test`, providerName: 'LOCAL' },
+      });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          internalId: integrationId,
+          organizationId,
+          name: 'Test channel',
+          providerIdentifier: 'x',
+          type: 'social',
+          token: 'not-a-real-token',
+        },
+      });
+      await prisma.post.createMany({
+        data: [syncedAfterPostId, storedBeforePostId].map((id) => ({
+          id,
+          organizationId,
+          integrationId,
+          group: `unread-group-${id}`,
+          content: 'Original post',
+          publishDate: markedReadAt,
+        })),
+      });
+      await prisma.postCommentRead.createMany({
+        data: [syncedAfterPostId, storedBeforePostId].map((postId) => ({
+          userId,
+          postId,
+          lastReadAt: markedReadAt,
+        })),
+      });
+
+      // Posted before mark read but synced (stored) afterwards: unread.
+      await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId: syncedAfterPostId,
+          integrationId,
+          platformCommentId: `posted-before-synced-after-${suffix}`,
+          authorId: 'author-1',
+          authorName: 'Author one',
+          content: 'Synced after mark read',
+          platformCreatedAt: new Date('2026-12-01T11:45:00.000Z'),
+          createdAt: new Date('2026-12-01T12:05:00.000Z'),
+        },
+      });
+      // Our own reply never counts as unread.
+      await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId: syncedAfterPostId,
+          integrationId,
+          platformCommentId: `own-${suffix}`,
+          authorId: 'author-2',
+          authorName: 'Author two',
+          content: 'Our own reply',
+          isOwn: true,
+          platformCreatedAt: new Date('2026-12-01T12:10:00.000Z'),
+          createdAt: new Date('2026-12-01T12:10:00.000Z'),
+        },
+      });
+      // Stored before mark read, newer platform time: already read.
+      await prisma.socialComment.create({
+        data: {
+          organizationId,
+          postId: storedBeforePostId,
+          integrationId,
+          platformCommentId: `stored-before-${suffix}`,
+          authorId: 'author-3',
+          authorName: 'Author three',
+          content: 'Stored before mark read',
+          platformCreatedAt: new Date('2026-12-01T12:30:00.000Z'),
+          createdAt: new Date('2026-12-01T11:00:00.000Z'),
+        },
+      });
+
+      const posts: any[] = [{ id: syncedAfterPostId }, { id: storedBeforePostId }];
+      await (repository as any)._enrichWithUnreadComments(posts, userId);
+
+      expect(posts[0].unreadComments).toBe(1);
+      expect(posts[1].unreadComments).toBe(0);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
