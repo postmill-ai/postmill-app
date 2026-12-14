@@ -21,6 +21,7 @@ import {
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useCampaignFiles } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const formatDate = (d: string, format: string) => {
   try {
@@ -43,8 +44,9 @@ const FileTile: FC<{
   onOpen: () => void;
   onRemove: () => void;
   removing: boolean;
+  canRemove?: boolean;
   t: (key: string, fallback: string) => string;
-}> = ({ file, onOpen, onRemove, removing, t }) => {
+}> = ({ file, onOpen, onRemove, removing, canRemove = true, t }) => {
   const mediaDirectory = useMediaDirectory();
   const [broken, setBroken] = useState(false);
   const isVideo = hasExtension(file.path, 'mp4', 'mov', 'webm');
@@ -119,15 +121,17 @@ const FileTile: FC<{
           </div>
         </div>
       </button>
-      <button
-        type="button"
-        disabled={removing}
-        onClick={onRemove}
-        aria-label={t('remove_from_campaign', 'Remove from campaign')}
-        className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black hover:bg-red-500 transition-all disabled:opacity-40"
-      >
-        ×
-      </button>
+      {canRemove && (
+        <button
+          type="button"
+          disabled={removing}
+          onClick={onRemove}
+          aria-label={t('remove_from_campaign', 'Remove from campaign')}
+          className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black hover:bg-red-500 transition-all disabled:opacity-40"
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 };
@@ -143,6 +147,9 @@ export const CampaignFilesSection: FC<{
   const fetch = useFetch();
   const toaster = useToaster();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const [removingId, setRemovingId] = useState<string | null>(null);
   const { data: files, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
 
@@ -163,7 +170,7 @@ export const CampaignFilesSection: FC<{
 
   const remove = useCallback(
     async (fileId: string) => {
-      if (removingId) return;
+      if (!canUpdate || removingId) return;
       setRemovingId(fileId);
       try {
         const r = await fetch(`/campaigns/${campaignId}/items/file/${fileId}`, {
@@ -178,7 +185,7 @@ export const CampaignFilesSection: FC<{
         setRemovingId(null);
       }
     },
-    [campaignId, fetch, refresh, removingId, t, toaster]
+    [campaignId, canUpdate, fetch, refresh, removingId, t, toaster]
   );
 
   // Danger action from the preview: confirm, then untag from the campaign.
@@ -206,6 +213,7 @@ export const CampaignFilesSection: FC<{
   // campaign (mirrors tagged-items-panels' openTemplate handoff).
   const openNewPostDraft = useCallback(
     (file: FileItem) => {
+      if (!canCreate) return;
       useLaunchStore.getState().setCampaignId(campaignId);
       const close = () => {
         useLaunchStore.getState().setCampaignId(null);
@@ -235,7 +243,7 @@ export const CampaignFilesSection: FC<{
         ),
       });
     },
-    [campaignId, integrations, modal, onMutate]
+    [campaignId, canCreate, integrations, modal, onMutate]
   );
 
   const openPreview = useCallback(
@@ -252,13 +260,13 @@ export const CampaignFilesSection: FC<{
         children: (
           <FilePreviewModal
             file={file}
-            onNewPostDraft={openNewPostDraft}
-            onRemoveFromCampaign={confirmRemoveFromCampaign}
+            onNewPostDraft={canCreate ? openNewPostDraft : undefined}
+            onRemoveFromCampaign={canUpdate ? confirmRemoveFromCampaign : undefined}
           />
         ),
       });
     },
-    [modal, openNewPostDraft, confirmRemoveFromCampaign]
+    [canCreate, canUpdate, modal, openNewPostDraft, confirmRemoveFromCampaign]
   );
 
   // Replaces a bespoke upload-only modal. Attaching an existing file (or a
@@ -312,9 +320,11 @@ export const CampaignFilesSection: FC<{
             <span className="text-[12px] text-newTableText">({count})</span>
           )}
         </div>
-        <Button onClick={filesPicker.open} className="h-[32px]! px-[12px]! text-[13px]">
-          {t('add_files', 'Add files')}
-        </Button>
+        {canUpdate && (
+          <Button onClick={filesPicker.open} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('add_files', 'Add files')}
+          </Button>
+        )}
         {filesPicker.element}
       </div>
 
@@ -339,6 +349,7 @@ export const CampaignFilesSection: FC<{
               file={file}
               onOpen={() => openPreview(file)}
               onRemove={() => remove(file.id)}
+              canRemove={canUpdate}
               removing={removingId === file.id}
               t={t}
             />
