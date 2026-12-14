@@ -518,6 +518,24 @@ describe('entrance staggering and element porting', () => {
     expect(track.clips[0].transitionIn).toEqual({ type: 'fade', durationMs: 300 });
   });
 
+  it('carries vertical text orientation onto the ported text clips', () => {
+    const vo = imageOutputToVideo(
+      makeOutput({
+        children: [
+          el('vertical', 'text', { text: 'AB', textOrientation: 'vertical' }),
+          el('horizontal', 'text', { text: 'AB', textOrientation: 'horizontal' }),
+          el('default', 'text', { text: 'AB' }),
+        ],
+      })
+    );
+    const track = vo.tracks.find((t) => t.type === 'text')!;
+    expect(track.clips.map((clip) => clip.textOrientation)).toEqual([
+      'vertical',
+      'horizontal',
+      undefined,
+    ]);
+  });
+
   it('caps the stagger so a late clip keeps on-screen time', () => {
     const children = Array.from({ length: 40 }, (_, i) =>
       el(`t${i}`, 'text', { text: `line ${i}` })

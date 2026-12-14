@@ -305,6 +305,7 @@ export function imageOutputToVideo(
       const clip: VideoClip = {
         ...baseClip(el, durationMs),
         text: el.text,
+        ...(el.textOrientation ? { textOrientation: el.textOrientation } : {}),
         ...(el.fontFamily ? { fontFamily: el.fontFamily } : {}),
         ...(el.fontSize ? { fontSize: el.fontSize } : {}),
         ...(el.fontWeight ? { fontWeight: el.fontWeight } : {}),
