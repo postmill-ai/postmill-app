@@ -428,15 +428,19 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing one of these storage paths, live or trashed. Cleanup
-   * of an untracked object must not delete bytes another row still points at,
-   * and trashed rows count: restoring one must still find its object.
+   * Any row referencing one of these storage paths in either its main path or
+   * thumbnail, live or trashed. Cleanup of an untracked object must not delete
+   * bytes another row still points at, and trashed rows count: restoring one
+   * must still find its object.
    */
   findAnyByPaths(org: string, filePaths: string[]) {
     return this._file.model.file.findFirst({
       where: {
         organizationId: org,
-        path: { in: filePaths },
+        OR: [
+          { path: { in: filePaths } },
+          { thumbnail: { in: filePaths } },
+        ],
       },
       select: { id: true },
     });

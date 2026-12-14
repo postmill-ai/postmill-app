@@ -115,12 +115,46 @@ describe('FileRepository — findAnyByPaths', () => {
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
-        path: {
-          in: [
-            'https://cdn.example.com/uploads/x.png?download=1',
-            'https://cdn.example.com/uploads/x.png',
-          ],
-        },
+        OR: [
+          {
+            path: {
+              in: [
+                'https://cdn.example.com/uploads/x.png?download=1',
+                'https://cdn.example.com/uploads/x.png',
+              ],
+            },
+          },
+          {
+            thumbnail: {
+              in: [
+                'https://cdn.example.com/uploads/x.png?download=1',
+                'https://cdn.example.com/uploads/x.png',
+              ],
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('also matches paths referenced by File.thumbnail', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'file-thumb' });
+
+    const thumbnailPath = 'https://cdn.example.com/uploads/thumb.jpg';
+
+    await expect(
+      repo.findAnyByPaths('org-1', [thumbnailPath]),
+    ).resolves.toEqual({ id: 'file-thumb' });
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        OR: [
+          { path: { in: [thumbnailPath] } },
+          { thumbnail: { in: [thumbnailPath] } },
+        ],
       },
       select: { id: true },
     });

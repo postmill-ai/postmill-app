@@ -42,16 +42,84 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
+function stripQueryAndFragment(filePath: string): string {
+  const end = filePath.search(/[?#]/);
+  return end === -1 ? filePath : filePath.slice(0, end);
+}
+
+function normalizeUrlPath(pathname: string): string {
+  const absolute = pathname.startsWith('/');
+  const trailingSlash = pathname.endsWith('/');
+  const segments: string[] = [];
+  for (const segment of pathname.split('/')) {
+    if (!segment || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  const joined = segments.join('/');
+  if (absolute) {
+    if (!joined) {
+      return '/';
+    }
+    return `/${joined}${trailingSlash ? '/' : ''}`;
+  }
+  return joined ? `${joined}${trailingSlash ? '/' : ''}` : '';
+}
+
+function splitStorageUrl(filePath: string): { origin: string; pathname: string } {
+  const urlMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*)(.*)$/.exec(filePath);
+  if (!urlMatch) {
+    return { origin: '', pathname: filePath };
+  }
+  return { origin: urlMatch[1], pathname: urlMatch[2] || '/' };
+}
+
 /**
- * File.path stores the canonical object URL without query parameters or a
- * fragment, while a caller can append either (e.g. `?download=1`) and storage
- * adapters strip them when resolving the object. Use the same normalized form
- * for row lookups and deletion so the cleanup guard cannot miss a row that
+ * File.path stores the canonical object URL without query parameters, a
+ * fragment, dot segments, or duplicate slashes, while a caller can supply any
+ * of those variants (e.g. `?download=1`, `/./`, `%2e`, or `//`) and storage
+ * adapters resolve them to the same object. Use the same canonical form for
+ * the row lookup and deletion so the cleanup guard cannot miss a row that
  * points at the same stored bytes.
  */
 function normalizeStoragePath(filePath: string): string {
-  const end = filePath.search(/[?#]/);
-  return end === -1 ? filePath : filePath.slice(0, end);
+  const stripped = stripQueryAndFragment(filePath);
+  const { origin, pathname } = splitStorageUrl(stripped);
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed percent-encoding: normalize the literal path form.
+  }
+  return origin + normalizeUrlPath(decoded);
+}
+
+/**
+ * Keep the path percent-encoded the way adapters expect: they decode once and
+ * split query/fragment before resolving, so a canonical path that already
+ * contains a decoded `%`, `?`, or `#` must be re-escaped or the adapter would
+ * decode it a second time and could resolve different bytes.
+ */
+function adapterStoragePath(canonicalPath: string): string {
+  const { origin, pathname } = splitStorageUrl(canonicalPath);
+  return (
+    origin +
+    pathname
+      .replace(/%/g, '%25')
+      .replace(/\?/g, '%3F')
+      .replace(/#/g, '%23')
+  );
+}
+
+function normalizeRawStoragePath(filePath: string): string {
+  const stripped = stripQueryAndFragment(filePath);
+  const { origin, pathname } = splitStorageUrl(stripped);
+  return origin + normalizeUrlPath(pathname);
 }
 
 const SVG_RASTER_MAX_EDGE = 2048;
@@ -830,7 +898,7 @@ export class FileService {
    * Remove an exported object whose save was refused, so a definitive refusal
    * never leaves untracked bytes consuming org or provider quota. Only paths
    * that belong to the org's storage are eligible, and an object any File row
-   * still references (live or trashed) is kept.
+   * references in either path or thumbnail (live or trashed) is kept.
    *
    * Never throws: the caller must surface the original refusal, so a cleanup
    * failure is a logged warning only.
@@ -851,15 +919,22 @@ export class FileService {
         return false;
       }
 
-      // Check the exact request path (in case a legacy row stored the
-      // query-suffixed URL), its normalized object path (how new rows are
-      // stored), and the percent-decoded form some adapters resolve it to.
-      // Any match means the bytes are still referenced.
-      const lookupPaths = new Set([filePath, normalizedPath]);
+      // Check the exact request path (in case a legacy row stored a
+      // query-suffixed URL), the query-stripped form, the dot-segment/slash
+      // normalized form with its original percent-encoding, the percent-decoded
+      // form, and the fully canonical path (how new rows are stored). Any match
+      // means the bytes are still referenced.
+      const strippedPath = stripQueryAndFragment(filePath);
+      const lookupPaths = new Set([
+        filePath,
+        strippedPath,
+        normalizeRawStoragePath(filePath),
+        normalizedPath,
+      ]);
       try {
-        lookupPaths.add(decodeURIComponent(normalizedPath));
+        lookupPaths.add(decodeURIComponent(strippedPath));
       } catch {
-        // Malformed percent-encoding: fall back to the raw/normalized forms.
+        // Malformed percent-encoding: fall back to the other candidate forms.
       }
       const tracked = await this._fileRepository.findAnyByPaths(
         orgId,
@@ -873,7 +948,7 @@ export class FileService {
         folderId,
         orgId
       );
-      await adapter.removeFile(normalizedPath);
+      await adapter.removeFile(adapterStoragePath(normalizedPath));
       return true;
     } catch (err) {
       this._logger.warn(
