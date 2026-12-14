@@ -160,7 +160,12 @@ export class RolesService {
       throw new HttpException('Cannot modify system roles', HttpStatus.FORBIDDEN);
     }
 
-    const updated = await this._repository.updateRole(orgId, roleId, data);
+    const updated = await this._repository.updateRole(orgId, roleId, {
+      ...data,
+      ...(data.permissionIds !== undefined && {
+        permissionIds: [...new Set(data.permissionIds)],
+      }),
+    });
     await this._audited({
       organizationId: orgId,
       action: 'role.update',
