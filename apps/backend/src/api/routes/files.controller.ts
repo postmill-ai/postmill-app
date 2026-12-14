@@ -513,12 +513,30 @@ export class FilesController {
     @Body() body: BulkSaveMediaDto
   ) {
     // Import every item first: an unreachable or foreign path still rejects the
-    // whole batch before any row is written.
-    const imports = await Promise.all(
+    // whole batch before any row is written. Settle the batch so a rejected
+    // import cannot leave a slower sibling's copy behind.
+    const importOutcomes = await Promise.allSettled(
       body.items.map((item) =>
         this._fileService.importFromPath(org.id, item.path, item.folderId)
       )
-    ) as Awaited<ReturnType<FileService['importFromPath']>>[];
+    );
+    const importFailure = importOutcomes.find(
+      (outcome) => outcome.status === 'rejected'
+    ) as PromiseRejectedResult | undefined;
+    if (importFailure) {
+      await Promise.all(
+        importOutcomes.map((outcome) =>
+          outcome.status === 'fulfilled'
+            ? this._fileService.removeImportedPathCopy(outcome.value.cleanupCopy)
+            : undefined
+        )
+      );
+      throw importFailure.reason;
+    }
+    const imports = (importOutcomes as PromiseFulfilledResult<
+      Awaited<ReturnType<FileService['importFromPath']>>
+    >[]).map((outcome) => outcome.value);
+
     // Save each item independently so a failed row cleans only its own copy and
     // keeps its source for a retry; already-written rows stay intact.
     const outcomes = await Promise.allSettled(

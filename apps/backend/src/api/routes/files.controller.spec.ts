@@ -651,6 +651,35 @@ describe('FilesController', () => {
       expect(result).toEqual([{ id: 'file-1' }, { id: 'file-2' }]);
     });
 
+    it('discards a sibling copy when another import rejects the batch', async () => {
+      const controller = makeController();
+      const copied = {
+        adapter: {},
+        path: 'https://cdn.example.com/copied-a.png',
+      };
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://cdn.example.com/copied-a.png',
+          folderId: null,
+          cleanupCopy: copied,
+        })
+        .mockRejectedValueOnce(new Error('Storage object not found'));
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
+            { name: 'b.png', path: 'https://app.example.com/uploads/b.png' },
+          ],
+        } as any),
+      ).rejects.toThrow('Storage object not found');
+
+      expect(mockRemoveImportedPathCopy).toHaveBeenCalledWith(copied);
+      expect(mockSaveFile).not.toHaveBeenCalled();
+    });
+
     it('cleans a failed item independently without touching its siblings', async () => {
       const controller = makeController();
       const failedCopy = {

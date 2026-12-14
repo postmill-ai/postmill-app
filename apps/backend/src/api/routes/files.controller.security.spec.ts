@@ -249,7 +249,8 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
 
   describe('1.4 path ownership validation for bulk/save', () => {
     it('rejects the batch if any path is foreign', async () => {
-      const { ctrl, fileService } = makeController();
+      const { ctrl, adapter, fileService } = makeController();
+      adapter.readFile.mockResolvedValue(Buffer.from('bytes'));
 
       await expect(
         ctrl.bulkSaveFiles(org, {
