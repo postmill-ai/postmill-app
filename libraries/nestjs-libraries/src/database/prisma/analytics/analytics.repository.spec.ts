@@ -154,6 +154,20 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(args.take).toBe(20);
   });
 
+  it('getPostsByCampaigns honors ascending publish-date order', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01');
+    const to = new Date('2024-01-31');
+
+    await repo.getPostsByCampaigns(
+      'org1', ['A'], from, to, 0, 20, from, to, 'asc',
+    );
+
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'asc' });
+  });
+
   it('countPostsByCampaigns uses the same published-post window', async () => {
     const count = vi.fn().mockResolvedValue(2);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
@@ -238,6 +252,18 @@ describe('AnalyticsRepository — published post window', () => {
     };
     expect(findMany.mock.calls[0][0].where).toEqual(expectedWhere);
     expect(count.mock.calls[0][0].where).toEqual(expectedWhere);
+  });
+
+  it('honors ascending publish-date order', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01');
+    const to = new Date('2024-01-31');
+
+    await repo.findPosts('org1', ['i1'], from, to, 0, 20, from, to, 'asc');
+
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'asc' });
   });
 });
 

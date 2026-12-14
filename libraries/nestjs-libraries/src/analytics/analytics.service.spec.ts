@@ -962,6 +962,25 @@ describe('AnalyticsService', () => {
       expect(r.total).toBe(1);
     });
 
+    it('forwards ascending publish-date order to channel and campaign repositories', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshots as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.findPosts as any).mockResolvedValue([mkPost('p1')]);
+      (analyticsRepository.getPostsByCampaigns as any).mockResolvedValue([mkPost('p1')]);
+      (analyticsRepository.countPosts as any).mockResolvedValue(1);
+      (analyticsRepository.countPostsByCampaigns as any).mockResolvedValue(1);
+
+      await service.getPosts(mockOrg as any, from, to, ['i1'], 'publishedAt', 'asc');
+      await service.getPosts(
+        mockOrg as any, from, to, ['i1'], 'publishedAt', 'asc', 1, 20,
+        { campaignIds: ['A'] },
+      );
+
+      expect((analyticsRepository.findPosts as any).mock.calls[0][8]).toBe('asc');
+      expect((analyticsRepository.getPostsByCampaigns as any).mock.calls[0][8]).toBe('asc');
+    });
+
     it('sorts by known metric desc', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.getPostSnapshots as any).mockResolvedValue([

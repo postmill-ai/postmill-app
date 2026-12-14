@@ -853,7 +853,8 @@ export class AnalyticsOverviewService {
           hasValidSort ? undefined : (p - 1) * l,
           hasValidSort ? undefined : l,
           snapshotFromDate,
-          snapshotToDate
+          snapshotToDate,
+          dir === 'asc' ? 'asc' : 'desc'
         )
       : await this.analyticsRepository.findPosts(
           org.id,
@@ -863,7 +864,8 @@ export class AnalyticsOverviewService {
           hasValidSort ? undefined : (p - 1) * l,
           hasValidSort ? undefined : l,
           snapshotFromDate,
-          snapshotToDate
+          snapshotToDate,
+          dir === 'asc' ? 'asc' : 'desc'
         );
 
     const enriched = posts.map((p) => {
