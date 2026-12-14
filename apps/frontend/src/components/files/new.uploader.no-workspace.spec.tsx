@@ -24,6 +24,8 @@ vi.mock('@uppy/core', () => {
 
     addPreProcessor() {}
 
+    cancelAll() {}
+
     iteratePlugins() {}
 
     use() {}
@@ -123,11 +125,15 @@ const limits = {
   document: { maxBytes: 50 * 1024 * 1024 },
 };
 
-const saveMediaResponse = (status: number, body: Record<string, unknown>) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  json: async () => body,
-});
+const saveMediaResponse = (status: number, body: Record<string, unknown>) => {
+  const payload = () => ({ json: async () => body });
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    clone: payload,
+  };
+};
 
 const noWorkspaceResponse = () =>
   saveMediaResponse(403, {

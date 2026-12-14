@@ -588,8 +588,11 @@ export function useUppyUploader(props: {
             const response = await fetchRef.current('/files/save-media', init);
 
             if (!response.ok) {
-              if (response.status === 403) {
-                const body = await response.json().catch(() => null);
+              if (response.status === 403 && typeof response.clone === 'function') {
+                const body = await response
+                  .clone()
+                  .json()
+                  .catch(() => null);
                 if (body?.error === 'NO_WORKSPACE') {
                   return { name, order, file: null, noWorkspace: true as const };
                 }

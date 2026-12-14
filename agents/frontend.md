@@ -71,7 +71,7 @@ What the fetch wrapper does automatically:
 - A request may set `deferNoWorkspaceRedirect: true` on its `RequestInit` (helpers in
   `components/layout/no.workspace.ts`) to handle a `NO_WORKSPACE` response itself. The uploader's
   per-file `/files/save-media` calls use it because the batch must settle and report the rows that
-  already persisted; the caller then stashes the saved count, routes to `/no-workspace`. The page
+  already persisted; the caller then stashes the saved count and routes to `/no-workspace`. The page
   consumes that count once on mount (removing the stored copy) and shows a persistent notice for the
   visit, so a later visit or another account in the same tab is never shown a stale count. Do not use
   the deferral for ordinary reads.

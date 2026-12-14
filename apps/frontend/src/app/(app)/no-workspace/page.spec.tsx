@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NoWorkspacePage from './page';
 import {
@@ -42,7 +42,7 @@ describe('NoWorkspacePage', () => {
   it('keeps a notice about rows a save batch persisted before the redirect', () => {
     stashNoWorkspaceSavedMedia(2);
 
-    const { unmount } = render(<NoWorkspacePage />);
+    render(<NoWorkspacePage />);
 
     expect(
       screen.getByText('Your upload reached the Files library'),
@@ -52,16 +52,41 @@ describe('NoWorkspacePage', () => {
         '2 files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library.',
       ),
     ).toBeTruthy();
-    // It survives app-shell re-renders during the visit.
-    expect(
-      window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
-    ).not.toBeNull();
-
-    unmount();
-    // Leaving the screen drops the handoff so a later visit is not haunted.
+    // The count is consumed as soon as the screen mounts, before any React
+    // unmount, so a full-page exit cannot leave it stored for the next visit.
     expect(
       window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
     ).toBeNull();
+  });
+
+  it('does not replay the notice after a full-page exit or another account', () => {
+    stashNoWorkspaceSavedMedia(2);
+    render(<NoWorkspacePage />);
+
+    // Sign-out assigns window.location.href, so the tree is discarded without
+    // running effect cleanup. Mount a fresh tree for the next visit in the same
+    // tab without unmounting the previous one.
+    const nextVisit = render(<NoWorkspacePage />);
+
+    expect(
+      within(nextVisit.container).queryByText(
+        'Your upload reached the Files library',
+      ),
+    ).toBeNull();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
+    ).toBeNull();
+
+    // A later batch stashes only its own rows; the earlier count is not added
+    // back to it.
+    stashNoWorkspaceSavedMedia(1);
+    const laterVisit = render(<NoWorkspacePage />);
+
+    expect(
+      within(laterVisit.container).getByText(
+        '1 files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library.',
+      ),
+    ).toBeTruthy();
   });
 
   it('shows no notice when the batch saved nothing', () => {

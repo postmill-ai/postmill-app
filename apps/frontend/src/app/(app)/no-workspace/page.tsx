@@ -1,34 +1,43 @@
 'use client';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import {
-  clearNoWorkspaceSavedMedia,
-  readNoWorkspaceSavedMedia,
+  consumeNoWorkspaceSavedMedia,
+  type NoWorkspaceSavedMediaNotice,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
-// The notice lives in sessionStorage, so read it through React's external-store
-// API: the server snapshot is "nothing saved", and the client re-renders with
-// the real value after hydration instead of tripping a hydration mismatch.
-const subscribeToSavedMediaNotice = () => () => {};
-
-const getSavedMediaCount = () => readNoWorkspaceSavedMedia()?.count ?? 0;
-
-const getServerSavedMediaCount = () => 0;
+/**
+ * One-shot store for the saved-media handoff. The first client snapshot consumes
+ * the sessionStorage entry and keeps the count, so the handoff cannot be replayed
+ * by a later visit or another account in the same tab. Keeping it in a store
+ * (rather than state set from an effect) also keeps the hydration render at the
+ * server snapshot instead of tripping a hydration mismatch.
+ */
+function createSavedMediaNoticeStore() {
+  let notice: NoWorkspaceSavedMediaNotice | null | undefined;
+  const read = () => {
+    if (notice === undefined) {
+      notice = consumeNoWorkspaceSavedMedia();
+    }
+    return notice?.count ?? 0;
+  };
+  return {
+    subscribe: () => () => {},
+    getSnapshot: read,
+  };
+}
 
 export default function NoWorkspacePage() {
   const t = useT();
+  const [noticeStore] = useState(createSavedMediaNoticeStore);
   const savedMediaCount = useSyncExternalStore(
-    subscribeToSavedMediaNotice,
-    getSavedMediaCount,
-    getServerSavedMediaCount
+    noticeStore.subscribe,
+    noticeStore.getSnapshot,
+    () => 0
   );
-
-  // Drop the handoff when the user leaves, so it does not resurface on a later
-  // visit. It stays for the whole visit; app-shell polls re-read the same value.
-  useEffect(() => () => clearNoWorkspaceSavedMedia(), []);
 
   return (
     <main className="min-h-[60vh] flex items-center justify-center p-[24px]">

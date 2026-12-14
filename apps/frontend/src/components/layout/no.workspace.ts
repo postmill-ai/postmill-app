@@ -96,7 +96,7 @@ export function readNoWorkspaceSavedMedia(): NoWorkspaceSavedMediaNotice | null 
   }
 }
 
-/** Drop the pending notice when the screen unmounts. */
+/** Drop the pending notice. */
 export function clearNoWorkspaceSavedMedia(): void {
   if (typeof window === 'undefined') {
     return;
@@ -106,4 +106,17 @@ export function clearNoWorkspaceSavedMedia(): void {
   } catch {
     // Nothing to clear if storage is unavailable.
   }
+}
+
+/**
+ * Read the pending notice and drop it in the same step. The page keeps the
+ * returned count for the visit, so the handoff can never be replayed by a later
+ * visit or by another account in the same tab. A full-page navigation (including
+ * sign-out) does not run React effect cleanup, so the stored copy must not
+ * outlive the read.
+ */
+export function consumeNoWorkspaceSavedMedia(): NoWorkspaceSavedMediaNotice | null {
+  const notice = readNoWorkspaceSavedMedia();
+  clearNoWorkspaceSavedMedia();
+  return notice;
 }

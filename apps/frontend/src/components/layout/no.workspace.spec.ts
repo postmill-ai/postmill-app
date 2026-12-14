@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   NO_WORKSPACE_SAVED_MEDIA_KEY,
   clearNoWorkspaceSavedMedia,
+  consumeNoWorkspaceSavedMedia,
   readNoWorkspaceSavedMedia,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
@@ -81,5 +82,13 @@ describe('NO_WORKSPACE saved-media notice', () => {
     clearNoWorkspaceSavedMedia();
 
     expect(readNoWorkspaceSavedMedia()).toBeNull();
+  });
+
+  it('consumes the notice so a later visit cannot read it again', () => {
+    stashNoWorkspaceSavedMedia(2);
+
+    expect(consumeNoWorkspaceSavedMedia()?.count).toBe(2);
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+    expect(consumeNoWorkspaceSavedMedia()).toBeNull();
   });
 });
