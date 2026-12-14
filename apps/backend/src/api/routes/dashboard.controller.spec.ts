@@ -41,6 +41,25 @@ const summaryFixture = {
   teamMembers: 3,
 };
 
+const allAttentionKinds = [
+  'failed-posts',
+  'channel-health',
+  'pending-approvals',
+  'unread-comments',
+  'schedule-gaps',
+  'budget',
+  'failed-media-jobs',
+  'anomalies',
+];
+
+const manageOnlyPermissions = [
+  'posts:manage',
+  'comments:manage',
+  'billing:manage',
+  'media:manage',
+  'analytics:manage',
+];
+
 describe('DashboardController', () => {
   let dashboardService: {
     getSummary: ReturnType<typeof vi.fn>;
@@ -253,6 +272,37 @@ describe('DashboardController', () => {
     );
   });
 
+  it('returns manage-only attention kinds and plan usage for an owner', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'owner',
+      permissions: manageOnlyPermissions,
+    });
+
+    await controller.getAttention(org, user);
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.arrayContaining(allAttentionKinds),
+      expect.any(Object),
+      undefined,
+    );
+  });
+
+  it('returns all attention kinds and plan usage for a super-admin without an org role', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue(null);
+
+    await controller.getAttention(org, { ...user, isSuperAdmin: true });
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.arrayContaining(allAttentionKinds),
+      expect.any(Object),
+      undefined,
+    );
+  });
+
   it('GET /brief returns the cached brief response', async () => {
     briefService.getCachedBrief.mockResolvedValue({
       brief: 'Already cached',
@@ -275,6 +325,36 @@ describe('DashboardController', () => {
       expect.any(Object),
     );
     expect(result).toEqual({ brief: 'Brief text', generatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('includes manage-only attention kinds and plan usage in an owner brief', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'owner',
+      permissions: manageOnlyPermissions,
+    });
+
+    await controller.generateBrief(org, user);
+
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      expect.arrayContaining(allAttentionKinds),
+      expect.any(Object),
+    );
+  });
+
+  it('includes all attention kinds and plan usage in a super-admin brief without an org role', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue(null);
+    const superAdmin = { ...user, isSuperAdmin: true };
+
+    await controller.generateBrief(org, superAdmin);
+
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      superAdmin,
+      expect.arrayContaining(allAttentionKinds),
+      expect.any(Object),
+    );
   });
 
   describe('GET /schedule', () => {
