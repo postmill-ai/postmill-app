@@ -168,7 +168,13 @@ const applyStyleToRuns = (
   return mergeRuns(out);
 };
 
-const getSelectionOffsets = (elementId: string): { start: number; end: number } | null => {
+/**
+ * The current non-collapsed selection inside an editor, measured in the same
+ * serialized text space as the element's runs. Keeping the DOM measurement
+ * here (rather than `Range.toString()`) means a `<br>` or `div`/`p` line break
+ * counts as the `'\n'` that `applyStyleToRuns` slices.
+ */
+export const getSelectionOffsets = (elementId: string): { start: number; end: number } | null => {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
