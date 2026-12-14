@@ -153,6 +153,7 @@ const setup = (props: Record<string, unknown> = {}) => {
   );
   return {
     uppy: view.result.current,
+    unmount: view.unmount,
     rerender: view.rerender,
     onUploadSuccess,
     onFileUploadSuccess,
@@ -378,5 +379,45 @@ describe('useUppyUploader', () => {
     });
     await waitFor(() => expect(uppy.getFiles()).toHaveLength(0));
     await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+  });
+
+  it('cancels an in-flight upload when the owning editor unmounts', async () => {
+    const { uppy, unmount } = setup({ validateBeforeAdd: true });
+    uppy.addFile(makeFile('cancelled.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+
+    expect(FakeXMLHttpRequest.requests[0].aborted).toBe(true);
+    expect(uppy.getFiles()).toHaveLength(0);
+  });
+
+  it('does not deliver a late completion after unmount', async () => {
+    const { uppy, unmount, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    uppy.addFile(makeFile('late.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-late', 'late.png'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+  });
+
+  it('delivers a completion while the editor is still mounted', async () => {
+    const { uppy, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    uppy.addFile(makeFile('mounted.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-mounted', 'mounted.png'));
+    });
+
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        savedFile('saved-mounted', 'mounted.png'),
+      ])
+    );
   });
 });
