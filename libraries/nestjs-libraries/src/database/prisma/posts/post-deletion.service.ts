@@ -30,6 +30,7 @@ export type RemoteDeletionErrorCode =
 export type RemoteDeletionReasonCode =
   | 'no_releases'
   | 'missing_release_id'
+  | 'recurring_series'
   | 'unsupported_provider';
 
 export type RemoteDeletionChannel = {
@@ -218,19 +219,29 @@ export class PostDeletionService {
         (post) =>
           !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
       );
+      const recurring = integrationPosts.some(
+        (post) =>
+          !post.deletedAt &&
+          post.intervalInDays !== null &&
+          post.intervalInDays !== undefined
+      );
       const provider = this._integrationManager.getSocialIntegrationUnchecked(
         integration.providerIdentifier,
         integration.providerVersion ?? 'v1'
       );
       const supported =
-        !missingRelease && (releases.length === 0 || !!provider?.deletePost);
+        !missingRelease &&
+        !recurring &&
+        (releases.length === 0 || !!provider?.deletePost);
       const reasonCode: RemoteDeletionReasonCode | undefined = supported
         ? undefined
-        : missingRelease
-          ? 'missing_release_id'
-          : releases.length === 0
-            ? 'no_releases'
-            : 'unsupported_provider';
+        : recurring
+          ? 'recurring_series'
+          : missingRelease
+            ? 'missing_release_id'
+            : releases.length === 0
+              ? 'no_releases'
+              : 'unsupported_provider';
 
       return {
         integrationId,
@@ -242,11 +253,13 @@ export class PostDeletionService {
         reasonCode,
         reason: supported
           ? undefined
-          : missingRelease
-            ? 'A published release has no platform ID'
-            : releases.length === 0
-              ? 'No published releases are available to delete'
-              : 'Platform deletion is unavailable for this channel version',
+          : recurring
+            ? 'Delete everywhere is unavailable for recurring series because earlier occurrences may still be online'
+            : missingRelease
+              ? 'A published release has no platform ID'
+              : releases.length === 0
+                ? 'No published releases are available to delete'
+                : 'Platform deletion is unavailable for this channel version',
       };
     });
 

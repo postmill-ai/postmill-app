@@ -11,12 +11,24 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', (
   isUSCitizen: () => false,
 }));
 
-vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  newDayjs: (...args: any[]) => dayjs(...args),
-  getTimezone: () => 'UTC',
-  getTimezoneAbbr: () => 'UTC',
-  getTimezoneLabel: () => 'UTC',
-}));
+const mockZone = vi.hoisted(() => ({ current: null as string | null }));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@postmill-ai/frontend/components/layout/set.timezone')
+    >();
+  return {
+    ...actual,
+    newDayjs: (...args: any[]) =>
+      mockZone.current
+        ? actual.newDayjs(args[0], mockZone.current)
+        : dayjs(...args),
+    getTimezone: () => mockZone.current ?? 'UTC',
+    getTimezoneAbbr: () => 'UTC',
+    getTimezoneLabel: () => 'UTC',
+  };
+});
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
 const mockMutateFn = vi.fn();
@@ -596,6 +608,38 @@ describe('PostDetailModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Duplicate as new post' }));
     expect(onDuplicate).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the published metadata editor without posts:update permission', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.queryByTestId('post-metadata-editor')).toBeNull();
+    expect(screen.getByTestId('post-notes')).toBeTruthy();
+    expect(screen.getByText('Post ID')).toBeTruthy();
+  });
+
+  it('shows the published metadata editor with posts:update permission', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'editor',
+        permissions: ['posts:update'],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.getByTestId('post-metadata-editor')).toBeTruthy();
   });
 
   it('removes full editing and uses Postmill-only removal wording for published posts', () => {
@@ -1229,6 +1273,38 @@ describe('PostDetailModal', () => {
         '/public/v1/posts/post-1/status',
         expect.anything(),
       );
+    });
+
+    it('keeps a draft suggested time at the same wall hour across spring-forward', async () => {
+      mockZone.current = 'America/New_York';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-03-07T13:00:00.000Z'));
+      try {
+        stubData({
+          postData: draftPostData(),
+          bestTimeData: {
+            heatmap: [],
+            bestSlots: [{ day: 1, hour: 9, avgEngagement: 12 }],
+          },
+        });
+        render(<PostDetailModal postId="post-1" />);
+        fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        const suggestions = screen.getByText('Suggested times').parentElement!;
+        fireEvent.click(suggestions.querySelector('button')!);
+
+        await waitFor(() =>
+          expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+            method: 'PUT',
+            body: JSON.stringify({
+              date: '2026-03-09T13:00:00',
+              action: 'update',
+            }),
+          }),
+        );
+      } finally {
+        vi.useRealTimers();
+        mockZone.current = null;
+      }
     });
 
     it('shows best-time empty and failure states', () => {

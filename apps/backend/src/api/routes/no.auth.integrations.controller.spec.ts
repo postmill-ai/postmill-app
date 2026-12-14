@@ -8,6 +8,7 @@ const {
   requireClientInformation,
   createOrUpdateIntegration,
   checkPreviousConnections,
+  getIntegrationById,
   saveProviderPage,
   getOrgById,
   startRefreshWorkflow,
@@ -20,6 +21,7 @@ const {
   requireClientInformation: vi.fn(),
   createOrUpdateIntegration: vi.fn(),
   checkPreviousConnections: vi.fn(),
+  getIntegrationById: vi.fn(),
   saveProviderPage: vi.fn(),
   getOrgById: vi.fn(),
   startRefreshWorkflow: vi.fn(),
@@ -55,6 +57,7 @@ vi.mock(
     IntegrationService: class {
       createOrUpdateIntegration = createOrUpdateIntegration;
       checkPreviousConnections = checkPreviousConnections;
+      getIntegrationById = getIntegrationById;
       saveProviderPage = saveProviderPage;
     },
   })
@@ -172,6 +175,7 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
       customInstanceDetails: 'c',
     });
     checkPreviousConnections.mockResolvedValue(false);
+    getIntegrationById.mockResolvedValue(null);
     startRefreshWorkflow.mockResolvedValue(undefined);
 
     controller = new NoAuthIntegrationsController(
@@ -344,6 +348,41 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
         body('state-3', { refresh: authDetails.id })
       )
     ).rejects.toThrow('Invalid or expired state');
+  });
+
+  it('customFields refresh: resolves a row ID to the matching provider account ID', async () => {
+    const provider = makeProvider({ customFields: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    getIntegrationById.mockResolvedValue({ internalId: authDetails.id });
+    redisStore.set('organization:state-row', 'org-1');
+    redisStore.set('refresh:state-row', 'row-cuid-1');
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-row', { refresh: 'row-cuid-1' })
+    );
+
+    expect(getIntegrationById).toHaveBeenCalledWith('org-1', 'row-cuid-1');
+    expect(createOrUpdateIntegration.mock.calls[0][6]).toBe(authDetails.id);
+    expect(redisStore.has('refresh:state-row')).toBe(false);
+  });
+
+  it('customFields refresh: rejects a provider account that does not match the row', async () => {
+    const provider = makeProvider({ customFields: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    getIntegrationById.mockResolvedValue({ internalId: 'other-account' });
+    redisStore.set('organization:state-mismatch', 'org-1');
+    redisStore.set('refresh:state-mismatch', 'row-cuid-1');
+
+    await expect(
+      controller.connectSocialMedia(
+        'testprovider',
+        body('state-mismatch', { refresh: 'row-cuid-1' })
+      )
+    ).rejects.toThrow('Please refresh the channel that needs to be refreshed');
+
+    expect(getIntegrationById).toHaveBeenCalledWith('org-1', 'row-cuid-1');
+    expect(createOrUpdateIntegration).not.toHaveBeenCalled();
   });
 
   it('externalUrl provider: merges the stashed dynamic credentials into authenticate and persists them encrypted', async () => {

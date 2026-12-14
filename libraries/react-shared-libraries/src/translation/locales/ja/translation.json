@@ -6825,6 +6825,7 @@
   "deletion_capabilities_failed": "プラットフォームの削除可否を確認できませんでした。閉じて再試行してください。",
   "remote_delete_reason_no_releases": "削除可能な公開投稿がありません",
   "remote_delete_reason_missing_release_id": "公開投稿の一部にプラットフォームIDがありません",
+  "remote_delete_reason_recurring_series": "以前の投稿がまだオンラインに残っている可能性があるため、繰り返しシリーズでは「すべてから削除」を利用できません",
   "remote_delete_reason_unsupported_provider": "このチャンネルバージョンではプラットフォームの削除は利用できません",
   "remote_delete_error_reconnect_required": "このチャンネルを再接続してから削除を再試行してください",
   "remote_delete_error_permission_denied": "接続されたアカウントにはこのコンテンツを削除する権限がありません",

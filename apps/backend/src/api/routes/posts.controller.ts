@@ -336,7 +336,7 @@ export class PostsController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: ValidatePostsDto
   ) {
-    return this._postsService.validatePosts(org.id, body?.posts || []);
+    return this._postsService.validatePosts(org.id, body?.posts || [], body?.type);
   }
 
   @Post('/')

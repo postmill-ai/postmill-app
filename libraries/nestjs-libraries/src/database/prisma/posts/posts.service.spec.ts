@@ -1020,6 +1020,30 @@ describe('draft completeness guards', () => {
     expect(integrationService.getIntegrationById).not.toHaveBeenCalled();
   });
 
+  it('preflights a channel-less draft using the outer draft type', async () => {
+    const { service, integrationService } = makePostsService({
+      integrationService: {
+        getIntegrationsByIds: vi.fn().mockResolvedValue([]),
+      },
+    });
+
+    const response = await service.preflightCheck('org-1', {
+      type: 'draft',
+      posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+    } as any);
+
+    expect(response.results[0]).toMatchObject({
+      integrationId: '',
+      identifier: 'draft',
+      valid: true,
+      warnings: [],
+      blocks: [],
+      findings: [],
+    });
+    expect(response.passed).toBe(true);
+    expect(integrationService.getIntegrationById).not.toHaveBeenCalled();
+  });
+
   it('persists a channel-less draft without provider resolution or workflow dispatch', async () => {
     const { service, integrationManager, postRepository } = makePostsService();
     postRepository.createOrUpdatePost.mockResolvedValue({

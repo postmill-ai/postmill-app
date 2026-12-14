@@ -6830,6 +6830,7 @@
   "deletion_capabilities_failed": "Impossible de vérifier la disponibilité de la suppression sur les plateformes. Fermez et réessayez.",
   "remote_delete_reason_no_releases": "Aucune publication disponible à supprimer",
   "remote_delete_reason_missing_release_id": "Une publication publiée n'a pas d'identifiant plateforme",
+  "remote_delete_reason_recurring_series": "La suppression partout n’est pas disponible pour les séries récurrentes, car les occurrences précédentes peuvent encore être en ligne",
   "remote_delete_reason_unsupported_provider": "La suppression de la plateforme n'est pas disponible pour cette version de canal",
   "remote_delete_error_reconnect_required": "Reconnectez ce canal, puis réessayez la suppression",
   "remote_delete_error_permission_denied": "Le compte connecté n'est pas autorisé à supprimer ce contenu",

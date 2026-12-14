@@ -9,6 +9,7 @@ import { PublicIntegrationsController } from './public.integrations.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
@@ -110,6 +111,54 @@ describe('PublicIntegrationsController.deletePost — 4.2b unknown-id guard', ()
     const { ctrl, postsService } = make({ group: 'grp-1' });
     await ctrl.deletePost(org, 'p-1');
     expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'grp-1');
+  });
+});
+
+describe('PublicIntegrationsController.changePostStatus — imported post guard', () => {
+  it('rejects an imported published post before changing state or dispatching a workflow', async () => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue({
+        id: 'imported-1',
+        creationMethod: 'IMPORT',
+        state: 'PUBLISHED',
+        publishDate: new Date('2030-01-01T00:00:00.000Z'),
+        integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+      }),
+      changeState: vi.fn(),
+    };
+    const postsService = new PostsService(
+      postRepository as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const startWorkflow = vi.spyOn(postsService, 'startWorkflow').mockResolvedValue(undefined);
+    const ctrl = new PublicIntegrationsController(
+      {} as any,
+      postsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'imported-1', { status: 'schedule' }),
+    ).rejects.toMatchObject({ status: 400, message: 'Imported posts are read-only' });
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
   });
 });
 

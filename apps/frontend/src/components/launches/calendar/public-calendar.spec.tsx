@@ -117,6 +117,36 @@ describe('PublicCalendar', () => {
     ));
   });
 
+  it('allows only one review while either action is in flight', async () => {
+    let resolveReview!: (response: { ok: boolean }) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => {
+      resolveReview = resolve;
+    }));
+    render(<PublicCalendar token="token" />);
+    selectPost();
+    fireEvent.change(screen.getByLabelText('Your name'), { target: { value: 'Client Name' } });
+
+    const approve = screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+    const requestChanges = screen.getByRole('button', { name: 'Request changes' }) as HTMLButtonElement;
+    fireEvent.click(approve);
+    fireEvent.click(requestChanges);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/public/calendar-share/token/posts/opaque-reference/approve',
+      { method: 'POST', body: JSON.stringify({ name: 'Client Name' }) },
+    );
+    expect(approve.disabled).toBe(true);
+    expect(requestChanges.disabled).toBe(true);
+
+    resolveReview({ ok: true });
+    await waitFor(() => expect(mutateMock).toHaveBeenCalledOnce());
+    await waitFor(() => {
+      expect(approve.disabled).toBe(false);
+      expect(requestChanges.disabled).toBe(false);
+    });
+  });
+
   it('shows saved client review details and removes completed approval actions', () => {
     calendarData = data([post({
       approvalStatus: 'approved',

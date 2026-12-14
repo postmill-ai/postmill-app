@@ -3953,10 +3953,13 @@ test.describe('Designer mobile workspace', () => {
     await inspector.getByRole('button', { name: 'Expand', exact: true }).click();
     await expect(inspector).toHaveClass(/h-\[65dvh\]/);
     const viewportHeight = await page.evaluate(() => window.innerHeight);
+    await expect.poll(() => inspector.evaluate((element) => element.getBoundingClientRect().height))
+      .toBeCloseTo(viewportHeight * 0.65, 0);
     const inspectorHeight = await inspector.evaluate((element) => element.getBoundingClientRect().height);
-    const canvasHeight = (await page.getByRole('application', { name: 'Design canvas', exact: true }).boundingBox())!.height;
-    expect(inspectorHeight).toBeCloseTo(viewportHeight * 0.65, 0);
-    expect(canvasHeight).toBeGreaterThanOrEqual(viewportHeight * 0.8);
+    const designCanvas = page.getByRole('application', { name: 'Design canvas', exact: true });
+    await expect(designCanvas).toBeVisible();
+    await expect.poll(async () => (await designCanvas.boundingBox())!.height)
+      .toBeGreaterThanOrEqual(viewportHeight * 0.8);
     expect(viewportHeight - inspectorHeight).toBeGreaterThanOrEqual(100);
 
     const inspectorContent = inspector.locator(':scope > div').last();

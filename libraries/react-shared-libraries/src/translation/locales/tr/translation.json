@@ -6825,6 +6825,7 @@
   "deletion_capabilities_failed": "Platform silme kullanılabilirliği kontrol edilemedi. Kapatıp tekrar deneyin.",
   "remote_delete_reason_no_releases": "Silinecek yayınlanmış gönderi yok",
   "remote_delete_reason_missing_release_id": "Yayınlanan bir gönderinin platform kimliği yok",
+  "remote_delete_reason_recurring_series": "Önceki tekrarlar hâlâ çevrimiçi olabileceğinden yinelenen seriler için her yerden silme kullanılamaz",
   "remote_delete_reason_unsupported_provider": "Bu kanal sürümü için platform silme kullanılamıyor",
   "remote_delete_error_reconnect_required": "Bu kanalı yeniden bağlayın, ardından silme işlemini tekrar deneyin",
   "remote_delete_error_permission_denied": "Bağlı hesabın bu içeriği silme izni yok",

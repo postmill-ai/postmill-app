@@ -32,12 +32,13 @@ interface LineChartProps {
    */
   campaignBands?: CampaignBand[];
   /**
-   * Optional display formatter for the x-axis ticks and tooltip title. Series
-   * dates stay ISO `YYYY-MM-DD` (so the year is never guessed); callers that
-   * need localized labels (Home's `chart_date_format`) pass one here. Defaults
-   * to `formatAnalyticsDate`.
+   * Optional display formatter for the x-axis ticks and, unless overridden by
+   * `formatTooltipDate`, the tooltip title. Series dates stay ISO `YYYY-MM-DD`
+   * (so the year is never guessed). Defaults to `formatAnalyticsDate`.
    */
   formatDate?: (date: string, compact: boolean) => string;
+  /** Optional tooltip-only formatter; x-axis ticks still use `formatDate`. */
+  formatTooltipDate?: (date: string) => string;
 }
 
 export const LineChart: FC<LineChartProps> = ({
@@ -50,6 +51,7 @@ export const LineChart: FC<LineChartProps> = ({
   onPointClick,
   campaignBands,
   formatDate,
+  formatTooltipDate,
 }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
@@ -76,7 +78,12 @@ export const LineChart: FC<LineChartProps> = ({
   const formatDateRef = useRef(formatDate);
   useEffect(() => {
     formatDateRef.current = formatDate;
+    chartRef.current?.update();
   }, [formatDate]);
+  const formatTooltipDateRef = useRef(formatTooltipDate);
+  useEffect(() => {
+    formatTooltipDateRef.current = formatTooltipDate;
+  }, [formatTooltipDate]);
 
   useEffect(() => {
     if (!ref.current) return;
@@ -257,7 +264,11 @@ export const LineChart: FC<LineChartProps> = ({
             callbacks: {
               title(items) {
                 const label = items[0]?.label;
-                return label ? (formatDateRef.current ?? formatAnalyticsDate)(label, false) : '';
+                if (!label) return '';
+                if (formatTooltipDateRef.current) {
+                  return formatTooltipDateRef.current(label);
+                }
+                return (formatDateRef.current ?? formatAnalyticsDate)(label, false);
               },
               label(context) {
                 const label = context.dataset.label || '';
@@ -280,6 +291,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     return () => {
       chartRef.current?.destroy();
+      chartRef.current = null;
     };
   }, [series, comparisonSeries, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 

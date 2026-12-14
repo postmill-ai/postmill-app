@@ -357,6 +357,36 @@ describe('PostsRepository', () => {
         })
       );
     });
+
+    it('derives media types and preserves repeat intervals without raw image JSON', async () => {
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          id: 'video',
+          intervalInDays: 7,
+          image: JSON.stringify([{ path: '/uploads/movie.mp4' }]),
+        },
+        {
+          id: 'still',
+          intervalInDays: null,
+          image: JSON.stringify([{ path: '/uploads/photo.png' }]),
+        },
+        { id: 'empty', intervalInDays: null, image: null },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      const result = await repository.getUndatedDrafts('org-1');
+
+      expect(findMany.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ image: true, intervalInDays: true })
+      );
+      expect(result).toEqual([
+        { id: 'video', intervalInDays: 7, mediaType: 'video' },
+        { id: 'still', intervalInDays: null, mediaType: 'image' },
+        { id: 'empty', intervalInDays: null, mediaType: 'none' },
+      ]);
+      expect(result.every((draft) => !('image' in draft))).toBe(true);
+    });
   });
 
   describe('getComments', () => {
@@ -945,5 +975,34 @@ describe('group date changes', () => {
       pausedAt: null,
     });
     expect(update.mock.calls[0][0].where.state).toBeUndefined();
+  });
+});
+
+describe('getRecurringPublishedPosts', () => {
+  it('selects recurring series integration ids for pause channel counts', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany } } };
+
+    await repository.getRecurringPublishedPosts('org-1');
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        publishDate: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: { providerIdentifier: true, providerVersion: true },
+        },
+      },
+    });
   });
 });

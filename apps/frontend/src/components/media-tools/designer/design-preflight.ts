@@ -290,7 +290,7 @@ export const analyzeDesignerPreflight = (
     const width = clip.width || 1;
     const height = clip.height || 1;
     const align = clip.align || 'left';
-    const text = clip.text;
+    const text = textForOrientation(clip.text, clip.textOrientation);
     const all = layoutVideoText(text, width, Number.MAX_SAFE_INTEGER, fontSize, (line) => measure(line, fontSize), align);
     const visible = layoutVideoText(text, width, height, fontSize, (line) => measure(line, fontSize), align);
     let left = Infinity;
