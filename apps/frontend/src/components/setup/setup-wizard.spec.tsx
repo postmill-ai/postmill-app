@@ -98,6 +98,30 @@ describe('SetupWizard', () => {
     expect(screen.queryByTestId('step-import')).toBeNull();
   });
 
+  it('keeps the footer and its action row wrapping on narrow screens', () => {
+    summaryData = { aiProviderActive: true };
+    window.sessionStorage.setItem('setup:step', 'extras');
+    renderWizard();
+
+    // The fixed 64px bar used to squeeze its links and buttons into one
+    // unreadable row on phones. The footer must grow into rows instead, and
+    // the actions must wrap so a long (localized) label can never push the
+    // row past the viewport.
+    const back = screen.getByRole('button', { name: 'Back' });
+    const leftGroup = back.parentElement as HTMLElement;
+    const footer = leftGroup.parentElement as HTMLElement;
+    const actions = screen.getByRole('button', { name: 'Finish setup' })
+      .parentElement as HTMLElement;
+
+    expect(footer.className).toContain('mobile:h-auto');
+    expect(footer.className).toContain('mobile:flex-col');
+    expect(footer.className).toContain('mobile:items-stretch');
+    expect(leftGroup.className).toContain('mobile:flex-col');
+    expect(back.className).toContain('mobile:self-start');
+    expect(actions.className).toContain('mobile:justify-end');
+    expect(actions.className).toContain('mobile:flex-wrap');
+  });
+
   it('opens the guide beside the current step and updates it when the step changes', () => {
     permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
     renderWizard();
