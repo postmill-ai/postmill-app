@@ -1846,19 +1846,38 @@ export class PostsRepository {
     });
   }
 
+  /**
+   * Campaign drafts created before the approval flow — or tagged into a campaign
+   * without one — carry no stored approval status. The campaign UI and the
+   * scheduling gate already treat those as pending, so the dashboard must too;
+   * a plain (non-campaign) draft has no approval flow and stays excluded.
+   */
+  private _pendingApprovalWhere(orgId: string): Prisma.PostWhereInput {
+    return {
+      organizationId: orgId,
+      state: State.DRAFT,
+      deletedAt: null,
+      parentPostId: null,
+      AND: [
+        {
+          OR: [
+            { integrationId: null },
+            { integration: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          OR: [
+            { approvalStatus: 'pending' },
+            { approvalStatus: null, campaignId: { not: null } },
+          ],
+        },
+      ],
+    };
+  }
+
   getPendingApprovalPosts(orgId: string, limit: number) {
     return this._post.model.post.findMany({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        OR: [
-          { integrationId: null },
-          { integration: { deletedAt: null, organizationId: orgId } },
-        ],
-      },
+      where: this._pendingApprovalWhere(orgId),
       orderBy: { createdAt: 'asc' },
       take: limit,
       select: {
@@ -1886,17 +1905,7 @@ export class PostsRepository {
 
   getPendingApprovalPostCount(orgId: string) {
     return this._post.model.post.count({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        OR: [
-          { integrationId: null },
-          { integration: { deletedAt: null, organizationId: orgId } },
-        ],
-      },
+      where: this._pendingApprovalWhere(orgId),
     });
   }
 
