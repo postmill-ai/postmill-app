@@ -47,6 +47,7 @@ describe('docs/operations-guide/docker.md', () => {
 
     expect(example).toBeDefined();
     expect(example).toContain('proxy_http_version 1.1;');
+    expect(example).toContain('client_max_body_size 2G;');
     expect(example).toContain('proxy_set_header Upgrade $http_upgrade;');
     expect(example).toContain(
       'proxy_set_header Connection $connection_upgrade;'
