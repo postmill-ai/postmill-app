@@ -171,6 +171,11 @@ super-admin branch to the billing path.
   only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
   candidate is failed without charging, so each fallback attempt cannot debit the org for
   work the provider did not accept — and an all-failed run has zero net spend.
+- **Video edit jobs follow the same submit-then-charge order.**
+  `AiMediaService.upscaleVideo` / `removeVideoBackground` create the pending `AIMediaJob`
+  before calling the provider and charge only after the provider accepts. A failure writing
+  the job row or attaching the provider reference is terminal for that request — it never
+  falls through and submits (and charges) a second provider.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
