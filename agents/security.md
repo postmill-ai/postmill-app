@@ -128,6 +128,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
+- Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
+  strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
+  purpose claim; any `purpose` other than `invite` is rejected.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
