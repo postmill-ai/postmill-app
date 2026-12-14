@@ -454,7 +454,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     (updates: Partial<VideoClip>) => {
       // Locked tracks stay inspectable but read-only: no write, no toast, no
       // empty history entry.
-      if (locked) return;
+      if (locked) return false;
       const st = store.getState();
       // A rejected write used to vanish silently — the inspector looked alive
       // but nothing landed. Say so.
@@ -463,22 +463,29 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-        return;
+        return false;
       }
       st.pushHistory(clipPatchHistoryLabel(updates));
+      return true;
     },
     [locked, store, outputIndex, trackId, clipId, toaster, translate],
   );
 
   // Continuous controls (sliders, keyframe drags) write silently per tick and
   // commit ONE history entry on release — the same discipline
-  // `updateElementsSilent` gives the element inspector.
+  // `updateElementsSilent` gives the element inspector. Return the store's
+  // acceptance so gradient controls can skip the release commit when the write
+  // was rejected (a frozen output), instead of pushing an unchanged snapshot.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
-      if (locked) return;
-      if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
+      if (locked) return false;
+      const accepted = store
+        .getState()
+        .updateClipSilent(outputIndex, trackId, clipId, updates);
+      if (accepted) {
         pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
       }
+      return accepted;
     },
     [locked, store, outputIndex, trackId, clipId],
   );
@@ -489,10 +496,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     pendingClipHistoryLabel.current = null;
   }, [locked, store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
-    if (commit) {
-      updateClip(updates);
-      return true;
-    }
+    if (commit) return updateClip(updates);
     return updateClipSilent(updates);
   }, [updateClip, updateClipSilent]);
 
