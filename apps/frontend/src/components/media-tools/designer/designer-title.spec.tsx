@@ -96,4 +96,26 @@ describe('DesignerTitle', () => {
     await waitFor(() => expect(toastShow).toHaveBeenCalledWith('Folders unavailable', 'warning'));
     expect(openModal).not.toHaveBeenCalled();
   });
+
+  it('replaces a throttled folder load with the rate-limit notice', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }),
+    });
+    render(
+      <DesignerTitle store={createDesignerStore()} applyingFilters={false} onMoveFolder={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move to folder' }));
+    await waitFor(() => expect(toastShow).toHaveBeenCalledWith(
+      'Too many requests. Please slow down and try again in a moment.',
+      'warning'
+    ));
+    expect(toastShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('ThrottlerException'),
+      expect.anything()
+    );
+    expect(openModal).not.toHaveBeenCalled();
+  });
 });
