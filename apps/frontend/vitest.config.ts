@@ -107,6 +107,7 @@ export default defineConfig({
       'src/components/layout/use-ai-active.spec.{ts,tsx}',
       'src/components/layout/top.menu.spec.{ts,tsx}',
       'src/components/layout/layout.context.spec.{ts,tsx}',
+      'src/components/layout/layout.context.decision.spec.{ts,tsx}',
       'src/components/layout/preferred-language.client.spec.{ts,tsx}',
       'src/components/layout/html.component.spec.{ts,tsx}',
       'src/components/layout/language.component.spec.{ts,tsx}',

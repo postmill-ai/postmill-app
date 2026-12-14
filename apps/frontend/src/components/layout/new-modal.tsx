@@ -542,15 +542,29 @@ export const useDecisionModal = () => {
       newRes = undefined as any,
     } = {}) => {
       return new Promise<boolean>((res) => {
+        // `areYouSure` hands its own resolver in through the emitter, while the
+        // caller of `open` awaits the inner promise. Every close route must
+        // settle both: Escape, the header close button, and a backdrop click
+        // only run `onClose`, so resolving the inner promise alone left the
+        // awaited decision (the 402/406 dialog in the fetch wrapper) pending
+        // forever. Settle once, so an explicit choice that also closes the
+        // modal cannot overwrite it.
+        let settled = false;
+        const settle = (value: boolean) => {
+          if (settled) return;
+          settled = true;
+          res(value);
+          newRes?.(value);
+        };
         modals.openModal({
           title,
           askClose: false,
-          onClose: () => res(false),
+          onClose: () => settle(false),
           children: (
             <DecisionModal
               onlyApprove={onlyApprove}
               approveDanger={approveDanger}
-              resolution={(value) => (newRes ? newRes(value) : res(value))}
+              resolution={settle}
               description={description}
               approveLabel={approveLabel}
               cancelLabel={cancelLabel}
