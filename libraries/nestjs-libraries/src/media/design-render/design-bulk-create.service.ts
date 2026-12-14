@@ -890,7 +890,11 @@ export class DesignBulkCreateService extends DesignBulkService {
         inputJson: JSON.stringify(results),
         error: null,
       });
-      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length);
+      // The Bulk Create dialog only polls while it is mounted; closing it (or
+      // the tab) loses the only in-product signal that the batch finished.
+      // Persist an initiator-targeted notice so the designs and ZIP remain
+      // discoverable after a stopped poll.
+      await this._notifyBulkCreateCompleted(orgId, jobId, payload, designIds.length, artifactPath);
     } catch (error) {
       await this._rollbackBulkCreate(
         orgId,
@@ -921,20 +925,48 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
   }
 
-  private async notifyBulkCreateCompleted(
-    job: { id: string; organizationId: string; userId?: string | null },
-    userId: string | undefined,
-    created: number
+  /**
+   * Persist a completion notice for the member who started the batch. The
+   * dialog's status poll dies with the dialog, so closing it mid-run would
+   * otherwise leave the finished designs and ZIP discoverable only by browsing
+   * Files or the batches list. Best-effort: a notification failure never
+   * changes the recorded completion, and delivery is restricted to the
+   * initiator instead of fanning out to the whole organization.
+   */
+  private async _notifyBulkCreateCompleted(
+    orgId: string,
+    jobId: string,
+    payload: DesignBulkCreatePayload,
+    created: number,
+    artifactUrl: string,
   ): Promise<void> {
-    await this._notifyBulkCreate({
-      orgId: job.organizationId,
-      userId: userId ?? job.userId ?? undefined,
-      jobId: job.id,
-      title: 'Bulk Create finished',
-      message: `${created} ${created === 1 ? 'design' : 'designs'} and the batch ZIP are ready in Files.`,
-      link: '/files',
-      metadata: { exportOutcome: 'completed', created },
-    });
+    if (!payload.userId) return;
+    const link = payload.batchId
+      ? `/media/designer?batchId=${encodeURIComponent(payload.batchId)}`
+      : '/media/designer';
+    const designs = `${created} design${created === 1 ? '' : 's'}`;
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'Bulk Create finished',
+        message: `Bulk Create "${payload.nameBase}" finished: ${designs} and the batch ZIP are ready. The ZIP is in the batch folder in Files.`,
+        link,
+        metadata: {
+          mediaJobId: jobId,
+          batchId: payload.batchId,
+          folderId: payload.folderId,
+          designCount: created,
+          artifactUrl,
+        },
+        targetUserIds: [payload.userId],
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${jobId}: completion notification failed: ${(err as Error)?.message}`
+      );
+    }
   }
 
   /** Announce a failed batch. Best-effort; never changes the job outcome. */

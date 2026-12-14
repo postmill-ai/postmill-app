@@ -1027,24 +1027,32 @@ describe('DesignBulkCreateService processing', () => {
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(false);
   });
 
-  it('notifies the initiator with the batch outcome even after the dialog poll stopped', async () => {
+  it('persists an initiator-targeted completion notice for the finished batch', async () => {
     const { service, notificationService } = makeService();
     seedPayload();
 
     await service.processBulkCreate('job-1');
 
-    expect(notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orgId: 'org-1',
-        category: 'media',
-        title: 'Bulk Create finished',
-        message: expect.stringContaining('2 designs'),
-        link: '/files',
-        targetUserIds: ['user-1'],
-        channels: { email: false, push: false, inApp: true },
-        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
-      })
-    );
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(notificationService.notify).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Bulk Create finished',
+      message: expect.stringContaining('Campaign'),
+      link: '/media/designer?batchId=batch-1',
+      metadata: expect.objectContaining({
+        mediaJobId: 'job-1',
+        batchId: 'batch-1',
+        folderId: 'batch-folder',
+        designCount: 2,
+        artifactUrl: '/uploads/org/artifact-9',
+      }),
+      targetUserIds: ['user-1'],
+      channels: { email: false, push: false, inApp: true },
+    });
+    const { message } = notificationService.notify.mock.calls[0][0];
+    expect(message).toContain('2 designs');
+    expect(message).toContain('ZIP');
   });
 
   it('notifies the initiator when the batch fails', async () => {
@@ -1054,6 +1062,9 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
+    expect(notificationService.notify).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Bulk Create finished' })
+    );
     expect(notificationService.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Bulk Create failed',
@@ -1071,6 +1082,7 @@ describe('DesignBulkCreateService processing', () => {
 
     await expect(service.processBulkCreate('job-1')).resolves.toBeUndefined();
 
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
     expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
       'org-1',
       'job-1',
