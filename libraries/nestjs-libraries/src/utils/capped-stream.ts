@@ -40,9 +40,8 @@ export async function readResponseCapped(
       const b = Buffer.from(chunk);
       total += b.length;
       if (total > maxBytes) {
-        // Best-effort: cancel the underlying stream to stop the transfer.
-        (body as { destroy?: () => void; cancel?: () => void }).destroy?.();
-        (body as { cancel?: () => void }).cancel?.();
+        // Async-iterator return cancels WHATWG streams; Node streams need destroy.
+        (body as { destroy?: () => void }).destroy?.();
         throw new Error(reason);
       }
       chunks.push(b);

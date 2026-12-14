@@ -13,6 +13,11 @@ import {
 } from '@nestjs/common';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
 import {
+  checkUploadLimit,
+  UPLOAD_LIMITS,
+} from '@postmill-ai/nestjs-libraries/upload/upload-limits';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
   ApiBearerAuth,
   ApiHeader,
   ApiQuery,
@@ -112,7 +117,11 @@ export class PublicIntegrationsController {
       'Optional. Repeats with the same key within 24h replay the first response instead of re-uploading.',
   })
   @ApiResponse({ status: 201, description: 'The saved file record.' })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: UPLOAD_LIMITS.maxBytes },
+    })
+  )
   async uploadSimple(
     @GetOrgFromRequest() org: Organization,
     // The pipe must be bound to the FILE param, never via @UsePipes: method-scoped
@@ -143,13 +152,37 @@ export class PublicIntegrationsController {
     if (!response.ok) {
       throw new HttpException({ msg: 'Failed to fetch URL' }, 400);
     }
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const tooLarge = `File size exceeds the maximum allowed size of ${UPLOAD_LIMITS.maxBytes} bytes.`;
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > UPLOAD_LIMITS.maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new HttpException({ msg: tooLarge }, 400);
+    }
+
+    let buffer: Buffer;
+    try {
+      buffer = await readResponseCapped(
+        response,
+        UPLOAD_LIMITS.maxBytes,
+        tooLarge,
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message === tooLarge) {
+        throw new HttpException({ msg: tooLarge }, 400);
+      }
+      throw error;
+    }
+
     const detected = await fromBuffer(buffer);
     if (!detected || !PUBLIC_API_ALLOWED_MIME.has(detected.mime)) {
       throw new HttpException({ msg: 'Unsupported file type.' }, 400);
     }
     const mimetype = detected.mime;
     const ext = detected.ext;
+    const limitCheck = checkUploadLimit({ size: buffer.length, mimetype });
+    if (!limitCheck.ok) {
+      throw new HttpException({ msg: limitCheck.reason }, 400);
+    }
 
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile({
