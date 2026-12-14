@@ -214,7 +214,11 @@ export class NotificationService {
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
         organizationId: orgId,
-        targetUserId: inAppTargetUserId,
+        // Never scope the shared row to a user filtered out of the fan-out.
+        targetUserId:
+          inAppTargetUserId && inAppUserIds.includes(inAppTargetUserId)
+            ? inAppTargetUserId
+            : undefined,
         type: category,
         title,
         content: message,
@@ -649,6 +653,49 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A Transloadit batch persisted some of its artifacts even though a sibling
+   * save request failed. The uploader's warning toast is transient and the
+   * composer may already have closed, so record the saved rows as a durable
+   * in-app notice. Email/push/comms stay off: this is a library-state notice,
+   * not a campaign.
+   */
+  async notifyMediaSaved(params: {
+    orgId: string;
+    userId: string;
+    files: string[];
+    total?: number;
+  }) {
+    if (params.files.length === 0) return;
+
+    const total = Math.max(params.total ?? params.files.length, params.files.length);
+    const visible = params.files
+      .slice(0, 3)
+      // Escape markup and defuse URL schemes: the notification list linkifies
+      // bare URLs, and a file name must never turn into a clickable phish.
+      .map((name) => this._escapeHtml(name).replace(/:\/\//g, '&#58;//'))
+      .join(', ');
+    const files = total > 3 ? `${visible} +${total - 3}` : visible;
+
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title: 'Files were added to your media library',
+      message: `These uploads were saved to Files: ${files}. Another file in the same upload could not be saved.`,
+      link: '/files',
+      metadata: {
+        source: 'save-media',
+        outcome: 'saved',
+        files: params.files,
+        total,
+      },
+      targetUserIds: [params.userId],
+      // Private to the uploader: the file names describe their own library
+      // receipt and must not appear in every org member's notification list.
+      inAppTargetUserId: params.userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;

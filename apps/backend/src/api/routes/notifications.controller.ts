@@ -25,6 +25,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
 import { DesignerExportCompleteDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/designer-export-complete.dto';
+import { ReportMediaSavedDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/report-media-saved.dto';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 
 @ApiTags('Notifications')
@@ -72,6 +73,26 @@ export class NotificationsController {
       organization.id,
       user.id
     );
+  }
+
+  /**
+   * Record rows that a partially failed save-media batch did persist. Only the
+   * uploader is targeted; this is their library activity, not an org event.
+   */
+  @Post('/media-saved')
+  @Throttle({ default: { limit: 120, ttl: 3600000 } })
+  async mediaSaved(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() organization: Organization,
+    @Body() body: ReportMediaSavedDto
+  ) {
+    await this._notificationsService.notifyMediaSaved({
+      orgId: organization.id,
+      userId: user.id,
+      files: body.files,
+      total: body.total,
+    });
+    return { success: true };
   }
 
   @Patch('/:id/read')

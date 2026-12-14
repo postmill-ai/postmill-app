@@ -195,6 +195,75 @@ describe('NotificationService', () => {
     );
   });
 
+  it('targets the in-app row to one user without fanning out to teammates', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'uploader', email: 'uploader@b.com' } },
+        { user: { id: 'teammate', email: 'teammate@b.com' } },
+      ],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Files were added to your media library',
+      message: 'These uploads were saved to Files: a.png.',
+      targetUserIds: ['uploader'],
+      inAppTargetUserId: 'uploader',
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1);
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        targetUserId: 'uploader',
+        recipientUserIds: ['uploader'],
+        type: 'media',
+      })
+    );
+  });
+
+  it('does not target the shared row to a user filtered out of the fan-out', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'uploader', email: 'uploader@b.com' } },
+        { user: { id: 'teammate', email: 'teammate@b.com' } },
+      ],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Subject',
+      message: 'Message',
+      targetUserIds: ['uploader'],
+      inAppTargetUserId: 'teammate',
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ targetUserId: undefined })
+    );
+  });
+
+  it('leaves the in-app row org-wide when no target user is given', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ targetUserId: undefined })
+    );
+  });
+
   it('sends digest emails immediately when frequency is instant', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
@@ -915,6 +984,58 @@ describe('NotificationService', () => {
       });
 
       await service.notifyMediaProviderQuota('org-1', 'fal');
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notifyMediaSaved', () => {
+    it('records one durable in-app media notice for the uploader and escapes names', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaved({
+        orgId: 'org-1',
+        userId: 'user-1',
+        files: [
+          'a.png',
+          '<img src=x onerror=alert(1)>.png',
+          'https://evil.example/x.png',
+          'd.png',
+        ],
+        total: 6,
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'Files were added to your media library',
+          link: '/files',
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
+          channels: { email: false, push: false, inApp: true, comms: false },
+          metadata: expect.objectContaining({
+            source: 'save-media',
+            outcome: 'saved',
+            total: 6,
+          }),
+        })
+      );
+      const message = notifySpy.mock.calls[0][0].message;
+      expect(message).toContain(
+        'a.png, &lt;img src=x onerror=alert(1)&gt;.png, https&#58;//evil.example/x.png +3'
+      );
+      expect(message).not.toContain('<img');
+    });
+
+    it('does nothing when the client reports no files', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaved({
+        orgId: 'org-1',
+        userId: 'user-1',
+        files: [],
+      });
+
       expect(notifySpy).not.toHaveBeenCalled();
     });
   });

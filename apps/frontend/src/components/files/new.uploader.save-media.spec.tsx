@@ -410,3 +410,157 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     expect(h.locked).toBe(false);
   });
 });
+
+describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
+  const savedNoticeCalls = () =>
+    h.fetch.mock.calls.filter(
+      ([url]: [string]) => url === '/notifications/media-saved'
+    );
+
+  const installSaveHandler = (
+    handler: (body: { name: string }) => Promise<any>
+  ) => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return handler(JSON.parse(String(init?.body)));
+      }
+      if (url === '/notifications/media-saved') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+  };
+
+  it('delivers persisted siblings, releases the lock, warns, and records a durable saved notice', async () => {
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+    installSaveHandler(({ name }) => {
+      if (name === 'b.png') return Promise.reject(new TypeError('Failed to fetch'));
+      return Promise.resolve(
+        response({ ok: true, status: 200, body: savedMedia(name) })
+      );
+    });
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+
+    await vi.waitFor(() => expect(savedNoticeCalls()).toHaveLength(1));
+    const [, init] = savedNoticeCalls()[0];
+    expect(JSON.parse(init.body)).toEqual({ files: ['a.png'], total: 1 });
+    expect(init.keepalive).toBe(true);
+  });
+
+  it('releases the lock and reports failures when every save rejects', async () => {
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+    installSaveHandler(() => Promise.reject(new TypeError('Failed to fetch')));
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+    expect(savedNoticeCalls()).toHaveLength(0);
+  });
+
+  it('treats a non-JSON body as a failed save instead of a row', async () => {
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+    installSaveHandler(({ name }) => {
+      if (name === 'b.png') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError('Unexpected token < in JSON');
+          },
+        });
+      }
+      return Promise.resolve(
+        response({ ok: true, status: 200, body: savedMedia(name) })
+      );
+    });
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('still delivers the full batch in original order when every save persists', async () => {
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+    installSaveHandler(({ name }) =>
+      Promise.resolve(response({ ok: true, status: 200, body: savedMedia(name) }))
+    );
+
+    addFiles(uppy, ['b.png', 'a.png']);
+    await runBatch(uppy, ['b.png', 'a.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-b.png' }),
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(h.toast).not.toHaveBeenCalled();
+    expect(h.locked).toBe(false);
+    expect(savedNoticeCalls()).toHaveLength(0);
+  });
+
+  it('still delivers saved rows when the durable notice request fails', async () => {
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') return Promise.reject(new TypeError('Failed to fetch'));
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      if (url === '/notifications/media-saved') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    await vi.waitFor(() => expect(savedNoticeCalls()).toHaveLength(1));
+    expect(h.locked).toBe(false);
+  });
+});

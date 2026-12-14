@@ -48,8 +48,10 @@ Fan-out mechanics (`notify`, :105-194):
    circuits to enabled; an unknown/legacy category gates on the master only.
 4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient,
    with one `NotificationRead` delivery row per recipient (:160-171; see
-   "Recipient-scoped in-app state"). Email: immediate or digest-routed. Push:
-   per-user FCM send.
+   "Recipient-scoped in-app state"). When `inAppTargetUserId` survived the
+   fan-out filters, `Notifications.targetUserId` is also stored so the row is
+   addressed only to that member; it is never stored for a filtered-out target.
+   Email: immediate or digest-routed. Push: per-user FCM send.
 5. **Comms (4th bucket)**: when `channels.comms`, the active-member ids are handed to
    `CommsDeliveryService.sendToUsers` (`libraries/nestjs-libraries/src/comms/`), which DMs
    linked chat apps (Slack/Telegram/Discord/Matrix/LINE). Gating is **only** each
@@ -75,11 +77,20 @@ Convenience senders already on the service — use them when they fit instead of
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
+`notifyMediaSaved`, `notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
+
+`notifyMediaSaved({ orgId, userId, files, total? })` is the client-report companion to a
+partially failed `/files/save-media` batch: it records the rows that did persist as one
+in-app `media` notice for the uploader and links to `/files`. Email, push, and comms are
+off because this is a library-state receipt, not a campaign; file names are HTML-escaped
+before interpolation. The in-app row is addressed to the uploader with
+`inAppTargetUserId`, so `Notifications.targetUserId` scopes it to that user. It is called
+through `POST /notifications/media-saved`, which is rate-limited and reports only to the
+caller's own user id.
 
 `notifyGeneratedImageSaved(orgId, userId, file)` covers synchronous generation routes whose
 caller may have left before the response: it addresses the in-app row to the requesting user
