@@ -260,6 +260,7 @@ const ACTION_LABEL_KEYS = [
   'designer_action_distribute_v_centers_vertical_centers',
   'designer_action_distribute_v_gaps_vertical_spacing',
   'designer_action_export_postmill_export_pdesign',
+  'designer_action_export_postmill_exporting_pdesign',
   'designer_action_fill_fill',
   'designer_action_filter_add_noise_add_noise',
   'designer_action_filter_blur_blur',
@@ -350,6 +351,7 @@ const ACTION_LABEL_KEYS = [
   'designer_action_layer_fill_pattern_pattern',
   'designer_action_layer_fill_solid_solid_color',
   'designer_action_layer_hide_hide_layers',
+  'designer_action_layer_hide_show_layers',
   'designer_action_layer_new_artboard_artboard',
   'designer_action_layer_new_artboard_group_artboard_from_group',
   'designer_action_layer_new_background_background_from_layer',
@@ -472,7 +474,7 @@ const ACTION_LABEL_TWIN_EXCEPTIONS = new Set([
 
 describe('Designer generated action label catalogs (KAN-1910)', () => {
   it('carries every generated menu/palette label, translated, in every locale', () => {
-    expect(ACTION_LABEL_KEYS).toHaveLength(163);
+    expect(ACTION_LABEL_KEYS).toHaveLength(165);
 
     for (const locale of locales) {
       const catalog = readCatalog(locale);
@@ -485,19 +487,69 @@ describe('Designer generated action label catalogs (KAN-1910)', () => {
     }
   });
 
-  it('keeps the registry covered so a new command cannot ship untranslated', () => {
+  it('keeps every state-dependent generated key cataloged in every locale', () => {
     const store = createDesignerStore();
-    const ctx = {
-      lastFilterLabel: () => 'Last Filter',
-      pdesignExporting: false,
-    } as unknown as DesignerActionCtx;
-    const { result } = renderHook(() => useDesignerActions(store, ctx));
-    const keys = result.current.map((action) => actionLabelKey(action));
-    expect(keys.length).toBeGreaterThan(0);
-    expect(
-      keys.filter((key) => !english[key]),
-      'add the generated action label key to all 16 catalogs'
-    ).toEqual([]);
+    const actionCtx = (overrides: Partial<DesignerActionCtx> = {}) =>
+      ({
+        showSafeZones: false,
+        showRulers: false,
+        showPagesBar: false,
+        touchpadMode: false,
+        aiActive: true,
+        canShare: true,
+        collabEnabled: false,
+        inModal: false,
+        canEditPixels: () => false,
+        hasLastFilter: () => false,
+        lastFilterLabel: () => 'Last Filter',
+        hasSmartFilters: () => false,
+        pdesignExporting: false,
+        ...overrides,
+      } as unknown as DesignerActionCtx);
+    const generatedKeys = (ctx: DesignerActionCtx) => {
+      const { result } = renderHook(() => useDesignerActions(store, ctx));
+      return result.current.map(actionLabelKey);
+    };
+
+    // A selected, hidden, locked layer flips Layer ▸ Hide/Lock to their
+    // "Show Layers" / "Unlock Layers" branches.
+    store.getState().addElement({
+      id: 'hidden-locked-layer', type: 'shape', shape: 'rect', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: true, hidden: true,
+    });
+    store.getState().setSelectedIds(['hidden-locked-layer']);
+
+    // Video mode flips File ▸ Convert to "Convert to Image Mode", and an active
+    // collaboration session flips Tools ▸ Workspace to "Stop Sharing".
+    const videoStore = createDesignerStore();
+    videoStore.getState().setMode('video');
+    const generatedVideoKeys = (ctx: DesignerActionCtx) => {
+      const { result } = renderHook(() => useDesignerActions(videoStore, ctx));
+      return result.current.map(actionLabelKey);
+    };
+
+    const keys = new Set([
+      ...generatedKeys(actionCtx()),
+      ...generatedKeys(actionCtx({ pdesignExporting: true })),
+      ...generatedVideoKeys(actionCtx()),
+      ...generatedVideoKeys(actionCtx({ collabEnabled: true })),
+    ]);
+    expect(keys.size).toBeGreaterThan(0);
+    // These labels only exist in the states rendered above; assert they are
+    // exercised so the loop below cannot pass by skipping a branch.
+    expect(keys).toContain('designer_action_export_postmill_exporting_pdesign');
+    expect(keys).toContain('designer_action_layer_hide_show_layers');
+    expect(keys).toContain('designer_action_lock_toggle_unlock_layers');
+    expect(keys).toContain('designer_action_convert_mode_convert_to_image_mode');
+    expect(keys).toContain('designer_action_win_share_stop_sharing');
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      expect(
+        [...keys].filter((key) => !catalog[key]),
+        `${locale}: add the generated action label key to all 16 catalogs`
+      ).toEqual([]);
+    }
   });
 });
 
