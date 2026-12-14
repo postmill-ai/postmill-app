@@ -839,6 +839,53 @@ describe('MediaSelectorModal upload destination receipt', () => {
     expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
   });
 
+  it('keeps a receipt when a file lands in the folder My Files last showed, on another tab', async () => {
+    renderPicker();
+    fireEvent.click(screen.getByTestId('choose-brand-folder'));
+    expect(mockUploaderProps.current.folderId).toBe('d1');
+
+    // My Files is unmounted on a stock tab, so the row would not be on screen
+    // on return (the manager starts at All Files) — matching the last folder
+    // is not enough to suppress the receipt.
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
+    expect(screen.queryByTestId('my-files-refresh-key')).toBeNull();
+
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', 'd1'),
+        {}
+      );
+    });
+
+    expect(await screen.findByText('Files uploaded to “Brand assets”')).toBeTruthy();
+  });
+
+  it('brings My Files forward when Open folder is pressed on a stock tab', async () => {
+    renderPicker();
+    act(() => {
+      mockUploaderProps.current.onFileUploadSuccess(
+        savedRow('saved-1', 'first.png', 'd1a'),
+        {}
+      );
+    });
+    await screen.findByText('Files uploaded to “Brand assets / Logos”');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stock Photos' }));
+    expect(screen.getByRole('tab', { name: 'Stock Photos' }).getAttribute('aria-selected')).toBe(
+      'true'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+
+    // The embedded manager was unmounted on the stock tab: bring it back
+    // before asking it to navigate, and keep the destination in the request.
+    expect(screen.getByRole('tab', { name: 'My Files' }).getAttribute('aria-selected')).toBe(
+      'true'
+    );
+    expect(screen.getByTestId('folder-request').textContent).toBe('d1a:1');
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
+  });
+
   it('names All Files when the batch landed outside the open folder', async () => {
     renderPicker();
     fireEvent.click(screen.getByTestId('choose-folder'));

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { StockAudio } from './stock-audio';
 import { StockPhotos } from './stock-photos';
@@ -316,9 +316,14 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       // The uploader files each result into the folder that was open when the
       // file was added. If the picker has moved since, the saved row is out of
       // view — the toast above names the file, not where it went, so keep a
-      // receipt until the user opens the folder or dismisses it.
+      // receipt until the user opens the folder or dismisses it. "Moved" also
+      // covers a stock tab: My Files is unmounted there, even when the saved
+      // row matches the folder it was last showing.
       const destination = savedFile?.folderId ?? null;
-      if (savedFile?.id && destination !== myFilesFolderId) {
+      if (
+        savedFile?.id &&
+        (destination !== myFilesFolderId || activeTab !== 'My Files')
+      ) {
         setUploadDestinations((previous) =>
           previous.includes(destination) ? previous : [...previous, destination]
         );
@@ -392,10 +397,19 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     }
   );
 
+  const handleFolderRequestHandled = useCallback((nonce: number) => {
+    setFolderRequest((current) =>
+      current?.nonce === nonce ? null : current
+    );
+  }, []);
+
   const openUploadDestination = (folderId: string | null) => {
     setUploadDestinations((previous) =>
       previous.filter((destination) => destination !== folderId)
     );
+    // The embedded manager only exists on My Files; on a stock tab the click
+    // would otherwise discard the receipt and point a request at nothing.
+    setActiveTab('My Files');
     folderRequestNonce.current += 1;
     setFolderRequest({ folderId, nonce: folderRequestNonce.current });
   };
@@ -708,6 +722,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
                   : undefined}
                 onFolderChange={setMyFilesFolderId}
                 folderRequest={folderRequest}
+                onFolderRequestHandled={handleFolderRequestHandled}
                 onFoldersLoaded={setMyFilesFolders}
                 refreshKey={myFilesRefreshKey}
                 sidebarMode="drawer"

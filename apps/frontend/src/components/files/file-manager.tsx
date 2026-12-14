@@ -182,6 +182,14 @@ export const FileManager: FC<{
    */
   folderRequest?: FolderRequest | null;
   /**
+   * Called once a `folderRequest` has been applied. The manager keeps the
+   * handled nonce in instance state, so a host that leaves the request in
+   * place after the manager unmounts (the media picker unmounts it on a stock
+   * tab) would replay it on the next mount. Clearing it here keeps a remount
+   * at the root instead of dragging the user back to the old folder.
+   */
+  onFolderRequestHandled?: (nonce: number) => void;
+  /**
    * The fetched folder tree, for a host that needs to name a folder it only
    * knows by id (e.g. the media picker's upload receipt) without a second
    * `/files/folders` request.
@@ -197,6 +205,7 @@ export const FileManager: FC<{
   lockedType,
   urlSync,
   folderRequest,
+  onFolderRequestHandled,
   onFoldersLoaded,
 }) => {
   const fetch = useFetch();
@@ -520,6 +529,22 @@ export const FileManager: FC<{
     setManualFolderId(folderRequest.folderId);
   }
 
+  // A request is spent once applied. Tell the host so it can drop it: the
+  // handled nonce is instance state, and a remount (the media picker swaps the
+  // manager out on a stock tab) would otherwise re-apply a request the host
+  // still holds.
+  const notifiedFolderRequestNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      handledFolderRequestNonce === null ||
+      notifiedFolderRequestNonce.current === handledFolderRequestNonce
+    ) {
+      return;
+    }
+    notifiedFolderRequestNonce.current = handledFolderRequestNonce;
+    onFolderRequestHandled?.(handledFolderRequestNonce);
+  }, [handledFolderRequestNonce, onFolderRequestHandled]);
+
   // A URL-synced host navigates by pushing the path, which is a side effect
   // and belongs in an effect. The nonce guard keeps a repeat render inert.
   const handledUrlFolderRequest = useRef<number | null>(null);
@@ -535,7 +560,8 @@ export const FileManager: FC<{
       '',
       segments.length ? `${FILES_ROUTE}/${segments.join('/')}` : FILES_ROUTE
     );
-  }, [urlSync, folderRequest, foldersData]);
+    onFolderRequestHandled?.(folderRequest.nonce);
+  }, [urlSync, folderRequest, foldersData, onFolderRequestHandled]);
 
   /**
    * An upload is filed into the folder that was open when each file was added,
