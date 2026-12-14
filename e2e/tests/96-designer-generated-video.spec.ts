@@ -310,6 +310,7 @@ class DesignerMocks {
   readonly consoleErrors: string[] = [];
   readonly pageErrors: string[] = [];
   readonly renderRequests: Array<Record<string, unknown>> = [];
+  readonly staticRenderRequests: Array<Record<string, unknown>> = [];
   readonly fileInformationUpdates: Array<Record<string, unknown>> = [];
   readonly fontUploads: string[] = [];
   readonly stockSearches: string[] = [];
@@ -905,6 +906,7 @@ class DesignerMocks {
 
       if (pathname === '/media/designs/render' && method === 'POST') {
         const body = request.postDataJSON();
+        this.staticRenderRequests.push(body);
         const png = await renderStaticExportMock(body);
         await route.fulfill({ status: 200, contentType: 'image/png', body: png });
         return;
@@ -2820,7 +2822,7 @@ function loadDesignRenderService() {
 async function renderStaticExportMock(body: {
   doc: any;
   outputIndex?: number;
-  scale?: number;
+  pixelRatio?: number;
 }) {
   const image = fs.readFileSync(path.join(__dirname, '../fixtures/asymmetric-8x2.png'));
   const imageUrl = `data:image/png;base64,${image.toString('base64')}`;
@@ -2830,7 +2832,9 @@ async function renderStaticExportMock(body: {
     loadCuratedFonts: async () => undefined,
     loadOrgFonts: async () => undefined,
   } as any);
-  return renderer.renderPage(doc, body.outputIndex ?? 0, { pixelRatio: body.scale ?? 1 });
+  // POST /media/designs/render takes `pixelRatio` (RenderDesignDto); the dialog
+  // asks for 0.25x on its preview and 1x for the exported PNG.
+  return renderer.renderPage(doc, body.outputIndex ?? 0, { pixelRatio: body.pixelRatio ?? 1 });
 }
 
 async function cropFromRightHandle(
@@ -2956,6 +2960,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await expect(page.getByText('Export Design', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Next: Choose Folder', exact: true }).click();
     await page.getByRole('button', { name: 'Next: Export 1 file', exact: true }).click();
+    // Entering the export step requests a 0.25x preview render; drop it so the
+    // request asserted after Export can only be the export-scale render.
+    mocks.staticRenderRequests.length = 0;
     await page.getByRole('button', { name: 'Export 1 file', exact: true }).click();
     await expect(page.getByText('Exports are saved in Media → Files. Download a copy to your computer:', { exact: true }))
       .toBeVisible({ timeout: 60_000 });
@@ -2996,6 +3003,12 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     expect(pixels.cropBottomLeft[1]).toBeGreaterThan(pixels.cropBottomLeft[2] + 50);
     expect(pixels.cropBottomRight[0]).toBeGreaterThan(pixels.cropBottomRight[2] + 50);
     expect(pixels.cropBottomRight[1]).toBeGreaterThan(pixels.cropBottomRight[2] + 50);
+    // The downloaded PNG must come from the export-scale server render this PR
+    // mocks, not from a client-side canvas fallback. The dialog's 0.25x preview
+    // was cleared above, so a request recorded now is the one behind the pixels.
+    expect(mocks.staticRenderRequests.some(
+      (request) => request.format === 'png' && request.pixelRatio === 1,
+    )).toBe(true);
     expect(mocks.generatePosts).toHaveLength(0);
     mocks.expectClean();
   });
@@ -3031,6 +3044,9 @@ test.describe('Designer crop and browser export artifacts (mocked local document
     await page.keyboard.press('Control+e');
     await page.getByRole('button', { name: 'Next: Choose Folder', exact: true }).click();
     await page.getByRole('button', { name: 'Next: Export 1 file', exact: true }).click();
+    // Entering the export step requests a 0.25x preview render; drop it so the
+    // request asserted after Export can only be the export-scale render.
+    mocks.staticRenderRequests.length = 0;
     await page.getByRole('button', { name: 'Export 1 file', exact: true }).click();
     await expect(page.getByText('Exports are saved in Media → Files. Download a copy to your computer:', { exact: true }))
       .toBeVisible({ timeout: 60_000 });
@@ -3043,6 +3059,11 @@ test.describe('Designer crop and browser export artifacts (mocked local document
       expect(pixel[0]).toBe(pixel[1]);
       expect(pixel[1]).toBe(pixel[2]);
     }
+    // The export must hit the mocked server render route at export scale, so a
+    // client-rendered PNG or the dialog's cleared 0.25x preview cannot satisfy it.
+    expect(mocks.staticRenderRequests.some(
+      (request) => request.format === 'png' && request.pixelRatio === 1,
+    )).toBe(true);
     mocks.expectClean();
   });
 
