@@ -122,7 +122,10 @@ describe('agent tool characterization', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      refreshIntegrationService as any
+      refreshIntegrationService as any,
+      {
+        resolve: vi.fn().mockResolvedValue(undefined),
+      } as any
     );
 
     const result = await executeTool(tool, {
@@ -143,7 +146,7 @@ describe('agent tool characterization', () => {
   });
 
   it('IntegrationTriggerTool denies without an access context', async () => {
-    const tool = new IntegrationTriggerTool({} as any, {} as any, {} as any);
+    const tool = new IntegrationTriggerTool({} as any, {} as any, {} as any, {} as any);
 
     await expect(
       executeTool(tool, {

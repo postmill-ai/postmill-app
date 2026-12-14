@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { getVpnDispatcher, runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { IntegrationTriggerTool } from '../integration.trigger.tool';
 import { executeTool, makeOrganization, makeUser } from './tool-test.harness';
 
@@ -17,6 +18,12 @@ const baseInput = {
   methodName: 'search',
   dataSchema: [{ key: 'q', value: 'hello' }],
 };
+
+function makeChannelEgress(dispatcher?: any) {
+  return {
+    resolve: vi.fn().mockResolvedValue(dispatcher),
+  };
+}
 
 describe('IntegrationTriggerTool (9.3)', () => {
   it('bounds the refresh-retry loop and returns a structured error (does not spin forever)', async () => {
@@ -44,7 +51,8 @@ describe('IntegrationTriggerTool (9.3)', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      refreshIntegrationService as any
+      refreshIntegrationService as any,
+      makeChannelEgress() as any
     );
 
     const result = await executeTool(tool, {
@@ -83,7 +91,8 @@ describe('IntegrationTriggerTool (9.3)', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      refreshIntegrationService as any
+      refreshIntegrationService as any,
+      makeChannelEgress() as any
     );
 
     const result = await executeTool(tool, {
@@ -106,7 +115,8 @@ describe('IntegrationTriggerTool (9.3)', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      { refresh: vi.fn() } as any
+      { refresh: vi.fn() } as any,
+      makeChannelEgress() as any
     );
 
     await expect(
@@ -141,7 +151,8 @@ describe('IntegrationTriggerTool (9.3)', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      { refresh: vi.fn() } as any
+      { refresh: vi.fn() } as any,
+      makeChannelEgress() as any
     );
 
     const result = await executeTool(tool, {
@@ -157,5 +168,198 @@ describe('IntegrationTriggerTool (9.3)', () => {
     // validateToolOutput would otherwise replace it with a validation error).
     const outputSchema = (tool.run() as any).outputSchema;
     expect(outputSchema.safeParse(result).success).toBe(true);
+  });
+
+  it('runs the provider method inside the channel VPN dispatcher', async () => {
+    const dispatcher = { tag: 'vpn' } as any;
+    const observed: Array<ReturnType<typeof getVpnDispatcher>> = [];
+    const integration = {
+      providerIdentifier: 'x',
+      providerConfigId: 'cfg-channel',
+      token: 'token-1',
+      internalId: 'internal-1',
+    };
+    const integrationProvider = {
+      identifier: 'x',
+      search: vi.fn().mockImplementation(async () => {
+        observed.push(getVpnDispatcher());
+        return [{ id: 'result-1' }];
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
+      getAllTools: vi
+        .fn()
+        .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
+    };
+    const channelEgress = makeChannelEgress(dispatcher);
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      { refresh: vi.fn() } as any,
+      channelEgress as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(channelEgress.resolve).toHaveBeenCalledWith(integration);
+    // The real AsyncLocalStorage value observed inside the provider call — not
+    // just that a wrapper was mocked.
+    expect(observed).toEqual([dispatcher]);
+    expect(result.output).toEqual([{ id: 'result-1' }]);
+  });
+
+  it('keeps the channel dispatcher across a token-refresh retry', async () => {
+    const dispatcher = { tag: 'vpn' } as any;
+    const observedProvider: Array<ReturnType<typeof getVpnDispatcher>> = [];
+    const observedRefresh: Array<ReturnType<typeof getVpnDispatcher>> = [];
+    const integration = {
+      providerIdentifier: 'x',
+      providerConfigId: 'cfg-channel',
+      token: 'token-1',
+      internalId: 'internal-1',
+    };
+    const search = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        observedProvider.push(getVpnDispatcher());
+        throw new RefreshToken();
+      })
+      .mockImplementationOnce(async () => {
+        observedProvider.push(getVpnDispatcher());
+        return [{ id: 'result-1' }];
+      });
+    const integrationProvider = {
+      identifier: 'x',
+      search,
+      refreshWait: false,
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
+      getAllTools: vi
+        .fn()
+        .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
+    };
+    const refreshIntegrationService = {
+      refresh: vi.fn().mockImplementation(async () => {
+        observedRefresh.push(getVpnDispatcher());
+        return { accessToken: 'fresh-token' };
+      }),
+    };
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      refreshIntegrationService as any,
+      makeChannelEgress(dispatcher) as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    // The refresh retry is part of the same channel-scoped call.
+    expect(observedProvider).toEqual([dispatcher, dispatcher]);
+    expect(observedRefresh).toEqual([dispatcher]);
+    expect(result.output).toEqual([{ id: 'result-1' }]);
+  });
+
+  it('preserves an ambient dispatcher when the channel has no VPN selection', async () => {
+    const ambient = { tag: 'ambient' } as any;
+    let observed: ReturnType<typeof getVpnDispatcher>;
+    const integration = {
+      providerIdentifier: 'x',
+      token: 'token-1',
+      internalId: 'internal-1',
+    };
+    const integrationProvider = {
+      identifier: 'x',
+      search: vi.fn().mockImplementation(async () => {
+        observed = getVpnDispatcher();
+        return [];
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
+      getAllTools: vi
+        .fn()
+        .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
+    };
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      { refresh: vi.fn() } as any,
+      makeChannelEgress(undefined) as any
+    );
+
+    await runWithVpnDispatcher(ambient, () =>
+      executeTool(tool, {
+        inputData: baseInput,
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    );
+
+    expect(observed!).toBe(ambient);
+  });
+
+  it('leaves direct egress in place when the channel has no VPN selection and none is ambient', async () => {
+    let observed: ReturnType<typeof getVpnDispatcher> = { tag: 'unset' } as any;
+    const integration = {
+      providerIdentifier: 'x',
+      token: 'token-1',
+      internalId: 'internal-1',
+    };
+    const integrationProvider = {
+      identifier: 'x',
+      search: vi.fn().mockImplementation(async () => {
+        observed = getVpnDispatcher();
+        return [];
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
+      getAllTools: vi
+        .fn()
+        .mockReturnValue({ x: [{ methodName: 'search', dataSchema: [] }] }),
+    };
+    const channelEgress = makeChannelEgress(undefined);
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      { refresh: vi.fn() } as any,
+      channelEgress as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: baseInput,
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(channelEgress.resolve).toHaveBeenCalledWith(integration);
+    expect(observed).toBeUndefined();
+    expect(result.output).toEqual([]);
   });
 });
