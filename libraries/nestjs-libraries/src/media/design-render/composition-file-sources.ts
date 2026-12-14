@@ -18,8 +18,12 @@
  * `/<key>` that the headless page cannot fetch; treating that as a resolve
  * would fail the render minutes later, so it is reported instead. The File row
  * must also be visual media (`image*`/`video*`): a document or audio File is not
- * a drawable source, and the frame renderer cannot decode one. Unresolvable
- * references are returned for the caller to report — never silently dropped.
+ * a drawable source, and the frame renderer cannot decode one. An image
+ * background is drawn with `loadImage`, so it additionally requires an `image*`
+ * row: a `video*` row is a valid clip source but not a background, and
+ * resolving it would make the renderer swallow a decode failure and export the
+ * frame without the background. Unresolvable references are returned for the
+ * caller to report — never silently dropped.
  *
  * Kept structural/pure so it can be reused by other render entries. Audio
  * tracks, hidden tracks and sticker clips with animation frames are left
@@ -56,8 +60,10 @@ type FileSourceResolver = (
   fileId: string
 ) => Promise<CompositionFileSource | null | undefined>;
 
+type MediaKind = 'video' | 'image';
+
 /** Map `File.type` to the clip's `mediaType` hint, or none for other media. */
-function mediaTypeHint(type: string | null | undefined): 'video' | 'image' | undefined {
+function mediaTypeHint(type: string | null | undefined): MediaKind | undefined {
   const normalized = typeof type === 'string' ? type.trim().toLowerCase() : '';
   if (normalized.startsWith('video')) return 'video';
   if (normalized.startsWith('image')) return 'image';
@@ -90,13 +96,23 @@ export async function resolveCompositionFileSources(
   let resolved = 0;
   let changed = false;
 
-  const lookup = async (fileId: string): Promise<CompositionFileSource | null> => {
+  /**
+   * A File row is a drawable source only when its path is loadable and its
+   * type is visual. `kind` narrows that further: an image background is drawn
+   * with `loadImage`, so a video row cannot back it.
+   */
+  const lookup = async (
+    fileId: string,
+    kind?: MediaKind
+  ): Promise<CompositionFileSource | null> => {
     const file = await resolveFile(fileId);
     if (!file || typeof file.path !== 'string' || !isRenderableSrc(file.path)) return null;
     // A document/audio File row is not a drawable source: the frame renderer
     // can only decode image/video media, so resolving one would fail the render
     // late instead of reporting the reference here.
-    if (!mediaTypeHint(file.type)) return null;
+    const hint = mediaTypeHint(file.type);
+    if (!hint) return null;
+    if (kind && hint !== kind) return null;
     return file;
   };
 
@@ -108,7 +124,9 @@ export async function resolveCompositionFileSources(
     typeof background.fileId === 'string' &&
     background.fileId.length > 0
   ) {
-    const file = await lookup(background.fileId);
+    // `loadImage` paints the background; a video File row would decode-fail
+    // and be swallowed, so it is unresolved rather than injected as `src`.
+    const file = await lookup(background.fileId, 'image');
     if (file) {
       background = { ...background, src: file.path };
       changed = true;
