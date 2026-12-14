@@ -342,6 +342,11 @@ export class FfmpegVideoEncoderService {
         const timelineDuration = effectiveEnd - clip.startMs;
         if (timelineDuration <= 0) continue;
         if (!clip.src) continue;
+        // A Freeze Frame hold (speed 0) contributes no audio: the preview never
+        // creates a media element for it, so exporting its source audio for the
+        // hold's duration would break preview/export parity. The timeline keeps
+        // the hold's duration as silence.
+        if (clip.speed === 0) continue;
 
         const isAudioTrack = track.type === 'audio';
         // A base volume of 0 no longer silences the clip when volume keyframes

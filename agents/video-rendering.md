@@ -181,6 +181,19 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    - Speed (`clip.speed`) is pitch-preserving on both sides: the preview sets
      `playbackRate` with `preservesPitch`/`webkitPreservesPitch`, and the mixer's
      `atempo` is likewise pitch-preserving, so preview and export audio match.
+     Exactly `0` is a **Freeze Frame hold**, not a playback rate: both mappings
+     hold the source frame at `trimInMs` for the clip's timeline duration. The
+     strict and lenient schemas accept `0` or the moving range `0.1–10`; a
+     sub-minimum value is still rejected/clamped (only an exact 0 is a hold,
+     so e.g. `0.05` never silently becomes a freeze). `migrateDoc` repairs
+     stored holds that an older lenient save clamped to `0.1`, identifying
+     them by the Freeze Frame split shape (a 2 s, curve-less clip flush between
+     the two halves, at the source time Freeze Frame computed for the cut
+     (`trimInMs` + elapsed for a constant-speed clip)). The
+     ops patch schema keeps the `0.1–10` range — holds come from the Freeze
+     Frame action, not a speed edit. A hold is silent in both renderers: the
+     preview never creates its media element, and `mixAudio` skips it, leaving
+     the hold's timeline duration as silence in the export.
    - Speed ramping (`clip.speedCurve`, optional-additive on doc v7): ≥2
      piecewise-linear `{atMs, speed}` points (atMs relative to the clip's
      TIMELINE start, speeds 0.1–10) REPLACE the constant `speed` in the
