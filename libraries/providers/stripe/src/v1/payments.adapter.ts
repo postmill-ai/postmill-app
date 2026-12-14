@@ -323,10 +323,38 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- catalog
 
+  /**
+   * Follow Stripe's cursor pagination. Stripe list endpoints return at most 10
+   * rows by default, so a catalog entry beyond the first page would look
+   * missing and be duplicated.
+   */
+  private async _paginate<T extends { id: string }>(
+    fetchPage: (startingAfter?: string) => Promise<{ data: T[]; has_more?: boolean }>,
+  ): Promise<T[]> {
+    const rows: T[] = [];
+    let startingAfter: string | undefined;
+    for (;;) {
+      const page = await fetchPage(startingAfter);
+      rows.push(...page.data);
+      const lastId = page.data[page.data.length - 1]?.id;
+      if (!page.has_more || !lastId) {
+        break;
+      }
+      startingAfter = lastId;
+    }
+    return rows;
+  }
+
   private async _getOrCreateProduct(name: string, extraMetadata: Record<string, string> = {}) {
-    const allProducts = await this.stripe.products.list({ active: true });
+    const allProducts = await this._paginate((startingAfter) =>
+      this.stripe.products.list({
+        active: true,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      allProducts.data.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
+      allProducts.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
       (await this.stripe.products.create({
         active: true,
         name,
@@ -339,9 +367,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const product = await this._getOrCreateProduct(plan.tier);
     const interval = period === 'MONTHLY' ? 'month' : 'year';
     const unitAmount = planUnitAmountCents(plan, period);
-    const prices = await this.stripe.prices.list({ active: true, product: product.id });
+    const prices = await this._paginate((startingAfter) =>
+      this.stripe.prices.list({
+        active: true,
+        product: product.id,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      prices.data.find(
+      prices.find(
         (p) => p?.recurring?.interval?.toLowerCase() === interval && p?.unit_amount === unitAmount,
       ) ||
       (await this.stripe.prices.create({
@@ -358,9 +393,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   private async _getOrCreateAddonPrice(addon: PaymentsAddonSpec) {
     const product = await this._getOrCreateProduct(addon.productName, { addon: addon.type });
-    const prices = await this.stripe.prices.list({ active: true, product: product.id });
+    const prices = await this._paginate((startingAfter) =>
+      this.stripe.prices.list({
+        active: true,
+        product: product.id,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      prices.data.find(
+      prices.find(
         (p) => p.recurring?.interval === 'month' && p.unit_amount === addon.unitAmountCents,
       ) ||
       (await this.stripe.prices.create({
