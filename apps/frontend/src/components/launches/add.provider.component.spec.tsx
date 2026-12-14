@@ -38,6 +38,7 @@ const customFields = [
 const submitCredentials = async (integrationId?: string) => {
   const gotoUrl = vi.fn();
   mockFetch.mockResolvedValue({
+    ok: true,
     json: () => Promise.resolve({ url: 'state-token' }),
   });
 
