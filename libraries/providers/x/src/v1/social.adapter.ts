@@ -1059,11 +1059,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (result?.data?.data || []).map((tweet: any) => {
         const user = users[tweet.author_id] || {};
+        const repliedToId = tweet.referenced_tweets?.find(
+          (ref: any) => ref.type === 'replied_to'
+        )?.id;
         return {
           platformCommentId: tweet.id,
-          parentPlatformCommentId: tweet.referenced_tweets?.find(
-            (ref: any) => ref.type === 'replied_to'
-          )?.id,
+          // A reply straight to the post references the post itself as its
+          // parent. That is a top-level reply, not a child of a comment, so it
+          // must not be nested under the (unrendered) post id.
+          parentPlatformCommentId:
+            repliedToId && repliedToId !== postId ? repliedToId : undefined,
           author: {
             id: tweet.author_id || '',
             name: user.name || user.username || '',
