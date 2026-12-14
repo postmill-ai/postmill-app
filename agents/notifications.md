@@ -64,6 +64,12 @@ Convenience senders already on the service — use them when they fit instead of
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
+`notifyMediaSaveFallback({ orgId, userId, names, folderId })` is the durable receipt for a paid
+export that could not be copied into the selected folder and was filed at its owning storage root
+instead. It targets only the uploading user, uses the `media` category, links to `/files`, and caps
+delivery to in-app (`email`/`push`/`comms` off) so the transient uploader warning is backed by a
+record that survives a reload or a later toast.
+
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
 (no `override`). The media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for

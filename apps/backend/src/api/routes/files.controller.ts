@@ -16,8 +16,10 @@ import {
 } from '@nestjs/common';
 import { UploadValidationError } from '@postmill-ai/provider-kernel';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiTags } from '@nestjs/swagger';
@@ -66,8 +68,33 @@ export class FilesController {
     private _storageService: StorageService,
     private _stockMediaService: StockMediaService,
     private _resolution: ProviderResolutionService,
-    private _videoThumbnailService: VideoThumbnailService
+    private _videoThumbnailService: VideoThumbnailService,
+    private _notificationService: NotificationService
   ) {}
+
+  /**
+   * A fallback save already succeeded, so a notification failure must not turn
+   * the upload into an error. The immediate warning still reaches the client.
+   */
+  private async _notifyMediaSaveFallback(
+    userId: string,
+    orgId: string,
+    names: string[],
+    folderId?: string | null
+  ) {
+    try {
+      await this._notificationService.notifyMediaSaveFallback({
+        orgId,
+        userId,
+        names,
+        folderId,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `save-media fallback notification failed for org=${orgId}: ${(err as Error).message}`
+      );
+    }
+  }
 
   // Uploaded videos get an async thumbnail (fire-and-forget — the upload
   // response never waits on ffmpeg).
@@ -258,6 +285,7 @@ export class FilesController {
   @RequirePermission('media', 'create')
   async saveMedia(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: SaveMediaDto
   ) {
     if (!body.name) {
@@ -281,7 +309,16 @@ export class FilesController {
         folderId ?? undefined,
         imported.fileSize
       );
-      return imported.notice ? { ...saved, notice: imported.notice } : saved;
+      if (imported.notice) {
+        await this._notifyMediaSaveFallback(
+          user.id,
+          org.id,
+          [body.name],
+          folderId
+        );
+        return { ...saved, notice: imported.notice };
+      }
+      return saved;
     } catch (err) {
       // A cross-provider import copied the bytes into the folder's provider;
       // if the row cannot be written, do not leave the copy behind.
@@ -479,6 +516,7 @@ export class FilesController {
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: BulkSaveMediaDto
   ) {
     const pending = body.items.map(async (item) => {
@@ -511,7 +549,17 @@ export class FilesController {
       );
       throw err;
     }
-    return this._fileService.bulkSave(org.id, items);
+    const saved = await this._fileService.bulkSave(org.id, items);
+    const fallbacks = items.filter((item) => item.notice);
+    if (fallbacks.length > 0) {
+      await this._notifyMediaSaveFallback(
+        user.id,
+        org.id,
+        fallbacks.map((item) => item.name),
+        fallbacks[0].folderId
+      );
+    }
+    return saved;
   }
 
   @Post('/:id/usage')

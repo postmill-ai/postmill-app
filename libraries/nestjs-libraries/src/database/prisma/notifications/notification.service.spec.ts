@@ -601,6 +601,66 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyMediaSaveFallback', () => {
+    it('creates an in-app-only media notification for the uploading user', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFallback({
+        orgId: 'org-1',
+        userId: 'user-1',
+        names: ['export.mp4'],
+        folderId: null,
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'File saved outside the selected folder',
+          link: '/files',
+          targetUserIds: ['user-1'],
+          channels: { email: false, push: false, inApp: true, comms: false },
+          metadata: {
+            reason: 'cross-provider-copy-failed',
+            folderId: null,
+            count: 1,
+          },
+        })
+      );
+      expect(notifySpy.mock.calls[0][0].message).toContain('"export.mp4"');
+      expect(notifySpy.mock.calls[0][0].message).toContain('saved at the storage root');
+    });
+
+    it('summarises a batch and omits blank names', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFallback({
+        orgId: 'org-1',
+        userId: 'user-1',
+        names: ['a.png', 'b.png', 'c.png', 'd.png', '  '],
+        folderId: 'mount-root',
+      });
+
+      expect(notifySpy.mock.calls[0][0].title).toBe(
+        'Files saved outside the selected folder'
+      );
+      expect(notifySpy.mock.calls[0][0].message).toContain('"a.png"');
+      expect(notifySpy.mock.calls[0][0].message).toContain('and 1 more');
+    });
+
+    it('does not notify when there are no file names', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFallback({
+        orgId: 'org-1',
+        userId: 'user-1',
+        names: ['   '],
+      });
+
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
