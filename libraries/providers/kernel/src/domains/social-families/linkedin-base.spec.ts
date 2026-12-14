@@ -23,3 +23,28 @@ describe('LinkedinProvider.fetchComments', () => {
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
 });
+
+describe('LinkedinProvider.deletePost', () => {
+  it('does not add an organization actor to personal comment deletion', async () => {
+    const provider = new LinkedinProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 204 }));
+
+    await provider.deletePost(
+      'person-1',
+      'token',
+      {
+        id: 'post-1',
+        releaseId: 'comment-1',
+        parentReleaseId: 'urn:li:share:parent',
+      },
+      {} as any
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.linkedin.com/rest/socialActions/urn%3Ali%3Ashare%3Aparent/comments/comment-1',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+  });
+});
