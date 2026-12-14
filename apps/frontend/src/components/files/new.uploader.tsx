@@ -361,13 +361,22 @@ export function useUppyUploader(props: {
     // folderId (the server falls back to the root for a missing folder), so it
     // is preferred over the requested folder; the snapshot only supplies the
     // display name.
+    //
+    // Only rows carrying an id were actually saved. A refused save settles with
+    // an error envelope that has no id (and no folderId), so feeding it to the
+    // notice would collapse the destination to the library root and report a
+    // success that never happened.
     const reportFiledElsewhere = (
-      savedFiles: Array<{ folderId?: string | null } | null | undefined>
+      savedFiles: Array<
+        { id?: string | null; folderId?: string | null } | null | undefined
+      >
     ) => {
-      const destinations = new Set(
-        savedFiles.map((file) => file?.folderId ?? '')
+      const filed = savedFiles.filter(
+        (file): file is { id: string; folderId?: string | null } =>
+          Boolean(file?.id)
       );
-      if (!savedFiles.length || destinations.size !== 1) return;
+      const destinations = new Set(filed.map((file) => file.folderId ?? ''));
+      if (!filed.length || destinations.size !== 1) return;
       const [destinationId] = destinations;
       if (destinationId === (folderIdRef.current ?? '')) return;
 
@@ -579,6 +588,13 @@ export function useUppyUploader(props: {
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
+        // Report the destination before the refusal warning: the shared toaster
+        // shows one message at a time, so a failure warning must stay visible
+        // when only part of the batch persisted.
+        if (savedRows.length > 0) {
+          reportFiledElsewhere(savedRows);
+        }
+
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
         if (refusedNames.length > 0) {
@@ -610,7 +626,6 @@ export function useUppyUploader(props: {
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {
-          reportFiledElsewhere(savedRows);
           for (const savedFile of savedRows) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
           }

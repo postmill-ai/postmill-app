@@ -195,6 +195,29 @@ describe('FileManager folders in the browse area', () => {
     );
   });
 
+  it('hands the empty-state uploader the open folder’s name too', async () => {
+    respondWith({
+      files: [],
+      folders: [
+        {
+          id: 'd9',
+          name: 'Archive',
+          color: null,
+          parentId: null,
+          children: [],
+          _count: { files: 0, children: 0 },
+        },
+      ],
+    });
+    navigation.pathname = '/files/Archive';
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(screen.getByTestId('empty-uploader')).toBeTruthy());
+    expect(
+      screen.getByTestId('empty-uploader').getAttribute('data-folder-name')
+    ).toBe('Archive');
+  });
+
   it('shows the empty state only when there are neither folders nor files', async () => {
     respondWith({ files: [], folders: [] });
     renderManager();

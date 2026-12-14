@@ -66,6 +66,8 @@ vi.mock('@uppy/core', () => {
 
     clear() {}
 
+    cancelAll() {}
+
     log() {}
 
     info() {}
@@ -137,6 +139,16 @@ const okResponse = (body: unknown) => ({
   ok: true,
   status: 200,
   json: async () => body,
+});
+
+// A refused save settles with a JSON error envelope instead of a saved row.
+const refusedResponse = () => ({
+  ok: false,
+  status: 500,
+  json: async () => ({
+    statusCode: 500,
+    message: 'Internal server error',
+  }),
 });
 
 const renderUploader = (
@@ -232,6 +244,7 @@ beforeEach(() => {
     return okResponse({
       id: `media-${body.name}`,
       name: body.name,
+      path: `/files/media-${body.name}`,
       folderId: h.savedFolderId,
     });
   });
@@ -350,5 +363,54 @@ describe('upload destination notice', () => {
     });
 
     expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet when the save is refused and nothing was filed', async () => {
+    const hook = renderUploader('folder-1', 'Brand assets');
+    const { uppy } = await startUpload(hook);
+
+    hook.rerenderWith('folder-2', 'Campaign');
+    h.fetch.mockImplementation(async (url: string) =>
+      url === '/files/limits' ? okResponse(limits) : refusedResponse()
+    );
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(['photo.jpg']));
+    });
+
+    expect(h.toast.mock.calls.some(([, type]) => type === 'success')).toBe(false);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not save the uploaded media "photo.jpg".',
+      'warning'
+    );
+  });
+
+  it('names only the saved rows when another save in the batch is refused', async () => {
+    const hook = renderUploader('folder-1', 'Brand assets');
+    const { uppy } = await startUpload(hook, ['one.jpg', 'two.jpg']);
+
+    hook.rerenderWith('folder-2', 'Campaign');
+    h.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') return okResponse(limits);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      return body.name === 'two.jpg'
+        ? refusedResponse()
+        : okResponse({
+            id: `media-${body.name}`,
+            name: body.name,
+            path: `/files/media-${body.name}`,
+            folderId: 'folder-1',
+          });
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(['one.jpg', 'two.jpg']));
+    });
+
+    expect(h.toast).toHaveBeenCalledWith('Saved to "Brand assets"', 'success');
+    expect(h.toast).toHaveBeenLastCalledWith(
+      'Saved 1 of 2 files. Could not save: two.jpg',
+      'warning'
+    );
   });
 });

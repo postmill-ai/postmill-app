@@ -938,6 +938,7 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
+                  folderName={selectedFolderName}
                   onUploadComplete={refresh}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
