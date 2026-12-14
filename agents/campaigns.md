@@ -22,6 +22,14 @@ Linking exceptions: **posts** use `Post.campaignId` (direct column, not `Campaig
 **designs** use `Design.campaignId`. `POST` in the enum exists for uniformity but the read
 paths resolve posts via the column.
 
+Reaction toggles are serialized per note: `CampaignNoteRepository.toggleReaction` takes a
+`SELECT … FOR UPDATE` lock on the `CampaignNote` row inside its transaction before reading,
+deleting, or creating the `(noteId, userId, emoji)` reaction. READ COMMITTED alone lets two
+concurrent toggles read the same pre-write state, so one create would hit the unique
+constraint (`P2002`) or one delete would target a row the other already removed (`P2025`).
+The lock queues identical toggles and each reads the previous request's committed state, so
+both requests succeed and the final state matches a serial order.
+
 ## Backend code
 
 All under `libraries/nestjs-libraries/src/database/prisma/campaigns/`:

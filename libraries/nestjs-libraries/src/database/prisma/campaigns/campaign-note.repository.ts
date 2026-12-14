@@ -87,6 +87,13 @@ export class CampaignNoteRepository {
   // D7: defense-in-depth org check — the note must belong to the caller's org.
   // M-04: the read/delete/create runs inside a Prisma transaction so concurrent
   // toggles cannot both see "no existing reaction" and create duplicate rows.
+  // KAN-1093: a transaction alone is not enough under READ COMMITTED — both
+  // toggles can read the same pre-write state before either commits, so one
+  // create hits the unique constraint (P2002) or one delete targets a row the
+  // other already removed (P2025). Take a row lock on the note first; the lock
+  // queues identical toggles, and each one then reads the previous request's
+  // committed reaction, yielding a serially consistent final state with no
+  // conflict surfaced to either request.
   async toggleReaction(
     noteId: string,
     userId: string,
@@ -94,11 +101,14 @@ export class CampaignNoteRepository {
     organizationId: string
   ) {
     return this._prisma.$transaction(async (tx) => {
-      const note = await tx.campaignNote.findFirst({
-        where: { id: noteId, organizationId, deletedAt: null },
-        select: { id: true },
-      });
-      if (!note) {
+      const lockedNotes = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "CampaignNote"
+        WHERE "id" = ${noteId}
+          AND "organizationId" = ${organizationId}
+          AND "deletedAt" IS NULL
+        FOR UPDATE
+      `;
+      if (lockedNotes.length === 0) {
         throw new Error('Note not found');
       }
 
