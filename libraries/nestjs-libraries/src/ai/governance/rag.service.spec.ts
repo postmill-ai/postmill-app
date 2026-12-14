@@ -574,6 +574,24 @@ describe('RagService', () => {
       );
     });
 
+    it('keeps later same-dimension indexes text-only after a failed probe', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));
+      const service = createService();
+
+      await (service as any)._doIndex('org-1', 'post', 'post-1', ['chunk one.'], 'hash-1');
+      await (service as any)._doIndex('org-1', 'post', 'post-2', ['chunk two.'], 'hash-2');
+
+      // The failed probe is cached, not re-run inside the retry window.
+      expect(mockRepo.ensurePgvectorTable).toHaveBeenCalledTimes(1);
+      // No embedding work for either index — the missing side table is never written to.
+      expect(mockAiModelProvider.embeddingModel).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(2);
+      for (const [params] of mockRepo.replaceSourceChunks.mock.calls) {
+        expect(params).toMatchObject({ pgvectorAvailable: false, embeddings: [] });
+      }
+    });
+
     it('skips embedding insert when embedding is empty', async () => {
       enableRag();
       mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
