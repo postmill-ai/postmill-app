@@ -20,6 +20,35 @@ import {
   AddItemsModal,
 } from '@postmill-ai/frontend/components/campaigns/dashboard/tagged-items-panels';
 
+type TemplateSet = { posts: any[] } & Record<string, any>;
+
+// A Set's `content` is the serialized composer payload — `{ …, posts: [...] }`.
+// Older templates stored the bare posts array (the Settings template list and the
+// composer library still accept that legacy shape), so normalize it here. Anything
+// else — including an object with no `posts`, or posts the composer cannot seed
+// from — must be reported instead of opening a blank draft.
+const parseTemplateSet = (raw?: string): TemplateSet | null => {
+  if (!raw) return null;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const posts = Array.isArray(parsed) ? parsed : parsed?.posts;
+  if (
+    !Array.isArray(posts) ||
+    !posts.length ||
+    !posts.every(
+      (post: any) =>
+        post && typeof post === 'object' && Array.isArray(post.value)
+    )
+  ) {
+    return null;
+  }
+  return Array.isArray(parsed) ? { posts } : parsed;
+};
+
 // Dedicated Post Templates section — the campaign's tagged Sets ("Post Templates"),
 // each openable in the composer as a fresh, campaign-scoped draft. Owns its own
 // Add flow (reusing the generalized AddItemsModal restricted to sets), mirroring
@@ -67,12 +96,12 @@ export const CampaignTemplatesSection: FC<{
   );
 
   // Open a tagged Post Template (Set) in the planner, pre-applied as a new post.
-  // Never open the composer until the template has loaded and parsed: a failed,
-  // missing, or malformed template must stay on the list (with an error) instead
-  // of silently becoming a blank new-post draft.
+  // Never open the composer until the template has loaded and parsed into a set
+  // the composer can seed from: a failed, missing, or malformed template must stay
+  // on the list (with an error) instead of silently becoming a blank new-post draft.
   const openTemplate = useCallback(
     async (setId: string) => {
-      let parsed: any;
+      let parsed: TemplateSet | null = null;
       try {
         const r = await fetch('/sets');
         if (!r.ok) throw new Error();
@@ -80,8 +109,8 @@ export const CampaignTemplatesSection: FC<{
         const list = Array.isArray(data) ? data : data.sets || [];
         const found = list.find((s: any) => s.id === setId);
         if (!found?.content) throw new Error();
-        parsed = JSON.parse(found.content);
-        if (!parsed || typeof parsed !== 'object') throw new Error();
+        parsed = parseTemplateSet(found.content);
+        if (!parsed) throw new Error();
       } catch {
         toaster.show(t('failed_loading_templates', 'Failed to load templates'), 'warning');
         return;
@@ -101,7 +130,7 @@ export const CampaignTemplatesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              set={parsed || undefined}
+              set={parsed}
               integrations={integrations || []}
               allIntegrations={integrations || []}
               reopenModal={() => undefined}

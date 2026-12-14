@@ -160,6 +160,40 @@ describe('DesignerAssistantPanel', () => {
     expect(JSON.stringify(store.getState().doc)).not.toContain('assistantSuggestions');
   });
 
+  it('shows the localized rate-limit notice when the assistant request is throttled', async () => {
+    const store = setup();
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }),
+    });
+    renderPanel(store);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Design brief' }), {
+      target: { value: 'Holiday sale' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate copy' }));
+
+    const error = await screen.findByRole('alert');
+    expect(error.textContent).toMatch(/too many requests/i);
+    expect(error.textContent).not.toContain('ThrottlerException');
+  });
+
+  it('keeps a specific 429 reason instead of the generic notice', async () => {
+    const store = setup();
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ statusCode: 429, message: 'Copy provider is rate limited' }),
+    });
+    renderPanel(store);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Design brief' }), {
+      target: { value: 'Holiday sale' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate copy' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Copy provider is rate limited');
+  });
+
   it('replaces only the regenerated layer cache entry', () => {
     const store = setup();
     const scope = captureDesignerSuggestionScope(store);

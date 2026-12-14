@@ -397,6 +397,44 @@ describe('BackfillService — AI/media default models', () => {
 
     expect(mockMarkApplied).toHaveBeenCalledWith('backfill:AI/media default models');
   });
+
+  it('does not mark the step applied when an org fails, so the next boot retries it', async () => {
+    mockSeedUnset.mockImplementation((orgId: string) =>
+      orgId === 'org-1'
+        ? Promise.reject(new Error('transient db error'))
+        : Promise.resolve(),
+    );
+
+    await makeServiceWithSeed().backfill();
+
+    // The remaining orgs are still attempted — one failure must not abort the sweep.
+    expect(mockSeedUnset).toHaveBeenCalledTimes(2);
+    expect(mockSeedUnset).toHaveBeenCalledWith('org-2');
+    // Not marked applied: the failed org must be retried on a later boot.
+    expect(mockMarkApplied).not.toHaveBeenCalledWith(
+      'backfill:AI/media default models',
+    );
+  });
+
+  it('retries the step on the next boot and marks it applied once every org succeeds', async () => {
+    mockSeedUnset
+      .mockRejectedValueOnce(new Error('transient db error'))
+      .mockResolvedValue(undefined);
+    const service = makeServiceWithSeed();
+
+    await service.backfill();
+    expect(mockMarkApplied).not.toHaveBeenCalledWith(
+      'backfill:AI/media default models',
+    );
+
+    await service.backfill();
+
+    expect(mockSeedUnset).toHaveBeenCalledTimes(4);
+    expect(mockSeedUnset).toHaveBeenNthCalledWith(3, 'org-1');
+    expect(mockMarkApplied).toHaveBeenCalledWith(
+      'backfill:AI/media default models',
+    );
+  });
 });
 
 describe('BackfillService — fal Kling default models', () => {

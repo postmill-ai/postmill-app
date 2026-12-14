@@ -16,7 +16,7 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 
-import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
+import { AiConfigurationError, CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
 import { ProviderHealthService } from './governance/provider-health.service';
 import { CircuitBreakerService, circuitBreakerKey } from './governance/circuit-breaker.service';
@@ -289,7 +289,7 @@ export class AIModelProvider {
     // (resolveConfigForScope) get null and surface "AI not configured"; the UI
     // routes the user to Settings → AI to configure a provider.
     if (!orgActive) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     const selectedProviderId = orgActive.identifier;
@@ -299,7 +299,7 @@ export class AIModelProvider {
       orgId,
     });
     if (!adapter) {
-      throw new Error(
+      throw new AiConfigurationError(
         `AI provider adapter "${selectedProviderId}" is not registered. ` +
         `Available providers: ${this._kernel.listManifests('ai').map((m) => m.providerId).join(', ')}`,
       );
@@ -321,7 +321,7 @@ export class AIModelProvider {
     };
 
     if (!this._hasRequiredCredentials(resolvedConfig)) {
-      throw new Error(
+      throw new AiConfigurationError(
         `AI provider "${selectedProviderId}" is missing required credentials for this organization. ` +
         `Go to Settings → AI to configure it.`,
       );
@@ -337,7 +337,15 @@ export class AIModelProvider {
         const config = await this._resolveConfig(scope, orgId, options);
         return config;
       } catch (err) {
-        if (err instanceof BudgetExceeded || err instanceof GuardrailViolation) {
+        // Governance failures and permanent configuration failures (no active
+        // provider, unregistered adapter, missing credentials) cannot change by
+        // resolving again — surface them immediately. Only transient lookup
+        // failures (e.g. a DB blip) are worth retrying.
+        if (
+          err instanceof BudgetExceeded ||
+          err instanceof GuardrailViolation ||
+          err instanceof AiConfigurationError
+        ) {
           throw err;
         }
         lastError = err as Error;
@@ -538,7 +546,7 @@ export class AIModelProvider {
     const raw = await this.languageModel(scope, orgId, options);
     const config = await this.resolveConfigForScope(scope, orgId, options);
     if (!config) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
     return this._wrapModelWithGovernance(raw, config, scope, orgId);
   }
@@ -1378,12 +1386,12 @@ export class AIModelProvider {
   ): Promise<string> {
     const creds = orgId ? await this._credentialsForProvider(orgId, providerId, version) : null;
     if (!creds) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     const adapter = this._resolveAI(providerId, { version, credentials: creds, orgId });
     if (!adapter) {
-      throw new Error(`AI provider adapter "${providerId}" is not registered.`);
+      throw new AiConfigurationError(`AI provider adapter "${providerId}" is not registered.`);
     }
 
     if (!modelId || modelId.trim().length === 0) {
@@ -1501,12 +1509,12 @@ export class AIModelProvider {
   ): Promise<T> {
     const creds = orgId ? await this._credentialsForProvider(orgId, providerId, version) : null;
     if (!creds) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     const adapter = this._resolveAI(providerId, { version, credentials: creds, orgId });
     if (!adapter) {
-      throw new Error(`AI provider adapter "${providerId}" is not registered.`);
+      throw new AiConfigurationError(`AI provider adapter "${providerId}" is not registered.`);
     }
 
     if (!modelId || modelId.trim().length === 0) {
@@ -1583,7 +1591,7 @@ export class AIModelProvider {
       const config = await this._resolveConfig(scope, orgId);
       return config.providerId;
     } catch {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
   }
 
@@ -1797,7 +1805,7 @@ export class AIModelProvider {
       const config = await this._resolveConfig(scope, orgId);
       return { providerId: config.providerId, version: config.version ?? 'v1' };
     } catch {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
   }
 

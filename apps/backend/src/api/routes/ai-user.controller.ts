@@ -26,7 +26,10 @@ import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import {
+  BudgetExceeded,
+  CapabilityNotAvailable,
+} from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { rethrowProviderError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-provider-error';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -464,6 +467,19 @@ export class AiUserController {
     } catch (err) {
       if (err instanceof HttpException) throw err;
       rethrowProviderError(err);
+      if (err instanceof BudgetExceeded) {
+        // Same envelope as /copilot/chat so ai-error-display recognises it. A
+        // budget refusal is a deliberate 429, not a Postmill failure: don't log
+        // it as an error or let it reach Sentry as a 5xx.
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            error: 'BudgetExceeded',
+            message: err.message,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
       if (err instanceof CapabilityNotAvailable) {
         throw new HttpException(err.message, HttpStatus.SERVICE_UNAVAILABLE);
       }

@@ -2,6 +2,7 @@
 
 import { FC, useCallback, useState } from 'react';
 import { ChannelDetailResponse, SeriesPoint } from '../utils';
+import { formatAnalyticsDate } from '../date-range';
 import { AreaChart } from '../charts/area.chart';
 import { useChannelMetric } from '../hooks/useChannelMetric';
 import { CHART_PALETTE } from '../kit/palette';
@@ -262,7 +263,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                           className="flex items-center justify-between px-[8px] py-[6px] bg-newBgColorInner rounded-[6px]"
                         >
                           <span className="text-[12px] text-newTableText">
-                            {day.date}
+                            {formatAnalyticsDate(day.date)}
                           </span>
                           <span className="text-[13px] font-medium tabular-nums">
                             {new Intl.NumberFormat().format(

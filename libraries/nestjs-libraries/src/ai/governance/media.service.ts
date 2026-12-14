@@ -15,6 +15,7 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { BudgetService } from './budget.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
@@ -251,6 +252,7 @@ export class AiMediaService {
     @Optional() private _storageService?: StorageService,
     @Optional() private _fileService?: FileService,
     @Optional() private _brandsService?: BrandsService,
+    @Optional() private _notificationService?: NotificationService,
   ) {}
 
   async getJob(id: string, orgId: string) {
@@ -755,18 +757,28 @@ export class AiMediaService {
     }
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const { bytes, ext, mime } = await readValidatedImageSource(url);
+    // Check the hosted quota against the real byte count BEFORE writing. The
+    // file save below checks again with the same bytes; passing them also lets
+    // the row carry a size for cloud URLs, which cannot be stat()-ed.
+    await this._storageService.assertWithinQuota(orgId, bytes.length);
     const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
-    const saved = await this._fileService.saveFile(
-      orgId,
-      fileName,
-      path,
-      fileName,
-      undefined,
-      undefined,
-      { internal: options.internal },
-    );
-    return { id: saved.id, path: saved.path, name: saved.name };
+    try {
+      const saved = await this._fileService.saveFile(
+        orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+        { internal: options.internal },
+      );
+      return { id: saved.id, path: saved.path, name: saved.name };
+    } catch (err) {
+      // The object is already written; a failed row save must not leave it orphaned.
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
   }
 
   async listVoicesCached(
@@ -844,6 +856,24 @@ export class AiMediaService {
       'audio/mpeg',
     );
     const saved = await this._fileService.saveFile(options.orgId, fileName, path, fileName);
+    // TTS is synchronous: the artifact is saved before this response returns, so
+    // unlike an async media job there is no later lifecycle completion to notify
+    // the user. The Designer can be unmounted (or switched away) by then, which
+    // suppresses its toast, so record a persistent in-app notice here — the one
+    // point where the file is known to be in Files.
+    try {
+      await this._notificationService?.notify({
+        orgId: options.orgId,
+        category: 'media',
+        title: 'Voiceover ready',
+        message: 'Your generated voiceover is ready in Files.',
+        link: '/files',
+        metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+    }
     return { id: saved.id, path: saved.path, name: saved.name };
   }
 
@@ -1445,6 +1475,7 @@ export class AiMediaService {
   ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'stt');
 
+    let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToText) continue;
       await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
@@ -1476,12 +1507,20 @@ export class AiMediaService {
 
         return text;
       } catch (err) {
+        lastError = err as Error;
         this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} STT failed: ${(err as Error).message} — trying next`,
+          `Media provider ${candidate.adapter.identifier} STT failed: ${lastError.message} — trying next`,
         );
       }
     }
 
+    // Candidates resolved but every CALL failed (e.g. an upstream timeout): the
+    // provider IS configured — rethrow the real error (mirrors textToSpeech)
+    // instead of misreporting it as "not available" (a 409 telling the user to
+    // configure a provider they already have).
+    if (lastError) {
+      throw lastError;
+    }
     throw new CapabilityNotAvailable(
       'Speech-to-text is not available. Configure an STT-capable media provider (Deepgram or OpenAI) in Settings > Media.',
       'speech',

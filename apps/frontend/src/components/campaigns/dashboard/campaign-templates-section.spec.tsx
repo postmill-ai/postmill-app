@@ -57,6 +57,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/dashboard/tagged-items-panel
 }));
 
 import { CampaignTemplatesSection } from './campaign-templates-section';
+import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 
 const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
 const failed = () => ({ ok: false, status: 500, json: async () => ({}) }) as Response;
@@ -85,6 +86,7 @@ const clickTemplate = async () => {
 };
 
 beforeEach(() => {
+  useLaunchStore.getState().reset();
   h.fetchMock.mockReset();
   h.toasterShow.mockReset();
   h.openModal.mockReset();
@@ -120,6 +122,28 @@ describe('CampaignTemplatesSection template opening', () => {
     const params = h.openModal.mock.calls[0][0];
     render(params.children);
     expect(h.composerProps.set).toEqual(templateContent);
+  });
+
+  it('applies a legacy bare-posts array template', async () => {
+    const legacyPosts = [{ value: [{ content: 'Legacy template body' }] }];
+    h.fetchMock.mockImplementation((url: string) => {
+      if (url === '/integrations/list') {
+        return Promise.resolve(ok({ integrations: [{ id: 'integration-1' }] }));
+      }
+      return Promise.resolve(
+        ok([{ id: 'set-1', name: 'Launch template', content: JSON.stringify(legacyPosts) }])
+      );
+    });
+
+    renderSection();
+    await clickTemplate();
+
+    await waitFor(() => expect(h.openModal).toHaveBeenCalledTimes(1));
+    expect(h.toasterShow).not.toHaveBeenCalled();
+
+    const params = h.openModal.mock.calls[0][0];
+    render(params.children);
+    expect(h.composerProps.set).toEqual({ posts: legacyPosts });
   });
 
   it('keeps the composer closed until the set request resolves', async () => {
@@ -175,6 +199,35 @@ describe('CampaignTemplatesSection template opening', () => {
       expect(h.toasterShow).toHaveBeenCalledWith('Failed to load templates', 'warning')
     );
     expect(h.openModal).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Launch template' })).toBeTruthy();
+  });
+
+  it.each<[string, string]>([
+    ['an object without a posts array', JSON.stringify({ inter: 7 })],
+    ['an empty legacy posts array', '[]'],
+    ['an empty posts array', JSON.stringify({ posts: [] })],
+    [
+      'a posts entry without a value array',
+      JSON.stringify({ posts: [{ integration: { id: 'integration-1' } }] }),
+    ],
+  ])('reports an error and keeps the list when the template content is %s', async (_label, content) => {
+    h.fetchMock.mockImplementation((url: string) => {
+      if (url === '/integrations/list') {
+        return Promise.resolve(ok({ integrations: [{ id: 'integration-1' }] }));
+      }
+      return Promise.resolve(
+        ok([{ id: 'set-1', name: 'Launch template', content }])
+      );
+    });
+
+    renderSection();
+    await clickTemplate();
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith('Failed to load templates', 'warning')
+    );
+    expect(h.openModal).not.toHaveBeenCalled();
+    expect(useLaunchStore.getState().campaignId).toBeNull();
     expect(screen.getByRole('button', { name: 'Launch template' })).toBeTruthy();
   });
 });

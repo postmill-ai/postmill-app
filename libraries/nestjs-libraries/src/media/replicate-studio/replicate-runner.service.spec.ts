@@ -237,6 +237,31 @@ describe('ReplicateRunnerService', () => {
         urls: ['https://rep/gen_sound.wav'],
       });
     });
+
+    it('returns STT transcript text without creating a media job', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-stt',
+          status: 'succeeded',
+          output: 'hello world',
+        }),
+      );
+
+      const result = await runner.runSync('org1', '', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'succeeded',
+        kind: 'text',
+        text: 'hello world',
+      });
+      // Transcript-only: no artifact, so no job row and no storage write.
+      expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(mockLifecycle.createPendingJob).not.toHaveBeenCalled();
+    });
   });
 
   describe('runAsync', () => {

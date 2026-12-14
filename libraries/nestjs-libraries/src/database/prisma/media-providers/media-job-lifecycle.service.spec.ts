@@ -1003,12 +1003,21 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
     });
 
-    it('does not notify per sibling — only the primary "ready" fires (§6.2)', async () => {
+    it('notifies per batch, not per sibling — primary "ready" plus one aggregate extras notice', async () => {
       const { service, notificationService } = audioCompleteWithExtras();
 
       expect(await service.processJob('job-1')).toBe('completed');
-      // primary success notification only; the single sibling completes with notify:false
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      // primary success + one aggregate notice for the extra clip(s); siblings themselves
+      // complete with notify:false so a large batch cannot spam one notification each.
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(notificationService.notify).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI audio batch ready',
+        message: '1 extra file from this audio batch was saved to the media library.',
+        metadata: { mediaJobId: 'job-1', operation: 'audio' },
+        channels: { email: false, push: false, inApp: true },
+      });
     });
   });
 
@@ -1044,8 +1053,17 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         'created-1',
         expect.objectContaining({ status: 'completed' }),
       );
-      // siblings complete silently — the caller's primary already notified
-      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+      // The sibling completes silently, but the batch gets one persistent notice so the
+      // extra paid image is not left for the user to discover in Files.
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI image batch ready',
+        message: '1 extra file from this image batch was saved to the media library.',
+        metadata: { mediaJobId: 'job-1', operation: 'image' },
+        channels: { email: false, push: false, inApp: true },
+      });
     });
 
     it('caps the fan-out at 8 siblings (§6.2) when called directly', async () => {
@@ -1055,12 +1073,18 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         Array.from({ length: 12 }, (_, i) => `https://cdn.test/extra-${i}.png`),
       );
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '8 extra files from this image batch were saved to the media library.',
+        }),
+      );
     });
 
     it('is a no-op for an empty url list', async () => {
       const { ctx, primary } = imagePrimary();
-      await ctx.service.landExtraArtifacts(primary, []);
+      await expect(ctx.service.landExtraArtifacts(primary, [])).resolves.toBe(0);
       expect(ctx.aiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('a failed sibling is logged and does not abort the rest of the fan-out', async () => {
@@ -1069,9 +1093,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         .mockRejectedValueOnce(new Error('storage down'))
         .mockResolvedValue({ id: 'media-2', path: '/uploads/org-1/b.png' });
 
-      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']);
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']),
+      ).resolves.toBe(1);
 
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(2);
+      // Only successfully stored extras are counted in the batch notice.
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '1 extra file from this image batch was saved to the media library.',
+        }),
+      );
+    });
+
+    it('sends no batch notice when every extra fails to land', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
+      ).resolves.toBe(0);
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
   });
 
@@ -1317,6 +1359,58 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           segments: [{ start: 0, end: 1.5, text: 'hello world' }],
         }),
       }));
+      expect(result.mediaId).toBe('media-1');
+    });
+
+    it('sends a persistent in-app notice linking to Files', async () => {
+      // The synchronous STT caller may have navigated away before the response,
+      // so the stored transcript must not be left as a silent Files row.
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+
+      await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
+      expect(notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Transcript ready',
+        message: 'Your transcript is ready in Files.',
+        link: '/files',
+        metadata: {
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          provider: 'deepgram',
+          operation: 'stt',
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
+    });
+
+    it('keeps the stored transcript when the notice cannot be sent', async () => {
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      notificationService.notify.mockRejectedValue(new Error('notification down'));
+
+      const result = await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
       expect(result.mediaId).toBe('media-1');
     });
   });

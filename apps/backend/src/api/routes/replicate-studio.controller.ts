@@ -8,8 +8,13 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import {
+  AuthorizationActions,
+  Sections,
+  SubscriptionException,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
@@ -28,7 +33,29 @@ export class ReplicateStudioController {
     private readonly _catalog: ReplicateCatalogService,
     private readonly _enhance: ReplicateEnhanceService,
     private readonly _fileService: FileService,
+    private readonly _permissionsService: PermissionsService,
   ) {}
+
+  // The run routes need operation-aware admission: run/async always persists
+  // an artifact, but run/sync's STT branch returns transcript text only (no
+  // File row, no media job). Mirror the PoliciesGuard storage check in-handler
+  // so a capped org is refused before the paid provider call only when the run
+  // will actually write media. Same pattern as StorageController's BYO gate.
+  private async _assertStorageHeadroom(org: Organization) {
+    const ability = await this._permissionsService.check(
+      org.id,
+      org.createdAt,
+      // The role argument is not consulted by the STORAGE branch.
+      'USER',
+      [[AuthorizationActions.Create, Sections.STORAGE]]
+    );
+    if (!ability.can(AuthorizationActions.Create, Sections.STORAGE)) {
+      throw new SubscriptionException({
+        section: Sections.STORAGE,
+        action: AuthorizationActions.Create,
+      });
+    }
+  }
 
   @Get('/status')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
@@ -81,6 +108,12 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/sync')
+  // Sync image runs persist an artifact, so the hosted storage meter is part of
+  // their billing gate: an org with no storage headroom must be refused before
+  // the paid Replicate prediction, not later at the save-url import. The check
+  // is operation-aware because the STT branch returns transcript text only
+  // (no File row, no media job) and must not be blocked by a storage cap. MEDIA
+  // itself is never paywalled, but stays documented as part of the entitlement.
   @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -90,6 +123,7 @@ export class ReplicateStudioController {
     @GetUserFromRequest() user: User,
   ) {
     if (body.operation === 'image') {
+      await this._assertStorageHeadroom(org);
       return this._runner.runSync(org.id, user.id, {
         modelId: body.modelId,
         input: body.input,
@@ -97,7 +131,8 @@ export class ReplicateStudioController {
       });
     }
 
-    // STT: no credit gate, no credit consumption
+    // STT: no credit gate, no credit consumption, and no artifact write — so
+    // no storage admission either.
     return this._runner.runSync(org.id, user.id, {
       modelId: body.modelId,
       input: body.input,
@@ -106,7 +141,13 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/async')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // Every async run (image, video, audio) persists an artifact, so the hosted
+  // storage meter is part of the billing gate: a capped org must not be billed
+  // for an artifact that completion would then refuse to store.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async runAsync(
@@ -124,7 +165,8 @@ export class ReplicateStudioController {
       });
     }
 
-    // Audio: no gate, no credit consumption
+    // Audio: no credit consumption — the artifact still persists, so the
+    // route-level storage gate above applies.
     return this._runner.runAsync(org.id, user.id, {
       modelId: body.modelId,
       versionId: body.versionId,

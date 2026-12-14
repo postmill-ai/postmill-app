@@ -107,6 +107,50 @@ export class AnalyticsOverviewService {
     return this.analyticsRepository.getIntegrations(orgId, integrationIds);
   }
 
+  // AnalyticsSnapshot.date / PostAnalyticsSnapshot.date are @db.Date (UTC
+  // calendar days). All snapshot-window bounds are therefore built in UTC, not
+  // the host zone: dayjs(from).startOf('day') on TZ=America/Los_Angeles starts
+  // the window at 07:00Z (and ends it 07:00Z into the next day), pulling in an
+  // extra day's rows. getPosts() already uses dayjs.utc() for the same reason.
+  private getSnapshotWindow(from: string, to: string) {
+    return {
+      fromDate: dayjs.utc(from).startOf('day').toDate(),
+      toDate: dayjs.utc(to).endOf('day').toDate(),
+    };
+  }
+
+  // Previous comparison window for an inclusive UTC [fromDate, toDate] range:
+  // the day before `fromDate` back through the same number of days.
+  private getPreviousSnapshotWindow(fromDate: Date, toDate: Date) {
+    const windowSize = dayjs.utc(toDate).diff(dayjs.utc(fromDate), 'day');
+    const prevToDate = dayjs
+      .utc(fromDate)
+      .subtract(1, 'day')
+      .endOf('day')
+      .toDate();
+    const prevFromDate = dayjs
+      .utc(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    return { windowSize, prevFromDate, prevToDate };
+  }
+
+  // Previous comparison window for an inclusive local [fromDate, toDate] range
+  // (real instants / calendar labels used to fill series points).
+  private getPreviousDisplayWindow(fromDate: Date, toDate: Date) {
+    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const prevToDate = dayjs(fromDate)
+      .subtract(1, 'day')
+      .endOf('day')
+      .toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    return { windowSize, prevFromDate, prevToDate };
+  }
+
   async getOverview(
     org: Organization,
     from: string,
@@ -124,8 +168,14 @@ export class AnalyticsOverviewService {
     return tracer.startActiveSpan('analytics.getOverview', async (span) => {
       span.setAttribute('orgId', org.id);
       try {
+        // Display/fill bounds: the requested calendar days as local instants, so
+        // series points are labelled from..to on any host (KAN-802: snapshot
+        // rows key on the UTC day, fill cursors on the calendar day).
         const fromDate = dayjs(from).startOf('day').toDate();
         const toDate = dayjs(to).endOf('day').toDate();
+        // Snapshot reads use UTC day bounds because those columns are @db.Date.
+        const { fromDate: snapshotFromDate, toDate: snapshotToDate } =
+          this.getSnapshotWindow(from, to);
 
         // 60s Redis cache. Today-ending windows (the dashboard default) are cached
         // too: snapshots only change via the daily sweep, and recomputing the
@@ -166,7 +216,8 @@ export class AnalyticsOverviewService {
               // campaign-wide provider fan-out would be a provider hammer, and
               // post snapshots keep their own per-post fallback in getPostDetail).
               result = await this.computeCampaignOverview(
-                org, from, to, fromDate, toDate, orderedIntegrations, campaignIds, compare
+                org, from, to, fromDate, toDate, snapshotFromDate, snapshotToDate,
+                orderedIntegrations, campaignIds, compare
               );
             } else {
               const dbIntegrations = await this.getIntegrations(org.id, orderedIntegrations);
@@ -187,8 +238,8 @@ export class AnalyticsOverviewService {
               let snapshots: SnapshotLike[] = await this.getSnapshots(
                 org.id,
                 integrationIds,
-                fromDate,
-                toDate
+                snapshotFromDate,
+                snapshotToDate
               );
 
               const currentFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
@@ -204,25 +255,29 @@ export class AnalyticsOverviewService {
 
               let previousSnapshots: SnapshotLike[] = [];
               if (compare) {
-                const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
-                const prevToDate = dayjs(fromDate)
-                  .subtract(1, 'day')
-                  .endOf('day')
-                  .toDate();
-                const prevFromDate = dayjs(prevToDate)
-                  .subtract(windowSize, 'day')
-                  .startOf('day')
-                  .toDate();
+                const {
+                  prevFromDate: prevSnapshotFromDate,
+                  prevToDate: prevSnapshotToDate,
+                } = this.getPreviousSnapshotWindow(
+                  snapshotFromDate,
+                  snapshotToDate
+                );
+                // The live-fallback window keeps the calendar-day bounds it had
+                // before (KAN-802 compares provider date strings as days).
+                const {
+                  prevFromDate: prevDisplayFromDate,
+                  prevToDate: prevDisplayToDate,
+                } = this.getPreviousDisplayWindow(fromDate, toDate);
 
                 previousSnapshots = await this.getSnapshots(
                   org.id,
                   integrationIds,
-                  prevFromDate,
-                  prevToDate
+                  prevSnapshotFromDate,
+                  prevSnapshotToDate
                 );
 
                 const previousFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
-                  org, integrationIds, dbIntegrations, prevFromDate, prevToDate, previousSnapshots
+                  org, integrationIds, dbIntegrations, prevDisplayFromDate, prevDisplayToDate, previousSnapshots
                 );
                 previousSnapshots = previousFallback.snapshots;
                 for (const id of previousFallback.fallbackIntegrationIds) {
@@ -233,12 +288,15 @@ export class AnalyticsOverviewService {
                 }
               }
 
-              const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
-              const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
-              const prevFromDate = dayjs(prevToDate)
-                .subtract(windowSize, 'day')
-                .startOf('day')
-                .toDate();
+              const {
+                prevFromDate: prevDisplayFromDate,
+                prevToDate: prevDisplayToDate,
+              } = this.getPreviousDisplayWindow(fromDate, toDate);
+              const { prevFromDate: prevSnapshotFromDate } =
+                this.getPreviousSnapshotWindow(
+                  snapshotFromDate,
+                  snapshotToDate
+                );
               const [
                 publishedPosts,
                 followerBaselineRows,
@@ -249,16 +307,16 @@ export class AnalyticsOverviewService {
                   org.id, integrationIds, fromDate, toDate
                 ),
                 this.analyticsRepository.getLatestFollowerBaselines(
-                  org.id, integrationIds, fromDate
+                  org.id, integrationIds, snapshotFromDate
                 ),
                 compare
                   ? this.analyticsRepository.getPublishedPostActivity(
-                      org.id, integrationIds, prevFromDate, prevToDate
+                      org.id, integrationIds, prevDisplayFromDate, prevDisplayToDate
                     )
                   : Promise.resolve([]),
                 compare
                   ? this.analyticsRepository.getLatestFollowerBaselines(
-                      org.id, integrationIds, prevFromDate
+                      org.id, integrationIds, prevSnapshotFromDate
                     )
                   : Promise.resolve([]),
               ]);
@@ -385,7 +443,8 @@ export class AnalyticsOverviewService {
       isKnownMetric
     );
 
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const { windowSize, prevFromDate, prevToDate } =
+      this.getPreviousDisplayWindow(fromDate, toDate);
 
     const kpis: KpiItem[] = metrics.map((metric) => {
       const def = getMetricDef(metric);
@@ -516,14 +575,6 @@ export class AnalyticsOverviewService {
           ? buildCampaignSeries()
           : buildSeries(snapshots, fromDate, toDate);
         if (compare && previousSnapshots.length > 0) {
-          const prevToDate = dayjs(fromDate)
-            .subtract(1, 'day')
-            .endOf('day')
-            .toDate();
-          const prevFromDate = dayjs(prevToDate)
-            .subtract(windowSize, 'day')
-            .startOf('day')
-            .toDate();
           const dateOffset = windowSize + 1;
           const prevMap = useLevel
             ? buildCampaignPrevMap(prevFromDate, prevToDate, dateOffset)
@@ -567,11 +618,6 @@ export class AnalyticsOverviewService {
       ...(scope ? { scope } : {}),
     };
 
-    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
-    const prevFromDate = dayjs(prevToDate)
-      .subtract(windowSize, 'day')
-      .startOf('day')
-      .toDate();
     result.groups = buildMetricGroups({
       snapshots,
       previousSnapshots,
@@ -615,6 +661,8 @@ export class AnalyticsOverviewService {
     to: string,
     fromDate: Date,
     toDate: Date,
+    snapshotFromDate: Date,
+    snapshotToDate: Date,
     integrations: string[],
     campaignIds: string[],
     compare: boolean
@@ -625,61 +673,55 @@ export class AnalyticsOverviewService {
       await this.analyticsRepository.getPostSnapshotsByCampaigns(
         org.id,
         campaignIds,
-        fromDate,
-        toDate,
+        snapshotFromDate,
+        snapshotToDate,
         filterIds
       );
 
     // R1.4: per-post baseline = level just before the window, so KPI totals are
-    // true window deltas rather than the cumulative running total.
+    // true window deltas rather than the cumulative running total. `before` is a
+    // @db.Date bound, so it must be the UTC window start.
     const baselines = await this.getCampaignBaselines(
       org.id,
       campaignIds,
-      fromDate,
+      snapshotFromDate,
       filterIds
     );
 
     let previousSnapshots: SnapshotLike[] = [];
     let prevBaselines = new Map<string, Map<string, number>>();
+    const {
+      prevFromDate: prevSnapshotFromDate,
+      prevToDate: prevSnapshotToDate,
+    } = this.getPreviousSnapshotWindow(snapshotFromDate, snapshotToDate);
+    const {
+      prevFromDate: prevDisplayFromDate,
+      prevToDate: prevDisplayToDate,
+    } = this.getPreviousDisplayWindow(fromDate, toDate);
     if (compare) {
-      const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
-      const prevToDate = dayjs(fromDate)
-        .subtract(1, 'day')
-        .endOf('day')
-        .toDate();
-      const prevFromDate = dayjs(prevToDate)
-        .subtract(windowSize, 'day')
-        .startOf('day')
-        .toDate();
       previousSnapshots =
         await this.analyticsRepository.getPostSnapshotsByCampaigns(
           org.id,
           campaignIds,
-          prevFromDate,
-          prevToDate,
+          prevSnapshotFromDate,
+          prevSnapshotToDate,
           filterIds
         );
       prevBaselines = await this.getCampaignBaselines(
         org.id,
         campaignIds,
-        prevFromDate,
+        prevSnapshotFromDate,
         filterIds
       );
     }
 
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
-    const prevToDate = dayjs(fromDate).subtract(1, 'day').endOf('day').toDate();
-    const prevFromDate = dayjs(prevToDate)
-      .subtract(windowSize, 'day')
-      .startOf('day')
-      .toDate();
     const [publishedPosts, previousPublishedPosts] = await Promise.all([
       this.analyticsRepository.getPublishedPostActivity(
         org.id, filterIds || [], fromDate, toDate, campaignIds
       ),
       compare
         ? this.analyticsRepository.getPublishedPostActivity(
-            org.id, filterIds || [], prevFromDate, prevToDate, campaignIds
+            org.id, filterIds || [], prevDisplayFromDate, prevDisplayToDate, campaignIds
           )
         : Promise.resolve([]),
     ]);
@@ -930,8 +972,20 @@ export class AnalyticsOverviewService {
     if (!post) throw new NotFoundException('Post not found');
 
     const daysBack = Math.max(1, Math.min(365, parseInt(date || '30', 10) || 30));
-    const toDate = dayjs().endOf('day').toDate();
-    const fromDate = dayjs().subtract(daysBack, 'day').startOf('day').toDate();
+    // Snapshot reads are @db.Date (UTC calendar days).
+    const toDate = dayjs.utc().endOf('day').toDate();
+    const fromDate = dayjs
+      .utc()
+      .subtract(daysBack, 'day')
+      .startOf('day')
+      .toDate();
+    // Live provider data is date-only, so keep the calendar-day window KAN-802
+    // compares.
+    const liveToDate = dayjs().endOf('day').toDate();
+    const liveFromDate = dayjs()
+      .subtract(daysBack, 'day')
+      .startOf('day')
+      .toDate();
 
     let snapshots = await this.analyticsRepository.getPostDetailSnapshots(org.id, postId, fromDate, toDate);
 
@@ -956,8 +1010,8 @@ export class AnalyticsOverviewService {
             providerData,
             org.id,
             integrationMap,
-            fromDate,
-            toDate,
+            liveFromDate,
+            liveToDate,
           );
           if (liveRows.length > 0) {
             snapshots = liveRows.map((r) => ({
@@ -1075,11 +1129,12 @@ export class AnalyticsOverviewService {
       this.liveFallback.analyticsSupportingIds(integrations)
     );
 
-    const from = dayjs()
+    const from = dayjs
+      .utc()
       .subtract(HEALTH_WINDOW_DAYS - 1, 'day')
       .startOf('day')
       .toDate();
-    const to = dayjs().endOf('day').toDate();
+    const to = dayjs.utc().endOf('day').toDate();
     const ids = integrations.map((i) => i.id);
 
     const [coveragePairs, lastDates, lastSynced] = await Promise.all([

@@ -87,6 +87,7 @@ const makeService = (over: {
   payload?: any;
   claimed?: boolean;
   designRenderService?: any;
+  designPreviewService?: any;
 } = {}) => {
   const lifecycle = { createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })) };
   const aiSettings = {
@@ -108,15 +109,17 @@ const makeService = (over: {
   const localAdapter = {
     readFile: vi.fn(async () => TTF_BYTES),
     writeBuffer: vi.fn(async () => 'https://host.test/uploads/org-1/artifact.zip'),
+    removeFile: vi.fn(async () => undefined),
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => assetAdapter),
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
+    assertWithinQuota: vi.fn(async () => undefined),
   };
   const brandsService = {
     getCustomFonts: vi.fn(async () => over.customFonts ?? []),
   };
-  const designPreviewService = {
+  const designPreviewService = over.designPreviewService ?? {
     renderPreviewBuffer: vi.fn(async () => {
       throw new Error('No preview fixture');
     }),
@@ -337,6 +340,121 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: expect.stringMatching(/over the 1 GB export ceiling/),
     });
+  });
+
+  // KAN-1701: the export gates the hosted meter before the paid write, and the
+  // post-write save/discard helper covers the remaining race.
+  it('refuses before writing when the hosted quota is already exhausted', async () => {
+    const { service, aiSettings, localAdapter, fileService, storageService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    storageService.assertWithinQuota.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', expect.any(Number));
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: expect.stringContaining('storage limit'),
+    });
+  });
+
+  it('skips the thumbnail copy when the hosted meter refuses it', async () => {
+    const designPreviewService = { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) };
+    const { service, aiSettings, localAdapter, fileService, storageService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+      designPreviewService,
+    });
+    storageService.assertWithinQuota
+      .mockResolvedValueOnce(undefined) // the .pdesign artifact fits
+      .mockRejectedValueOnce(
+        new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+      );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(localAdapter.removeFile).not.toHaveBeenCalled();
+    expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' }),
+    );
+  });
+
+  // KAN-1701: saveGeneratedMedia runs the hosted-quota gate while persisting the
+  // row, after the .pdesign zip is already in tenant storage. A refusal there
+  // must not leave the written object behind.
+  it('removes the just-written export artifact when the save is refused', async () => {
+    const { service, aiSettings, localAdapter, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    fileService.saveGeneratedMedia.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalled();
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(
+      'https://host.test/uploads/org-1/artifact.zip',
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({
+        status: 'failed',
+        error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      }),
+    );
+  });
+
+  it('removes the copied thumbnail when its metadata save fails', async () => {
+    const designPreviewService = { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) };
+    const { service, aiSettings, localAdapter, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+      designPreviewService,
+    });
+    let writeNumber = 0;
+    localAdapter.writeBuffer.mockImplementation(async () =>
+      ++writeNumber === 1
+        ? 'https://host.test/uploads/org-1/artifact.zip'
+        : 'https://host.test/uploads/org-1/thumb.png',
+    );
+    fileService.saveMediaInformation.mockRejectedValue(new Error('metadata down'));
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(
+      'https://host.test/uploads/org-1/thumb.png',
+    );
+    // The thumbnail is best-effort: the export itself still completes.
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' }),
+    );
   });
 
   it('skips referenced files that no longer resolve instead of failing', async () => {

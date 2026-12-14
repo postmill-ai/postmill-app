@@ -18,7 +18,7 @@ import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { ancestorsOf, childrenOf, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -392,8 +392,8 @@ export const FileManager: FC<{
         setManualFolderId(folderId);
         return;
       }
-      const segments = ancestorsOf(foldersData || [], folderId).map(f =>
-        encodeURIComponent(f.name)
+      const segments = folderPathSegments(foldersData || [], folderId).map(f =>
+        encodeURIComponent(f)
       );
       window.history.pushState(
         null,

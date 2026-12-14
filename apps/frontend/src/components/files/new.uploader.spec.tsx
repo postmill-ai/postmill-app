@@ -28,13 +28,30 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-    vars
-      ? Object.entries(vars).reduce(
-          (text, [key, value]) => text.replace(`{{${key}}}`, String(value)),
-          fallback
-        )
-      : fallback,
+  // Mirror i18next: interpolated values are HTML-escaped unless the caller
+  // opts out with `interpolation: { escapeValue: false }`.
+  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) => {
+    if (!vars) return fallback;
+    const values: Record<string, unknown> = { ...vars };
+    const escapeValue =
+      (values.interpolation as { escapeValue?: boolean } | undefined)?.escapeValue !==
+      false;
+    delete values.interpolation;
+    const escape = (value: string) =>
+      escapeValue
+        ? value
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;')
+            .replaceAll('"', '&quot;')
+            .replaceAll("'", '&#39;')
+            .replaceAll('/', '&#x2F;')
+        : value;
+    return Object.entries(values).reduce(
+      (text, [key, value]) => text.replaceAll(`{{${key}}}`, escape(String(value))),
+      fallback
+    );
+  },
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -235,6 +252,25 @@ describe('useUppyUploader', () => {
     );
     expect(mockToast).not.toHaveBeenCalledWith(
       expect.stringContaining('limit is'),
+      'warning'
+    );
+    expect(FakeXMLHttpRequest.requests).toHaveLength(0);
+  });
+
+  it('shows literal MIME values in the disallowed-type warning toast', async () => {
+    const { uppy } = setup({ allowedFileTypes: 'image/*' });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    uppy.addFile(makeFile('report.pdf', 'application/pdf'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'File type "application/pdf" is not allowed for file "report.pdf". Allowed types: image/*',
+        'warning'
+      )
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('&#x2F;'),
       'warning'
     );
     expect(FakeXMLHttpRequest.requests).toHaveLength(0);

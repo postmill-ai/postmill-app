@@ -108,18 +108,8 @@ describe('PublicIntegrationsController cookie-session RBAC', () => {
     }
   );
 
-  it.each(['api-key', 'oauth'])(
-    '%s callers keep their documented RBAC bypass',
-    async (authSource) => {
-      const guard = makeGuard(null);
-      const request = {
-        authSource,
-        org: { id: 'org-1' },
-      };
-
-      await expect(
-        guard.canActivate(makeContext('deleteChannel', request))
-      ).resolves.toBe(true);
-    }
-  );
+  // Public-API integrator (API-key/OAuth) posture belongs to
+  // org-rbac.guard.spec.ts: KAN-510 removes the old bypass, so this
+  // cookie-session spec intentionally makes no assertion about non-cookie
+  // auth sources.
 });

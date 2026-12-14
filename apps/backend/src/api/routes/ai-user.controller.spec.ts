@@ -104,7 +104,7 @@ import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provi
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { BudgetExceeded, CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
 const mockUser = { id: 'user-1', email: 'u@test.com' } as any;
@@ -380,6 +380,22 @@ describe('AiUserController', () => {
           message: 'Image generation is not available',
         }),
       );
+    });
+
+    it('maps BudgetExceeded → 429 with the envelope the AI error display recognises', async () => {
+      (mediaService.generateImage as any).mockRejectedValueOnce(
+        new BudgetExceeded('org_budget_exceeded', 'media', mockOrg.id),
+      );
+      await expect(
+        controller.createMediaJob(mockOrg, mockUser, { operation: 'image', prompt: 'x' }),
+      ).rejects.toMatchObject({
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        response: {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: 'BudgetExceeded',
+          message: 'org_budget_exceeded',
+        },
+      });
     });
 
     it('maps unexpected error → 500', async () => {

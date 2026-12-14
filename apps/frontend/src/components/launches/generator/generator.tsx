@@ -1,5 +1,6 @@
 'use client';
 import { readApiError, providerErrorToastText } from '@postmill-ai/frontend/components/ai/provider-error';
+import { aiErrorMessage, isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 
 import React, { FC, useCallback, useMemo, useState } from 'react';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -85,7 +86,9 @@ const FirstStep: FC = (props) => {
             // Surface it as an exception so onSubmit's catch shows it and re-enables
             // the form (do NOT store it as lastResponse — that would hang the wizard).
             if (data.error) {
-              throw new Error(data.error);
+              // A mid-stream budget refusal carries the raw reason code too
+              // (`{ error: 'org_budget_exceeded' }`), so resolve it the same way.
+              throw new Error(aiErrorMessage(t, data.error));
             }
             switch (data.name) {
               case 'agent':
@@ -156,11 +159,15 @@ const FirstStep: FC = (props) => {
           // {error} from the pre-flight catch, or the 502 provider envelope
           // ({message} naming the org's AI provider).
           const apiError = await readApiError(response, t('generation_failed', 'Generation failed'));
-          throw new Error(
-            apiError.providerError
-              ? providerErrorToastText(t, apiError.providerError)
-              : apiError.message
-          );
+          // A budget refusal's `message` is the raw reason code
+          // (org_budget_exceeded). Toasting it reads like a bug, so map the
+          // typed body to the friendly cap sentence the other AI surfaces use.
+          const message = apiError.providerError
+            ? providerErrorToastText(t, apiError.providerError)
+            : isBudgetRefusal(apiError.body)
+              ? aiErrorMessage(t, apiError.body)
+              : apiError.message;
+          throw new Error(message);
         }
         if (!response.body) {
           throw new Error(t('generation_failed', 'Generation failed'));
