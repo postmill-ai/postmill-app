@@ -94,9 +94,11 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
                     username
                     profilePicture
                   }
-                  createdAt
+                  dateAdded
                   totalReactions
-                  replyCount
+                  replies(first: 1) {
+                    totalDocuments
+                  }
                 }
               }
               pageInfo {
@@ -134,9 +136,9 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           picture: node.author?.profilePicture,
         },
         content: node.content?.html || node.content?.markdown || '',
-        createdAt: node.createdAt,
+        createdAt: node.dateAdded,
         likeCount: node.totalReactions,
-        replyCount: node.replyCount,
+        replyCount: node.replies?.totalDocuments ?? 0,
         raw: node,
       }));
 
