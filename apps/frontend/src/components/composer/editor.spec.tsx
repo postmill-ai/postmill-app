@@ -552,10 +552,26 @@ describe('composer upload completion', () => {
     append.mockRestore();
   });
 
-  // KAN-1810 review — switching to a per-channel editor unmounts the global
-  // Editor, but the composer is still open and the global post still exists.
-  // The upload must attach to that post rather than produce a false late-save
-  // notice.
+  // KAN-1810 review — a remount/switch can unmount the Editor while the
+  // composer (and its store rows) stay alive. The batch must attach to the
+  // surviving row rather than produce a false late-save notice.
+  it('attaches an in-flight batch when the editor unmounts but the draft survives', () => {
+    seedGlobalDraft();
+    const { unmount } = renderStandaloneEditor();
+    const inFlight = latestUploader();
+    expect(inFlight).toBeTruthy();
+
+    unmount();
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    inFlight.onUploadSuccess(uploaded);
+
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
+  });
+
+  // KAN-1810 review — switching to a per-channel editor must not misclassify
+  // the in-flight global upload as a submitted/closed late save.
   it('attaches an in-flight global upload after switching to a per-channel editor', () => {
     renderEditor(PostComment.ALL);
     // The uploader that belonged to the global "main" post before the switch.
