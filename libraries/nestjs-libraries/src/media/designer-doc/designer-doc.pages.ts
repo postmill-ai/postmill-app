@@ -194,6 +194,9 @@ export const cloneElementsForDuplication = (
         : undefined,
     parentId: el.parentId ? ids.get(el.parentId) : undefined,
     groupId: el.groupId ? groups.get(el.groupId) : undefined,
+    productSceneProductId: el.productSceneProductId
+      ? ids.get(el.productSceneProductId)
+      : undefined,
   }));
 };
 
