@@ -21,11 +21,13 @@ export const BulkImport: FC = () => {
   const fetch = useFetch();
   const { submit, loading, results, error } = useBulkImport();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileSelectionRef = useRef(0);
   const [rows, setRows] = useState<BulkRow[]>([]);
   const [parseError, setParseError] = useState('');
 
   const handleFileUpload = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
+      const selection = ++fileSelectionRef.current;
       setParseError('');
       setRows([]);
       const file = e.target.files?.[0];
@@ -37,8 +39,13 @@ export const BulkImport: FC = () => {
         return;
       }
       const reader = new FileReader();
-      reader.onerror = () => setParseError('Could not read the file.');
+      reader.onerror = () => {
+        if (selection === fileSelectionRef.current) {
+          setParseError('Could not read the file.');
+        }
+      };
       reader.onload = (evt) => {
+        if (selection !== fileSelectionRef.current) return;
         const text = (evt.target?.result as string) || '';
         const parsedRows = parseCsv(text);
         if (parsedRows.length === 0) {
