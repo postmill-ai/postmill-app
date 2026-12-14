@@ -91,6 +91,37 @@ describe('BestTimeTab', () => {
     }
   });
 
+  it('renders one keyed header for every hour without duplicate-key warnings', () => {
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [{ day: 0, hour: 0, engagement: 10, postCount: 3, avgEngagement: 10 }],
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.localStorage.setItem('isUS', 'US');
+    try {
+      const { container } = render(<BestTimeTab integrations={['i1']} />);
+      const headers = Array.from(
+        container.querySelectorAll<HTMLElement>('.whitespace-nowrap'),
+      );
+
+      expect(headers).toHaveLength(24);
+      expect(headers.map((header) => header.textContent)).toEqual(
+        HOUR_LABELS.map((label) => label.fallback),
+      );
+      expect(new Set(headers.map((header) => header.textContent)).size).toBe(24);
+      expect(consoleError.mock.calls.flat().join(' ')).not.toContain(
+        'unique "key" prop',
+      );
+    } finally {
+      consoleError.mockRestore();
+      window.localStorage.clear();
+    }
+  });
+
   it('shows a "based on N posts" caption and mutes low-confidence cells (6.4)', () => {
     const heatmap = [
       { day: 0, hour: 0, engagement: 100, postCount: 10, avgEngagement: 100, confidence: 'high' as const },
