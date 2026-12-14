@@ -7763,6 +7763,7 @@
   "key_name": "Naam van sleutel",
   "knowledge_base": "Wat de AI over je weet",
   "knowledge_base_description_v2": "Geef de AI voorbeelden en feiten over je bedrijf — je beste berichten, webpagina's of notities. De AI gebruikt ze om meer als jou te klinken en de details goed te krijgen. Niets hiervan is verplicht om te beginnen.",
+  "knowledge_failed_jobs": "{{failedCount}} kennisitem(s) konden na meerdere pogingen niet worden geleerd. Sla de inhoud opnieuw op om het nog eens te proberen.",
   "knowledge_enabled": "Kennis ingeschakeld voor deze organisatie",
   "knowledge_platform_enabled": "Kennis toestaan in deze deployment",
   "knowledge_status_failed": "Kan Kennis niet laden. Probeer het opnieuw.",

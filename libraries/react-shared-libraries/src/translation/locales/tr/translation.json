@@ -7763,6 +7763,7 @@
   "key_name": "Anahtar Adı",
   "knowledge_base": "AI sizin hakkınızda ne biliyor",
   "knowledge_base_description_v2": "AI'ya işiniz hakkında örnekler ve bilgiler verin — en iyi gönderileriniz, web sayfalarınız veya notlarınız. Bunları size daha çok benzemek ve ayrıntıları doğru almak için kullanır. Başlamak için burada hiçbir şey zorunlu değil.",
+  "knowledge_failed_jobs": "{{failedCount}} bilgi öğesi birkaç denemeden sonra öğrenilemedi. Tekrar denemek için içeriği yeniden kaydedin.",
   "knowledge_enabled": "Bu organizasyon için Bilgi etkinleştirildi",
   "knowledge_platform_enabled": "Bu dağıtımda Bilgiye izin ver",
   "knowledge_status_failed": "Bilgi yüklenemedi. Lütfen tekrar deneyin.",

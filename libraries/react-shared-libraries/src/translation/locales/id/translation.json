@@ -7763,6 +7763,7 @@
   "key_name": "Nama kunci",
   "knowledge_base": "Apa yang AI ketahui tentang Anda",
   "knowledge_base_description_v2": "Beri AI contoh dan fakta tentang bisnis Anda — postingan terbaik, halaman web, atau catatan Anda. AI akan menggunakannya agar terdengar lebih seperti Anda dan detailnya tepat. Tidak ada yang wajib untuk memulai.",
+  "knowledge_failed_jobs": "{{failedCount}} item pengetahuan tidak dapat dipelajari setelah beberapa percobaan. Simpan konten lagi untuk mencoba sekali lagi.",
   "knowledge_enabled": "Pengetahuan diaktifkan untuk organisasi ini",
   "knowledge_platform_enabled": "Izinkan Pengetahuan pada deployment ini",
   "knowledge_status_failed": "Tidak dapat memuat Pengetahuan. Silakan coba lagi.",

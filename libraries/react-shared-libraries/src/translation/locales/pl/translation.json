@@ -7905,6 +7905,7 @@
   "key_name": "Nazwa klucza",
   "knowledge_base": "Co AI wie o Tobie",
   "knowledge_base_description_v2": "Daj AI przykłady i fakty o swojej firmie — najlepsze posty, strony internetowe lub notatki. Użyje ich, aby brzmieć bardziej jak Ty i mieć właściwe szczegóły. Nic tutaj nie jest wymagane na początek.",
+  "knowledge_failed_jobs": "Nie udało się nauczyć {{failedCount}} elementów wiedzy po kilku próbach. Zapisz treść ponownie, aby spróbować jeszcze raz.",
   "knowledge_enabled": "Wiedza włączona dla tej organizacji",
   "knowledge_platform_enabled": "Zezwalaj na Wiedzę w tym wdrożeniu",
   "knowledge_status_failed": "Nie udało się wczytać Wiedzy. Spróbuj ponownie.",

@@ -7763,6 +7763,7 @@
   "key_name": "Schlüsselname",
   "knowledge_base": "Was die KI über dich weiß",
   "knowledge_base_description_v2": "Gib der KI Beispiele und Fakten über dein Unternehmen — deine besten Beiträge, Webseiten oder Notizen. Sie nutzt sie, um wie du zu klingen und Details richtig zu treffen. Nichts davon ist zum Starten erforderlich.",
+  "knowledge_failed_jobs": "{{failedCount}} Wissenselement(e) konnten nach mehreren Versuchen nicht gelernt werden. Speichere den Inhalt erneut, um es noch einmal zu versuchen.",
   "knowledge_enabled": "Wissen für diese Organisation aktiviert",
   "knowledge_platform_enabled": "Wissen in dieser Bereitstellung erlauben",
   "knowledge_status_failed": "Wissen konnte nicht geladen werden. Bitte versuche es erneut.",
