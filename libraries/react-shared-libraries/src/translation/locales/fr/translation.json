@@ -1300,6 +1300,7 @@
   "uploaded_file_success": "{{fileName}} a été téléversé.",
   "upload_finished_after_page_closed_in_folder": "Le téléversement s’est terminé après la fermeture de cette page. Vos fichiers ont été enregistrés dans « {{folder}} ».",
   "upload_finished_after_page_closed": "Le téléversement s’est terminé après la fermeture de cette page. Vos fichiers ont été enregistrés dans Fichiers.",
+  "upload_finished_after_page_closed_failed": "Fichiers non enregistrés : {{count}} ({{fileNames}}).",
   "upload_category_image": "image",
   "upload_category_video": "vidéo",
   "upload_category_audio": "audio",

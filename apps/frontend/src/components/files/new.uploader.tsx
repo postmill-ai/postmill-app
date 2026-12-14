@@ -316,11 +316,13 @@ export function useUppyUploader(props: {
     };
   }, []);
 
-  const hostVisible = () => hostMountedRef.current && activeRef.current;
+  const hostVisible = () =>
+    !disposedRef.current && hostMountedRef.current && activeRef.current;
 
   const notifyFinishedAfterUnmount = (
     savedMedia: any[],
-    completedFiles: UploadFile[]
+    completedFiles: UploadFile[],
+    failedFiles: UploadFile[] = []
   ) => {
     const saved = savedMedia.filter(
       (file) => file && typeof file === 'object' && typeof file.id === 'string'
@@ -347,7 +349,7 @@ export function useUppyUploader(props: {
       }
     }
 
-    const message = folderLabel
+    const baseMessage = folderLabel
       ? tRef.current(
           'upload_finished_after_page_closed_in_folder',
           'The upload finished after this page closed. Your files were saved to “{{folder}}”.',
@@ -357,9 +359,28 @@ export function useUppyUploader(props: {
           'upload_finished_after_page_closed',
           'The upload finished after this page closed. Your files were saved to Files.'
         );
+    // A mixed batch must not read as a clean save: the failed file's transient
+    // warning is replaced (or queued behind) this durable notice, so the notice
+    // itself has to name what did not make it.
+    const failedNames = failedFiles.map(
+      (file) => file.name || tRef.current('unnamed_file', 'Unnamed file')
+    );
+    const failedSummary =
+      failedNames.length > 0
+        ? ` ${tRef.current(
+            'upload_finished_after_page_closed_failed',
+            'Unsaved files: {{count}} ({{fileNames}}).',
+            {
+              count: failedNames.length,
+              // Keep the durable notice short; the count still reports the rest.
+              fileNames: failedNames.slice(0, 3).join(', '),
+            }
+          )}`
+        : '';
+    const message = `${baseMessage}${failedSummary}`;
     toastRef.current.show(
       message,
-      'success',
+      failedNames.length > 0 ? 'warning' : 'success',
       href,
       tRef.current('open_folder', 'Open folder'),
       true
@@ -368,7 +389,8 @@ export function useUppyUploader(props: {
 
   const deliverSavedMedia = (
     savedMedia: any[],
-    completedFiles: UploadFile[]
+    completedFiles: UploadFile[],
+    failedFiles: UploadFile[] = []
   ) => {
     const saved = savedMedia.filter(
       (file) => file && typeof file === 'object' && typeof file.id === 'string'
@@ -381,14 +403,14 @@ export function useUppyUploader(props: {
     // callbacks would update state nobody renders. The rows are already saved,
     // so record the destination in a notice that survives the navigation.
     if (!hostVisible()) {
-      notifyFinishedAfterUnmount(saved, completedFiles);
+      notifyFinishedAfterUnmount(saved, completedFiles, failedFiles);
       return;
     }
 
     try {
       callbacksRef.current.onUploadSuccess(saved);
     } catch {
-      notifyFinishedAfterUnmount(saved, completedFiles);
+      notifyFinishedAfterUnmount(saved, completedFiles, failedFiles);
     }
   };
 
@@ -563,6 +585,10 @@ export function useUppyUploader(props: {
     });
     uppy.on('complete', async (result) => {
       const completedFiles = [...result.successful];
+      // `failed` is this completion's failed files. A late mixed batch needs
+      // them so its durable notice can report the unsaved rows instead of
+      // claiming the whole batch was saved.
+      const failedFiles = [...(result.failed || [])];
       removeSuccessfulFiles(completedFiles.map((file) => file.id));
 
       if (hostVisible()) {
@@ -692,7 +718,10 @@ export function useUppyUploader(props: {
               callbacksRef.current.onFileUploadSuccess?.(savedFile);
             }
           }
-          deliverSavedMedia(savedRows, completedFiles);
+          deliverSavedMedia(savedRows, completedFiles, [
+            ...failedFiles,
+            ...refusedNames.map((name) => ({ name }) as UploadFile),
+          ]);
         }
         return;
       }
@@ -701,7 +730,8 @@ export function useUppyUploader(props: {
       fileOrderIndex = 0;
       deliverSavedMedia(
         sortedSuccessful.map((p) => p.response.body),
-        completedFiles
+        completedFiles,
+        failedFiles
       );
     });
     uppy.on('upload-success', (file, response) => {

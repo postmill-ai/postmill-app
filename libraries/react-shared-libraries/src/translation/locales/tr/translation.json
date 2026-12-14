@@ -1297,6 +1297,7 @@
   "uploaded_file_success": "{{fileName}} yüklendi.",
   "upload_finished_after_page_closed_in_folder": "Bu sayfa kapandıktan sonra yükleme tamamlandı. Dosyalarınız “{{folder}}” klasörüne kaydedildi.",
   "upload_finished_after_page_closed": "Bu sayfa kapandıktan sonra yükleme tamamlandı. Dosyalarınız Dosyalar bölümüne kaydedildi.",
+  "upload_finished_after_page_closed_failed": "Kaydedilmeyen dosyalar: {{count}} ({{fileNames}}).",
   "upload_category_image": "görsel",
   "upload_category_video": "video",
   "upload_category_audio": "ses",

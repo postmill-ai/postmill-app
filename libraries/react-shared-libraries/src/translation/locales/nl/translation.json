@@ -1326,6 +1326,7 @@
   "uploaded_file_success": "{{fileName}} geüpload.",
   "upload_finished_after_page_closed_in_folder": "De upload is voltooid nadat deze pagina was gesloten. Je bestanden zijn opgeslagen in “{{folder}}”.",
   "upload_finished_after_page_closed": "De upload is voltooid nadat deze pagina was gesloten. Je bestanden zijn opgeslagen in Bestanden.",
+  "upload_finished_after_page_closed_failed": "Niet-opgeslagen bestanden: {{count}} ({{fileNames}}).",
   "upload_category_image": "afbeelding",
   "upload_category_video": "video",
   "upload_category_audio": "audio",

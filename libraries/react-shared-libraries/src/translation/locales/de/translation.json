@@ -1297,6 +1297,7 @@
   "uploaded_file_success": "{{fileName}} wurde hochgeladen.",
   "upload_finished_after_page_closed_in_folder": "Der Upload wurde nach dem Schließen dieser Seite abgeschlossen. Deine Dateien wurden in „{{folder}}“ gespeichert.",
   "upload_finished_after_page_closed": "Der Upload wurde nach dem Schließen dieser Seite abgeschlossen. Deine Dateien wurden in Dateien gespeichert.",
+  "upload_finished_after_page_closed_failed": "Nicht gespeicherte Dateien: {{count}} ({{fileNames}}).",
   "upload_category_image": "Bild",
   "upload_category_video": "Video",
   "upload_category_audio": "Audio",

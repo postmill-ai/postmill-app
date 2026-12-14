@@ -1336,6 +1336,7 @@
   "uploaded_file_success": "Uploaded {{fileName}}.",
   "upload_finished_after_page_closed_in_folder": "The upload finished after this page closed. Your files were saved to “{{folder}}”.",
   "upload_finished_after_page_closed": "The upload finished after this page closed. Your files were saved to Files.",
+  "upload_finished_after_page_closed_failed": "Unsaved files: {{count}} ({{fileNames}}).",
   "upload_category_image": "image",
   "upload_category_video": "video",
   "upload_category_audio": "audio",

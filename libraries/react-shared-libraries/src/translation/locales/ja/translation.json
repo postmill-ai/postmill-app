@@ -1297,6 +1297,7 @@
   "uploaded_file_success": "{{fileName}}をアップロードしました。",
   "upload_finished_after_page_closed_in_folder": "このページを閉じた後にアップロードが完了しました。ファイルは「{{folder}}」に保存されました。",
   "upload_finished_after_page_closed": "このページを閉じた後にアップロードが完了しました。ファイルはファイルに保存されました。",
+  "upload_finished_after_page_closed_failed": "保存されなかったファイル: {{count}} ({{fileNames}})。",
   "upload_category_image": "画像",
   "upload_category_video": "動画",
   "upload_category_audio": "音声",

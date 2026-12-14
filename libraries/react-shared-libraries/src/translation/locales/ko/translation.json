@@ -1297,6 +1297,7 @@
   "uploaded_file_success": "{{fileName}}을(를) 업로드했습니다.",
   "upload_finished_after_page_closed_in_folder": "이 페이지를 닫은 후 업로드가 완료되었습니다. 파일이 “{{folder}}”에 저장되었습니다.",
   "upload_finished_after_page_closed": "이 페이지를 닫은 후 업로드가 완료되었습니다. 파일이 파일에 저장되었습니다.",
+  "upload_finished_after_page_closed_failed": "저장되지 않은 파일: {{count}} ({{fileNames}}).",
   "upload_category_image": "이미지",
   "upload_category_video": "동영상",
   "upload_category_audio": "오디오",

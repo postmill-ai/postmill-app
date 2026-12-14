@@ -1297,6 +1297,7 @@
   "uploaded_file_success": "{{fileName}} 已上传。",
   "upload_finished_after_page_closed_in_folder": "此页面关闭后上传已完成。你的文件已保存到“{{folder}}”。",
   "upload_finished_after_page_closed": "此页面关闭后上传已完成。你的文件已保存到文件。",
+  "upload_finished_after_page_closed_failed": "未保存的文件：{{count}}（{{fileNames}}）。",
   "upload_category_image": "图片",
   "upload_category_video": "视频",
   "upload_category_audio": "音频",

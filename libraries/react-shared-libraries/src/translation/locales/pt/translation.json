@@ -1300,6 +1300,7 @@
   "uploaded_file_success": "{{fileName}} enviado.",
   "upload_finished_after_page_closed_in_folder": "O envio terminou depois que esta página foi fechada. Seus arquivos foram salvos em “{{folder}}”.",
   "upload_finished_after_page_closed": "O envio terminou depois que esta página foi fechada. Seus arquivos foram salvos em Arquivos.",
+  "upload_finished_after_page_closed_failed": "Arquivos não salvos: {{count}} ({{fileNames}}).",
   "upload_category_image": "imagem",
   "upload_category_video": "vídeo",
   "upload_category_audio": "áudio",

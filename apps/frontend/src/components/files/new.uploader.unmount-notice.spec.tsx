@@ -183,6 +183,25 @@ const localComplete = (id: string, name: string, folderId: string | null) => ({
   failed: [],
 });
 
+const mixedComplete = (
+  id: string,
+  name: string,
+  folderId: string | null,
+  failedId: string,
+  failedName: string
+) => ({
+  successful: localComplete(id, name, folderId).successful,
+  failed: [
+    {
+      id: failedId,
+      name: failedName,
+      type: 'image/png',
+      meta: { addedOrder: '1' },
+      error: 'Storage is full',
+    },
+  ],
+});
+
 const transloaditComplete = (id: string, name: string) => ({
   successful: [
     {
@@ -268,6 +287,38 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
       [
         'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”.',
         'success',
+        '/files/Brand%20assets/Logos',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('reports unsaved files when a closed picker batch finishes mixed', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const { uppy, onUploadSuccess, rerender } = rendered();
+    await act(async () => {});
+
+    const savedId = queue(uppy, 'a.png');
+    const failedId = queue(uppy, 'b.png');
+    // The media picker stays mounted while closed; `active: false` is what tells
+    // the uploader that the surface is gone.
+    rerender({ active: false });
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        mixedComplete(savedId, 'a.png', 'folder-1', failedId, 'b.png')
+      );
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”. Unsaved files: 1 (b.png).',
+        'warning',
         '/files/Brand%20assets/Logos',
         'Open folder',
         true,

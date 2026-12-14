@@ -1303,6 +1303,7 @@
   "uploaded_file_success": "{{fileName}} загружен.",
   "upload_finished_after_page_closed_in_folder": "Загрузка завершилась после закрытия этой страницы. Ваши файлы сохранены в «{{folder}}».",
   "upload_finished_after_page_closed": "Загрузка завершилась после закрытия этой страницы. Ваши файлы сохранены в «Файлы».",
+  "upload_finished_after_page_closed_failed": "Несохранённые файлы: {{count}} ({{fileNames}}).",
   "upload_category_image": "изображение",
   "upload_category_video": "видео",
   "upload_category_audio": "аудио",

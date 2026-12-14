@@ -1326,6 +1326,7 @@
   "uploaded_file_success": "{{fileName}} berhasil diunggah.",
   "upload_finished_after_page_closed_in_folder": "Unggahan selesai setelah halaman ini ditutup. File Anda disimpan di “{{folder}}”.",
   "upload_finished_after_page_closed": "Unggahan selesai setelah halaman ini ditutup. File Anda disimpan di File.",
+  "upload_finished_after_page_closed_failed": "File yang tidak tersimpan: {{count}} ({{fileNames}}).",
   "upload_category_image": "gambar",
   "upload_category_video": "video",
   "upload_category_audio": "audio",
