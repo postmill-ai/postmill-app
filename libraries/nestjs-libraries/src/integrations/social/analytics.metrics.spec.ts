@@ -146,6 +146,7 @@ describe('normalizeMetric', () => {
     expect(normalizeMetric('youtube', 'Subscribers Gained')).toBe('subscribers_gained');
     expect(normalizeMetric('youtube', 'Subscribers Lost')).toBe('subscribers_lost');
     expect(normalizeMetric('youtube', 'Likes')).toBe('likes');
+    expect(normalizeMetric('youtube', 'Views')).toBe('views');
   });
 
   it('resolves gmb labels correctly', () => {

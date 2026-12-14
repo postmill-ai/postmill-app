@@ -427,6 +427,21 @@ export class LinkedinPageProvider
             total: current?.totalShareStatistics.commentCount,
             date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
           });
+
+          all['Impressions'].push({
+            total: current?.totalShareStatistics.impressionCount,
+            date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
+          });
+
+          all['Unique Impressions'].push({
+            total: current?.totalShareStatistics.uniqueImpressionsCount,
+            date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
+          });
+
+          all['Likes'].push({
+            total: current?.totalShareStatistics.likeCount,
+            date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
+          });
         }
 
         return all;
@@ -437,6 +452,9 @@ export class LinkedinPageProvider
         Shares: [] as any[],
         Engagement: [] as any[],
         Comments: [] as any[],
+        Impressions: [] as any[],
+        'Unique Impressions': [] as any[],
+        Likes: [] as any[],
         'Organic Followers': [] as any[],
         'Paid Followers': [] as any[],
       }
@@ -445,7 +463,13 @@ export class LinkedinPageProvider
     return Object.keys(analytics).map((key) => ({
       label: key,
       data: analytics[
-        key as 'Page Views' | 'Organic Followers' | 'Paid Followers'
+        key as
+          | 'Page Views'
+          | 'Organic Followers'
+          | 'Paid Followers'
+          | 'Impressions'
+          | 'Unique Impressions'
+          | 'Likes'
       ],
     }));
   }

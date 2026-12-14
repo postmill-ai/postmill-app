@@ -714,6 +714,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         })),
       });
 
+      acc.push({
+        label: 'Views',
+        data: mappedData?.map((p: any) => ({
+          total: p.views,
+          date: p.day,
+        })),
+      });
+
       return acc;
     } catch (err) {
       return [];
