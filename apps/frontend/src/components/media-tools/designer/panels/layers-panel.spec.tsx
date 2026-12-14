@@ -58,6 +58,23 @@ describe('LayersPanel', () => {
     expect(row(group.id).className).toContain('border-dashed');
   });
 
+  it('marks linked layers on the first page', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element('page-1-link'));
+    render(<LayersPanel store={store} />);
+
+    expect(document.querySelector('[data-tooltip-content="Linked"]')).toBeTruthy();
+  });
+
+  it('does not mark layers on a later page as linked', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement(element('page-2-link'));
+    render(<LayersPanel store={store} />);
+
+    expect(document.querySelector('[data-tooltip-content="Linked"]')).toBeNull();
+  });
+
   it('replaces a broken real thumbnail with an SVG type fallback', () => {
     const store = createDesignerStore();
     store.getState().addElement(element('image', {
