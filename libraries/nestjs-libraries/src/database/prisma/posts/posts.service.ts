@@ -1081,6 +1081,8 @@ export class PostsService {
     }
 
     await inngest.send({ name: 'post/cancel', data: { postId } });
+    const { repeatGeneration } =
+      await this._postRepository.startRepeatGeneration(postId, orgId);
     await inngest.send({
       name: 'post/publish',
       data: {
@@ -1092,6 +1094,7 @@ export class PostsService {
         repeat: true,
         scheduledAt,
         occurrenceDate: scheduledAt,
+        repeatGeneration,
       },
       id: `post_${postId}_resume_${uuidv4()}`,
     });
