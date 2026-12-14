@@ -354,10 +354,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
