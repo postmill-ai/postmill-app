@@ -184,7 +184,7 @@ export const BrandList = () => {
             </div>
           ))}
         </div>
-      ) : error && !brands ? (
+      ) : error && !brands?.length ? (
         <div role="alert" className="flex flex-col items-start gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[24px]">
           <span className="text-[14px] text-dangerText">{loadError || t('failed_to_load_brands', 'Failed to load brands')}</span>
           <Button secondary onClick={() => refetchBrands()}>{t('try_again', 'Try again')}</Button>
