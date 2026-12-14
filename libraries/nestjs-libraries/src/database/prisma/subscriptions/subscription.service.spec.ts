@@ -79,6 +79,20 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('getOrganizationCreatedAt', () => {
+    it('reads the organization creation date for quota period anchoring', async () => {
+      const createdAt = new Date('2026-11-25T12:00:00.000Z');
+      const { service, organizationService } = buildService({
+        organizationService: {
+          getOrgById: vi.fn().mockResolvedValue({ id: orgId, createdAt }),
+        },
+      });
+
+      await expect(service.getOrganizationCreatedAt(orgId)).resolves.toBe(createdAt);
+      expect(organizationService.getOrgById).toHaveBeenCalledWith(orgId);
+    });
+  });
+
   describe('modifySubscriptionByOrg', () => {
     it('prunes channels and members to the new plan limits', async () => {
       const { service, integrationService, organizationService, subscriptionRepository } =
