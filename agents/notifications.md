@@ -126,10 +126,16 @@ rate limit — flood control belongs at the source) → `EmailActivity.sendEmail
 `EmailAdapterRegistry.getActiveAdapter().send` (adapter selection:
 `agents/providers/email.md`), wrapped in the standard template; an `EmailLog` row is
 created BEFORE send and then `markSent`/`markFailed`
-(`EmailLogService`, `email.service.ts:126-171`); provider errors retried 3× in-band so
-Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
+(`EmailLogService`, `email.service.ts`); provider errors retried 3× in-band so
+Inngest sees a terminal failure. The send retry loop covers provider calls only:
+once the adapter acknowledges a message, `markSent` runs after it (with its own
+short retry and an error log carrying the provider message id) so a bookkeeping
+failure can never re-trigger delivery. Every send carries an idempotency key — the
+claimed log id for campaigns, or the Inngest event id for ordinary mail — so outer
+step retries are deduplicated by providers that support idempotency (Resend).
+`sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
 `EMAIL_FROM_NAME`. Recipient addresses are never logged — only a truncated sha256
-(`_redactedId`, :174-176).
+(`_redactedId`).
 
 ### Transactional cancellation email
 
