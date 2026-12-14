@@ -6,6 +6,7 @@ import { ContentPackDailyCapError } from '@postmill-ai/nestjs-libraries/media/st
 import { FilesController } from './files.controller';
 
 const org: Organization = { id: 'org-1' } as any;
+const user = { id: 'user-1' } as any;
 
 function makeController() {
   const adapter = {
@@ -70,6 +71,7 @@ function makeController() {
     stockMediaService as any,
     resolution as any,
     {} as any,
+    { notifyMediaSaveFallback: vi.fn() } as any,
   );
   return { ctrl, fileService, storageService, adapter, stockMediaService, resolution };
 }
@@ -187,7 +189,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, storageService, fileService } = makeController();
 
       await expect(
-        ctrl.saveMedia(org, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
+        ctrl.saveMedia(org, user, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
       expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
@@ -199,7 +201,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
 
       await expect(
-        ctrl.saveMedia(org, { name: 'name', path: 'https://app.example.com/uploads/missing.png', originalName: 'missing.png' } as any),
+        ctrl.saveMedia(org, user, { name: 'name', path: 'https://app.example.com/uploads/missing.png', originalName: 'missing.png' } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
 
       expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
@@ -212,6 +214,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
 
       const result = await ctrl.saveMedia(
         org,
+        user,
         { name: 'saved.png', path: 'https://app.example.com/uploads/owned.png', originalName: 'owned.png' } as any,
       );
 
@@ -234,7 +237,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, fileService } = makeController();
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
             { name: 'b.png', path: 'https://evil.com/uploads/b.png' },
@@ -252,7 +255,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         .mockRejectedValueOnce(new Error('NoSuchKey'));
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
             { name: 'b.png', path: 'https://app.example.com/uploads/b.png' },
@@ -267,7 +270,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, adapter, fileService } = makeController();
       adapter.readFile.mockResolvedValue(Buffer.from('bytes'));
 
-      const result = await ctrl.bulkSaveFiles(org, {
+      const result = await ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
           { name: 'b.png', path: 'https://app.example.com/uploads/b.png' },

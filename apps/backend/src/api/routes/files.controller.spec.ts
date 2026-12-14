@@ -30,6 +30,7 @@ const mockGetFilesByFolder = vi.fn();
 const mockGetFiles = vi.fn();
 const mockRecordUsage = vi.fn();
 const mockImportFromUrl = vi.fn();
+const mockNotifyMediaSaveFallback = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
   FileService: class {
@@ -120,6 +121,7 @@ import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video
 import { ContentPackDailyCapError } from '@postmill-ai/nestjs-libraries/media/stock/content-packs/content-pack.interface';
 
 const org = { id: 'org-1' } as any;
+const user = { id: 'user-1' } as any;
 
 function makeController() {
   return new FilesController(
@@ -128,6 +130,7 @@ function makeController() {
     new (StockMediaService as any)(),
     new (ProviderResolutionService as any)(),
     new (VideoThumbnailService as any)(),
+    { notifyMediaSaveFallback: mockNotifyMediaSaveFallback } as any,
   );
 }
 
@@ -340,7 +343,7 @@ describe('FilesController', () => {
       mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-      const result = await controller.saveMedia(org, {
+      const result = await controller.saveMedia(org, user, {
         name: 'asset.png',
         path: 'https://cdn.example.com/uploads/asset.png',
         folderId: 'folder-1',
@@ -364,7 +367,7 @@ describe('FilesController', () => {
 
     it('returns false when name is missing', async () => {
       const controller = makeController();
-      const result = await controller.saveMedia(org, { path: 'https://cdn.example.com/x.png' } as any);
+      const result = await controller.saveMedia(org, user, { path: 'https://cdn.example.com/x.png' } as any);
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
@@ -381,7 +384,7 @@ describe('FilesController', () => {
       mockSaveFile.mockRejectedValue(new Error('row write failed'));
 
       await expect(
-        controller.saveMedia(org, {
+        controller.saveMedia(org, user, {
           name: 'asset.png',
           path: 'https://cdn.example.com/uploads/asset.png',
           folderId: 'folder-1',
@@ -410,7 +413,7 @@ describe('FilesController', () => {
       });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-      const result = await controller.saveMedia(org, {
+      const result = await controller.saveMedia(org, user, {
         name: 'asset.png',
         path: 'https://cdn.example.com/uploads/asset.png',
         folderId: 'folder-1',
@@ -428,6 +431,31 @@ describe('FilesController', () => {
         id: 'file-1',
         notice: 'Saved at its storage root instead.',
       });
+      // The transient toast is not enough: the fallback must also leave a
+      // durable in-app record for the uploading user.
+      expect(mockNotifyMediaSaveFallback).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        names: ['asset.png'],
+        folderId: 'source-mount-root',
+      });
+    });
+
+    it('does not notify when the save has no fallback notice', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      await controller.saveMedia(org, user, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        folderId: 'folder-1',
+      } as any);
+
+      expect(mockNotifyMediaSaveFallback).not.toHaveBeenCalled();
     });
   });
 
@@ -440,7 +468,7 @@ describe('FilesController', () => {
       mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('x'), fileSize: 1 });
       mockBulkSave.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
 
-      const result = await controller.bulkSaveFiles(org, {
+      const result = await controller.bulkSaveFiles(org, user, {
         items: [
           { name: 'a.png', path: 'https://cdn.example.com/a.png' },
           { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
@@ -482,7 +510,7 @@ describe('FilesController', () => {
       mockBulkSave.mockResolvedValue([]);
 
       await expect(
-        controller.bulkSaveFiles(org, {
+        controller.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
             { name: 'b.png', path: 'https://evil.example.com/b.png', folderId: 'f-1' },
@@ -492,6 +520,69 @@ describe('FilesController', () => {
 
       expect(cleanup).toHaveBeenCalledTimes(1);
       expect(mockBulkSave).not.toHaveBeenCalled();
+    });
+
+    it('sends one durable notification for a batch filed outside the selected folder', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockReset();
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://cdn.example.com/a.png',
+          folderId: 'source-mount-root',
+          notice: 'Saved at its storage root instead.',
+        })
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('y'),
+          fileSize: 1,
+          path: 'https://cdn.example.com/b.png',
+          folderId: 'source-mount-root',
+          notice: 'Saved at its storage root instead.',
+        });
+      mockBulkSave.mockResolvedValue([
+        { id: 'file-1', notice: 'Saved at its storage root instead.' },
+        { id: 'file-2', notice: 'Saved at its storage root instead.' },
+      ]);
+
+      await controller.bulkSaveFiles(org, user, {
+        items: [
+          { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
+          { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
+        ],
+      } as any);
+
+      expect(mockNotifyMediaSaveFallback).toHaveBeenCalledTimes(1);
+      expect(mockNotifyMediaSaveFallback).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        names: ['a.png', 'b.png'],
+        folderId: 'source-mount-root',
+      });
+    });
+
+    it('keeps the saved rows when the fallback notification fails', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        folderId: 'source-mount-root',
+        notice: 'Saved at its storage root instead.',
+      });
+      mockBulkSave.mockResolvedValue([
+        { id: 'file-1', notice: 'Saved at its storage root instead.' },
+      ]);
+      mockNotifyMediaSaveFallback.mockRejectedValueOnce(
+        new Error('notifications unavailable')
+      );
+
+      await expect(
+        controller.bulkSaveFiles(org, user, {
+          items: [{ name: 'a.png', path: 'https://cdn.example.com/a.png' }],
+        } as any)
+      ).resolves.toEqual([
+        { id: 'file-1', notice: 'Saved at its storage root instead.' },
+      ]);
     });
   });
 
