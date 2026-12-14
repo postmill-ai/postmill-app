@@ -447,6 +447,7 @@ class DesignerMocks {
     await page.route('**/*', async (route) => {
       const request = route.request();
       const method = request.method();
+      const rawPathname = new URL(request.url()).pathname;
       const pathname = apiPath(request.url());
       const hostname = new URL(request.url()).hostname;
       if (hostname === 'www.gravatar.com') {
@@ -1030,7 +1031,7 @@ class DesignerMocks {
       if (
         frontendOrigin &&
         requestUrl.origin === 'https://app.postmill.ai' &&
-        !pathname.startsWith('/api/')
+        !rawPathname.startsWith('/api/')
       ) {
         const frontend = new URL(frontendOrigin);
         if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
