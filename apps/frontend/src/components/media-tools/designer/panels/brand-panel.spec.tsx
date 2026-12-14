@@ -117,12 +117,16 @@ describe('BrandPanel visual role persistence', () => {
   });
 });
 
-
 describe('BrandPanel referenced files', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     swrData.results = [{ id: 'f1', path: '/old-logo.png', name: 'Old logo' }];
     fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ results: swrData.results }) });
+  });
+
+  afterEach(() => {
+    delete activeBrand.introFileId;
+    delete activeBrand.outroFileId;
   });
 
   it('loads saved files by id and inserts a logo outside the first Files page', async () => {
@@ -137,6 +141,38 @@ describe('BrandPanel referenced files', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Old logo' }));
     expect(addBrandLogo).toHaveBeenCalledWith(store, expect.objectContaining({ id: 'f1', path: '/old-logo.png' }));
+  });
+
+  it('resolves saved intro and outro files by id and inserts them on the video timeline', async () => {
+    activeBrand.introFileId = 'intro-file';
+    activeBrand.outroFileId = 'outro-file';
+    swrData.results = [
+      { id: 'intro-file', path: '/intro.mp4', name: 'Intro clip' },
+      { id: 'outro-file', path: '/outro.mp4', name: 'Outro clip' },
+    ];
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    render(<BrandPanel store={store} />);
+
+    const call = swrMock.mock.calls.find(([key]) => String(key).startsWith('brand-files-'));
+    expect(call).toBeDefined();
+    expect(call![0]).toContain('intro-file,outro-file');
+    await call![1]();
+    expect(fetchMock).toHaveBeenCalledWith('/files/by-ids?ids=f1%2Cf2%2Cintro-file%2Coutro-file');
+
+    // Names resolve from the by-ids result, not from the first Files page.
+    expect(screen.getByRole('button', { name: 'Intro clip' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Outro clip' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply intro' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply outro' }));
+
+    const output = store.getState().doc.outputs[0] as any;
+    const clips = output.tracks.find((track: any) => track.type === 'video').clips;
+    expect(clips).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fileId: 'intro-file', src: '/intro.mp4' }),
+      expect.objectContaining({ fileId: 'outro-file', src: '/outro.mp4' }),
+    ]));
   });
 });
 
