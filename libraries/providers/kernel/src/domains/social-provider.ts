@@ -264,7 +264,6 @@ export interface ISocialMediaComments {
     clientInformation?: ClientInformation,
     postSettings?: Record<string, any>,
     replyContext?: SocialCommentReplyContext
-
   ): Promise<SocialCommentDTO>;
 
   likeComment?(

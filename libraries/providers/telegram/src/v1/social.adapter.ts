@@ -569,12 +569,16 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       clientInformation
     );
 
+    const postIds = new Set(splitReleaseIds(postId));
+
     return {
       // Message ids repeat across chats, so a presence probe for this post must
       // also match the chat the channel posts to (`accessToken` is `chat.id`).
+      // Album posts store a compound release id ('42,43'); a reply can target
+      // any message id in that album.
       comments: updates
         .filter(
-          (u) => u.chatPlatformId === accessToken && u.postPlatformId === postId
+          (u) => u.chatPlatformId === accessToken && postIds.has(u.postPlatformId)
         )
         .map((u) => u.comment),
     };

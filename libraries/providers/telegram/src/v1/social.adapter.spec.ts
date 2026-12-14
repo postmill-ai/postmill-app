@@ -738,6 +738,59 @@ describe('TelegramProvider queue-backed comments', () => {
     expect(result.nextCursor).toBeUndefined();
   });
 
+  it('per-post fetchComments matches an album post against every message id in its compound release id', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 24,
+        message: {
+          message_id: 505,
+          text: 'reply to the first album message',
+          date: 1700000500,
+          chat: { id: -1001 },
+          from: { id: 11, first_name: 'Ada' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 25,
+        message: {
+          message_id: 506,
+          text: 'reply to the second album message',
+          date: 1700000501,
+          chat: { id: -1001 },
+          from: { id: 11, first_name: 'Ada' },
+          reply_to_message: { message_id: 43 },
+        },
+      },
+      {
+        update_id: 26,
+        message: {
+          message_id: 507,
+          text: 'reply to an unrelated message',
+          date: 1700000502,
+          chat: { id: -1001 },
+          from: { id: 11, first_name: 'Ada' },
+          reply_to_message: { message_id: 44 },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      '-1001',
+      '42,43',
+      undefined,
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.comments.map((comment) => comment.platformCommentId)).toEqual([
+      '505',
+      '506',
+    ]);
+  });
+
   it('keeps a manual forward in its own chat instead of the forwarded channel', async () => {
     // A user can forward any channel post by hand; that message carries
     // `forward_from_chat` / `forward_from_message_id` too, but without

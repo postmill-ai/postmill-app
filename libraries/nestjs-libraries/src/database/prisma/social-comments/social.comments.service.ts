@@ -34,6 +34,7 @@ import {
   SocialProvider,
   SocialCommentDTO,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { createHash } from 'crypto';
 import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
@@ -568,7 +569,6 @@ export class SocialCommentsService {
             // stored raw payload.
             { parentCommentRaw: comment.raw ?? undefined },
           )
-
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -1240,11 +1240,16 @@ export class SocialCommentsService {
     >();
     for (const target of targetPosts) {
       if (target.releaseId && target.integration?.token) {
-        targets.set(targetKey(target.integration.token, target.releaseId), {
+        const entry = {
           id: target.id,
           organizationId: target.organizationId,
           integrationId: target.integrationId ?? null,
-        });
+        };
+        // An album post stores a compound release id ('42,43'), while a reply
+        // targets one of its message ids.
+        for (const releaseId of splitReleaseIds(target.releaseId)) {
+          targets.set(targetKey(target.integration.token, releaseId), entry);
+        }
       }
     }
 

@@ -201,7 +201,6 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?, postSettings?, replyContext?)` → `SocialCommentDTO`. Send the reply to the chat that owns the comment. Telegram channels with a linked discussion group keep their comments in the group chat, so the service passes the stored parent comment's raw payload as `replyContext.parentCommentRaw`; read its `chat.id` and send there with the stored comment id, never to the channel. Sending to the channel id fails with "message to reply not found" or replies to an unrelated channel message. Return the platform's sent message as `raw`: when comments live in another chat, a bot never receives its own messages through the queue, so that payload is the only record of the chat a reply to this reply belongs in.
 
 `postSettings` is the parsed settings stored on the post. Providers that need a platform conversation/container id can return updated `settings` from `post()`; the publish pipeline persists them alongside the release id.
-
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
   Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
 
