@@ -1,5 +1,10 @@
 import { escapeIdentifier } from 'pg';
-import { VectorStoreAdapter, RagHit, VectorStorePoint } from './vector-store.adapter';
+import {
+  VectorStoreAdapter,
+  RagHit,
+  VectorSourceVersionFilter,
+  VectorStorePoint,
+} from './vector-store.adapter';
 
 interface RemotePgConfig {
   connectionString: string;
@@ -72,11 +77,13 @@ export class RemotePgVectorStoreAdapter implements VectorStoreAdapter {
          "sourceType" text NOT NULL,
          "sourceId" text NOT NULL,
          "brandProfileId" text,
+         "indexVersion" bigint,
          "text" text,
          "embedding" vector(${dimension}) NOT NULL
        )`
     );
     await pool.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "brandProfileId" text`);
+    await pool.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "indexVersion" bigint`);
     await pool.query(
       `CREATE INDEX IF NOT EXISTS ${this._ident(`${this._table}_brand_idx`)} ON ${table} ("organizationId", "brandProfileId")`
     );
@@ -139,16 +146,26 @@ export class RemotePgVectorStoreAdapter implements VectorStoreAdapter {
       for (const p of points) {
         await client.query(
           `INSERT INTO ${this._ident(this._table)}
-             ("id", "organizationId", "sourceType", "sourceId", "brandProfileId", "text", "embedding")
-           VALUES ($1, $2, $3, $4, $5, $6, $7::vector)
+             ("id", "organizationId", "sourceType", "sourceId", "brandProfileId", "indexVersion", "text", "embedding")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector)
            ON CONFLICT ("id") DO UPDATE SET
              "organizationId" = EXCLUDED."organizationId",
              "sourceType" = EXCLUDED."sourceType",
              "sourceId" = EXCLUDED."sourceId",
              "brandProfileId" = EXCLUDED."brandProfileId",
+             "indexVersion" = EXCLUDED."indexVersion",
              "text" = EXCLUDED."text",
              "embedding" = EXCLUDED."embedding"`,
-          [p.id, organizationId, p.sourceType, p.sourceId, p.brandProfileId ?? null, p.text, formatVector(p.vector)]
+          [
+            p.id,
+            organizationId,
+            p.sourceType,
+            p.sourceId,
+            p.brandProfileId ?? null,
+            p.indexVersion ?? null,
+            p.text,
+            formatVector(p.vector),
+          ]
         );
       }
       await client.query('COMMIT');
@@ -167,18 +184,27 @@ export class RemotePgVectorStoreAdapter implements VectorStoreAdapter {
   async removeSource(
     organizationId: string,
     sourceType: string,
-    sourceId: string
+    sourceId: string,
+    versionFilter?: VectorSourceVersionFilter,
   ): Promise<void> {
-    try {
-      const pool = await this._getPool();
+    await this._ensureTable();
+    const pool = await this._getPool();
+    if (!versionFilter) {
       await pool.query(
         `DELETE FROM ${this._ident(this._table)}
          WHERE "organizationId" = $1 AND "sourceType" = $2 AND "sourceId" = $3`,
         [organizationId, sourceType, sourceId]
       );
-    } catch {
-      // Best-effort.
+      return;
     }
+    const operator = versionFilter.below !== undefined ? '<' : '<=';
+    const version = (versionFilter.below ?? versionFilter.atOrBelow)!.toString();
+    await pool.query(
+      `DELETE FROM ${this._ident(this._table)}
+       WHERE "organizationId" = $1 AND "sourceType" = $2 AND "sourceId" = $3
+         AND ("indexVersion" IS NULL OR "indexVersion" ${operator} $4::bigint)`,
+      [organizationId, sourceType, sourceId, version]
+    );
   }
 
   async close(): Promise<void> {
