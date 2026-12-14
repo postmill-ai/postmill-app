@@ -285,12 +285,25 @@ const CLIP_SCALAR_KEYS: (keyof VideoClip)[] = [
   'fontFamily',
   'fontSize',
   'fontWeight',
+  'fontStyle',
+  'textOrientation',
+  'align',
   'shape',
   'sides',
   'innerRatio',
   'fill',
   'stroke',
   'strokeWidth',
+  'borderRadius',
+  'fitMode',
+  'blendMode',
+  'groupId',
+  'maskEnabled',
+  'maskFileId',
+  'maskSrc',
+  'mediaType',
+  'originalFileId',
+  'originalSrc',
   'volume',
   'fadeInMs',
   'fadeOutMs',
@@ -302,6 +315,25 @@ const CLIP_SCALAR_KEYS: (keyof VideoClip)[] = [
   'reverse',
   'freezeAtMs',
   'filters',
+];
+
+// Structured clip fields travel as JSON so nested objects stay out of Yjs's
+// deep type system. Write (`syncClipMap`) and read (`yToVideoClip`) both
+// iterate this one list, so a field cannot be synced in one direction only.
+const CLIP_JSON_KEYS: (keyof VideoClip)[] = [
+  'fillGradient',
+  'textStroke',
+  'motionPath',
+  'textReveal',
+  'captionStyle',
+  'beats',
+  'motionBlur',
+  'qr',
+  'smartFilters',
+  'textExtrusion',
+  'voiceover',
+  'crop',
+  'focalPoint',
 ];
 
 function createClipMap(): Y.Map<any> {
@@ -318,7 +350,10 @@ function syncClipMap(
   for (const key of CLIP_SCALAR_KEYS) {
     const val = clip[key];
     if (val !== undefined) {
-      if (m.get(key) !== val) {
+      // `filters` (a string array) and a tuple `borderRadius` must compare by
+      // value: an identity check rewrites them on every resync, and Yjs then
+      // keeps the higher client id's copy, clobbering a concurrent peer edit.
+      if (!deepEqual(m.get(key), val)) {
         m.set(key, val);
       }
     } else if (m.has(key)) {
@@ -340,7 +375,7 @@ function syncClipMap(
     deleteIfPresent(m, 'transitionOut');
   }
 
-  for (const key of ['fillGradient', 'textStroke', 'motionPath'] as const) {
+  for (const key of CLIP_JSON_KEYS) {
     if (clip[key]) {
       setIfChanged(m, key, JSON.stringify(clip[key]));
     } else {
@@ -491,7 +526,7 @@ function yToVideoClip(m: Y.Map<any>): VideoClip {
     clip.transitionOut = JSON.parse(m.get('transitionOut'));
   }
 
-  for (const key of ['fillGradient', 'textStroke', 'motionPath'] as const) {
+  for (const key of CLIP_JSON_KEYS) {
     if (m.has(key)) {
       try {
         (clip as any)[key] = JSON.parse(m.get(key));
