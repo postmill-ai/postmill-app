@@ -9,6 +9,9 @@ import { getTimezone, isValidTimezone, newDayjs } from '@postmill-ai/frontend/co
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 // useSearchParams() already decodes the URL once. Handoff callers encode their
 // content an extra time, so decode it here — but a crafted/truncated link can
@@ -25,13 +28,17 @@ export default function CreatePostPage() {
   const fetch = useFetch();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const permissions = usePermissions();
+  const t = useT();
+  const canCreate =
+    !permissions.isResolved || permissions.hasPermission('posts', 'create');
 
   const loadIntegrations = useCallback(async (path: string) => {
     return (await (await fetch(path)).json()).integrations;
   }, [fetch]);
 
   const { data: integrations, isLoading, mutate } = useSWR(
-    '/integrations/list',
+    canCreate ? '/integrations/list' : null,
     loadIntegrations,
     {
       revalidateOnFocus: false,
@@ -46,7 +53,7 @@ export default function CreatePostPage() {
 
   useGuidedTourRegistration({
     definition: CREATE_POST_TOUR,
-    enabled: !isLoading && integrations.length > 0,
+    enabled: canCreate && !isLoading && integrations.length > 0,
   });
 
   const dateParam = searchParams.get('date');
@@ -71,6 +78,17 @@ export default function CreatePostPage() {
     },
     [router]
   );
+
+  if (!canCreate) {
+    return (
+      <EmptyState
+        title={t(
+          'post_create_permission_denied',
+          'You do not have permission to create posts.'
+        )}
+      />
+    );
+  }
 
   if (isLoading) {
     return <LoadingComponent />;
