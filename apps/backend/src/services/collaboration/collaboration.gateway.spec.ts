@@ -6,6 +6,9 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { CollaborationGateway } from './collaboration.gateway';
 
+const FRONTEND_ORIGIN = 'https://app.example.com';
+const ORIGINAL_ENV = { ...process.env };
+
 const makeUser = (overrides: Record<string, unknown> = {}) =>
   ({
     id: 'user-1',
@@ -43,6 +46,8 @@ describe('CollaborationGateway socket auth', () => {
   };
 
   beforeEach(async () => {
+    process.env.FRONTEND_URL = FRONTEND_ORIGIN;
+    delete process.env.MAIN_URL;
     vi.spyOn(AuthService, 'verifyJWT').mockImplementation((token: string) => {
       if (token === 'valid-token') {
         return { id: 'user-1', exp: 1_000_000_000 } as any;
@@ -72,20 +77,24 @@ describe('CollaborationGateway socket auth', () => {
       if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
     }
     (gateway as any).rooms.clear();
+    process.env = { ...ORIGINAL_ENV };
     vi.restoreAllMocks();
   });
 
   const connect = (
-    opts: { token?: string; cookie?: string } = {}
+    opts: { token?: string; cookie?: string; origin?: string | null } = {}
   ): {
     socket: WebSocket;
     closed: Promise<{ code: number; reason: string }>;
     firstMessage: Promise<void>;
   } => {
     const params = opts.token ? `?room=design&token=${opts.token}` : '?room=design';
+    const headers: Record<string, string> = {};
+    if (opts.origin !== null) headers.origin = opts.origin ?? FRONTEND_ORIGIN;
+    if (opts.cookie) headers.cookie = opts.cookie;
     const socket = new WebSocket(
       `ws://127.0.0.1:${port}/collaboration${params}`,
-      opts.cookie ? { headers: { cookie: opts.cookie } } : undefined
+      { headers }
     );
     const closed = new Promise<{ code: number; reason: string }>(
       (resolve, reject) => {
@@ -126,11 +135,41 @@ describe('CollaborationGateway socket auth', () => {
     expect(gateway.getConnectedCount('org-disabled:design')).toBe(0);
   });
 
-  it('keeps room join behaviour for a valid user', async () => {
+  it('closes a foreign-origin socket with a valid auth cookie', async () => {
     users.getUserById.mockResolvedValue(makeUser());
     orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
 
-    const { socket, firstMessage } = connect({ token: 'valid-token' });
+    const { socket, closed } = connect({
+      cookie: 'auth=valid-token',
+      origin: 'https://attacker.example.com',
+    });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+    expect(users.getUserById).not.toHaveBeenCalled();
+    expect(gateway.getConnectedCount('org-1:design')).toBe(0);
+  });
+
+  it('closes a socket with a valid auth cookie but no Origin', async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const { socket, closed } = connect({
+      cookie: 'auth=valid-token',
+      origin: null,
+    });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+    expect(users.getUserById).not.toHaveBeenCalled();
+    expect(gateway.getConnectedCount('org-1:design')).toBe(0);
+  });
+
+  it('keeps room join behaviour for a valid user from the frontend origin', async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const { socket, firstMessage } = connect({ cookie: 'auth=valid-token' });
     await firstMessage;
 
     expect(gateway.getConnectedCount('org-1:design')).toBe(1);

@@ -26,8 +26,16 @@ export class CollaborationGateway {
 
   initialize(server: http.Server) {
     this.wss = new WebSocketServer({ server, path: '/collaboration' });
+    const allowedOrigins = [process.env.FRONTEND_URL, process.env.MAIN_URL].filter(
+      (origin): origin is string => Boolean(origin)
+    );
 
     this.wss.on('connection', (socket, req) => {
+      if (!req.headers.origin || !allowedOrigins.includes(req.headers.origin)) {
+        socket.close(4003, 'Invalid origin');
+        return;
+      }
+
       const url = new URL(req.url || '/', `http://${req.headers.host}`);
       const cookies = this._parseCookies(req);
       const token = url.searchParams.get('token') || cookies.auth;
