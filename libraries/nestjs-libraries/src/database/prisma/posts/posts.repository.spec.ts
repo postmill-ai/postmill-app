@@ -871,6 +871,17 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
       const where = findMany.mock.calls[0][0].where;
       expect(where.publishDate.lte.toISOString()).toBe('2026-08-28T16:00:00.000Z');
     });
+
+    it('changeHeldRepeatDate treats zone-less strings as UTC wall time', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.changeHeldRepeatDate('org-1', 'post-1', '2026-08-28T16:00:00');
+
+      const data = update.mock.calls[0][0].data;
+      expect(data.publishDate.toISOString()).toBe('2026-08-28T16:00:00.000Z');
+    });
   });
 });
 

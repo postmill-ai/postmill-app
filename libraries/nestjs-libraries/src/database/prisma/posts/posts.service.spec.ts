@@ -863,6 +863,53 @@ describe('connected channel provider resolution', () => {
       expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
     }
   );
+
+  it('sends a UTC wall time for a post-now request', async () => {
+    const { service, integrationManager, integrationService, postRepository } =
+      makePostsService();
+    integrationService.getIntegrationById.mockResolvedValue({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      additionalSettings: '[]',
+      name: 'Connected X account',
+    });
+    integrationManager.getSocialIntegration.mockReturnValue(provider());
+    postRepository.createOrUpdatePost.mockResolvedValue({
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          integration: { providerVersion: 'v1' },
+        },
+      ],
+    });
+    vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    const before = dayjs.utc().format('YYYY-MM-DDTHH:mm:00');
+    await service.createPost(
+      'org-1',
+      {
+        type: 'now',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            integration: { id: 'int-1' },
+            settings: { __type: 'x' },
+            value: [{ content: 'Publish now', image: [] }],
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+    const after = dayjs.utc().format('YYYY-MM-DDTHH:mm:00');
+
+    expect([before, after]).toContain(
+      postRepository.createOrUpdatePost.mock.calls[0][2]
+    );
+  });
 });
 
 describe('internal post comments', () => {
