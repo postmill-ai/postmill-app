@@ -22,6 +22,8 @@ type Prisma = {
   appRole: { findFirst: any };
   userOrganization: { findFirst: any; create: any };
   organization: { updateMany: any };
+  shortLink: { upsert: any };
+  shortLinkSnapshot: { deleteMany: any; createMany: any };
 };
 
 const makePrisma = (): Prisma => {
@@ -49,6 +51,11 @@ const makePrisma = (): Prisma => {
       create: vi.fn().mockResolvedValue(undefined),
     },
     organization: { updateMany: vi.fn().mockResolvedValue(undefined) },
+    shortLink: { upsert: vi.fn().mockResolvedValue(undefined) },
+    shortLinkSnapshot: {
+      deleteMany: vi.fn().mockResolvedValue(undefined),
+      createMany: vi.fn().mockResolvedValue(undefined),
+    },
   };
 };
 
@@ -155,6 +162,31 @@ describe('DemoSeeder._seedCast', () => {
       expect(d.roleId).toBe(`role-${CAST[i].roleKey}`);
       expect(d.disabled).toBe(false);
     });
+  });
+});
+
+describe('DemoSeeder._seedShortLinks', () => {
+  it('stores cumulative lifetime click levels for each link', async () => {
+    const prisma = makePrisma();
+    const seeder = makeSeeder(prisma);
+    const posts = [
+      { id: 'post-1', campaign: 'campaign-1', state: 'PUBLISHED' },
+      { id: 'post-2', campaign: 'campaign-1', state: 'PUBLISHED' },
+    ];
+
+    await (seeder as any)._seedShortLinks(ORG_ID, posts, () => 0.5);
+
+    const rows = prisma.shortLinkSnapshot.createMany.mock.calls[0][0].data;
+    expect(rows).toHaveLength(28);
+    const firstLink = rows.slice(0, 14).map((row: any) => row.clicks);
+    const secondLink = rows.slice(14).map((row: any) => row.clicks);
+    expect(firstLink.slice(0, 2)).toEqual([6, 13]);
+    expect(secondLink.slice(0, 2)).toEqual([9, 19]);
+    for (const clicks of [firstLink, secondLink]) {
+      for (let i = 1; i < clicks.length; i++) {
+        expect(clicks[i]).toBeGreaterThan(clicks[i - 1]);
+      }
+    }
   });
 });
 

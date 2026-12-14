@@ -687,18 +687,20 @@ export class DemoSeeder {
       });
       linkIds.push(id);
     }
-    // 14 days of rising daily clicks per link (~600-900 total across links).
+    // 14 days of cumulative lifetime click levels per link, matching the sweep.
     await this._prisma.shortLinkSnapshot.deleteMany({
       where: { shortLinkId: { in: linkIds } },
     });
     const rows: any[] = [];
     for (const [i, id] of linkIds.entries()) {
+      let total = 0;
       for (let d = 13; d >= 0; d--) {
         const age = 13 - d;
+        total += Math.round((6 + i * 3) * Math.pow(1.13, age) * (0.8 + rand() * 0.4));
         rows.push({
           organizationId: orgId,
           shortLinkId: id,
-          clicks: Math.round((6 + i * 3) * Math.pow(1.13, age) * (0.8 + rand() * 0.4)),
+          clicks: total,
           date: dayjs().subtract(d, 'day').startOf('day').toDate(),
         });
       }
