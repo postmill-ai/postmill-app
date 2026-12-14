@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -68,6 +69,7 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
 export const CommentInbox: FC = () => {
   const t = useT();
   const fetch = useFetch();
+  const toaster = useToaster();
   const permissions = usePermissions();
   const canCreate = !permissions.isResolved || permissions.hasPermission('comments', 'create');
   const canUpdate = !permissions.isResolved || permissions.hasPermission('comments', 'update');
@@ -240,17 +242,19 @@ export const CommentInbox: FC = () => {
     setSyncing(true);
     try {
       const res = await fetch('/posts/inbox/sync', { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setLastSynced(data.timestamp);
-        mutate();
+      if (!res.ok) {
+        toaster.show(t('comment_inbox.sync_failed', 'Failed to sync comments'), 'warning');
+        return;
       }
+      const data = await res.json();
+      setLastSynced(data.timestamp);
+      mutate();
     } catch {
-      // sync failure is non-fatal
+      toaster.show(t('comment_inbox.sync_failed', 'Failed to sync comments'), 'warning');
     } finally {
       setSyncing(false);
     }
-  }, [fetch, mutate, canSync]);
+  }, [fetch, mutate, canSync, toaster, t]);
 
   const syncAction = (
     <div className="flex items-center gap-[8px] shrink-0">

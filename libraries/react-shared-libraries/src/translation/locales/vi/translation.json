@@ -4993,6 +4993,7 @@
   "comment_inbox.last_synced": "Đồng bộ lần cuối",
   "comment_inbox.syncing": "Đang đồng bộ...",
   "comment_inbox.sync_now": "Đồng bộ ngay",
+  "comment_inbox.sync_failed": "Không thể đồng bộ bình luận",
   "comment_inbox.search": "Tìm trong hộp thư đến…",
   "comment_inbox.upgrade_required": "Hộp thư đến là tính năng của gói Pro, Team và Agency",
   "comment_inbox.upgrade_description": "Nâng cấp gói để quản lý và phản hồi bình luận từ mọi kênh xã hội của bạn tại một nơi.",

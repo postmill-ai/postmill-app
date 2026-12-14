@@ -5010,6 +5010,7 @@
   "comment_inbox.last_synced": "Last synced",
   "comment_inbox.syncing": "Syncing...",
   "comment_inbox.sync_now": "Sync now",
+  "comment_inbox.sync_failed": "Failed to sync comments",
   "comment_inbox.search": "Search the inbox…",
   "comment_inbox.upgrade_required": "The inbox is a Pro, Team, and Agency feature",
   "comment_inbox.upgrade_description": "Upgrade your plan to manage and reply to comments across all your social channels in one place.",

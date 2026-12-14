@@ -5081,6 +5081,7 @@
   "comment_inbox.last_synced": "آخر مزامنة",
   "comment_inbox.syncing": "جارٍ المزامنة...",
   "comment_inbox.sync_now": "مزامنة الآن",
+  "comment_inbox.sync_failed": "تعذّرت مزامنة التعليقات",
   "comment_inbox.search": "ابحث في صندوق الوارد…",
   "comment_inbox.upgrade_required": "صندوق الوارد متاح في خطط Pro وTeam وAgency",
   "comment_inbox.upgrade_description": "قم بترقية خطتك لإدارة التعليقات والرد عليها من جميع قنواتك الاجتماعية في مكان واحد.",

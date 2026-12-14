@@ -4993,6 +4993,7 @@
   "comment_inbox.last_synced": "Zuletzt synchronisiert",
   "comment_inbox.syncing": "Synchronisierung...",
   "comment_inbox.sync_now": "Jetzt synchronisieren",
+  "comment_inbox.sync_failed": "Kommentare konnten nicht synchronisiert werden",
   "comment_inbox.search": "Posteingang durchsuchen…",
   "comment_inbox.upgrade_required": "Der Posteingang ist eine Funktion der Pro-, Team- und Agency-Tarife",
   "comment_inbox.upgrade_description": "Erweitere deinen Tarif, um Kommentare aus allen deinen Social-Media-Kanälen zentral zu verwalten und zu beantworten.",

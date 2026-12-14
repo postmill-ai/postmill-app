@@ -4993,6 +4993,7 @@
   "comment_inbox.last_synced": "最終同期",
   "comment_inbox.syncing": "同期中...",
   "comment_inbox.sync_now": "今すぐ同期",
+  "comment_inbox.sync_failed": "コメントを同期できませんでした",
   "comment_inbox.search": "受信箱を検索…",
   "comment_inbox.upgrade_required": "受信箱はPro、Team、Agencyプランの機能です",
   "comment_inbox.upgrade_description": "プランをアップグレードすると、すべてのソーシャルチャンネルのコメントを1か所で管理・返信できます。",

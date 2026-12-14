@@ -4993,6 +4993,7 @@
   "comment_inbox.last_synced": "Laatst gesynchroniseerd",
   "comment_inbox.syncing": "Synchroniseren...",
   "comment_inbox.sync_now": "Nu synchroniseren",
+  "comment_inbox.sync_failed": "Kan opmerkingen niet synchroniseren",
   "comment_inbox.search": "Zoeken in inbox…",
   "comment_inbox.upgrade_required": "De inbox is een functie van de Pro-, Team- en Agency-abonnementen",
   "comment_inbox.upgrade_description": "Upgrade je abonnement om reacties van al je sociale kanalen op één plek te beheren en te beantwoorden.",

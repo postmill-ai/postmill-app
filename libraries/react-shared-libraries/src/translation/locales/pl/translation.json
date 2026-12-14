@@ -5049,6 +5049,7 @@
   "comment_inbox.last_synced": "Ostatnia synchronizacja",
   "comment_inbox.syncing": "Synchronizowanie...",
   "comment_inbox.sync_now": "Synchronizuj teraz",
+  "comment_inbox.sync_failed": "Nie udało się zsynchronizować komentarzy",
   "comment_inbox.search": "Szukaj w skrzynce odbiorczej…",
   "comment_inbox.upgrade_required": "Skrzynka odbiorcza jest dostępna w planach Pro, Team i Agency",
   "comment_inbox.upgrade_description": "Przejdź na wyższy plan, aby zarządzać komentarzami ze wszystkich kanałów społecznościowych i odpowiadać na nie w jednym miejscu.",

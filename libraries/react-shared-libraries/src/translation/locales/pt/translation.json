@@ -4998,6 +4998,7 @@
   "comment_inbox.last_synced": "Última sincronização",
   "comment_inbox.syncing": "Sincronizando...",
   "comment_inbox.sync_now": "Sincronizar agora",
+  "comment_inbox.sync_failed": "Falha ao sincronizar comentários",
   "comment_inbox.search": "Pesquisar na caixa de entrada…",
   "comment_inbox.upgrade_required": "A caixa de entrada é um recurso dos planos Pro, Team e Agency",
   "comment_inbox.upgrade_description": "Atualize seu plano para gerenciar e responder a comentários de todos os seus canais sociais em um só lugar.",

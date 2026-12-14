@@ -4998,6 +4998,7 @@
   "comment_inbox.last_synced": "Ultima sincronizzazione",
   "comment_inbox.syncing": "Sincronizzazione...",
   "comment_inbox.sync_now": "Sincronizza ora",
+  "comment_inbox.sync_failed": "Impossibile sincronizzare i commenti",
   "comment_inbox.search": "Cerca nella posta in arrivo…",
   "comment_inbox.upgrade_required": "La posta in arrivo è una funzione dei piani Pro, Team e Agency",
   "comment_inbox.upgrade_description": "Aggiorna il piano per gestire e rispondere ai commenti di tutti i tuoi canali social in un unico posto.",

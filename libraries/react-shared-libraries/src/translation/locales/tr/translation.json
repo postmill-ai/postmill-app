@@ -4993,6 +4993,7 @@
   "comment_inbox.last_synced": "Son eşitleme",
   "comment_inbox.syncing": "Eşitleniyor...",
   "comment_inbox.sync_now": "Şimdi eşitle",
+  "comment_inbox.sync_failed": "Yorumlar eşitlenemedi",
   "comment_inbox.search": "Gelen kutusunda ara…",
   "comment_inbox.upgrade_required": "Gelen kutusu Pro, Team ve Agency planlarının bir özelliğidir",
   "comment_inbox.upgrade_description": "Tüm sosyal kanallarınızdaki yorumları tek bir yerden yönetmek ve yanıtlamak için planınızı yükseltin.",
