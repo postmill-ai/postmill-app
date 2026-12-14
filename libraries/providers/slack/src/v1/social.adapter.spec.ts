@@ -40,6 +40,68 @@ beforeEach(() => {
   } as any);
 });
 
+describe('SlackProvider.deletePost failures', () => {
+  const deleteWithError = async (code: string) => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ ok: false, error: code }),
+    } as Response);
+
+    return provider
+      .deletePost('C1', 'xoxb-secret-token', {
+        id: 'post-1',
+        releaseId: '1700000000.000100',
+        settings: { channel: 'C1' },
+      } as any)
+      .catch((error: Error) => error);
+  };
+
+  it.each([
+    'invalid_auth',
+    'not_authed',
+    'token_revoked',
+    'token_expired',
+    'account_inactive',
+  ])('classifies %s as a refresh-token error', async (code) => {
+    const error = await deleteWithError(code);
+
+    expect(error).toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe(`Slack deletion failed: ${code}`);
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+  });
+
+  it.each(['ratelimited', 'rate_limited'])(
+    'reports %s as a retryable rate limit',
+    async (code) => {
+      const error = await deleteWithError(code);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+      expect((error as TestBadBodyError).status).toBe(429);
+      expect((error as Error).message).toBe(`Slack deletion failed: ${code}`);
+      expect((error as Error).message).not.toContain('xoxb-secret-token');
+    },
+  );
+
+  it('classifies other API failures as bad-body errors', async () => {
+    const error = await deleteWithError('channel_not_found');
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+    expect((error as TestBadBodyError).status).toBeUndefined();
+    expect((error as Error).message).toBe(
+      'Slack deletion failed: channel_not_found',
+    );
+  });
+
+  it('preserves already-deleted handling', async () => {
+    const result = await deleteWithError('message_not_found');
+
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
 describe('SlackProvider chat.postMessage failures', () => {
   it('rejects post() permanently for channel_not_found', async () => {
     const provider = new SlackProvider();
