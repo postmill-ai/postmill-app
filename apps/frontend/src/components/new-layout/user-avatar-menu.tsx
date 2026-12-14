@@ -30,6 +30,7 @@ export const UserAvatarMenu = () => {
   const { canReplay, replayTour } = useGuidedTour();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // Same flow as LogoutComponent: confirm, revoke the server session (secured
   // deployments), then hit /auth/logout (proxy clears the cookie). The old
@@ -67,7 +68,11 @@ export const UserAvatarMenu = () => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      // Escape unmounts the focused menu row, so put focus back on the trigger
+      // instead of letting it fall to <body> and losing the keyboard user's place.
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     if (open) {
       document.addEventListener('keydown', handleKeyDown);
@@ -81,12 +86,13 @@ export const UserAvatarMenu = () => {
     <div className="relative" ref={ref}>
       <button
         type="button"
+        ref={triggerRef}
         onClick={() => setOpen(!open)}
         data-tour="account-menu"
         aria-expanded={open}
         aria-haspopup={true}
         aria-label={t('account_menu', 'Account menu')}
-        className="flex items-center gap-[8px] hover:text-newTextColor"
+        className="flex items-center gap-[8px] rounded-[8px] hover:text-newTextColor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
         {user.profile?.avatarUrl || user.profile?.picture?.path ? (
           <SafeImage

@@ -129,4 +129,20 @@ describe('UserAvatarMenu', () => {
     expect(screen.queryByText("Replay this page's tour")).toBeNull();
     expect(screen.getByText('Documentation')).toBeDefined();
   });
+
+  it('returns focus to the trigger when Escape closes the menu', () => {
+    render(<UserAvatarMenu />);
+    const trigger = screen.getByRole('button', { name: /account menu/i });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeDefined();
+
+    // Focus a row that unmounts on close; Escape must move focus back to the trigger.
+    const profile = screen.getByRole('menuitem', { name: 'Profile' });
+    profile.focus();
+    expect(document.activeElement).toBe(profile);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
 });
