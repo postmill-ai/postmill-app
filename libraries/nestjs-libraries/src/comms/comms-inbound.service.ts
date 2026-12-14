@@ -310,7 +310,7 @@ export class CommsInboundService {
   }): Promise<boolean> {
     const { orgId, userId, threadId, toolId, ok, outcomeText } = params;
     try {
-      await this._notificationService.notify({
+      const result = await this._notificationService.notify({
         orgId,
         category: 'agent',
         title: ok ? 'Chat action completed' : 'Chat action failed',
@@ -320,10 +320,19 @@ export class CommsInboundService {
         link: `/agents/${threadId}`,
         metadata: { threadId, toolId },
         // The chat app just rejected a message; don't echo the notice there.
+        // Address the in-app row to the linked user only — this is personal
+        // action outcome, not an org-wide notice.
         targetUserIds: [userId],
-        channels: { comms: false },
+        inAppTargetUserId: userId,
+        // This is a transactional receipt for an action the user just
+        // confirmed, so it must not be silenced by the default-off `agent`
+        // category. Force ONLY the in-app bucket; email, push and comms stay
+        // off. `notify` reports whether the row was actually stored — a user
+        // who is not an active member still gets no row.
+        override: true,
+        channels: { inApp: true, email: false, push: false, comms: false },
       });
-      return true;
+      return result.inApp;
     } catch (err) {
       this._logger.warn(
         `Confirmed action notification failed (org=${orgId}, thread=${threadId}): ${(err as Error).message}`,

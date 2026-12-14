@@ -195,6 +195,62 @@ describe('NotificationService', () => {
     );
   });
 
+  it('reports inApp false and stores no row when the category in-app toggle is off', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockEnsureDefaultsForUsers.mockResolvedValue({
+      'user-1': {
+        masters: { email: true, push: true, inApp: true },
+        // `agent` ships default-off in DEFAULT_CATEGORY_TOGGLES.
+        categories: { agent: { email: false, push: false, inApp: false } },
+      },
+    });
+
+    const result = await service.notify({
+      orgId: 'org-1',
+      category: 'agent',
+      title: 'Subject',
+      message: 'Message',
+      channels: { inApp: true, email: false, push: false, comms: false },
+    });
+
+    expect(result).toEqual({ inApp: false });
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
+  it('override forces the in-app row even when the category is default-off', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockEnsureDefaultsForUsers.mockResolvedValue({
+      'user-1': {
+        masters: { email: true, push: true, inApp: true },
+        categories: { agent: { email: false, push: false, inApp: false } },
+      },
+    });
+
+    const result = await service.notify({
+      orgId: 'org-1',
+      category: 'agent',
+      title: 'Subject',
+      message: 'Message',
+      targetUserIds: ['user-1'],
+      inAppTargetUserId: 'user-1',
+      override: true,
+      channels: { inApp: true, email: false, push: false, comms: false },
+    });
+
+    expect(result).toEqual({ inApp: true });
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        type: 'agent',
+        targetUserId: 'user-1',
+      })
+    );
+  });
+
   it('sends digest emails immediately when frequency is instant', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
@@ -376,7 +432,7 @@ describe('NotificationService', () => {
   });
 
   it('notifyAnalyticsAnomaly fires an analytics-category, digest notification with a deep link', async () => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
@@ -431,7 +487,7 @@ describe('NotificationService', () => {
       expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 800.',
     },
   ])('describes a fired $comparator rule with its threshold and actual value', async (fixture) => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
       integrationName: 'Instagram',
@@ -472,7 +528,7 @@ describe('NotificationService', () => {
       expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 1,000.',
     },
   ])('describes a fired $comparator rule when the value equals the threshold', async (fixture) => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
       integrationName: 'Instagram',
@@ -514,7 +570,7 @@ describe('NotificationService', () => {
       expected: 'Your alert rule fired: Likes on Instagram goes down by 20%. Actual change: -30% week-over-week (latest 7 days: 700, prior 7 days: 1,000).',
     },
   ])('describes a fired change_pct $direction rule with its actual change', async (fixture) => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
       integrationName: 'Instagram',
@@ -541,7 +597,7 @@ describe('NotificationService', () => {
   });
 
   it('notifyWeeklyAnalyticsSummary fires an analytics-category, non-digest notification deep-linking to /analytics', async () => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyWeeklyAnalyticsSummary({
       orgId: 'org-1',
@@ -618,7 +674,7 @@ describe('NotificationService', () => {
 
   describe('notifyPostPublished', () => {
     it('includes the release URL and link when the platform URL is known', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished(
         'org-1',
@@ -641,7 +697,7 @@ describe('NotificationService', () => {
     });
 
     it('omits the "at …" text and link when releaseURL is empty', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
 
@@ -660,7 +716,7 @@ describe('NotificationService', () => {
     });
 
     it('treats a whitespace-only releaseURL as empty', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished('org-1', 'Reddit', '   ', 'post-1');
 
@@ -674,7 +730,7 @@ describe('NotificationService', () => {
   });
 
   it('NOTIF-01: escapes user strings in comment digest email HTML', async () => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyCommentDigest('org-1', 10, [
       {
@@ -694,7 +750,7 @@ describe('NotificationService', () => {
 
   it('records the comment digest high-water mark only after dispatch', async () => {
     const notifiedAt = new Date('2026-01-01T00:00:00.000Z');
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyCommentDigest('org-1', 6, [{
       id: 'post-1',
@@ -791,7 +847,7 @@ describe('NotificationService', () => {
 
   describe('notifyPostPublished', () => {
     it('links the first of several destinations and lists every URL', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished(
         'org-1',
@@ -816,7 +872,7 @@ describe('NotificationService', () => {
     });
 
     it('omits the link and the "at …" text when no valid URL is stored', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
 
@@ -831,7 +887,7 @@ describe('NotificationService', () => {
 
   describe('notifySubscriptionCancellation', () => {
     it('targets each active owner separately with localized transactional email', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       process.env.FRONTEND_URL = 'https://app.test';
       mockGetTeam.mockResolvedValue({
         users: [
@@ -884,7 +940,7 @@ describe('NotificationService', () => {
 
   describe('notifyMediaProviderQuota', () => {
     it('targets all active owners with a fixed settings link and preference-gated channels', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner', isSystem: true } },
@@ -909,7 +965,7 @@ describe('NotificationService', () => {
     });
 
     it('does not call notify when the organization has no active owners', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } }],
       });
@@ -943,7 +999,7 @@ describe('NotificationService', () => {
 
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -971,7 +1027,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: filters recipients by targetUserIds', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -994,7 +1050,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: filters recipients by targetRoles', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -1017,7 +1073,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: intersects targetUserIds and targetRoles', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -1042,7 +1098,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: forwards the chosen broadcast type as notification metadata', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
       });
@@ -1059,7 +1115,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: leaves metadata unset when no broadcast type is supplied', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
       });

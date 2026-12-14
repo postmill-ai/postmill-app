@@ -55,7 +55,7 @@ describe('CommsInboundService', () => {
       runConfirmedAction: vi.fn().mockResolvedValue({ ok: true, result: { output: ['post-1'] } }),
       recordExchange: vi.fn().mockResolvedValue(undefined),
     };
-    notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
+    notificationService = { notify: vi.fn().mockResolvedValue({ inApp: true }) };
     service = new CommsInboundService(
       configs,
       configService,
@@ -342,7 +342,9 @@ describe('CommsInboundService', () => {
         link: '/agents/comms:link-1:777',
         metadata: { threadId: 'comms:link-1:777', toolId: 'schedulePostTool' },
         targetUserIds: ['user-1'],
-        channels: { comms: false },
+        inAppTargetUserId: 'user-1',
+        override: true,
+        channels: { inApp: true, email: false, push: false, comms: false },
       });
       // The model's memory records that chat delivery failed but the user was
       // still notified, so the next turn does not re-announce the action.
@@ -407,6 +409,28 @@ describe('CommsInboundService', () => {
       const note = agentActivity.recordExchange.mock.calls[0][0].assistantText as string;
       expect(note).toContain('The user was not notified');
       expect(note).toContain('should not retry it');
+    });
+
+    it('flags the silence when notify stored no in-app row', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      agentActivity.runConfirmedAction.mockResolvedValue({
+        ok: true,
+        result: { output: ['post-1'] },
+      });
+      adapter.sendDirectMessage.mockRejectedValueOnce(new Error('provider outage'));
+      // The linked user is not an active org member, so notify resolves
+      // without storing the forced in-app row.
+      notificationService.notify.mockResolvedValue({ inApp: false });
+
+      const result = await service.process({ ...EVENT, text: 'yes' });
+
+      expect(result.handled).toBe('confirmed_action');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ override: true, targetUserIds: ['user-1'] }),
+      );
+      const note = agentActivity.recordExchange.mock.calls[0][0].assistantText as string;
+      expect(note).toContain('The user was not notified');
+      expect(note).not.toContain('an in-app notification was sent instead');
     });
 
     it('does not send a fallback notice when the outcome reply lands', async () => {
