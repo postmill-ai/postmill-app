@@ -453,6 +453,7 @@ export const AddProviderComponent: FC<{
     isExternal: boolean;
     isWeb3: boolean;
     isChromeExtension?: boolean;
+    usesStagedConnectCode?: boolean;
     extensionCookies?: Array<{
       name: string;
       domain: string;
@@ -511,6 +512,7 @@ export const AddProviderComponent: FC<{
         isExternal: boolean,
         isWeb3: boolean,
         isChromeExtension?: boolean,
+        usesStagedConnectCode?: boolean,
         customFields?: Array<{
           key: string;
           label: string;
@@ -572,6 +574,9 @@ export const AddProviderComponent: FC<{
             const response = await fetch(socialUrl());
             const data = await response.json();
             url = data.url;
+            if (!response.ok || !url) {
+              throw new Error('Could not start the connection');
+            }
           } catch {
             toaster.show(
               t('failed_to_connect_to_provider', 'Failed to connect to provider'),
@@ -594,6 +599,48 @@ export const AddProviderComponent: FC<{
               >
                 <Web3Providers
                   onComplete={(code, newState) => {
+                    // Moltbook's agent API key and Warpcast's Neynar payload
+                    // (signer_uuid) are secrets. Stage them in a POST body; the
+                    // callback URL carries only the opaque state.
+                    if (usesStagedConnectCode) {
+                      (async () => {
+                        try {
+                          const prepared = await fetch(
+                            `/integrations/social/${identifier}/credentials`,
+                            {
+                              method: 'POST',
+                              body: JSON.stringify({
+                                state: newState,
+                                credentials: { code },
+                              }),
+                            }
+                          );
+                          if (!prepared.ok) {
+                            throw new Error('Could not prepare the connection');
+                          }
+                          const params = new URLSearchParams({
+                            state: newState,
+                            code: newState,
+                          });
+                          if (onboarding) {
+                            params.set('onboarding', 'true');
+                          }
+                          modal.closeAll();
+                          window.location.href = `/integrations/social/${identifier}?${params.toString()}`;
+                        } catch {
+                          toaster.show(
+                            t(
+                              'failed_to_connect_to_provider',
+                              'Failed to connect to provider'
+                            ),
+                            'warning'
+                          );
+                        }
+                      })();
+                      return;
+                    }
+                    // Connect codes that are not secrets (Telegram's chat id)
+                    // keep the legacy callback shape.
                     window.location.href = `/integrations/social/${identifier}?code=${code}&state=${newState}${
                       onboarding ? '&onboarding=true' : ''
                     }`;
@@ -913,6 +960,7 @@ export const AddProviderComponent: FC<{
                   item.isExternal,
                   item.isWeb3,
                   item.isChromeExtension,
+                  item.usesStagedConnectCode,
                   item.customFields
                 )}
                 {...(!!item.toolTip

@@ -325,6 +325,52 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     );
   });
 
+  it('web3 provider: authenticates with the staged connect code, not the callback code', async () => {
+    const provider = makeProvider({ usesStagedConnectCode: true, isWeb3: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-web3-stored', 'org-1');
+    redisStore.set('login:state-web3-stored', 'verifier');
+    const payload = Buffer.from(
+      JSON.stringify({ fid: 9, signer_uuid: 'signer+uuid=密码' }),
+      'utf8'
+    ).toString('base64');
+    consumeChannelCredentials.mockResolvedValue(payload);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      // The callback carries only the opaque state as `code`.
+      body('state-web3-stored', { code: 'state-web3-stored' })
+    );
+
+    expect(consumeChannelCredentials).toHaveBeenCalledWith(
+      'state-web3-stored',
+      'testprovider'
+    );
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: payload }),
+      expect.anything()
+    );
+    expect(redisStore.has('login:state-web3-stored')).toBe(false);
+  });
+
+  it('web3 provider: falls back to the legacy callback code when nothing was staged', async () => {
+    const provider = makeProvider({ usesStagedConnectCode: true, isWeb3: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-web3-legacy', 'org-1');
+    redisStore.set('login:state-web3-legacy', 'verifier');
+    consumeChannelCredentials.mockResolvedValue(undefined);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-web3-legacy', { code: 'chat-id-123' })
+    );
+
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'chat-id-123' }),
+      expect.anything()
+    );
+  });
+
   it('standard OAuth provider: consumes both login: and organization: keys', async () => {
     const provider = makeProvider();
     getSocialIntegration.mockResolvedValue(provider);

@@ -1646,16 +1646,17 @@ paths:
       tags:
         - Integrations
   /integrations/moltbook/status:
-    get:
+    post:
       operationId: IntegrationsController_moltbookStatus
-      parameters:
-        - name: apiKey
-          required: true
-          in: query
-          schema:
-            type: string
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoltbookStatusDto"
       responses:
-        "200":
+        "201":
           description: ""
       tags:
         - Integrations
@@ -11909,6 +11910,14 @@ components:
       required:
         - name
         - description
+    MoltbookStatusDto:
+      type: object
+      properties:
+        apiKey:
+          type: string
+          maxLength: 8192
+      required:
+        - apiKey
     AddTeamMemberDto:
       type: object
       properties:

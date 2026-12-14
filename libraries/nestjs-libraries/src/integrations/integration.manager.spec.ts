@@ -1485,6 +1485,30 @@ describe('IntegrationManager', () => {
       ).toBeUndefined();
     });
 
+    it('stages and consumes a web3 connect code verbatim', async () => {
+      vi.spyOn(manager, 'getSocialIntegration').mockResolvedValue({
+        usesStagedConnectCode: true,
+      } as any);
+      redisStore.set('organization:state-web3', 'org-1');
+
+      const payload = Buffer.from(
+        JSON.stringify({ fid: 9, signer_uuid: 'signer+uuid=密码' }),
+        'utf8'
+      ).toString('base64');
+
+      await manager.prepareChannelCredentials('wrapcast', 'org-1', 'state-web3', {
+        code: payload,
+      });
+
+      const stored = redisStore.get('custom:state-web3:wrapcast');
+      expect(stored).toMatch(/^v2:/);
+
+      await expect(
+        manager.consumeChannelCredentials('state-web3', 'wrapcast')
+      ).resolves.toBe(payload);
+      expect(redisStore.has('custom:state-web3:wrapcast')).toBe(false);
+    });
+
     it('rejects a state minted for another organization', async () => {
       redisStore.set('organization:state-other-org', 'org-2');
 

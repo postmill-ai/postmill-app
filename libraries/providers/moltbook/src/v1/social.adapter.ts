@@ -21,6 +21,9 @@ export class MoltbookProvider extends SocialAbstract implements SocialProvider {
   isBetweenSteps = false;
   scopes = [] as string[];
   isWeb3 = true;
+  // The claimed agent's API key is the connect code — never let it ride in the
+  // callback URL.
+  usesStagedConnectCode = true;
   editor = 'normal' as const;
   dto = MoltbookDto;
 

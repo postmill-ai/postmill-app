@@ -351,12 +351,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - The env path is **live, per-request, presence-based, never persisted** to a tenant
   row — and **channels only**. AI, short-link, and other provider domains get NO env
   fallback (their creds come from encrypted org config rows via the kernel).
-- Direct-channel (`customFields`) and browser-extension credentials are submitted in a
-  POST body to `/integrations/social/<identifier>/credentials`, validated against the
-  provider descriptor, and staged encrypted in Redis under the one-time OAuth state
-  (`custom:<state>:<identifier>`, 1h TTL). The callback URL/body carries only that
-  opaque state — never passwords, API keys, or cookies — and the staged payload is
-  consumed once by `social-connect`. Do not reintroduce base64 credentials in URLs.
+- Direct-channel (`customFields`), browser-extension, and web3/agent (`usesStagedConnectCode`:
+  Moltbook's agent API key, Warpcast's Neynar signer payload) credentials are submitted in
+  a POST body to `/integrations/social/<identifier>/credentials`, validated against the
+  provider descriptor (or bounded as an opaque code), and staged encrypted in Redis under
+  the one-time OAuth state (`custom:<state>:<identifier>`, 1h TTL). The callback URL/body
+  carries only that opaque state — never passwords, API keys, signer payloads, or cookies
+  — and the staged payload is consumed once by `social-connect`. The Moltbook claim-status
+  poll sends its API key in a POST body, not a query string. Do not reintroduce credentials
+  in URLs.
 
 ## Inbound comms webhooks — signed, token-routed, uniform 404
 

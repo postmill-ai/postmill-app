@@ -291,6 +291,12 @@ export interface SocialProvider
   ): Promise<string | true>;
   isWeb3?: boolean;
   isChromeExtension?: boolean;
+  // The web3/agent connect flow hands the parent a secret callback code (e.g.
+  // Moltbook's agent API key or Warpcast's Neynar signer payload). When true the
+  // frontend stages that code through POST /integrations/social/<id>/credentials
+  // instead of putting it in the callback URL. Providers whose connect code is
+  // not a secret (e.g. Telegram's chat id) leave this unset.
+  usesStagedConnectCode?: boolean;
   extensionCookies?: { name: string; domain: string }[];
   editor: 'none' | 'normal' | 'markdown' | 'html';
   customFields?: () => Promise<
