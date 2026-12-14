@@ -431,7 +431,13 @@ describe('FileRepository — AI Designer intermediate visibility', () => {
       ],
     };
     expect(model.file.count).toHaveBeenCalledWith({ where });
-    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where,
+        // Tied timestamps fall back to id so offset pages stay stable.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      })
+    );
   });
 });
 

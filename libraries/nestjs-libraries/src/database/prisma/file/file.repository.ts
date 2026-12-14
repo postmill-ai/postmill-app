@@ -914,7 +914,9 @@ export class FileRepository {
     const pages = Math.ceil((await this._file.model.file.count({ where })) / limit);
     const results = await this._file.model.file.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      // Newest first; the id tie-breaker keeps tied createdAt rows in a
+      // deterministic position across offset pages.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: {
         id: true,
         name: true,
