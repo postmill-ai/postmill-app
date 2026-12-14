@@ -9,7 +9,7 @@ import {
 } from '../social-provider';
 import { SocialCommentDTO } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { SocialAbstract, ValidityMedia } from '../social-base';
+import { BadBody, SocialAbstract, ValidityMedia } from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import crypto from 'crypto';
@@ -449,9 +449,26 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ i: accessToken, noteId: postId, limit: 100 }),
         })
-      ).json()) as any[];
+      ).json()) as any;
 
-      const comments: SocialCommentDTO[] = (notes || []).map((n: any) => ({
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real notes array may produce one. A 2xx error envelope or a null body
+      // must throw, otherwise the sync treats it as proof that every stored
+      // comment was deleted (agents/providers/social.md §7).
+      if (!Array.isArray(notes)) {
+        const detail =
+          (typeof notes?.error === 'string' && notes.error.trim()) ||
+          (typeof notes?.error?.message === 'string' && notes.error.message.trim()) ||
+          undefined;
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(notes),
+          '{}',
+          detail || 'Misskey comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = notes.map((n: any) => ({
         platformCommentId: n.id,
         // A direct reply to the post carries the post's id as replyId; that is
         // top-level, not a child of a comment.
