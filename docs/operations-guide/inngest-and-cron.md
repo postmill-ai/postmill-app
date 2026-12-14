@@ -79,8 +79,8 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 
 | Function | Trigger | Purpose |
 |----------|---------|---------|
-| `analytics-sync-org` | `analytics/sync-org` | Per-org channel/post snapshots, rollup/prune, anomaly detection, watched-account probes, short-link snapshots, weekly summary |
-| `analytics-sync-integration` | `analytics/sync-integration` | Per-integration channel snapshot |
+| `analytics-sync-org` | `analytics/sync-org` | Per-org channel/post snapshots, rollup/prune, anomaly detection, watched-account probes, short-link snapshots, weekly summary. Invokes one `analytics-sync-integration` per channel and joins on all of them before any channel-dependent read |
+| `analytics-sync-integration` | `analytics/sync-integration` | Per-integration channel snapshot (normally invoked by `analytics-sync-org`; the event trigger remains for manual/legacy runs) |
 | `comments-sync-org` | `comments/sync-org` | Per-org comment sync, best-effort sentiment/priority classification, webhook dispatch, pruning, notifications |
 | `post-publish-<queue>` | `post/publish` | Publish a post to one or more channels, including first comment, plugs, repeats, and webhooks. One function is generated per provider task queue |
 | `autopost-process` | `autopost/process` | Recurring autopost schedules; re-enqueues itself every hour |

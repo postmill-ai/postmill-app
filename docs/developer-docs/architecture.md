@@ -147,7 +147,7 @@ All scheduled and async work runs on Inngest. The backend serves the handler at 
 | `digest-email-daily` / `digest-email-weekly` | Cron | Fan out one `digest/send-one` event per target (`digest-send-one` sends a single digest). |
 | `agent-digest` | Cron (Mondays, opt-in via `AGENT_DIGEST_ENABLED`) | Fan out one `agent/digest-org` event per org (`agent-digest-org` runs the headless digest). |
 | `analytics-backfill` | Event `analytics/backfill` | Backfill analytics for a channel or post. |
-| `analytics-collection` | Cron (daily) | Fan out one `analytics/sync-org` event per org; `analytics-sync-org` / `analytics-sync-integration` do the per-org / per-channel snapshot work. |
+| `analytics-collection` | Cron (daily) | Fan out one `analytics/sync-org` event per org; `analytics-sync-org` invokes `analytics-sync-integration` once per channel and joins on all of them before its channel-dependent reads. |
 | `comments-collection` | Cron | Fan out `comments/sync-org`; `comments-sync-org` syncs comments, dispatches webhooks, prunes, notifies. |
 | `media-jobs-poll` | Cron | Poll pending external media jobs; re-enqueue stuck local renders (`media-jobs-poll-job` polls one job). |
 | `media-render` | Event `media/render` | Local video render (Designer timeline + clip merge). |
