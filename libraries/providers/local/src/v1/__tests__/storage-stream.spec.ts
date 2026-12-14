@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { LocalStorage } from '../storage.adapter';
@@ -96,5 +96,61 @@ describe('LocalStorage.writeFileStream', () => {
     writeFileSync(source, '<script>alert(1)</script>');
     const adapter = new LocalStorage(logger, root, 'org-1');
     await expect(adapter.writeFileStream(source, 'text/html')).rejects.toThrow('Unsupported stored artifact type');
+  });
+});
+
+describe('LocalStorage tenant confinement', () => {
+  function setup() {
+    process.env.FRONTEND_URL = 'http://localhost:4200';
+    const root = mkdtempSync(path.join(tmpdir(), 'local-storage-tenant-'));
+    dirs.push(root);
+    const foreignKey = path.join('org-2', '2026', '01', '15', 'other.png');
+    mkdirSync(path.join(root, 'org-2', '2026', '01', '15'), { recursive: true });
+    writeFileSync(path.join(root, foreignKey), Buffer.from('another tenant'));
+    return { root, foreignKey };
+  }
+
+  it('refuses to read another organization\'s stored object by URL', async () => {
+    const { root } = setup();
+    const adapter = new LocalStorage(logger, root, 'org-1');
+
+    await expect(
+      adapter.readFile('http://localhost:4200/uploads/org-2/2026/01/15/other.png'),
+    ).rejects.toThrow(/does not belong to this organization/);
+  });
+
+  it('refuses to stream another organization\'s stored object by URL', async () => {
+    const { root } = setup();
+    const adapter = new LocalStorage(logger, root, 'org-1');
+
+    await expect(
+      adapter.readFileStream('http://localhost:4200/uploads/org-2/2026/01/15/other.png'),
+    ).rejects.toThrow(/does not belong to this organization/);
+  });
+
+  it('refuses to remove another organization\'s stored object and leaves it on disk', async () => {
+    const { root, foreignKey } = setup();
+    const adapter = new LocalStorage(logger, root, 'org-1');
+
+    await expect(
+      adapter.removeFile('http://localhost:4200/uploads/org-2/2026/01/15/other.png'),
+    ).rejects.toThrow(/does not belong to this organization/);
+    expect(existsSync(path.join(root, foreignKey))).toBe(true);
+  });
+
+  it('still reads an object owned by the caller organization', async () => {
+    process.env.FRONTEND_URL = 'http://localhost:4200';
+    const root = mkdtempSync(path.join(tmpdir(), 'local-storage-tenant-'));
+    dirs.push(root);
+    mkdirSync(path.join(root, 'org-1', '2026', '01', '15'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'org-1', '2026', '01', '15', 'owned.png'),
+      Buffer.from('owned bytes'),
+    );
+    const adapter = new LocalStorage(logger, root, 'org-1');
+
+    await expect(
+      adapter.readFile('http://localhost:4200/uploads/org-1/2026/01/15/owned.png'),
+    ).resolves.toEqual(Buffer.from('owned bytes'));
   });
 });
