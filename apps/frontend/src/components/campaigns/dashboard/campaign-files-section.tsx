@@ -136,6 +136,27 @@ const FileTile: FC<{
   );
 };
 
+// The preview is stored in the modal store, so it must read permissions live
+// rather than snapshotting the callbacks/props at open time. This keeps an
+// optimistically opened preview read-only once GET /settings/roles/me resolves
+// to a role without create/update access.
+const CampaignFilePreview: FC<{
+  file: FileItem;
+  onNewPostDraft: (file: FileItem) => void;
+  onRemoveFromCampaign: (file: FileItem) => void;
+}> = ({ file, onNewPostDraft, onRemoveFromCampaign }) => {
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  return (
+    <FilePreviewModal
+      file={file}
+      onNewPostDraft={canCreate ? onNewPostDraft : undefined}
+      onRemoveFromCampaign={canUpdate ? onRemoveFromCampaign : undefined}
+    />
+  );
+};
+
 // Dedicated Files section — the campaign's tagged files rendered /files-style
 // (thumbnails + details), with a preview modal that can open the file in a new
 // post draft or in the Designer.
@@ -150,6 +171,12 @@ export const CampaignFilesSection: FC<{
   const permissions = usePermissions();
   const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
   const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canCreateRef = useRef(canCreate);
+  const canUpdateRef = useRef(canUpdate);
+  useEffect(() => {
+    canCreateRef.current = canCreate;
+    canUpdateRef.current = canUpdate;
+  }, [canCreate, canUpdate]);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const { data: files, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
 
@@ -170,7 +197,7 @@ export const CampaignFilesSection: FC<{
 
   const remove = useCallback(
     async (fileId: string) => {
-      if (!canUpdate || removingId) return;
+      if (!canUpdateRef.current || removingId) return;
       setRemovingId(fileId);
       try {
         const r = await fetch(`/campaigns/${campaignId}/items/file/${fileId}`, {
@@ -185,13 +212,14 @@ export const CampaignFilesSection: FC<{
         setRemovingId(null);
       }
     },
-    [campaignId, canUpdate, fetch, refresh, removingId, t, toaster]
+    [campaignId, fetch, refresh, removingId, t, toaster]
   );
 
   // Danger action from the preview: confirm, then untag from the campaign.
   // `remove` refreshes the grid (and dashboard count) on success.
   const confirmRemoveFromCampaign = useCallback(
     async (file: FileItem) => {
+      if (!canUpdateRef.current) return;
       const ok = await areYouSure({
         title: t('remove_from_campaign', 'Remove from campaign'),
         description: t(
@@ -202,7 +230,7 @@ export const CampaignFilesSection: FC<{
         cancelLabel: t('cancel', 'Cancel'),
         approveDanger: true,
       });
-      if (!ok) return;
+      if (!ok || !canUpdateRef.current) return;
       modal.closeAll(); // close the preview
       await remove(file.id);
     },
@@ -213,7 +241,7 @@ export const CampaignFilesSection: FC<{
   // campaign (mirrors tagged-items-panels' openTemplate handoff).
   const openNewPostDraft = useCallback(
     (file: FileItem) => {
-      if (!canCreate) return;
+      if (!canCreateRef.current) return;
       useLaunchStore.getState().setCampaignId(campaignId);
       const close = () => {
         useLaunchStore.getState().setCampaignId(null);
@@ -243,7 +271,7 @@ export const CampaignFilesSection: FC<{
         ),
       });
     },
-    [campaignId, canCreate, integrations, modal, onMutate]
+    [campaignId, integrations, modal, onMutate]
   );
 
   const openPreview = useCallback(
@@ -258,15 +286,15 @@ export const CampaignFilesSection: FC<{
         size: 'min(760px, calc(100vw - 24px))',
         height: 'auto',
         children: (
-          <FilePreviewModal
+          <CampaignFilePreview
             file={file}
-            onNewPostDraft={canCreate ? openNewPostDraft : undefined}
-            onRemoveFromCampaign={canUpdate ? confirmRemoveFromCampaign : undefined}
+            onNewPostDraft={openNewPostDraft}
+            onRemoveFromCampaign={confirmRemoveFromCampaign}
           />
         ),
       });
     },
-    [canCreate, canUpdate, modal, openNewPostDraft, confirmRemoveFromCampaign]
+    [modal, openNewPostDraft, confirmRemoveFromCampaign]
   );
 
   // Replaces a bespoke upload-only modal. Attaching an existing file (or a
@@ -280,6 +308,7 @@ export const CampaignFilesSection: FC<{
       ? t('add_to_campaign', 'Add to campaign')
       : t('add_to_campaign_count', 'Add {{count}} to campaign', { count }),
     onConfirm: async (items) => {
+      if (!canUpdateRef.current) return;
       const ids = items.map((i) => i.fileId).filter(Boolean) as string[];
       if (ids.length === 0) return;
       const results = await Promise.all(
@@ -309,6 +338,13 @@ export const CampaignFilesSection: FC<{
     },
   });
 
+  const { isOpen: pickerIsOpen, close: closePicker } = filesPicker;
+  useEffect(() => {
+    if (!canUpdate && pickerIsOpen) {
+      closePicker();
+    }
+  }, [canUpdate, pickerIsOpen, closePicker]);
+
   const count = files?.length ?? 0;
 
   return (
@@ -334,7 +370,9 @@ export const CampaignFilesSection: FC<{
         </div>
       ) : count === 0 ? (
         <div className="text-[13px] text-newTableText text-center py-[24px]">
-          {t('no_tagged_files', 'No files yet. Click Add files to attach files to this campaign.')}
+          {canUpdate
+            ? t('no_tagged_files', 'No files yet. Click Add files to attach files to this campaign.')
+            : t('no_files_found', 'No files found')}
         </div>
       ) : (
         <div
