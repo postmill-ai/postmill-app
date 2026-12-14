@@ -2,6 +2,7 @@ import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/
 import { Injectable } from '@nestjs/common';
 import { Provider } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { escapeLikePattern } from '@postmill-ai/helpers/utils/escape.like';
 import { UserDetailDto } from '@postmill-ai/nestjs-libraries/dtos/users/user.details.dto';
 
 @Injectable()
@@ -142,24 +143,45 @@ export class UsersRepository {
     });
   }
 
-  getUserByEmail(email: string) {
-    return this._user.model.user.findFirst({
-      where: {
-        email,
-        providerName: Provider.LOCAL,
-      },
-      include: {
-        profile: {
-          select: {
-            picture: {
-              select: {
-                id: true,
-                path: true,
-              },
+  async getUserByEmail(email: string) {
+    const include = {
+      profile: {
+        select: {
+          picture: {
+            select: {
+              id: true,
+              path: true,
             },
           },
         },
       },
+    } as const;
+
+    // The exact address wins, so an account whose stored address differs from
+    // another only by letter case keeps resolving to itself (activation links
+    // carry the stored address).
+    const exact = await this._user.model.user.findFirst({
+      where: { email, providerName: Provider.LOCAL },
+      include,
+    });
+    if (exact) {
+      return exact;
+    }
+
+    // LOCAL registration stores the address lowercased. Fall back to a
+    // case-insensitive match so login, password reset, and activation resend
+    // find the account when the visitor types different casing. Oldest first
+    // keeps the choice deterministic if older rows differ only by case.
+    // Prisma renders `equals` with `mode: 'insensitive'` as ILIKE, so escape
+    // the LIKE metacharacters: otherwise `%`/`_` in a typed address become
+    // wildcards that can resolve a different account.
+    return this._user.model.user.findFirst({
+      where: {
+        email: { equals: escapeLikePattern(email), mode: 'insensitive' },
+        providerName: Provider.LOCAL,
+      },
+      include,
+      orderBy: { createdAt: 'asc' },
     });
   }
 
