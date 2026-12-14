@@ -26,8 +26,25 @@ const I18N_CONFIG_PATH = path.join(REPO_ROOT, 'i18n.json');
 const load = (locale: string): Record<string, string> =>
   JSON.parse(fs.readFileSync(path.join(LOCALES_DIR, locale, 'translation.json'), 'utf8'));
 
-const placeholders = (value: string): string[] =>
-  [...new Set((value.match(/\{\{\s*[\w.]+\s*\}\}/g) || []).map((p) => p.replace(/\s+/g, '')))].sort();
+// KAN-1958 moved the en token of setup_brand_remove_colour to American spelling,
+// but the translated catalogs still interpolate {{colour}} and are intentionally
+// left unchanged. The call site passes both names, so treat them as equivalent for
+// this key only; every other key keeps strict placeholder parity.
+const PLACEHOLDER_ALIASES: Record<string, Record<string, string>> = {
+  setup_brand_remove_colour: { colour: 'color' },
+};
+
+const placeholders = (value: string, key?: string): string[] => {
+  const aliases = (key && PLACEHOLDER_ALIASES[key]) || {};
+  return [
+    ...new Set(
+      (value.match(/\{\{\s*[\w.]+\s*\}\}/g) || []).map((p) => {
+        const name = p.replace(/[{}\s]/g, '');
+        return `{{${aliases[name] ?? name}}}`;
+      })
+    ),
+  ].sort();
+};
 
 // JSON.parse silently keeps the last value when a key appears twice, which is how
 // two parallel translation PRs can each "pass" while one translation disappears.
@@ -213,10 +230,14 @@ describe('i18n guard', () => {
       const bad = usedKeys
         .filter((key) => key in en && key in o)
         .filter(
-          (key) => placeholders(en[key]).join('|') !== placeholders(o[key]).join('|')
+          (key) =>
+            placeholders(en[key], key).join('|') !== placeholders(o[key], key).join('|')
         );
       expect(
-        bad.map((key) => `${key} [${placeholders(en[key])}] vs [${placeholders(o[key])}]`),
+        bad.map(
+          (key) =>
+            `${key} [${placeholders(en[key], key)}] vs [${placeholders(o[key], key)}]`
+        ),
         `${locale}: placeholders must match en so interpolation does not drop values`
       ).toEqual([]);
     }

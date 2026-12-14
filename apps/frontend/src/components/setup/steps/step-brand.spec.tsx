@@ -80,7 +80,7 @@ describe('StepBrand', () => {
   it('creates a role-aware brand on Continue', async () => {
     renderStep();
     fireEvent.change(screen.getByLabelText('Brand name'), { target: { value: 'Northstar' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add colour' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add color' }));
     act(() => selectLogo!({ fileId: 'selected-logo' }));
 
     await act(async () => expect(await beforeContinue!()).toBe(true));

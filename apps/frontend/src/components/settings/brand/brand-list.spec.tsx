@@ -166,7 +166,7 @@ describe('BrandList', () => {
     expect(within(cardA).getByText('fonts').parentElement?.textContent).toContain('2');
     expect(within(cardB).getByText('BB')).toBeTruthy();
     expect(within(cardB).getByText('Disabled')).toBeTruthy();
-    expect(within(cardB).getByText('No colours yet')).toBeTruthy();
+    expect(within(cardB).getByText('No colors yet')).toBeTruthy();
     expect(within(cardB).getByText('No font selected')).toBeTruthy();
     expect(within(cardB).getByRole('link', { name: 'Add logo, colors, and font to complete the basics' })).toBeTruthy();
   });
@@ -393,7 +393,7 @@ describe('NewBrandDialog', () => {
     await act(async () => mediaPickerOptions.onSelect({ fileId: 'logo-2', url: '/logo-2.png' }));
     expect(screen.getByRole('img', { name: 'New brand logo preview' }).getAttribute('src')).toBe('/logo-2.png');
     fireEvent.click(screen.getByRole('button', { name: 'Pick test colour' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add colour' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add color' }));
     fireEvent.click(createButton());
 
     await waitFor(() => expect(close).toHaveBeenCalled());
