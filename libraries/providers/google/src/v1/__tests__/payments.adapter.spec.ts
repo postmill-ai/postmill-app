@@ -203,6 +203,17 @@ describe('receiveWebhook (Pub/Sub push)', () => {
     expect((await adapter.receiveWebhook(rtdn(subNotification(13), 'm13'))).events).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
   });
 
+  it('an unknown state on an RTDN update is reported as incomplete, never as subscription.canceled', async () => {
+    for (const subscriptionState of ['SUBSCRIPTION_STATE_UNSPECIFIED', 'SUBSCRIPTION_STATE_SOMETHING_NEW']) {
+      api.get.mockResolvedValue({ data: purchase({ subscriptionState }) });
+      // RTDN CANCELED (3) re-reads the token and translates it as an update.
+      const receipt = await adapter.receiveWebhook(rtdn(subNotification(3), 'm-unknown'));
+      expect(receipt.events).toHaveLength(1);
+      expect(receipt.events[0]).toMatchObject({ type: 'subscription.updated', state: { status: 'incomplete' } });
+      expect(receipt.events.map((e) => e.type)).not.toContain('subscription.canceled');
+    }
+  });
+
   it('acknowledges + ledgers a non-activation RTDN whose token Play rejects, but still surfaces a Play outage as retryable', async () => {
     api.get.mockRejectedValue(Object.assign(new Error('gone'), { code: 410 }));
     expect(await adapter.receiveWebhook(rtdn(subNotification(3), 'mr'))).toEqual({ eventId: 'mr', eventType: 'rtdn.subscription.3.token-rejected', events: [] });
