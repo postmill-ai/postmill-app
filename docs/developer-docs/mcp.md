@@ -98,7 +98,7 @@ When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at
   "authorization_endpoint": "<FRONTEND_URL>/oauth/authorize",
   "token_endpoint": "<BACKEND_URL>/oauth/token",
   "response_types_supported": ["code"],
-  "grant_types_supported": ["authorization_code"],
+  "grant_types_supported": ["authorization_code", "refresh_token"],
   "code_challenge_methods_supported": ["S256"],
   "scopes_supported": ["mcp:read", "mcp:posts:write"]
 }
