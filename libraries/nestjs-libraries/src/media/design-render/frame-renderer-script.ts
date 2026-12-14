@@ -654,11 +654,11 @@ ${stripExportsNamespace(mediaGeometrySource())}
     // text / caption). The image/video path merges it into applyFilters
     // instead, which overrides this with the combined string — same pixels.
     if (props.blurPx > 0) ctx.filter = 'blur(' + props.blurPx.toFixed(1) + 'px)';
-    const cx = props.x + props.width / 2;
-    const cy = props.y + props.height / 2;
-    ctx.translate(cx, cy);
+    // Rotation pivots on the clip ORIGIN, like the Konva video canvas: the
+    // editor never sets an offset, so x/y/rotation mean "top-left pivot".
+    // Rotating about the centre instead moved rotated clips in the export.
+    ctx.translate(props.x, props.y);
     if (props.rotation) ctx.rotate((props.rotation * Math.PI) / 180);
-    ctx.translate(-props.width / 2, -props.height / 2);
 
     if (trackType === 'shape') {
       drawShapeClip(ctx, clip, props);
