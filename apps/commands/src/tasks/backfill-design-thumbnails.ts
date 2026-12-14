@@ -67,12 +67,12 @@ export class BackfillDesignThumbnails {
           deletedAt: null,
           previewFileId: null,
           previewDataUrl: null,
+          ...(designCursor ? { id: { gt: designCursor } } : {}),
           ...orgFilter,
         },
         select: { id: true, organizationId: true, doc: true },
         orderBy: { id: 'asc' },
         take: BATCH_SIZE,
-        ...(designCursor ? { skip: 1, cursor: { id: designCursor } } : {}),
       });
       if (!designs.length) break;
 
@@ -111,12 +111,12 @@ export class BackfillDesignThumbnails {
           isSystem: false,
           thumbnailFileId: null,
           organizationId: { not: null },
+          ...(templateCursor ? { id: { gt: templateCursor } } : {}),
           ...orgFilter,
         },
         select: { id: true, organizationId: true, doc: true },
         orderBy: { id: 'asc' },
         take: BATCH_SIZE,
-        ...(templateCursor ? { skip: 1, cursor: { id: templateCursor } } : {}),
       });
       if (!templates.length) break;
 
@@ -156,6 +156,7 @@ export class BackfillDesignThumbnails {
           thumbnail: null,
           type: 'document',
           metadata: { path: ['source'], equals: 'design-export' },
+          ...(exportCursor ? { id: { gt: exportCursor } } : {}),
           ...orgFilter,
         },
         select: {
@@ -166,7 +167,6 @@ export class BackfillDesignThumbnails {
         },
         orderBy: { id: 'asc' },
         take: BATCH_SIZE,
-        ...(exportCursor ? { skip: 1, cursor: { id: exportCursor } } : {}),
       });
       if (!exports.length) break;
 
