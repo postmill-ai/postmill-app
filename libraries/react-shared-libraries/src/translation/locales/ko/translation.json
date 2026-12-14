@@ -5012,7 +5012,7 @@
   "setup_step_storage": "Storage",
   "setup_step_shortlinks": "짧은 링크",
   "setup_step_vpn": "VPN",
-  "setup_llm_title": "Turn on AI",
+  "setup_llm_title": "AI 켜기",
   "setup_llm_subtitle": "자체 AI 제공업체 API 키를 연결하여 Postmill이 게시물, 답글, 미디어 설명 작성을 돕도록 하세요.",
   "setup_ai_key_help_link": "How do I get a key? (2 min)",
   "setup_ai_chat_subscription_warning": "Heads up: a ChatGPT Plus or Claude Pro chat subscription doesn't include an API key. Keys come from the AI company's developer site and are billed separately there.",
