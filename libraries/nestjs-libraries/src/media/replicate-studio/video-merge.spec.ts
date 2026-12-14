@@ -157,11 +157,13 @@ describe('mergeClips', () => {
     // Audio labels never leak into the xfade expression.
     expect(filterComplex).not.toMatch(/xfade=[^[]*\[\d:a\]/);
 
-    // Maps to final chained outputs.
+    // Maps to final chained outputs. Filtergraph labels stay bracketed so
+    // ffmpeg selects the filter output rather than parsing `v2` as a stream
+    // specifier (which fails with "Stream map 'v2' matches no streams").
     expect(args).toContain('-map');
     const mapIdx = args.indexOf('-map');
-    expect(args[mapIdx + 1]).toBe('v2');
-    expect(args[mapIdx + 3]).toBe('a2');
+    expect(args[mapIdx + 1]).toBe('[v2]');
+    expect(args[mapIdx + 3]).toBe('[a2]');
   });
 
   it('applies custom transition type and duration', async () => {
