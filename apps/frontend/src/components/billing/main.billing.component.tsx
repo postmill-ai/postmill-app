@@ -256,8 +256,11 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
+        if (typeof body?.message === 'string' && body.message) {
+          console.warn(`[billing] apply-discount failed: ${body.message}`);
+        }
         toaster.show(
-          body?.message || t('error_occurred', 'An error occurred. Please try again.'),
+          t('error_occurred', 'An error occurred. Please try again.'),
           'warning'
         );
         return;
