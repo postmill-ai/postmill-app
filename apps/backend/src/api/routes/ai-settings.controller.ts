@@ -45,6 +45,37 @@ function stripPerOrgCaps<T>(value: T): T {
   return rest as T;
 }
 
+// Vector-store secrets belong in the encrypted secretSettings blob, never in the
+// plaintext ragSettings JSON. This admin API predates that split and still carries
+// the fields on ragSettings, so writes redirect them to secretSettings and reads
+// drop them instead of persisting or echoing them in cleartext.
+const RAG_SECRET_FIELDS = ['qdrantApiKey', 'pgUrl', 'pineconeApiKey'] as const;
+
+function splitRagSecrets(rag?: Record<string, any> | null): {
+  settings: Record<string, any> | undefined;
+  secrets: Record<string, string>;
+} {
+  if (!rag || typeof rag !== 'object') {
+    return { settings: rag ?? undefined, secrets: {} };
+  }
+  const settings = { ...rag };
+  const secrets: Record<string, string> = {};
+  for (const field of RAG_SECRET_FIELDS) {
+    const value = settings[field];
+    delete settings[field];
+    // An explicit empty string is a clear, matching PUT /rag/settings.
+    if (typeof value === 'string') secrets[field] = value;
+  }
+  return { settings, secrets };
+}
+
+function withoutRagSecrets(rag: any): any {
+  if (!rag || typeof rag !== 'object' || Array.isArray(rag)) return rag;
+  const settings = { ...rag };
+  for (const field of RAG_SECRET_FIELDS) delete settings[field];
+  return settings;
+}
+
 // PROVIDER_REMEDIATION 0.1a/0.1b + 3.2: this controller writes the platform-global
 // AISystemSettings singleton and, via :orgId path params, ANY tenant's
 // AIOrgProviderConfig. It was gated only by `@RequirePermission('ai-config',
@@ -71,6 +102,16 @@ export class AiSettingsController {
     if (!user?.isSuperAdmin) {
       throw new ForbiddenException('Super admin access required');
     }
+  }
+
+  // Merge redirected ragSettings secrets into the encrypted blob, preserving
+  // secrets that were not supplied.
+  private async _mergeRagSecrets(
+    secrets: Record<string, string>,
+  ): Promise<Record<string, string> | undefined> {
+    if (!Object.keys(secrets).length) return undefined;
+    const settings = await this._aiSettingsService.getDecryptedSystemSettings();
+    return { ...(settings?.secretSettings || {}), ...secrets };
   }
 
   // Resolve a single AI adapter through the ProviderKernel; undefined for an
@@ -103,7 +144,7 @@ export class AiSettingsController {
       budgetSettings: stripPerOrgCaps(safeParse(settings.budgetSettings)),
       observability: safeParse(settings.observability),
       mcpSettings: safeParse(settings.mcpSettings),
-      ragSettings: safeParse(settings.ragSettings),
+      ragSettings: withoutRagSecrets(safeParse(settings.ragSettings)),
       fallbackProvider: normalizeProviderId(settings.fallbackProvider),
       fallbackImageProvider: normalizeProviderId(settings.fallbackImageProvider),
     };
@@ -116,15 +157,20 @@ export class AiSettingsController {
     @Body() body: SaveGovernanceDto,
   ) {
     this._assertSuperAdmin(user);
-    await this._aiSettingsService.upsertSystemSettings({
+    const rag = splitRagSecrets(body.ragSettings);
+    const saved: Record<string, any> = {
       guardrailSettings: body.guardrailSettings,
       budgetSettings: stripPerOrgCaps(body.budgetSettings),
       observability: body.observability,
       mcpSettings: body.mcpSettings,
-      ragSettings: body.ragSettings,
+      ragSettings: rag.settings,
       fallbackProvider: qualifyProviderId(body.fallbackProvider),
       fallbackImageProvider: qualifyProviderId(body.fallbackImageProvider),
-    });
+    };
+    const secretSettings = await this._mergeRagSecrets(rag.secrets);
+    if (secretSettings) saved.secretSettings = secretSettings;
+
+    await this._aiSettingsService.upsertSystemSettings(saved);
 
     await this._aiSettingsService.createAuditLog({
       userId: user.id,
@@ -158,7 +204,7 @@ export class AiSettingsController {
   async getRagSettings(@GetUserFromRequest() user: User) {
     this._assertSuperAdmin(user);
     const settings = await this._aiSettingsService.getSystemSettings();
-    return settings?.ragSettings ? JSON.parse(settings.ragSettings) : {};
+    return withoutRagSecrets(settings?.ragSettings ? JSON.parse(settings.ragSettings) : {});
   }
 
   @Put('/rag')
@@ -168,12 +214,17 @@ export class AiSettingsController {
     @Body() body: SaveRagSettingsDto,
   ) {
     this._assertSuperAdmin(user);
-    const rag = body.ragSettings;
+    const { settings: ragSettings, secrets } = splitRagSecrets(body.ragSettings);
+    const rag = ragSettings || {};
     if (rag.vectorStore && !['pgvector', 'qdrant'].includes(rag.vectorStore)) {
       throw new BadRequestException('vectorStore must be "pgvector" or "qdrant"');
     }
 
-    await this._aiSettingsService.upsertSystemSettings({ ragSettings: rag });
+    const saved: Record<string, any> = { ragSettings };
+    const secretSettings = await this._mergeRagSecrets(secrets);
+    if (secretSettings) saved.secretSettings = secretSettings;
+
+    await this._aiSettingsService.upsertSystemSettings(saved);
     await this._aiSettingsService.createAuditLog({
       userId: user.id,
       action: 'update-rag',

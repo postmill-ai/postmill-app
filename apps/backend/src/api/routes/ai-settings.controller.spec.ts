@@ -306,6 +306,93 @@ describe('AiSettingsController', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    it('saveRagSettings stores a supplied secret in the encrypted blob, not ragSettings', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        secretSettings: { qdrantApiKey: 'stored-key' },
+      });
+
+      await controller.saveRagSettings(superAdmin, {
+        ragSettings: {
+          vectorStore: 'qdrant',
+          qdrantUrl: 'https://qdrant.example.test',
+          qdrantApiKey: 'new-key',
+          pgUrl: 'postgres://user:pass@db.example.test/postmill',
+          pineconeApiKey: 'pc-new-key',
+        },
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant', qdrantUrl: 'https://qdrant.example.test' },
+        secretSettings: {
+          qdrantApiKey: 'new-key',
+          pgUrl: 'postgres://user:pass@db.example.test/postmill',
+          pineconeApiKey: 'pc-new-key',
+        },
+      });
+    });
+
+    it('saveRagSettings passes an explicit empty secret through as a clear', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        secretSettings: { qdrantApiKey: 'stored-key', pgUrl: 'postgres://stored' },
+      });
+
+      await controller.saveRagSettings(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: '' },
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: { qdrantApiKey: '', pgUrl: 'postgres://stored' },
+      });
+    });
+
+    it('getRagSettings never returns vector-store secrets', async () => {
+      (aiSettings as any).getSystemSettings.mockResolvedValue({
+        ragSettings: JSON.stringify({
+          vectorStore: 'qdrant',
+          qdrantUrl: 'https://qdrant.example.test',
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://user:pass@db.example.test/postmill',
+          pineconeApiKey: 'pc-legacy-key',
+        }),
+      });
+
+      const result = await controller.getRagSettings(superAdmin);
+
+      expect(result).toEqual({ vectorStore: 'qdrant', qdrantUrl: 'https://qdrant.example.test' });
+    });
+
+    it('getGovernance never returns vector-store secrets from ragSettings', async () => {
+      (aiSettings as any).getSystemSettings.mockResolvedValue({
+        guardrailSettings: null,
+        budgetSettings: null,
+        observability: null,
+        mcpSettings: null,
+        ragSettings: JSON.stringify({ vectorStore: 'qdrant', qdrantApiKey: 'legacy-key' }),
+        fallbackProvider: null,
+        fallbackImageProvider: null,
+      });
+
+      const result = await controller.getGovernance(superAdmin);
+
+      expect(result.ragSettings).toEqual({ vectorStore: 'qdrant' });
+    });
+
+    it('saveGovernance stores supplied rag secrets in the encrypted blob', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({ secretSettings: undefined });
+
+      await controller.saveGovernance(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: 'new-key' },
+        fallbackProvider: null,
+        fallbackImageProvider: null,
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith(expect.objectContaining({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: { qdrantApiKey: 'new-key' },
+      }));
+    });
+
     it('saveMediaProvider mirrors enabled flag to every org', async () => {
       (aiSettings as any).getAllOrgIds = vi.fn().mockResolvedValue(['org-1', 'org-2']);
       const result = await controller.saveMediaProvider(superAdmin, 'openai', {
