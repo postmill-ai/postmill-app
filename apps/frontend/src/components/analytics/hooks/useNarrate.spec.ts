@@ -11,8 +11,9 @@ import { useNarrate, NarrateError } from './useNarrate';
 describe('useNarrate', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('POSTs the narrate route with the range and returns the text', async () => {
-    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'A good week.' }) });
+  it('POSTs the narrate route with the range and returns the backend narrative', async () => {
+    // Mirrors AnalyticsInsightsService.narrate's real response shape.
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ narrative: 'A good week.' }) });
     const { result } = renderHook(() => useNarrate());
     const text = await result.current('2024-01-01', '2024-01-31');
     expect(text).toBe('A good week.');
@@ -25,6 +26,21 @@ describe('useNarrate', () => {
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => 'plain narration' });
     const { result } = renderHook(() => useNarrate());
     expect(await result.current('a', 'b')).toBe('plain narration');
+  });
+
+  it('keeps legacy text/narration fields working', async () => {
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'legacy text' }) });
+    const textHook = renderHook(() => useNarrate());
+    expect(await textHook.result.current('a', 'b')).toBe('legacy text');
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ narration: 'legacy narration' }) });
+    const narrationHook = renderHook(() => useNarrate());
+    expect(await narrationHook.result.current('a', 'b')).toBe('legacy narration');
+  });
+
+  it('returns an empty string for a genuine empty narrative', async () => {
+    mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => ({ narrative: '' }) });
+    const { result } = renderHook(() => useNarrate());
+    expect(await result.current('a', 'b')).toBe('');
   });
 
   it('throws a NarrateError with the status for AI-off (503) / budget (429)', async () => {
