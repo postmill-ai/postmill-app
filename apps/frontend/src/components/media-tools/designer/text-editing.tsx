@@ -90,22 +90,20 @@ const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const FUNCTIONAL_COLOR =
   /^(?:rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\)|hsla?\(\s*(?:-?\d{1,3}(?:\.\d+)?(?:deg|rad|turn)?|0?\.\d+(?:deg|rad|turn)?)\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\))$/i;
 const NAMED_COLOR = /^[a-z]+$/i;
-const SAFE_FONT_FAMILY = /^-?[a-z0-9][a-z0-9 ._-]*$/i;
-const GENERIC_FONT_FAMILIES = new Set([
-  'serif',
-  'sans-serif',
-  'monospace',
-  'cursive',
-  'fantasy',
-  'system-ui',
-  'ui-serif',
-  'ui-sans-serif',
-  'ui-monospace',
-  'ui-rounded',
-  'emoji',
-  'math',
-  'fangsong',
-]);
+/**
+ * A stored family may be any user-supplied name (localized or custom fonts),
+ * so only the characters that can break out of the style attribute or add a
+ * declaration are rejected: quotes/angle brackets (attribute termination),
+ * semicolons/braces (declaration or block boundaries), backslashes and control
+ * characters. `runsToHtml` HTML-escapes the surviving value.
+ */
+const UNSAFE_FONT_FAMILY = /["'<>;{}\\\u0000-\u001f\u007f]/;
+/**
+ * A family that is not a plain identifier sequence is a CSS string, so it is
+ * quoted. That keeps names with parentheses or locale punctuation valid CSS
+ * instead of letting the browser drop the declaration.
+ */
+const SIMPLE_FONT_FAMILY = /^-?[a-z_][a-z0-9_-]*(?: -?[a-z_][a-z0-9_-]*)*$/i;
 
 const safeRunColor = (value: string | undefined): string | undefined => {
   const color = value?.trim();
@@ -119,13 +117,13 @@ const safeRunColor = (value: string | undefined): string | undefined => {
 
 const safeRunFontFamily = (value: string | undefined): string | undefined => {
   const family = normalizeRunFontFamily(value);
-  if (!family) return undefined;
-  if (GENERIC_FONT_FAMILIES.has(family.toLowerCase())) return family;
-  // Catalog/system families and user-supplied family names share this grammar;
-  // it permits spaces, periods, underscores, and hyphens, but no quotes,
-  // parentheses, backslashes, or declaration separators.
-  return SAFE_FONT_FAMILY.test(family) ? family : undefined;
+  if (!family || UNSAFE_FONT_FAMILY.test(family)) return undefined;
+  return family;
 };
+
+/** Quote a family when its name is not a plain CSS identifier sequence. */
+const cssFontFamily = (family: string): string =>
+  SIMPLE_FONT_FAMILY.test(family) ? family : `"${family}"`;
 
 const capTextRuns = (
   runs: TextRun[]
@@ -190,7 +188,7 @@ const runStyleToCss = (run: TextRun, el: DesignerElement): React.CSSProperties =
   const fill = safeRunColor(run.fill);
   const fontFamily = safeRunFontFamily(run.fontFamily);
   if (fill && fill !== el.fill) css.color = fill;
-  if (fontFamily && fontFamily !== el.fontFamily) css.fontFamily = fontFamily;
+  if (fontFamily && fontFamily !== el.fontFamily) css.fontFamily = cssFontFamily(fontFamily);
   if (
     typeof run.fontSize === 'number' &&
     Number.isFinite(run.fontSize) &&

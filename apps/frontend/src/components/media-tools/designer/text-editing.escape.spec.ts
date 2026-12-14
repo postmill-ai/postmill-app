@@ -61,12 +61,41 @@ describe('runsToHtml escaping', () => {
     expect(html).toBe('run');
   });
 
+  it('drops a font family that tries to add a CSS declaration', () => {
+    const html = runsToHtml(
+      [
+        {
+          text: 'run',
+          fontFamily: 'Arial; background-image:url(https://example.test/x)',
+        } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).toBe('run');
+  });
+
   it('escapes every surviving style value as a second line of defence', () => {
     const html = runsToHtml(
       [{ text: 'run', fill: 'red' } as unknown as TextRun],
       el
     );
     expect(html).toContain('style="color:red"');
+  });
+
+  it('keeps non-ASCII and punctuated custom font families', () => {
+    const html = runsToHtml(
+      [
+        { text: 'a', fontFamily: '思源黑体' } as unknown as TextRun,
+        { text: 'b', fontFamily: 'Noto Sans 日本語' } as unknown as TextRun,
+        { text: 'c', fontFamily: 'Brand (Display)' } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).toContain('思源黑体');
+    expect(html).toContain('Noto Sans 日本語');
+    expect(html).toContain('Brand (Display)');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('onerror');
   });
 
   it('keeps valid functional, named, and catalog font values', () => {
