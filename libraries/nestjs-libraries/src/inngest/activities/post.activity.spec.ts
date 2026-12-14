@@ -18,12 +18,11 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
-import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
-import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 import {
   getVpnDispatcher,
   runWithVpnDispatcher,
 } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 
 // Minimal constructor stub — the methods under test only touch a handful of deps.
 const build = (over: Partial<Record<string, any>> = {}) => {
