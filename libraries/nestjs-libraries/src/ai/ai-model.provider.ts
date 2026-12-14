@@ -407,6 +407,24 @@ export class AIModelProvider {
     return !this._isGovernanceError(err) && !(err instanceof CapabilityNotAvailable);
   }
 
+  /**
+   * Accounting for a deferred (`generate` / `doEmbed`) failure. Governance
+   * errors, a missing capability, and a deterministic request rejection
+   * (`invalid_request`: unknown/invalid model id, malformed request — the
+   * embedding path still carries the scope's chat model id until KAN-1604
+   * lands) are configuration facts, not provider outages. They must not feed
+   * the shared per-organization/per-provider health/breaker trackers, which
+   * also guard text generation. Timeouts, rate limits, 5xx and auth failures
+   * still count.
+   *
+   * Expects the error AFTER `toProviderError()` conversion, so an SDK
+   * `APICallError` is already classified as a `ProviderUpstreamError`.
+   */
+  private _countsAsDeferredFailure(err: unknown): boolean {
+    if (!this._countsAsProviderFailure(err)) return false;
+    return !(err instanceof ProviderUpstreamError && err.kind === 'invalid_request');
+  }
+
   private _circuitOpenError(config: ResolvedConfig): ProviderUpstreamError {
     // The breaker opened because the provider kept failing — still the
     // provider's problem (retryable), never a Postmill 500.
@@ -611,6 +629,11 @@ export class AIModelProvider {
    *
    * `execute` must perform its own budget check and build the model for the
    * config it is handed.
+   *
+   * `signal` is the caller's cancellation signal. An abort is not a provider
+   * failure: when it has fired, the error is rethrown without health/breaker
+   * accounting and the fallback is never attempted with the already-aborted
+   * signal.
    */
   private async _withDeferredFallback<T>(
     primaryConfig: ResolvedConfig,
@@ -618,6 +641,7 @@ export class AIModelProvider {
     scope: AIScope,
     orgId: string | undefined,
     setting: 'fallbackProvider' | 'fallbackImageProvider',
+    signal?: AbortSignal,
   ): Promise<T> {
     let primaryErr: unknown;
     const primaryKey = circuitBreakerKey(orgId, primaryConfig.providerId);
@@ -630,7 +654,13 @@ export class AIModelProvider {
         return result;
       } catch (err) {
         primaryErr = toProviderError(err, primaryConfig.providerId, primaryConfig.adapter, primaryConfig.version);
-        if (this._countsAsProviderFailure(primaryErr)) {
+        if (signal?.aborted) {
+          // Caller cancellation: not the provider's fault, and retrying the
+          // fallback with an aborted signal would only record a second bogus
+          // failure. Surface the primary error unchanged.
+          throw primaryErr;
+        }
+        if (this._countsAsDeferredFailure(primaryErr)) {
           this._health.recordError(primaryConfig.providerId);
           if (countsTowardBreaker(primaryErr)) {
             this._circuitBreaker.recordFailure(primaryKey);
@@ -641,7 +671,9 @@ export class AIModelProvider {
       primaryErr = this._circuitOpenError(primaryConfig);
     }
 
-    const fallbackConfig = await this._deferredFallbackConfig(primaryConfig, scope, orgId, setting);
+    const fallbackConfig = signal?.aborted
+      ? null
+      : await this._deferredFallbackConfig(primaryConfig, scope, orgId, setting);
     if (fallbackConfig) {
       const fallbackKey = circuitBreakerKey(orgId, fallbackConfig.providerId);
       try {
@@ -656,7 +688,7 @@ export class AIModelProvider {
           fallbackConfig.adapter,
           fallbackConfig.version,
         );
-        if (this._countsAsProviderFailure(fallbackErr)) {
+        if (!signal?.aborted && this._countsAsDeferredFailure(fallbackErr)) {
           this._health.recordError(fallbackConfig.providerId);
           if (countsTowardBreaker(fallbackErr)) {
             this._circuitBreaker.recordFailure(fallbackKey);
@@ -880,6 +912,7 @@ export class AIModelProvider {
         scope,
         orgId,
         'fallbackImageProvider',
+        opts?.signal,
       );
 
     return {
@@ -946,6 +979,7 @@ export class AIModelProvider {
               scope,
               orgId,
               'fallbackProvider',
+              opts?.abortSignal,
             );
         }
         return (target as any)[prop];

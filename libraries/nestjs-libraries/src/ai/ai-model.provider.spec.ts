@@ -855,7 +855,7 @@ describe('AIModelProvider', () => {
 
       expect(result).toBe('b64-image-data');
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
-      expect(breakerSuccess).toHaveBeenCalledWith('openai');
+      expect(breakerSuccess).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
       breakerSuccess.mockRestore();
     });
 
@@ -933,12 +933,17 @@ describe('AIModelProvider', () => {
       expect(caught).toBeInstanceOf(ProviderUpstreamError);
       expect((caught as ProviderUpstreamError).kind).toBe('unavailable');
       expect(health.recordError).toHaveBeenCalledWith('openai');
-      expect(breakerFailure).toHaveBeenCalledWith('openai');
+      expect(breakerFailure).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
       breakerFailure.mockRestore();
     });
 
     it('opens the breaker after repeated generate failures and stops calling the provider', async () => {
-      const doGenerate = vi.fn().mockRejectedValue(new Error('primary image provider is down'));
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const doGenerate = vi.fn().mockRejectedValue(upstreamError);
       (resolution.resolveAI as any).mockReturnValue({
         identifier: 'openai',
         name: 'OpenAI',
@@ -958,6 +963,62 @@ describe('AIModelProvider', () => {
       expect((caught as ProviderUpstreamError).kind).toBe('unavailable');
       expect((caught as Error).message).toContain('circuit breaker open');
       expect(doGenerate).toHaveBeenCalledTimes(5);
+    });
+
+    it('does not count a caller cancellation as a provider failure and does not retry the fallback', async () => {
+      const controller = new AbortController();
+      const primaryDoGenerate = vi.fn().mockImplementation(() => {
+        controller.abort();
+        const abortErr: any = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        return Promise.reject(abortErr);
+      });
+      const createFallbackImageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({ images: ['fallback-image'] }),
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+          };
+        }
+        if (id === 'gateway') {
+          return {
+            identifier: 'gateway',
+            name: 'Vercel AI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: createFallbackImageModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'gw-own' },
+        defaultModel: 'openai/gpt-4o',
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model
+        .generate('test prompt', { signal: controller.signal })
+        .catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      // The caller cancelled — no fallback with the already-aborted signal.
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
     });
 
     it('does not count a budget denial toward the breaker or health', async () => {
@@ -1049,7 +1110,7 @@ describe('AIModelProvider', () => {
 
       expect(result.embeddings).toEqual([[0.1, 0.2]]);
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
-      expect(breakerSuccess).toHaveBeenCalledWith('openai');
+      expect(breakerSuccess).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
       breakerSuccess.mockRestore();
     });
 
@@ -1115,7 +1176,38 @@ describe('AIModelProvider', () => {
 
       expect(caught).toBeInstanceOf(ProviderUpstreamError);
       expect(health.recordError).toHaveBeenCalledWith('openai');
-      expect(breakerFailure).toHaveBeenCalledWith('openai');
+      expect(breakerFailure).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerFailure.mockRestore();
+    });
+
+    // KAN-1921 review: the embedding request still carries the scope's chat
+    // model id (KAN-1604), so the provider deterministically rejects it. That
+    // is a configuration error, not an outage, and must not pause text
+    // generation for every organization through the shared provider breaker.
+    it('does not count a deterministic request rejection toward the breaker or health', async () => {
+      const doEmbed = vi
+        .fn()
+        .mockRejectedValue(embeddingCallError(404, '{"error":{"message":"model not found"}}'));
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(ProviderUpstreamError);
+        expect((caught as ProviderUpstreamError).kind).toBe('invalid_request');
+      }
+
+      expect(doEmbed).toHaveBeenCalledTimes(5);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      expect(breaker.canAttempt(circuitBreakerKey('org-123', 'openai'))).toBe(true);
       breakerFailure.mockRestore();
     });
 
