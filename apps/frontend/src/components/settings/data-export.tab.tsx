@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { type SWRResponse } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { UtcToLocalDateRender } from '@postmill-ai/react/helpers/utc.date.render';
@@ -37,7 +37,7 @@ export const DataExportTab: React.FC = () => {
     if (!response.ok) throw new Error(t('org_export_load_failed', 'Could not load organization exports.'));
     return response.json() as Promise<ExportJob[]>;
   }, [fetch, t]);
-  const { data: jobs = [], mutate, isLoading, error: jobsError } = useSWR<ExportJob[]>(
+  const { data: jobs = [], mutate, isLoading, error: jobsError }: SWRResponse<ExportJob[], Error> = useSWR<ExportJob[], Error>(
     permissions.isResolved && permissions.role === 'owner' ? '/org-portability/jobs' : null,
     load,
     {
