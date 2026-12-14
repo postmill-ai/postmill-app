@@ -10,6 +10,7 @@ import {
   SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
+import { BlueskyDto } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import {
   BadBody,
@@ -286,6 +287,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // Bluesky has moderate rate limits
   identifier = 'bluesky';
   name = 'Bluesky';
+  dto = BlueskyDto;
   private readonly agentFetch: typeof globalThis.fetch = (input, init) =>
     this.fetch(
       typeof input === 'string'
