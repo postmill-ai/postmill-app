@@ -3215,12 +3215,16 @@ export const createDesignerStore = (
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
         if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const track = vo.tracks.find((t) => t.id === trackId);
+        if (!track) return;
         const trimmed = name.trim();
+        const nextName = trimmed || undefined;
+        if ((track.name ?? undefined) === nextName) return;
         const updated: VideoOutput = {
           ...vo,
           // Clearing the name stores undefined (not '') so the label falls back
           // to the track type and the field stays absent from the saved doc.
-          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: trimmed || undefined } : t),
+          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: nextName } : t),
         };
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
@@ -3290,10 +3294,14 @@ export const createDesignerStore = (
       renameMarker: (outputIndex, markerId, name) => {
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo) || !vo.markers?.some((m) => m.id === markerId)) return;
+        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const marker = vo.markers?.find((m) => m.id === markerId);
+        if (!marker) return;
         const trimmed = name.trim();
-        const markers = vo.markers.map((m) =>
-          m.id === markerId ? { ...m, name: trimmed || undefined } : m
+        const nextName = trimmed || undefined;
+        if ((marker.name ?? undefined) === nextName) return;
+        const markers = (vo.markers ?? []).map((m) =>
+          m.id === markerId ? { ...m, name: nextName } : m
         );
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };

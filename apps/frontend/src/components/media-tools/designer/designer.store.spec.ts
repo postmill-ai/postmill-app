@@ -1850,6 +1850,21 @@ describe('video track management', () => {
     expect(vo(store).tracks[0].name).toBe('B-roll');
   });
 
+  it('renameTrack ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().renameTrack(0, trackId, 'B-roll');
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renameTrack(0, trackId, '  B-roll  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('setTrackMuted persists the flag and is undoable', () => {
     const store = videoStore();
     store.getState().addTrack(0, 'audio');
@@ -2642,6 +2657,20 @@ describe('track lock / hide, markers, and timeline view prefs', () => {
 
     store.getState().undo();
     expect(vo(store).markers?.some((m) => m.id === id1)).toBe(true);
+  });
+
+  it('renameMarker ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = videoStore();
+    const markerId = store.getState().addMarker(0, 1000, 'Hook')!;
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renameMarker(0, markerId, '  Hook  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
   });
 
   it('removing the last marker clears the field (doc stays additive-clean)', () => {
