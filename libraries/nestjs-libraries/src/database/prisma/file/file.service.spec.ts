@@ -950,11 +950,11 @@ describe('FileService — discarding a refused import', () => {
       removeFile: vi.fn().mockImplementation(overrides.removeFile ?? (async () => undefined)),
     };
     const repository = {
-      findAnyByPath: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+      findAnyByPaths: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
-        overrides.prefixes ?? ['https://app.example.com/uploads/'],
+        overrides.prefixes ?? ['https://app.example.com/uploads/org-1/'],
       ),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     };
@@ -969,7 +969,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByPaths).toHaveBeenCalledWith('org-1', [filePath]);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -994,6 +994,77 @@ describe('FileService — discarding a refused import', () => {
     ).resolves.toBe(false);
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live object when a tracked path carries a query suffix', async () => {
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByPaths: vi.fn().mockImplementation(async (_org: string, paths: string[]) =>
+        paths.includes(filePath) ? { id: 'file-1' } : null,
+      ),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', `${filePath}?download=1`),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPaths).toHaveBeenCalledWith('org-1', [
+      `${filePath}?download=1`,
+      filePath,
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live object when the request path is a percent-encoded variant', async () => {
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByPaths: vi.fn().mockImplementation(async (_org: string, paths: string[]) =>
+        paths.includes(filePath) ? { id: 'file-1' } : null,
+      ),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', 'https://app.example.com/uploads/org-1/export%2Epng?download=1'),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPaths).toHaveBeenCalledWith('org-1', [
+      'https://app.example.com/uploads/org-1/export%2Epng?download=1',
+      'https://app.example.com/uploads/org-1/export%2Epng',
+      filePath,
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a query or fragment suffix before deleting an untracked object', async () => {
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByPaths: vi.fn().mockResolvedValue(null),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', `${filePath}?download=1#preview`),
+    ).resolves.toBe(true);
+
+    expect(repository.findAnyByPaths).toHaveBeenCalledWith('org-1', [
+      `${filePath}?download=1#preview`,
+      filePath,
+    ]);
+    expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
   it('logs and swallows a removal failure so the original refusal survives', async () => {

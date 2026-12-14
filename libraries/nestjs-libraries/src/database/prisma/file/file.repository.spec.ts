@@ -100,19 +100,27 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   });
 });
 
-describe('FileRepository — findAnyByPath', () => {
-  it('scopes by org and includes trashed rows when checking path ownership', async () => {
+describe('FileRepository — findAnyByPaths', () => {
+  it('scopes by org and checks every candidate path, including trashed rows', async () => {
     const { repo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'file-trashed' });
 
     await expect(
-      repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
+      repo.findAnyByPaths('org-1', [
+        'https://cdn.example.com/uploads/x.png?download=1',
+        'https://cdn.example.com/uploads/x.png',
+      ]),
     ).resolves.toEqual({ id: 'file-trashed' });
 
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
-        path: 'https://cdn.example.com/uploads/x.png',
+        path: {
+          in: [
+            'https://cdn.example.com/uploads/x.png?download=1',
+            'https://cdn.example.com/uploads/x.png',
+          ],
+        },
       },
       select: { id: true },
     });

@@ -42,6 +42,18 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
+/**
+ * File.path stores the canonical object URL without query parameters or a
+ * fragment, while a caller can append either (e.g. `?download=1`) and storage
+ * adapters strip them when resolving the object. Use the same normalized form
+ * for row lookups and deletion so the cleanup guard cannot miss a row that
+ * points at the same stored bytes.
+ */
+function normalizeStoragePath(filePath: string): string {
+  const end = filePath.search(/[?#]/);
+  return end === -1 ? filePath : filePath.slice(0, end);
+}
+
 const SVG_RASTER_MAX_EDGE = 2048;
 
 // Canonical display extension per stored MIME (only types with one obvious extension).
@@ -829,13 +841,30 @@ export class FileService {
     folderId?: string | null,
   ): Promise<boolean> {
     try {
+      const normalizedPath = normalizeStoragePath(filePath);
+      if (!normalizedPath) {
+        return false;
+      }
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
-      if (!prefixes.some((prefix) => filePath.startsWith(prefix))) {
+      if (!prefixes.some((prefix) => normalizedPath.startsWith(prefix))) {
         return false;
       }
 
-      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
+      // Check the exact request path (in case a legacy row stored the
+      // query-suffixed URL), its normalized object path (how new rows are
+      // stored), and the percent-decoded form some adapters resolve it to.
+      // Any match means the bytes are still referenced.
+      const lookupPaths = new Set([filePath, normalizedPath]);
+      try {
+        lookupPaths.add(decodeURIComponent(normalizedPath));
+      } catch {
+        // Malformed percent-encoding: fall back to the raw/normalized forms.
+      }
+      const tracked = await this._fileRepository.findAnyByPaths(
+        orgId,
+        [...lookupPaths]
+      );
       if (tracked) {
         return false;
       }
@@ -844,7 +873,7 @@ export class FileService {
         folderId,
         orgId
       );
-      await adapter.removeFile(filePath);
+      await adapter.removeFile(normalizedPath);
       return true;
     } catch (err) {
       this._logger.warn(
