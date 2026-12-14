@@ -299,6 +299,26 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+    // `complete` is the only place a batch normally releases the composer
+    // lock, but a failed Transloadit batch preserved for retry and a single
+    // `retryUpload()` both settle without it. Track the saves that are still
+    // in flight so those paths can release the lock once the uploader is
+    // genuinely idle.
+    let pendingMediaSaves = 0;
+    const hasInFlightTransfer = () =>
+      Object.values(uppy.getState().files).some((file) => {
+        if (file.error) return false;
+        const progress = (file.progress ?? {}) as {
+          uploadComplete?: boolean;
+          postprocess?: unknown;
+        };
+        return !progress.uploadComplete || Boolean(progress.postprocess);
+      });
+    const releaseLockIfIdle = () => {
+      if (pendingMediaSaves > 0 || hasInFlightTransfer()) return;
+      setLockedRef.current(false);
+      fileOrderIndex = 0;
+    };
 
     const uppy = new Uppy({
       autoProceed: true,
@@ -398,6 +418,11 @@ export function useUppyUploader(props: {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
         fileOrderIndex = 0;
+      } else {
+        // Preserved files stay queued for an explicit retry, so no `complete`
+        // follows. The matching `upload-error` marks the failed file as
+        // settled; defer a tick so the idle check observes that state.
+        setTimeout(releaseLockIfIdle, 0);
       }
       callbacksRef.current.onEnd();
     });
@@ -428,6 +453,15 @@ export function useUppyUploader(props: {
       });
       if (!hasErrorInfo) uppy.info(message, 'error', 5000);
       callbacksRef.current.onFileUploadError?.(file, message);
+      if (preserveFilesOnErrorRef.current) releaseLockIfIdle();
+    });
+    uppy.on('postprocess-complete', (file) => {
+      // A per-file retry has no `complete` event, but its assembly still emits
+      // `postprocess-complete` once the encoding settles.
+      if (!preserveFilesOnErrorRef.current || !retryingFileIds.delete(file?.id)) {
+        return;
+      }
+      releaseLockIfIdle();
     });
     uppy.on('complete', async (result) => {
       // The owning editor can be gone by the time a slow upload finishes
@@ -486,31 +520,37 @@ export function useUppyUploader(props: {
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
-        const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
-            const response = await fetchRef.current('/files/save-media', {
-              method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
-            });
+        pendingMediaSaves += 1;
+        let saveResults: Array<{ name: string; order: number; file: any | null }>;
+        try {
+          saveResults = await Promise.all(
+            toSave.map(async ({ name, path, originalName, order }) => {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              });
 
-            if (!response.ok) {
-              return { name, order, file: null };
-            }
+              if (!response.ok) {
+                return { name, order, file: null };
+              }
 
-            const file = await response.json();
-            // A saved row always carries an id and a path. Anything else is
-            // not safe for the composer to render or post.
-            if (!file?.id || !file?.path) {
-              return { name, order, file: null };
-            }
+              const file = await response.json();
+              // A saved row always carries an id and a path. Anything else is
+              // not safe for the composer to render or post.
+              if (!file?.id || !file?.path) {
+                return { name, order, file: null };
+              }
 
-            return { name, order, file };
-          })
-        );
+              return { name, order, file };
+            })
+          );
+        } finally {
+          pendingMediaSaves -= 1;
+        }
 
         const savedRows = saveResults
           .flatMap((result) =>
@@ -585,6 +625,7 @@ export function useUppyUploader(props: {
         // Uppy's single-file retryUpload does not emit `complete`.
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
+          releaseLockIfIdle();
         }
       }
     });
