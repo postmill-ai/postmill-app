@@ -190,15 +190,51 @@ describe('FileRepository — metadata storage', () => {
     }));
   });
 
-  it('checks path tracking across every organization and includes trashed rows', async () => {
+  it('checks path and persisted storage references across every organization and includes trashed rows', async () => {
     const { repo, model } = makeRepo();
 
-    await repo.findAnyByPath('/uploads/org-1/export.png');
+    await repo.findAnyByStorageReference([
+      '/uploads/org-1/export.png',
+      '/uploads/org-1/export.png?x=1',
+      '/uploads/org-1/export.png?x=1',
+    ]);
 
     expect(model.file.findFirst).toHaveBeenCalledWith({
-      where: { path: '/uploads/org-1/export.png' },
+      where: {
+        OR: [
+          {
+            path: {
+              in: ['/uploads/org-1/export.png', '/uploads/org-1/export.png?x=1'],
+            },
+          },
+          {
+            thumbnail: {
+              in: ['/uploads/org-1/export.png', '/uploads/org-1/export.png?x=1'],
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: '/uploads/org-1/export.png',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: '/uploads/org-1/export.png?x=1',
+            },
+          },
+        ],
+      },
       select: { id: true },
     });
+  });
+
+  it('skips the tracking query when no reference paths are supplied', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findAnyByStorageReference([])).resolves.toBeNull();
+    expect(model.file.findFirst).not.toHaveBeenCalled();
   });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();

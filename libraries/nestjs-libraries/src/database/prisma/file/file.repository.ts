@@ -378,15 +378,31 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, in any organization, live or
-   * trashed. Path-ownership checks that gate a storage delete must include
+   * Any row referencing one of these storage paths, in any organization, live
+   * or trashed. Path-ownership checks that gate a storage delete must include
    * trashed rows so a restore never points at bytes another save already
    * removed, and must not be org-scoped: a path referenced by another tenant's
    * row is still tracked bytes and must never be unlinked.
+   *
+   * Besides the primary object path, a File row persists storage references in
+   * `thumbnail` (video poster frames) and `metadata.generatedPosterUrl`
+   * (rendered video posters); all of them are tracked bytes.
    */
-  findAnyByPath(filePath: string) {
+  findAnyByStorageReference(storagePaths: string[]) {
+    const paths = [...new Set(storagePaths.filter((p) => !!p))];
+    if (!paths.length) {
+      return Promise.resolve(null);
+    }
     return this._file.model.file.findFirst({
-      where: { path: filePath },
+      where: {
+        OR: [
+          { path: { in: paths } },
+          { thumbnail: { in: paths } },
+          ...paths.map((path) => ({
+            metadata: { path: ['generatedPosterUrl'], equals: path },
+          })),
+        ],
+      },
       select: { id: true },
     });
   }

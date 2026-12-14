@@ -742,7 +742,7 @@ describe('FileService — discarding a refused import', () => {
       removeFile: vi.fn().mockImplementation(overrides.removeFile ?? (async () => undefined)),
     };
     const repository = {
-      findAnyByPath: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+      findAnyByStorageReference: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
@@ -761,7 +761,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([filePath]);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -797,7 +797,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([filePath]);
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -821,6 +821,64 @@ describe('FileService — discarding a refused import', () => {
       if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
       else process.env.FRONTEND_URL = originalFrontendUrl;
     }
+  });
+
+  it('checks normalized path variants before removing an object', async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter, repository } = makeImportService({
+        trackedRow: { id: 'file-1' },
+      });
+      const trackedUrl = 'https://app.example.com/uploads/org-1/export.png?cache=1#frag';
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', trackedUrl),
+      ).resolves.toBe(false);
+
+      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
+        'https://app.example.com/uploads/org-1/export.png?cache=1#frag',
+        'https://app.example.com/uploads/org-1/export.png',
+      ]);
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
+  it('checks decoded percent-encoded path variants before removing an object', async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/%65xport.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
+      'https://app.example.com/uploads/org-1/%65xport.png',
+      'https://app.example.com/uploads/org-1/export.png',
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes an untracked object passed with a query string', async () => {
+    const { service, adapter, repository } = makeImportService();
+    const trackedUrl = 'https://app.example.com/uploads/org-1/export.png?cache=1';
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', trackedUrl),
+    ).resolves.toBe(true);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
+      trackedUrl,
+      'https://app.example.com/uploads/org-1/export.png',
+    ]);
+    expect(adapter.removeFile).toHaveBeenCalledWith(trackedUrl);
   });
 
   it('logs and swallows a removal failure so the original refusal survives', async () => {

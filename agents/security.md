@@ -386,8 +386,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `<tenantId>/`. Adapter confinement is the backstop when a caller passes a permissive prefix list.
 - Delete paths come from the caller's `File` row (`getFileById(org, id)`), so adoption is the only
   way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
-- Refusal cleanup additionally checks that a path is inside the caller's platform tenant namespace
-  and keeps the object when any organization's `File` row (live or trashed) still references it.
+- Refusal cleanup additionally checks that a path is inside the caller's platform tenant namespace,
+  normalizes candidate paths to the same object identity adapters use (strips query/fragment and
+  decodes percent escapes), and keeps the object when any organization's `File` row (live or
+  trashed) references it via `path`, `thumbnail`, or `metadata.generatedPosterUrl`.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 

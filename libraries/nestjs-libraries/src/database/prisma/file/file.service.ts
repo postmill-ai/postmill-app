@@ -18,6 +18,25 @@ export interface ImportFromPathResult {
   fileSize: number;
 }
 
+/**
+ * The candidate spellings a storage path may resolve to the same object key.
+ * Local and platform-S3 adapters ignore query/fragment and decode percent
+ * escapes, so a client can submit a tracked object's URL with a cache-buster
+ * or encoded segment. Tracking/ownership checks must compare every form before
+ * a refusal cleanup is allowed to unlink an object.
+ */
+export function storagePathVariants(filePath: string): string[] {
+  const variants = new Set<string>([filePath]);
+  const stripped = filePath.split(/[?#]/, 1)[0];
+  variants.add(stripped);
+  try {
+    variants.add(decodeURIComponent(stripped));
+  } catch {
+    // Malformed percent-encoding: adapters reject it too; keep raw/stripped.
+  }
+  return [...variants].filter(Boolean);
+}
+
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
 // as raw SVG, and SVG is an active document (it can carry <script>/onload/xlink
 // payloads) served from our own origin — importing it verbatim would be stored
@@ -827,7 +846,9 @@ export class FileService {
         return false;
       }
 
-      const tracked = await this._fileRepository.findAnyByPath(filePath);
+      const tracked = await this._fileRepository.findAnyByStorageReference(
+        storagePathVariants(filePath)
+      );
       if (tracked) {
         return false;
       }
