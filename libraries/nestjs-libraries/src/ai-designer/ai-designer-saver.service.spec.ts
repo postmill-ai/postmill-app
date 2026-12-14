@@ -669,11 +669,16 @@ describe('AiDesignerSaverService deferred preview registration', () => {
         ([, designId]) => designId
       )
     ).toEqual(['design-1', 'design-old']);
-    // Both superseded page rows leave Files and hosted usage…
+    // The replaced design's page-1 row is its live gallery card, so it is NOT
+    // retired (KAN-2104 review): a soft-deleted row would be hard-deleted by
+    // retention and the FK would blank `previewFileId`.
     expect(fileService.softDelete.mock.calls).toEqual([
-      ['old-page-1', 'org1'],
       ['old-page-2', 'org1'],
     ]);
+    expect(fileService.softDelete).not.toHaveBeenCalledWith(
+      'old-page-1',
+      'org1'
+    );
     // …while their objects stay: the superseded design's card and the
     // persisted delivery message still reference those URLs.
     expect(adapter.removeFile).not.toHaveBeenCalled();
@@ -682,5 +687,44 @@ describe('AiDesignerSaverService deferred preview registration', () => {
       'design-1',
       { previewFileId: registered[0].fileId }
     );
+  });
+
+  it('keeps the replaced design preview pointer resolvable across a chat revision', async () => {
+    // The replaced design stays in My Designs, so its page-1 `previewFileId`
+    // row must survive the revision's retirement sweep (KAN-2104 review).
+    fileService.findAiDesignerDeliveryPreviews.mockImplementation(
+      async (_org: string, designId: string) =>
+        designId === 'design-old'
+          ? [
+              { id: 'old-page-1', path: '/uploads/old-page-1.png' },
+              { id: 'old-page-2', path: '/uploads/old-page-2.png' },
+              { id: 'old-page-3', path: '/uploads/old-page-3.png' },
+            ]
+          : [{ id: 'own-old-page-1', path: '/uploads/own-old-page-1.png' }]
+    );
+    designService.getDesign.mockResolvedValue({
+      id: 'design-old',
+      previewFileId: 'old-page-2',
+    });
+
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'revised-1',
+      makeDoc(),
+      { name: 'ai-design-revised-1', registerPreviews: false }
+    );
+    await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'ai-design-revised-1',
+      supersedesDesignId: 'design-old',
+    });
+
+    // The replaced design keeps exactly the row its pointer references; its
+    // other pages and every one of the revised design's own old rows retire.
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['own-old-page-1', 'org1'],
+      ['old-page-1', 'org1'],
+      ['old-page-3', 'org1'],
+    ]);
   });
 });

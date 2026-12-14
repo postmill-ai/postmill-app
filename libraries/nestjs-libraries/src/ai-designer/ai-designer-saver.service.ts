@@ -162,6 +162,18 @@ export class AiDesignerSaverService {
         )
       )
     ).flat();
+    // The replaced design survives a chat revision — it stays in My Designs
+    // and remains the chat session's target. The row its `previewFileId`
+    // points at is its gallery card, so that ONE row must stay live
+    // (KAN-2104 review). Its other pages are still retired; the design being
+    // re-registered loses its whole old set. Without this, retention later
+    // hard-deletes the row and the FK sets `previewFileId` to null, blanking
+    // the card.
+    const replacedDesign =
+      options.supersedesDesignId && options.supersedesDesignId !== designId
+        ? await this._designService.getDesign(orgId, options.supersedesDesignId)
+        : null;
+    const retainedPreviewFileId = replacedDesign?.previewFileId ?? null;
     const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
     const registeredIds: string[] = [];
     let pageIndex = 0;
@@ -201,8 +213,12 @@ export class AiDesignerSaverService {
     this._transientPreviewPaths.delete(designId);
     // Only after the new rows and the design pointer landed: retire the whole
     // superseded set so a multi-page design holds one current delivery and
-    // counts once toward Files usage.
-    await this._retireDeliveryPreviews(orgId, superseded);
+    // counts once toward Files usage. The replaced design's page-1 row is
+    // kept — it is that design's live gallery card (KAN-2104 review).
+    await this._retireDeliveryPreviews(
+      orgId,
+      superseded.filter((preview) => preview.id !== retainedPreviewFileId)
+    );
     return outputPreviews;
   }
 
