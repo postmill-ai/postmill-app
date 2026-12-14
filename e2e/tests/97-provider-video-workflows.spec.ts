@@ -394,7 +394,7 @@ class ProviderWorkflowMocks {
       const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
       if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
         const frontend = new URL(frontendOrigin);
-        if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(frontend.hostname)) {
+        if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
           throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
         }
         const headers = { ...request.headers() };
@@ -422,7 +422,7 @@ class ProviderWorkflowMocks {
       const backendOrigin = process.env.E2E_BACKEND_ORIGIN;
       const backend = backendOrigin ? new URL(backendOrigin) : null;
       if (backend && (url.origin === 'https://api.postmill.ai' || url.origin === backend.origin)) {
-        if (backend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(backend.hostname)) {
+        if (backend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(backend.hostname)) {
           throw new Error('E2E_BACKEND_ORIGIN must be a loopback HTTP origin');
         }
         const headers = { ...request.headers() };

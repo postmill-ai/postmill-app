@@ -632,7 +632,7 @@ async function installMocks(
     const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
     if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
       const frontend = new URL(frontendOrigin);
-      if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(frontend.hostname)) {
+      if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
         throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
       }
       const headers = { ...request.headers() };
