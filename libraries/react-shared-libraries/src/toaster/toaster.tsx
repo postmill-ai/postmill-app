@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { useT } from '../translation/get.transation.service.client';
 
 type ToasterEvent = {
   text: string;
@@ -26,51 +27,105 @@ class ToasterEmitter extends EventTarget {
 }
 
 const toaster = new ToasterEmitter();
+
+type ActiveToast = {
+  text: string;
+  type: 'success' | 'warning';
+  href?: string;
+  hrefLabel?: string;
+  sticky: boolean;
+};
+
+/**
+ * How many notices may wait behind the visible one. Later feedback is still
+ * worth showing, but an unbounded queue could keep firing toasts for minutes
+ * after the durable notice is dismissed.
+ */
+const MAX_QUEUED_TOASTS = 3;
+
 export const Toaster = () => {
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [showToaster, setShowToaster] = useState(false);
-  const [toasterText, setToasterText] = useState('');
-  const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
-    ''
-  );
-  const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
-  const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
-  const [toasterSticky, setToasterSticky] = useState(false);
+  const t = useT();
+  const [active, setActive] = useState<ActiveToast | null>(null);
+  // Mirrors `active` so the event listener can tell, synchronously, whether a
+  // sticky notice currently owns the single toast slot.
+  const activeRef = useRef<ActiveToast | null>(null);
+  const queueRef = useRef<ActiveToast[]>([]);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHideTimer = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
     }
   }, []);
+  const showNextRef = useRef<() => void>(() => {});
+  const startHideTimer = useCallback(() => {
+    clearHideTimer();
+    hideTimer.current = setTimeout(() => showNextRef.current(), 4200);
+  }, [clearHideTimer]);
+  const applyActive = useCallback((next: ActiveToast | null) => {
+    activeRef.current = next;
+    setActive(next);
+  }, []);
+  const showNext = useCallback(() => {
+    const next = queueRef.current.shift() ?? null;
+    applyActive(next);
+    if (next && !next.sticky) {
+      startHideTimer();
+    }
+  }, [applyActive, startHideTimer]);
+  useEffect(() => {
+    showNextRef.current = showNext;
+  }, [showNext]);
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel, sticky } = params;
-      setToasterText(text);
-      setToasterType(type || 'success');
-      setToasterHref(href);
-      setToasterHrefLabel(hrefLabel);
-      setToasterSticky(!!sticky);
-      setShowToaster(true);
-      clearHideTimer();
-      if (!sticky) {
-        timeoutRef.current = setTimeout(() => {
-          setShowToaster(false);
-          timeoutRef.current = null;
-        }, 4200);
+      const next: ActiveToast = {
+        text: params.text,
+        type: params.type || 'success',
+        href: params.href,
+        hrefLabel: params.hrefLabel,
+        sticky: !!params.sticky,
+      };
+      const visible = activeRef.current;
+      if (next.sticky) {
+        if (visible?.sticky) {
+          // A second durable notice (e.g. another late batch) must not discard
+          // the first one's destination. Show it after the first is dismissed.
+          queueRef.current = [
+            ...queueRef.current.slice(-(MAX_QUEUED_TOASTS - 1)),
+            next,
+          ];
+          return;
+        }
+        // A durable notice outranks a transient one.
+        clearHideTimer();
+        applyActive(next);
+        return;
       }
+      if (visible?.sticky) {
+        // Never overwrite a notice the user still needs to read. Queue the
+        // transient and show it once the sticky notice is dismissed.
+        queueRef.current = [
+          ...queueRef.current.slice(-(MAX_QUEUED_TOASTS - 1)),
+          next,
+        ];
+        return;
+      }
+      clearHideTimer();
+      applyActive(next);
+      startHideTimer();
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
       clearHideTimer();
     };
-  }, [clearHideTimer]);
+  }, [applyActive, clearHideTimer, startHideTimer]);
   const dismiss = useCallback(() => {
     clearHideTimer();
-    setShowToaster(false);
-  }, [clearHideTimer]);
-  if (!showToaster) {
+    showNext();
+  }, [clearHideTimer, showNext]);
+  if (!active) {
     return <></>;
   }
   // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
@@ -79,12 +134,12 @@ export const Toaster = () => {
   const toast = (
     <div
       className={clsx(
-        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] h-[56px] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
-        toasterType === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : toasterType === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
+        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-h-[56px] w-[calc(100vw-32px)] max-w-[560px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
+        active.type === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : active.type === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
       )}
     >
-      <div>
-        {toasterType === 'success' ? (
+      <div className="shrink-0">
+        {active.type === 'success' ? (
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="24"
@@ -112,20 +167,20 @@ export const Toaster = () => {
           </svg>
         )}
       </div>
-      <div className="flex-1 text-textColor">{toasterText}</div>
-      {toasterHref && (
+      <div className="flex-1 min-w-0 break-words text-textColor">{active.text}</div>
+      {active.href && (
         // Plain <a>: the shared library has no next/link dependency, and a
         // toast action navigating away loses nothing by a full load.
-        <a href={toasterHref} className="shrink-0 underline text-textColor">
-          {toasterHrefLabel || toasterHref}
+        <a href={active.href} className="shrink-0 underline text-textColor">
+          {active.hrefLabel || active.href}
         </a>
       )}
-      {toasterSticky && (
+      {active.sticky && (
         <button
           type="button"
           onClick={dismiss}
-          aria-label="Dismiss"
-          title="Dismiss"
+          aria-label={t('dismiss', 'Dismiss')}
+          title={t('dismiss', 'Dismiss')}
           className="shrink-0 rounded p-[2px] text-textColor/70 hover:text-textColor focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
         >
           <svg
@@ -159,7 +214,7 @@ export const Toaster = () => {
             cy="28"
             rx="28"
             ry="13"
-            fill={toasterType === 'success' ? '#6CE9A6' : '#FEC84B'}
+            fill={active.type === 'success' ? '#6CE9A6' : '#FEC84B'}
           />
         </g>
         <defs>

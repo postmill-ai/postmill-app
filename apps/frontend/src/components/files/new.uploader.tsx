@@ -554,6 +554,11 @@ export function useUppyUploader(props: {
       if (!hasErrorInfo) uppy.info(message, 'error', 5000);
       if (hostVisible()) {
         callbacksRef.current.onFileUploadError?.(file, message);
+      } else {
+        // The host's only failure report may live in the surface that just
+        // closed (the media picker's warning toast). A background failure must
+        // still be visible, so surface it from the uploader itself.
+        toastRef.current.show(message, 'warning');
       }
     });
     uppy.on('complete', async (result) => {
