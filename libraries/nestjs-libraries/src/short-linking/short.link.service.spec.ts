@@ -140,6 +140,13 @@ describe('ShortLinkService', () => {
       expect(result).toBe(true);
     });
 
+    it('returns true for URLs with top-level domains longer than six characters', async () => {
+      registerAdapter(adapterMap, createMockAdapter('bitly', { domain: 'bit.ly' }));
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+      const result = await service.askShortLinkedin(orgId, ['check https://example.technology/page']);
+      expect(result).toBe(true);
+    });
+
     it('passes orgId to getActiveProvider', async () => {
       (settingsService.getActiveProvider as any).mockResolvedValue(null);
       await service.askShortLinkedin(orgId, ['']);
@@ -179,6 +186,31 @@ describe('ShortLinkService', () => {
           shortUrl: 'https://bit.ly/short1',
           originalUrl: 'https://example.com/long',
           providerLinkId: 'lnk_1',
+        }),
+      );
+    });
+
+    it('shortens and records URLs with top-level domains longer than six characters', async () => {
+      const adapter = createMockAdapter('bitly', {
+        domain: 'bit.ly',
+        createResult: { shortUrl: 'https://bit.ly/longtld', providerLinkId: 'lnk_tld' },
+      });
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        'check https://example.technology/path',
+      ]);
+
+      expect(result[0]).toBe('check https://bit.ly/longtld');
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.anything(),
+        'https://example.technology/path',
+      );
+      expect(repository.recordLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          originalUrl: 'https://example.technology/path',
+          shortUrl: 'https://bit.ly/longtld',
         }),
       );
     });
