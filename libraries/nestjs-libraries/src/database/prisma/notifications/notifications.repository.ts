@@ -5,6 +5,8 @@ import { NotificationCategory } from '@postmill-ai/nestjs-libraries/dtos/notific
 
 export interface CreateNotificationInput {
   organizationId: string;
+  // Set for a notice private to one user; omit for an org-wide notice.
+  userId?: string;
   type: NotificationCategory;
   title?: string;
   content: string;

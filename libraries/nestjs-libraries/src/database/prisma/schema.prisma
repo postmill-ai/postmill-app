@@ -175,6 +175,7 @@ model User {
   notificationReads     NotificationRead[]
   notificationPreference NotificationPreference?
   notificationDigestQueues NotificationDigestQueue[]
+  targetedNotifications Notifications[] @relation("NotificationTarget")
   pushTokens            PushToken[]
   aiDesignerSessions    AiDesignerSession[]
   commsUserLinks        CommsUserLink[]
@@ -751,11 +752,13 @@ model Notifications {
   updatedAt      DateTime     @updatedAt
   deletedAt      DateTime?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User?        @relation("NotificationTarget", fields: [userId], references: [id], onDelete: Cascade)
   reads          NotificationRead[]
 
   @@index([organizationId, createdAt])
   @@index([organizationId, targetUserId, createdAt])
   @@index([organizationId, type])
+  @@index([userId])
   @@index([deletedAt])
 }
 

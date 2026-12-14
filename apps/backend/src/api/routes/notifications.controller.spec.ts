@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NotificationsController } from './notifications.controller';
 
 const notifyMediaSaved = vi.fn().mockResolvedValue(undefined);
+const deleteNotification = vi.fn().mockResolvedValue(undefined);
 
 const controller = new NotificationsController(
-  { notifyMediaSaved } as never,
+  { notifyMediaSaved, deleteNotification } as never,
   {} as never,
   {} as never
 );
@@ -27,5 +28,17 @@ describe('NotificationsController media-saved', () => {
       files: ['a.png', 'b.png'],
       total: 3,
     });
+  });
+});
+
+describe('NotificationsController delete', () => {
+  it('scopes the soft delete to the caller so a private row is unreachable', async () => {
+    await controller.deleteNotification(
+      { id: 'user-1' } as never,
+      { id: 'org-1' } as never,
+      'notif-1'
+    );
+
+    expect(deleteNotification).toHaveBeenCalledWith('notif-1', 'org-1', 'user-1');
   });
 });

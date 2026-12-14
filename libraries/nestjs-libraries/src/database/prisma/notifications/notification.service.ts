@@ -206,10 +206,12 @@ export class NotificationService {
       }
     }
 
-    // NOTIF-12: only create the shared in-app notification row if recipients
-    // exist. The recipient rows are the delivery boundary: every in-app list,
-    // unread count, read and delete operation is scoped to them, so targeted
-    // and preference-gated deliveries never leak to other org members.
+    // NOTIF-12: only create the in-app notification row if recipients exist.
+    // The recipient rows are the delivery boundary: every in-app list, unread
+    // count, read and delete operation is scoped to them, so targeted and
+    // preference-gated deliveries never leak to other org members. A
+    // `targetUserId` additionally makes the shared row private to that user;
+    // never scope it to a user who was filtered out above.
     let notification: { id: string } | undefined;
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
@@ -696,6 +698,7 @@ export class NotificationService {
       channels: { email: false, push: false, inApp: true, comms: false },
     });
   }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;

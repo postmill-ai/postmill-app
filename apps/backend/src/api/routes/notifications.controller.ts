@@ -76,8 +76,9 @@ export class NotificationsController {
   }
 
   /**
-   * Record rows that a partially failed save-media batch did persist. Only the
-   * uploader is targeted; this is their library activity, not an org event.
+   * Record rows that a partially failed save-media batch did persist. The notice
+   * is private to the uploader (`Notifications.userId`), not an org event, so it
+   * never lands in another member's list.
    */
   @Post('/media-saved')
   @Throttle({ default: { limit: 120, ttl: 3600000 } })

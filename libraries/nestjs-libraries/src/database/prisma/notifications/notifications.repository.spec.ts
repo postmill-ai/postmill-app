@@ -305,3 +305,100 @@ describe('NotificationsRepository', () => {
     });
   });
 });
+
+// Minimal in-memory stand-in for the Prisma delegate that honours the exact
+// filters the repository builds. Proves the reviewer's two-member scenario:
+// a private row reaches its target and nobody else in the organization.
+describe('NotificationsRepository — two-member organization', () => {
+  type Row = {
+    id: string;
+    organizationId: string;
+    targetUserId: string | null;
+    type: string;
+    title: string | null;
+    content: string;
+    link: string | null;
+    metadata: Record<string, any> | null;
+    createdAt: Date;
+    deletedAt: Date | null;
+    reads: { userId: string; readAt: Date }[];
+  };
+
+  const makeStore = (rows: Row[]) => {
+    const matches = (row: Row, where: any): boolean => {
+      if (where.organizationId && row.organizationId !== where.organizationId) return false;
+      if (where.deletedAt === null && row.deletedAt !== null) return false;
+      if (where.id && row.id !== where.id) return false;
+      if (
+        Object.prototype.hasOwnProperty.call(where, 'targetUserId') &&
+        row.targetUserId !== where.targetUserId
+      ) {
+        return false;
+      }
+      if (where.OR && !where.OR.some((c: any) => row.targetUserId === c.targetUserId)) return false;
+      if (where.reads?.none?.userId && row.reads.some((r) => r.userId === where.reads.none.userId)) {
+        return false;
+      }
+      return true;
+    };
+
+    const store = {
+      rows,
+      notifications: {
+        create: vi.fn(async ({ data }: any) => {
+          const row: Row = {
+            id: `notif-${rows.length + 1}`,
+            title: null,
+            link: null,
+            metadata: null,
+            createdAt: new Date(),
+            deletedAt: null,
+            reads: [],
+            ...data,
+            targetUserId: data.targetUserId ?? null,
+          };
+          rows.push(row);
+          return row;
+        }),
+        findMany: vi.fn(async ({ where }: any) =>
+          rows.filter((row) => matches(row, where)).map((row) => ({ ...row, reads: row.reads }))
+        ),
+        count: vi.fn(async ({ where }: any) => rows.filter((row) => matches(row, where)).length),
+        findFirst: vi.fn(async ({ where }: any) => rows.find((row) => matches(row, where)) ?? null),
+        updateMany: vi.fn(async ({ where, data }: any) => {
+          const hit = rows.filter((row) => matches(row, where));
+          hit.forEach((row) => Object.assign(row, data));
+          return { count: hit.length };
+        }),
+      },
+    };
+    return store;
+  };
+
+  it('shows the media-saved notice to the uploader only', async () => {
+    const store = makeStore([]);
+    const repository = new NotificationsRepository(
+      { model: store } as any,
+      { model: store } as any,
+      { model: store } as any
+    );
+
+    await repository.createNotification({
+      organizationId: 'org-1',
+      targetUserId: 'uploader',
+      type: 'media',
+      title: 'Files were added to your media library',
+      content: 'These uploads were saved to Files: a.png.',
+    });
+
+    const uploaderList = await repository.getNotifications('org-1', 'uploader');
+    const teammateList = await repository.getNotifications('org-1', 'teammate');
+
+    expect(uploaderList.notifications).toHaveLength(1);
+    expect(uploaderList.notifications[0].content).toContain('saved to Files');
+    expect(teammateList.notifications).toHaveLength(0);
+
+    expect(await repository.getUnreadCount('org-1', 'uploader')).toBe(1);
+    expect(await repository.getUnreadCount('org-1', 'teammate')).toBe(0);
+  });
+});
