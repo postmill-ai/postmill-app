@@ -308,9 +308,11 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     const channel = firstPost.settings.channel;
     const botToken = clientInformation?.token || '';
 
-    // For Discord, we create a thread from the original message for comments
-    // If we don't have a thread yet, create one
-    let threadChannel = channel;
+    // For Discord, we create a thread from the original message for comments.
+    // Every follow-up must land in that same thread: the first comment creates
+    // it, and later ones reuse it. A thread started from a message has the same
+    // id as that message, so `postId` is the thread channel on follow-ups.
+    let threadChannel = postId;
 
     // Create thread if this is the first comment
     if (!lastCommentId) {
