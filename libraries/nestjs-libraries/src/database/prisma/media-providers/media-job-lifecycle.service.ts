@@ -523,6 +523,13 @@ export class MediaJobLifecycleService {
   ): Promise<void> {
     const lost = dropped.length + capped;
     const reason = dropped[0] ?? EXTRA_ARTIFACTS_CAP_REASON;
+    // A mixed batch loses artifacts both to storage failures and to the fan-out cap. Keep
+    // the first actionable storage reason first, then account for the capped overflow so
+    // those artifacts are not attributed to the storage reason.
+    const capReason =
+      dropped.length > 0 && capped > 0
+        ? ` ${capped} more exceeded the ${MAX_EXTRA_ARTIFACTS}-extra-artifact limit.`
+        : '';
     const title = lost === 1
       ? `1 generated ${artifactsNoun(primary.operation, 1)} was not saved`
       : `${lost} generated ${artifactsNoun(primary.operation, lost)} were not saved`;
@@ -534,7 +541,7 @@ export class MediaJobLifecycleService {
         message:
           `${saved} of ${attempted} ${artifactsNoun(primary.operation, attempted)} from ` +
           `${primary.provider} made it to your media library. ${lost} could not be stored: ` +
-          `${reason} The provider may still charge for the full batch.`,
+          `${reason}${capReason} The provider may still charge for the full batch.`,
         link: `/media/queue?job=${primary.id}`,
         metadata: {
           mediaJobId: primary.id,

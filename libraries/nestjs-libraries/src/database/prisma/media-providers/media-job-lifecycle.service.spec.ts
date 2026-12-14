@@ -929,8 +929,13 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       // 11 billed artifacts: primary + 7 stored extras = 8 saved; 1 storage drop + 2 capped.
       expect(payload.title).toBe('3 generated images were not saved');
       expect(payload.message).toContain('8 of 11 images from ideogram');
-      // The storage failure stays the first, actionable reason even with cap overflow present.
+      // The storage failure stays the first, actionable reason even with cap overflow present,
+      // and the over-cap artifacts are still called out instead of attributed to storage.
       expect(payload.message).toContain('Hosted storage limit reached');
+      expect(payload.message).toContain('2 more exceeded the 8-extra-artifact limit');
+      expect(payload.message.indexOf('Hosted storage limit reached')).toBeLessThan(
+        payload.message.indexOf('exceeded the 8-extra-artifact limit'),
+      );
       expect(payload.metadata).toMatchObject({
         attemptedArtifacts: 11,
         savedArtifacts: 8,
