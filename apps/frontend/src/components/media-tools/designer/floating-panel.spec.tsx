@@ -27,6 +27,33 @@ const props = {
   position: { x: 72, y: 16, height: 360 },
 };
 
+describe('FloatingPanel keyboard resizing', () => {
+  it('resizes with arrows and Home/End within the configured bounds', () => {
+    const onPositionChange = vi.fn();
+    render(
+      <FloatingPanel {...props} maxHeight={600} onPositionChange={onPositionChange}>
+        <div>Layer rows</div>
+      </FloatingPanel>
+    );
+
+    const separator = screen.getByRole('slider');
+    expect(separator.tabIndex).toBe(0);
+    expect(separator.getAttribute('aria-orientation')).toBe('vertical');
+    expect(separator.getAttribute('aria-valuenow')).toBe('360');
+    expect(separator.getAttribute('aria-valuemin')).toBe('160');
+    expect(separator.getAttribute('aria-valuemax')).toBe('600');
+
+    fireEvent.keyDown(separator, { key: 'ArrowUp' });
+    expect(onPositionChange).toHaveBeenLastCalledWith({ x: 72, y: 16, height: 368 });
+    fireEvent.keyDown(separator, { key: 'ArrowDown', shiftKey: true });
+    expect(onPositionChange).toHaveBeenLastCalledWith({ x: 72, y: 16, height: 336 });
+    fireEvent.keyDown(separator, { key: 'Home' });
+    expect(onPositionChange).toHaveBeenLastCalledWith({ x: 72, y: 16, height: 160 });
+    fireEvent.keyDown(separator, { key: 'End' });
+    expect(onPositionChange).toHaveBeenLastCalledWith({ x: 72, y: 16, height: 600 });
+  });
+});
+
 describe('FloatingPanel mobile viewport', () => {
   it('portals to the viewport and clamps below the Designer header', () => {
     const onPositionChange = vi.fn();
