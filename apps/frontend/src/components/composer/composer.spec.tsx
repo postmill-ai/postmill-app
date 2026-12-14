@@ -36,13 +36,68 @@ const channel = {
 } as any;
 
 const existingData = {
+  group: 'group-1',
   integration: channel.id,
   settings: {},
   posts: [
     {
       id: 'post-1',
+      integrationId: channel.id,
       content: 'Loaded existing content',
       delay: 0,
+      image: [],
+      tags: [],
+    },
+  ],
+};
+
+const healthyChannel = {
+  ...channel,
+  id: 'channel-2',
+  name: 'Healthy scheduled channel',
+} as any;
+
+// The group endpoint returns every channel's thread in one payload: the root
+// posts first, then their replies. Only the disconnected channel's thread is a
+// recovery candidate.
+const mixedGroup = {
+  group: 'group-1',
+  integration: channel.id,
+  settings: {},
+  posts: [
+    {
+      id: 'post-1',
+      integrationId: channel.id,
+      integration: { id: channel.id },
+      content: 'Disconnected channel content',
+      delay: 0,
+      image: [],
+      tags: [],
+    },
+    {
+      id: 'post-2',
+      integrationId: healthyChannel.id,
+      integration: { id: healthyChannel.id },
+      content: 'Healthy scheduled content',
+      delay: 0,
+      image: [],
+      tags: [],
+      state: 'QUEUE',
+      publishDate: '2030-01-01T10:00:00.000Z',
+    },
+    {
+      id: 'post-1-reply',
+      integrationId: channel.id,
+      content: 'Disconnected channel reply',
+      delay: 10,
+      image: [],
+      tags: [],
+    },
+    {
+      id: 'post-2-reply',
+      integrationId: healthyChannel.id,
+      content: 'Healthy scheduled reply',
+      delay: 10,
       image: [],
       tags: [],
     },
@@ -126,5 +181,39 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  it('opens a disconnected post as an editable channel-less draft', async () => {
+    render(
+      <ExistingDataContextProvider value={existingData}>
+        <Composer allIntegrations={[]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(useLaunchStore.getState().global).toEqual([
+      expect.objectContaining({
+        id: 'post-1',
+        content: '<p>Loaded existing content</p>',
+        media: [],
+      }),
+    ]);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('recovers only the disconnected channel thread from a mixed group', async () => {
+    render(
+      <ExistingDataContextProvider value={mixedGroup}>
+        <Composer allIntegrations={[healthyChannel]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(
+      useLaunchStore.getState().global.map((value) => value.id)
+    ).toEqual(['post-1', 'post-1-reply']);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
   });
 });

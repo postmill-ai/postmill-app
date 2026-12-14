@@ -230,7 +230,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const buildPosts = useCallback(
     async (type: SubmitType) => {
-      const group = existingData.group || makeId(10);
+      // Recovering a post whose channel was disconnected saves a fresh group.
+      // Reusing the old group id would make the server soft-delete every
+      // healthy channel left in that group, so start a new one. Key this to the
+      // stored channel's absence from the page's channel list (as
+      // `ComposerInner` does), not to an empty selection: applying a template
+      // on a recovery page selects a healthy channel and still must not reuse
+      // the stored group.
+      const isDisconnectedRecovery =
+        !!existingData.integration &&
+        !(props.integrations || []).some(
+          (item) => item.id === existingData.integration
+        );
+      const group =
+        existingData.group && !isDisconnectedRecovery
+          ? existingData.group
+          : makeId(10);
       if (type === 'draft' && selectedIntegrations.length === 0) {
         return [
           {
@@ -280,7 +295,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         })),
       }));
     },
-    [colorize, existingData.group, global, selectedIntegrations.length]
+    [
+      colorize,
+      existingData.group,
+      existingData.integration,
+      global,
+      props.integrations,
+      selectedIntegrations.length,
+    ]
   );
   const handleChannelPickerOpenChange = useCallback((open: boolean) => {
     if (open) {
