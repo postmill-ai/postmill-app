@@ -192,6 +192,7 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
+  Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
 
 `parentPlatformCommentId` identifies the platform comment a reply answers. **Leave it unset for a direct reply to the post** — the post has no comment row, so setting the post id there hides the reply from the thread view. Set it only when the parent is another comment returned by `fetchComments` (a reply to a reply). The thread view also tolerates legacy rows whose parent equals the post's release id and renders them at top level.
 
