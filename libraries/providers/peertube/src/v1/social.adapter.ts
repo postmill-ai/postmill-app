@@ -262,8 +262,13 @@ export class PeerTubeProvider extends SocialAbstract implements SocialProvider {
     const [c] = postDetails;
     const { base, username, password } = this.creds(integration);
     const token = await this.login(base, username, password);
+    // A thread follow-up replies inside the previous comment's thread; without
+    // lastCommentId the comment starts its own thread under the video.
+    const endpoint = lastCommentId
+      ? `${base}/api/v1/videos/${postId}/comments/${lastCommentId}`
+      : `${base}/api/v1/videos/${postId}/comment-threads`;
     const res = await (
-      await this.fetch(`${base}/api/v1/videos/${postId}/comment-threads`, {
+      await this.fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
