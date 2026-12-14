@@ -71,6 +71,8 @@ export type RemoteDeletionResult = {
 
 type PostWithIntegration = Post & { integration: Integration };
 
+type ChannelRefreshState = { attempted: boolean };
+
 class RemoteDeletionError extends Error {
   constructor(public readonly code: RemoteDeletionErrorCode, message: string) {
     super(message);
@@ -135,6 +137,11 @@ export class PostDeletionService {
       )!;
       const dispatcher = await this._channelEgressService.resolve(integration);
       const releases: ReleaseResult[] = [];
+      // One token refresh per channel: a group can publish several releases
+      // (thread root, replies, multi-subreddit posts) from the same channel.
+      // Refreshing per release would rotate the stored refresh token again for
+      // every post, so later releases could fail after the first rotation.
+      const refreshState: ChannelRefreshState = { attempted: false };
 
       for (const post of posts.filter(
         (candidate) =>
@@ -143,7 +150,14 @@ export class PostDeletionService {
           this._hasReleaseId(candidate)
       )) {
         releases.push(
-          await this._deleteRelease(post, posts, provider, dispatcher)
+          await this._deleteRelease(
+            post,
+            posts,
+            provider,
+            dispatcher,
+            integration,
+            refreshState
+          )
         );
       }
 
@@ -282,36 +296,13 @@ export class PostDeletionService {
     posts: PostWithIntegration[],
     provider: SocialProvider,
     dispatcher: Dispatcher | undefined,
-    hasRefreshed = false
+    integration: Integration,
+    refreshState: ChannelRefreshState,
+    canRetry = true
   ): Promise<ReleaseResult> {
     try {
       const result = await runWithVpnDispatcher(dispatcher, async () => {
-        const integration = post.integration;
-        if (
-          hasRefreshed ||
-          (integration.tokenExpiration &&
-            integration.tokenExpiration.getTime() <= Date.now())
-        ) {
-          const refreshed = await this._refreshIntegrationService.refresh(integration);
-          if (!refreshed) {
-            throw new RemoteDeletionError(
-              'reconnect_required',
-              ERROR_MESSAGES.reconnect_required
-            );
-          }
-          if (!refreshed.accessToken) {
-            await this._integrationService.disconnectChannel(
-              integration.organizationId,
-              integration
-            );
-            throw new RemoteDeletionError(
-              'reconnect_required',
-              ERROR_MESSAGES.reconnect_required
-            );
-          }
-          integration.token = refreshed.accessToken;
-          hasRefreshed = true;
-        }
+        await this._refreshChannelTokenIfNeeded(integration, refreshState);
 
         const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
           integration,
@@ -343,12 +334,37 @@ export class PostDeletionService {
 
       return { postId: post.id, status: result.status };
     } catch (error) {
-      if (error instanceof RefreshTokenError && !hasRefreshed) {
-        return this._deleteRelease(post, posts, provider, dispatcher, true);
+      if (
+        error instanceof RefreshTokenError &&
+        canRetry &&
+        !refreshState.attempted
+      ) {
+        try {
+          await runWithVpnDispatcher(dispatcher, () =>
+            this._refreshChannelToken(integration, refreshState)
+          );
+        } catch (refreshError) {
+          const code = this._errorCode(refreshError);
+          return {
+            postId: post.id,
+            status: 'failed',
+            code,
+            message: ERROR_MESSAGES[code],
+          };
+        }
+        return this._deleteRelease(
+          post,
+          posts,
+          provider,
+          dispatcher,
+          integration,
+          refreshState,
+          false
+        );
       }
       const code = this._errorCode(error);
       this._logger.warn(
-        `Remote deletion failed for post ${post.id} (${post.integration.providerIdentifier}): ${code}`
+        `Remote deletion failed for post ${post.id} (${integration.providerIdentifier}): ${code}`
       );
       return {
         postId: post.id,
@@ -356,6 +372,52 @@ export class PostDeletionService {
         code,
         message: ERROR_MESSAGES[code],
       };
+    }
+  }
+
+  private async _refreshChannelTokenIfNeeded(
+    integration: Integration,
+    refreshState: ChannelRefreshState
+  ): Promise<void> {
+    if (refreshState.attempted) return;
+    if (
+      integration.tokenExpiration &&
+      integration.tokenExpiration.getTime() <= Date.now()
+    ) {
+      await this._refreshChannelToken(integration, refreshState);
+    }
+  }
+
+  private async _refreshChannelToken(
+    integration: Integration,
+    refreshState: ChannelRefreshState
+  ): Promise<void> {
+    refreshState.attempted = true;
+    const refreshed = await this._refreshIntegrationService.refresh(integration);
+    if (!refreshed) {
+      throw new RemoteDeletionError(
+        'reconnect_required',
+        ERROR_MESSAGES.reconnect_required
+      );
+    }
+    if (!refreshed.accessToken) {
+      await this._integrationService.disconnectChannel(
+        integration.organizationId,
+        integration
+      );
+      throw new RemoteDeletionError(
+        'reconnect_required',
+        ERROR_MESSAGES.reconnect_required
+      );
+    }
+    integration.token = refreshed.accessToken;
+    if (refreshed.refreshToken) {
+      integration.refreshToken = refreshed.refreshToken;
+    }
+    if (refreshed.expiresIn) {
+      integration.tokenExpiration = new Date(
+        Date.now() + refreshed.expiresIn * 1000
+      );
     }
   }
 
