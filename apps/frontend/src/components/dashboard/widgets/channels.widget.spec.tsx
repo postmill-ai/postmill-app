@@ -247,6 +247,26 @@ describe('reconnectChannel', () => {
   });
 
   it.each([
+    ['custom fields', { customFields: [{ key: 'password' }] }],
+    ['the custom-fields flag', { isCustomFields: true }],
+  ])(
+    'opens channel settings instead of the provider state string for %s channels',
+    async (_label, customFieldMetadata) => {
+      const navigate = vi.fn();
+
+      await reconnectChannel(
+        mocks.fetch,
+        { id: 'channel-1', identifier: 'bluesky', ...customFieldMetadata },
+        navigate
+      );
+
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledWith('/settings/channels');
+      expect(navigate).not.toHaveBeenCalledWith(expect.stringMatching(/channel-1|state/));
+    }
+  );
+
+  it.each([
     ['a non-OK response', response(false, { url: 'https://provider.example/oauth' })],
     ['a provider error', response(true, { err: true, url: 'https://provider.example/oauth' })],
     ['a missing URL', response(true, {})],
