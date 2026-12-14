@@ -25,7 +25,8 @@ export interface ImportFromPathResult {
   path: string;
   /** Best-effort removal of a copied object when the File row cannot be saved. */
   cleanup?: () => Promise<void>;
-  /** Best-effort removal of the source export after the File row is committed. */
+  /** Best-effort removal of an unreferenced source export after the File row
+   * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
 }
 
@@ -948,6 +949,19 @@ export class FileService {
         }
       },
       removeSource: async () => {
+        let referenced: boolean;
+        try {
+          referenced = await this._fileRepository.hasFileWithPath(orgId, filePath);
+        } catch (err) {
+          // Fail safe: if we cannot prove the source is unreferenced, keep it.
+          this._logger.warn(
+            `save-media skipped source cleanup ${filePath} for org=${orgId}: reference check failed: ${(err as Error).message}`
+          );
+          return;
+        }
+        // A path backing any File row (including a trashed, restorable row) is
+        // still live data — only remove one-time exports no row points at.
+        if (referenced) return;
         try {
           await source.adapter.removeFile(filePath);
         } catch (err) {

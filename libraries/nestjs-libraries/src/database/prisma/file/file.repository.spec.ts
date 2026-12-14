@@ -276,6 +276,29 @@ describe('FileRepository — metadata storage', () => {
       select: expect.objectContaining({ metadata: true }),
     }));
   });
+
+  it('detects a path reference from any row, including trashed files', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'trashed-1' });
+
+    await expect(
+      repo.hasFileWithPath('org-1', 'https://cdn.example.com/uploads/org-1/a.png'),
+    ).resolves.toBe(true);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        path: 'https://cdn.example.com/uploads/org-1/a.png',
+      },
+      select: { id: true },
+    });
+  });
+
+  it('reports no path reference when no row matches', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
+
+    await expect(repo.hasFileWithPath('org-1', '/uploads/none.png')).resolves.toBe(false);
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

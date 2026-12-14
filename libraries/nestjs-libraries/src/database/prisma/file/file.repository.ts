@@ -427,6 +427,22 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Whether any File row in the org still references this storage path.
+   * Includes trashed rows: soft-deleted files can be restored and still need
+   * their bytes. Used before cleaning up a cross-provider import's source.
+   */
+  async hasFileWithPath(org: string, filePath: string): Promise<boolean> {
+    const row = await this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        path: filePath,
+      },
+      select: { id: true },
+    });
+    return Boolean(row);
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {

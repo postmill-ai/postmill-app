@@ -987,7 +987,10 @@ describe('FileService — save-media path import', () => {
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     };
-    const service = new FileService({} as any, storage as any);
+    const repository = {
+      hasFileWithPath: vi.fn().mockResolvedValue(false),
+    };
+    const service = new FileService(repository as any, storage as any);
 
     const result = await service.importFromPath('org-1', filePath, 'folder-1');
 
@@ -1009,7 +1012,75 @@ describe('FileService — save-media path import', () => {
       'https://byo.example.com/org-1/copied.png',
     );
     await result.removeSource?.();
+    expect(repository.hasFileWithPath).toHaveBeenCalledWith('org-1', filePath);
     expect(source.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('keeps a source object still referenced by any existing File row', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/org-1/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    // Includes trashed rows: the repository lookup has no deletedAt filter.
+    const repository = {
+      hasFileWithPath: vi.fn().mockResolvedValue(true),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+
+    expect(repository.hasFileWithPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(source.removeFile).not.toHaveBeenCalled();
+    expect(destination.writeBuffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the source object when the reference check fails', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/org-1/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const repository = {
+      hasFileWithPath: vi.fn().mockRejectedValue(new Error('db unavailable')),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await expect(result.removeSource?.()).resolves.toBeUndefined();
+
+    expect(source.removeFile).not.toHaveBeenCalled();
   });
 
   it.each([
