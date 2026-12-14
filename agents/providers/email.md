@@ -65,6 +65,14 @@ Resend's svix pattern (`libraries/providers/resend/src/v1/email.adapter.ts:53-85
 - `verifyWebhook`: construct `new Webhook(process.env.EMAIL_WEBHOOK_SECRET || '')` (from the `svix` package) and call `wh.verify(rawBody.toString(), { 'svix-id', 'svix-timestamp', 'svix-signature' } from headers)`; any throw ⇒ `false`.
 - `parseWebhook`: `JSON.parse` the raw body, map provider event types to `EmailStatus` (`email.delivered` → `delivered`, `email.bounced` → `bounced`, …), return `[]` for unmapped types, and emit `{ providerMessageId: event.data.email_id, recipient: event.data.to?.[0], status, occurredAt: new Date() }`.
 
+Mailgun's body-signature pattern (`libraries/providers/mailgun/src/v1/email.adapter.ts:112-169`):
+
+- The signature is **not** in headers. Mailgun posts a JSON body with a top-level `signature` object `{ timestamp, token, signature }` alongside `event-data`.
+- `verifyWebhook`: fail closed when `EMAIL_WEBHOOK_SECRET` is unset. Reject a `signature.timestamp` outside a **12-hour** freshness window (Mailgun retries for ~8 hours and may reuse the original signature), then compute `hex(HMAC-SHA256(EMAIL_WEBHOOK_SECRET, timestamp + token))` and compare timing-safely. `EMAIL_WEBHOOK_SECRET` is the account's **HTTP webhook signing key** from the Mailgun Control Panel — it is explicitly not `EMAIL_API_KEY`.
+- Replay protection: the HMAC does not cover `event-data`, so after the signature matches `verifyWebhook` claims the token with Redis `SET key 1 EX 86400 NX`. A second post with the same token is rejected even when its `event-data` differs. The claim is shared across backend replicas; there is no in-process fallback.
+- `releaseWebhook`: deletes the token claim when `applyWebhookEvent` throws, so Mailgun's retry of a failed delivery is not rejected. `applyWebhookEvent` is idempotent, so re-applying events that succeeded before the failure is safe.
+- `parseWebhook`: `JSON.parse` the body and map `event-data.event` (`delivered`, `complained`, `opened`, `clicked`; `failed` + `severity: 'permanent'` → `bounced`) to `EmailStatus`.
+
 `EmailLogService.applyWebhookEvent()` (`libraries/nestjs-libraries/src/database/prisma/emails/email-log.service.ts:55`) matches on `(provider, providerMessageId)` and applies status precedence (`STATUS_PRECEDENCE`): out-of-order/lower-rank events are dropped, `bounced`/`complained` are terminal, `delivered` sets `deliveredAt`. Unknown message ids create a placeholder row. So your `parseWebhook` only needs accurate mapping — ordering is handled. SES is the exception on secret semantics: its `EMAIL_WEBHOOK_SECRET` is the SNS TopicArn and webhooks fail closed when unset (see `.env.example`).
 
 ## Database

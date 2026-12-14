@@ -33,8 +33,20 @@ export class EmailWebhooksController {
     }
 
     const events = adapter.parseWebhook(req.rawBody!, headers);
-    for (const e of events) {
-      await this._emailLog.applyWebhookEvent(adapter.name, e);
+    try {
+      for (const e of events) {
+        await this._emailLog.applyWebhookEvent(adapter.name, e);
+      }
+    } catch (error) {
+      // Release a replay claim so the provider's retry of a failed delivery is
+      // not rejected. applyWebhookEvent is idempotent, so re-applying already
+      // processed events before the failure is safe.
+      try {
+        await adapter.releaseWebhook?.(req.rawBody!, headers);
+      } catch {
+        // Preserve the original processing error.
+      }
+      throw error;
     }
 
     return { ok: true };
