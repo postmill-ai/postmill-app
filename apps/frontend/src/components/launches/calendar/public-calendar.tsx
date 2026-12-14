@@ -40,6 +40,8 @@ const stateLabel = (post: PublicCalendarPost) => {
   return post.state.toLowerCase();
 };
 
+const occurrenceKey = (post: PublicCalendarPost) => `${post.reference}:${post.publishDate}`;
+
 const PublicPostCard: React.FC<{
   post: PublicCalendarPost;
   selected: boolean;
@@ -100,7 +102,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
     startDate.toISOString(),
     endDate.toISOString(),
   );
-  const [selectedReference, setSelectedReference] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'approve' | 'request-changes' | null>(null);
@@ -108,10 +110,10 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
   const [actionError, setActionError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => startDate.add(index, 'day')), [startDate]);
-  const selectedPost = data?.posts.find((post) => post.reference === selectedReference) || null;
+  const selectedPost = data?.posts.find((post) => occurrenceKey(post) === selectedKey) || null;
 
   const selectPost = (post: PublicCalendarPost) => {
-    setSelectedReference(post.reference);
+    setSelectedKey(occurrenceKey(post));
     setActionError('');
     setActionMessage('');
   };
@@ -210,9 +212,9 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                       <div className="flex flex-col gap-[6px]">
                         {posts.map((post) => (
                           <PublicPostCard
-                            key={post.reference}
+                            key={occurrenceKey(post)}
                             post={post}
-                            selected={selectedReference === post.reference}
+                            selected={occurrenceKey(post) === selectedKey}
                             onSelect={() => selectPost(post)}
                           />
                         ))}
@@ -230,9 +232,9 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                       <h3 className="text-[13px] font-[600]">{day.format('dddd, MMM D')}</h3>
                       {posts.map((post) => (
                         <PublicPostCard
-                          key={post.reference}
+                          key={occurrenceKey(post)}
                           post={post}
-                          selected={selectedReference === post.reference}
+                          selected={occurrenceKey(post) === selectedKey}
                           onSelect={() => selectPost(post)}
                         />
                       ))}

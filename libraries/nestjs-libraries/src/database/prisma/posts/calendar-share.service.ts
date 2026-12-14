@@ -16,9 +16,10 @@ import {
   type CalendarShareTarget,
 } from './calendar-share.repository';
 
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
-const MAX_RANGE_MS = 92 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+const MAX_EXPIRY_MS = 365 * DAY_MS;
+const MAX_RANGE_MS = 92 * DAY_MS;
 
 export interface CalendarShareInput {
   scope: CalendarShareScope;
@@ -48,6 +49,7 @@ interface PostRecord {
   content: string;
   image: string | null;
   publishDate: Date;
+  intervalInDays: number | null;
   state: State;
   approvalStatus: string | null;
   clientApprovedBy: string | null;
@@ -238,16 +240,45 @@ export class CalendarShareService {
     };
   }
 
+  private _occurrencesInRange(posts: PostRecord[], start: Date, end: Date) {
+    return posts.flatMap((post) => {
+      if (!post.intervalInDays || post.intervalInDays <= 0) {
+        return [post];
+      }
+
+      const intervalMs = post.intervalInDays * DAY_MS;
+      const baseTime = post.publishDate.getTime();
+      const firstIndex = Math.max(
+        0,
+        Math.ceil((start.getTime() - baseTime) / intervalMs),
+      );
+      const occurrences = [];
+      for (let index = firstIndex; ; index++) {
+        const occurrenceTime = baseTime + index * intervalMs;
+        if (occurrenceTime > end.getTime()) break;
+        occurrences.push({ ...post, publishDate: new Date(occurrenceTime) });
+      }
+      return occurrences;
+    }).sort((a, b) =>
+      a.publishDate.getTime() - b.publishDate.getTime() || a.id.localeCompare(b.id)
+    );
+  }
+
   async getPublicCalendar(token: string, startDate: string, endDate: string) {
     const share = await this._activeShare(token);
     const { start, end } = this._range(startDate, endDate);
     const posts = await this._repository.listPublicPosts(share, start, end);
+    const occurrences = this._occurrencesInRange(
+      posts as unknown as PostRecord[],
+      start,
+      end,
+    );
     return {
       title: share.campaign?.name || share.brand?.name || 'All posts',
       scope: share.scope,
       expiresAt: share.expiresAt,
       approvalsEnabled: share.approvalsEnabled,
-      posts: (posts as unknown as PostRecord[]).map((post) => this._publicPost(share, post)),
+      posts: occurrences.map((post) => this._publicPost(share, post)),
     };
   }
 
