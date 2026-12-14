@@ -120,6 +120,95 @@ describe('FileRepository working-asset visibility (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('finds every live delivery preview page of one design and nothing else', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgId = `delivery-previews-org-${suffix}`;
+    const ids = {
+      pageOne: `delivery-page-one-${suffix}`,
+      pageTwo: `delivery-page-two-${suffix}`,
+      otherDesign: `delivery-other-design-${suffix}`,
+      deleted: `delivery-deleted-${suffix}`,
+      ordinary: `delivery-ordinary-${suffix}`,
+    };
+
+    try {
+      await prisma.organization.create({ data: { id: orgId, name: 'Delivery previews org' } });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: ids.pageOne,
+            organizationId: orgId,
+            name: 'page-1.png',
+            path: '/uploads/delivery/page-1.png',
+            createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            metadata: {
+              aiDesignerDelivery: 'preview',
+              designId: 'design-1',
+              pageIndex: 0,
+            },
+          },
+          {
+            id: ids.pageTwo,
+            organizationId: orgId,
+            name: 'page-2.png',
+            path: '/uploads/delivery/page-2.png',
+            createdAt: new Date('2026-01-01T00:00:01.000Z'),
+            metadata: {
+              aiDesignerDelivery: 'preview',
+              designId: 'design-1',
+              pageIndex: 1,
+            },
+          },
+          {
+            id: ids.otherDesign,
+            organizationId: orgId,
+            name: 'other-design.png',
+            path: '/uploads/delivery/other-design.png',
+            metadata: {
+              aiDesignerDelivery: 'preview',
+              designId: 'design-2',
+              pageIndex: 0,
+            },
+          },
+          {
+            id: ids.deleted,
+            organizationId: orgId,
+            name: 'page-1-old.png',
+            path: '/uploads/delivery/page-1-old.png',
+            deletedAt: new Date('2026-01-02T00:00:00.000Z'),
+            metadata: {
+              aiDesignerDelivery: 'preview',
+              designId: 'design-1',
+              pageIndex: 0,
+            },
+          },
+          {
+            id: ids.ordinary,
+            organizationId: orgId,
+            name: 'user-upload.png',
+            path: '/uploads/delivery/user-upload.png',
+            metadata: { source: 'upload' },
+          },
+        ],
+      });
+
+      const rows = await repository.findAiDesignerDeliveryPreviews(orgId, 'design-1');
+
+      expect(rows).toEqual([
+        { id: ids.pageOne, path: '/uploads/delivery/page-1.png' },
+        { id: ids.pageTwo, path: '/uploads/delivery/page-2.png' },
+      ]);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
 });
 
 describe('FileRepository stable pagination (integration)', () => {

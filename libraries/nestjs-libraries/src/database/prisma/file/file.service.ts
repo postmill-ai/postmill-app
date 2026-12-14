@@ -408,6 +408,14 @@ export class FileService {
     );
   }
 
+  /**
+   * The live delivery previews a design last registered — one `File` row per
+   * page, stamped by `AiDesignerSaverService.registerPreviews`.
+   */
+  findAiDesignerDeliveryPreviews(org: string, designId: string) {
+    return this._fileRepository.findAiDesignerDeliveryPreviews(org, designId);
+  }
+
   // ── Folder Operations ────────────────────────────────────────
 
   async createFolder(org: string, data: {
