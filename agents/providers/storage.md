@@ -29,6 +29,8 @@ export interface StorageCapability extends StorageUploadProvider {
 
 `StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input without the image/video-only `uploadFile` path.
 
+`uploadSimple` accepts a data URL or a remote URL. Every adapter must read a remote body through `readRemoteUploadBody` (`kernel/src/domains/storage-helpers.ts`), not `response.arrayBuffer()`: it enforces a running 20 MB cap (`DEFAULT_REMOTE_UPLOAD_MAX_BYTES`), aborting before the whole oversized body is allocated. Exceeding the cap throws `UploadValidationError`, the same error an unsupported type raises.
+
 ## Fast path: `makeS3StorageModule`
 
 `libraries/providers/kernel/src/domains/storage-helpers.ts` exports `S3StorageBase` (full `StorageCapability` over `@aws-sdk/client-s3`: mime-sniffed uploads, `HeadBucket` test, paginated list/usage) and the module factory:
@@ -40,10 +42,16 @@ export interface S3StorageModuleConfig {
   credentialFields: CredentialField[];
   resolveRegion?: (region: string | undefined) => string;
   resolveEndpoint?: (region: string, endpoint: string | undefined) => string | undefined;
+  credentialMap?: {                   // vendor key names -> S3 client authentication keys
+    accessKeyId: string;
+    secretAccessKey: string;
+  };
 }
 ```
 
 The returned capability lazily constructs `S3StorageBase` on first use (`create()` never throws — required for conformance) and validates required `credentialFields` before constructing. `region`/`bucket`/`endpoint`/`publicUrl` arrive via `ctx.extras` (see DB section); credentials via `ctx.credentials`; outbound HTTP for `uploadSimple` via `ctx.fetch` (SafeFetchPort — never import bare `fetch`).
+
+`credentialMap` defaults to the standard `accessKeyId`/`secretAccessKey` pair. Declare it when the vendor names the same credentials differently (Backblaze B2 uses `keyId`/`applicationKey`): the form, required-field validation and encrypted persistence all use the declared names, and the factory translates them into the S3 client's authentication fields when it constructs the adapter. Never make the form submit one set of names while the adapter reads another.
 
 Complete minimal package, modeled on `libraries/providers/backblaze-b2`:
 
@@ -135,7 +143,7 @@ Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql
 | `mounted`, `quotaBytes`, `defaultFolderId`, `accountFingerprint` | Mount/quota/folder binding; `@@unique([organizationId, accountFingerprint])` |
 | `lastHealthCheck`, `lastHealthError` | Written by `testConnection` flows |
 
-Mount semantics: `StorageService.createAndTestConfig` **auto-mounts** a non-LOCAL config once its connection test passes (same `mount()` flow as the UI's Mount button — `mounted: true` plus the mount-root `FileFolder`, audited); a failed test rolls the row back instead. A config then stays mounted until an explicit unmount — no health-check or other path flips the flag. The Mount/Unmount buttons in the settings UI remain for previously-unmounted configs and for taking a config offline.
+Mount semantics: `StorageService.createAndTestConfig` **auto-mounts** a non-LOCAL config once its connection test passes (same `mount()` flow as the UI's Mount button — `mounted: true` plus the mount-root `FileFolder`, audited); a failed test rolls the row back instead. A config then stays mounted until an explicit unmount — no health-check or other path flips the flag. The Mount/Unmount buttons in the settings UI remain for previously-unmounted configs and for taking a config offline. A client-supplied `storageProviderId` on folder creation is validated by `StorageService.assertFolderProviderBinding`: it must be an org-owned **mounted** config, and the folder must be a root; mount roots are otherwise created only by `mount()`.
 
 The operator-selected platform base is separate from these rows: `STORAGE_PROVIDER=local|s3` (default `local`) controls root/unmounted files and generated media. `StorageService.getBaseAdapterForOrg` resolves that base through the kernel; the backward-compatible `getLocalAdapterForOrg` delegates to it. Explicit provider-bound folders still win. Platform S3 resolution adds `tenantId` and `legacyPublicUrl` extras so objects are tenant/date partitioned, usage is tenant-scoped, and old `/uploads` URLs remain readable. Platform writes with `configId: null` always retain the hosted-storage quota; BYO provider quotas remain config-scoped.
 

@@ -85,6 +85,22 @@ describe('shortlinksDescriptor', () => {
       );
       expect(JSON.parse(JSON.stringify(body))).toEqual({ credentials: { apiKey: 'k' } });
     });
+
+    it('omits credentials when the edit form was left untouched', () => {
+      const body = shortlinksDescriptor.form.buildTestBody!(baseState(), {} as any);
+      // Omitting the key lets the backend validate the decrypted stored config.
+      expect(body).not.toHaveProperty('credentials');
+      expect(JSON.parse(JSON.stringify(body))).toEqual({});
+    });
+
+    it('omits blank credentials while keeping the seeded domain', () => {
+      const body = shortlinksDescriptor.form.buildTestBody!(
+        baseState({ credentials: { apiKey: '' }, extra: { customDomain: 'go.x.com' } }),
+        {} as any,
+      );
+      expect(body).not.toHaveProperty('credentials');
+      expect(body.customDomain).toBe('go.x.com');
+    });
   });
 
   describe('seedState', () => {

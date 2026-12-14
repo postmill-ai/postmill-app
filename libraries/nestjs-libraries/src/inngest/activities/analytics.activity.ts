@@ -53,6 +53,13 @@ export type ChannelSnapshotIntegrationRef = {
 const CHANNEL_DAYS_BACK = 7;
 const POST_SNAPSHOT_BATCH_SIZE = 500;
 
+// Identity a short link is recorded with (ShortLink.provider/providerVersion).
+// Config rows use the same identity, so this key maps a link group to the
+// configuration that can actually query it.
+function shortLinkKey(provider: string, version: string): string {
+  return `${provider}@${version}`;
+}
+
 // 6.9: structured "your week in numbers" summary returned by buildWeeklySummary.
 export interface WeeklyAnalyticsSummary {
   orgId: string;
@@ -414,9 +421,10 @@ export class AnalyticsActivity {
 
   // ── Weekly "your week in numbers" summary (6.9) ──
   // Composes this-week-vs-last-week FLOW-metric totals from two non-overlapping
-  // 7-day windows of channel snapshots (grouped/summed here — never through
-  // AnalyticsService), plus a top post, the best channel, and a one-line anomaly
-  // recap, then fires the weekly `analytics`-category digest notification. Only
+  // 7-day windows of complete days of channel snapshots (grouped/summed here —
+  // never through AnalyticsService), plus a top post, the best channel, and a
+  // one-line anomaly recap, then fires the weekly `analytics`-category digest
+  // notification. Only
   // reads existing repo methods. Non-fatal: never throws, so it can ride the
   // daily sweep as a swallowed step.
   async buildWeeklySummary(
@@ -431,11 +439,16 @@ export class AnalyticsActivity {
         integrations.map((i) => [i.id, i.name || 'a channel'])
       );
 
-      // Two non-overlapping 7-day windows: the trailing week vs the week before.
-      const thisFrom = dayjs().subtract(6, 'day').startOf('day').toDate();
-      const thisTo = dayjs().endOf('day').toDate();
-      const lastFrom = dayjs().subtract(13, 'day').startOf('day').toDate();
-      const lastTo = dayjs().subtract(7, 'day').endOf('day').toDate();
+      // Two non-overlapping 7-day windows of COMPLETE days: the week ending
+      // yesterday vs the week before it. This runs during the 02:00 UTC sweep,
+      // when today's provider data is only a ~2-hour partial day. Ending the
+      // window at `endOf('day')` today would compare that partial day against a
+      // full prior weekday and can fabricate a week-over-week decline even when
+      // completed-day activity is flat. Yesterday is the newest complete day.
+      const thisFrom = dayjs().subtract(7, 'day').startOf('day').toDate();
+      const thisTo = dayjs().subtract(1, 'day').endOf('day').toDate();
+      const lastFrom = dayjs().subtract(14, 'day').startOf('day').toDate();
+      const lastTo = dayjs().subtract(8, 'day').endOf('day').toDate();
 
       const [thisWeekRows, lastWeekRows] = await Promise.all([
         this._analyticsService.getSnapshots(
@@ -452,24 +465,37 @@ export class AnalyticsActivity {
         ),
       ]);
 
-      // Sum FLOW metrics only — stock metrics (followers) aren't meaningfully
-      // summed across a window.
+      // Aggregate FLOW metrics only — stock metrics (followers) aren't
+      // meaningfully summed across a window. Counts sum; percentages average so
+      // the weekly digest stays on the metric's own scale.
       const isFlow = (metric: string) =>
         (METRIC_REGISTRY[metric]?.kind ?? 'flow') !== 'stock';
+      const isPercent = (metric: string) =>
+        METRIC_REGISTRY[metric]?.format === 'percent';
 
-      const sumByMetric = (
+      const aggregateByMetric = (
         rows: { metric: string; value: number }[]
       ): Map<string, number> => {
-        const m = new Map<string, number>();
+        const totals = new Map<string, { sum: number; count: number }>();
         for (const r of rows) {
           if (!isFlow(r.metric)) continue;
-          m.set(r.metric, (m.get(r.metric) || 0) + r.value);
+          const current = totals.get(r.metric) || { sum: 0, count: 0 };
+          current.sum += r.value;
+          current.count += 1;
+          totals.set(r.metric, current);
+        }
+        const m = new Map<string, number>();
+        for (const [metric, { sum, count }] of totals) {
+          m.set(
+            metric,
+            isPercent(metric) && count > 0 ? sum / count : sum
+          );
         }
         return m;
       };
 
-      const thisByMetric = sumByMetric(thisWeekRows);
-      const lastByMetric = sumByMetric(lastWeekRows);
+      const thisByMetric = aggregateByMetric(thisWeekRows);
+      const lastByMetric = aggregateByMetric(lastWeekRows);
 
       const metrics = Array.from(thisByMetric.entries())
         .map(([metric, thisWeek]) => {
@@ -488,10 +514,11 @@ export class AnalyticsActivity {
         })
         .sort((a, b) => b.thisWeek - a.thisWeek);
 
-      // Best channel: largest summed flow value this week.
+      // Best channel: largest summed flow count this week. Percent metrics are
+      // levels, not additive events, so they must not inflate a channel's total.
       const byIntegration = new Map<string, number>();
       for (const r of thisWeekRows) {
-        if (!isFlow(r.metric)) continue;
+        if (!isFlow(r.metric) || isPercent(r.metric)) continue;
         byIntegration.set(
           r.integrationId,
           (byIntegration.get(r.integrationId) || 0) + r.value
@@ -540,8 +567,14 @@ export class AnalyticsActivity {
         const anomalies = await this._analyticsService.listAnomalies(orgId, {
           limit: 5,
         });
+        // The daily sweep flags each day's alerts on the previous complete day,
+        // so the alert raised on this window's first day (last Monday) is about
+        // the Sunday before it and was already counted in last week's digest.
+        // Start the recap after that sweep so a shift in the window does not
+        // double-count it.
+        const flaggedFrom = dayjs(thisFrom).add(1, 'day');
         const weekAnoms = anomalies.filter((a: any) =>
-          dayjs(a.createdAt).isAfter(dayjs(thisFrom))
+          dayjs(a.createdAt).isAfter(flaggedFrom)
         );
         if (weekAnoms.length > 0) {
           anomalyRecap = `${weekAnoms.length} analytics alert${
@@ -727,40 +760,94 @@ export class AnalyticsActivity {
   }
 
   async collectShortLinkSnapshots(orgId: string): Promise<void> {
-    const active = await this._shortLinkSettingsService.getActiveProvider(orgId);
-    if (!active) return;
-
-    let adapter;
-    try {
-      adapter = this._resolution.resolveShortLink(active.identifier, {
-        version: active.version ?? 'v1',
-        credentials: active.credentials || {},
-        orgId,
-      });
-    } catch {
-      return;
-    }
-    if (!adapter) return;
-    if (!adapter.capabilities.statistics) return;
-    if (!adapter.linkStatistics) return;
+    const configs = await this._shortLinkSettingsService.getCollectionConfigs(orgId);
+    if (configs.length === 0) return;
 
     const links = await this._shortLinkSettingsService.getLinksForOrg(orgId);
     if (links.length === 0) return;
 
+    // A link belongs to the provider+version that created it. The org may have
+    // switched its active provider since, so group by that recorded identity
+    // and resolve each group through its own stored configuration. When an org
+    // carries more than one row for the same provider+version, prefer the
+    // active one (the row link creation itself uses).
+    const configByKey = new Map<string, (typeof configs)[number]>();
+    for (const config of configs) {
+      const key = shortLinkKey(config.identifier, config.version);
+      const existing = configByKey.get(key);
+      if (!existing || (config.isActive && !existing.isActive)) {
+        configByKey.set(key, config);
+      }
+    }
+
+    const linksByKey = new Map<string, typeof links>();
+    for (const link of links) {
+      const key = shortLinkKey(link.provider, link.providerVersion ?? 'v1');
+      const group = linksByKey.get(key);
+      if (group) {
+        group.push(link);
+      } else {
+        linksByKey.set(key, [link]);
+      }
+    }
+
     const batchSize = 20;
     const today = dayjs().startOf('day').toDate();
 
-    try {
-      for (let i = 0; i < links.length; i += batchSize) {
-        const batch = links.slice(i, i + batchSize);
+    for (const [key, providerLinks] of linksByKey) {
+      const config = configByKey.get(key);
+      if (!config) {
+        // The recorded configuration is gone (provider removed or version
+        // retired). Never submit these links to another provider — that would
+        // produce misleading zero-click snapshots.
+        this.logger.debug(
+          `AnalyticsActivity: no stored short-link configuration for ${key} in org ${orgId}; skipping ${providerLinks.length} link(s)`,
+        );
+        continue;
+      }
+
+      let adapter;
+      try {
+        adapter = this._resolution.resolveShortLink(config.identifier, {
+          version: config.version,
+          credentials: config.credentials || {},
+          orgId,
+        });
+      } catch (err) {
+        this.logger.warn(
+          `AnalyticsActivity: short-link provider ${key} unavailable for org ${orgId}: ${(err as Error).message}`,
+        );
+        continue;
+      }
+      if (!adapter) continue;
+      if (!adapter.capabilities.statistics) continue;
+      if (!adapter.linkStatistics) continue;
+
+      const credentials = config.credentials || {};
+      const hasRequiredCredentials = adapter.credentialFields
+        .filter((field) => field.required)
+        .every(
+          (field) =>
+            typeof credentials[field.key] === 'string' &&
+            credentials[field.key].trim().length > 0,
+        );
+      if (!hasRequiredCredentials) {
+        this.logger.debug(
+          `AnalyticsActivity: short-link configuration for ${key} in org ${orgId} is missing required credentials; skipping ${providerLinks.length} link(s)`,
+        );
+        continue;
+      }
+
+      for (let i = 0; i < providerLinks.length; i += batchSize) {
+        const batch = providerLinks.slice(i, i + batchSize);
         const shortUrls = batch.map((l) => l.shortUrl);
 
         try {
           const stats = await adapter.linkStatistics(
             {
               orgId,
-              credentials: active.credentials || {},
-              customDomain: active.customDomain || undefined,
+              credentials,
+              customDomain: config.customDomain || undefined,
             },
             shortUrls,
           );
@@ -786,14 +873,10 @@ export class AnalyticsActivity {
           await this._shortLinkSettingsService.upsertSnapshotsBatch(rows);
         } catch (err) {
           this.logger.warn(
-            `AnalyticsActivity: short-link snapshot batch failed for org ${orgId}, provider ${active.identifier}: ${(err as Error).message}`,
+            `AnalyticsActivity: short-link snapshot batch failed for org ${orgId}, provider ${config.identifier}: ${(err as Error).message}`,
           );
         }
       }
-    } catch (err) {
-      this.logger.warn(
-        `AnalyticsActivity: short-link snapshot collection failed for org ${orgId}: ${(err as Error).message}`,
-      );
     }
   }
 

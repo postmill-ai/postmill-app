@@ -21,6 +21,7 @@ export class TinyccAdapter implements ShortLinkCapability {
   };
 
   private readonly apiBase = 'https://tiny.cc/api';
+  private readonly apiV3Base = 'https://tinycc.com/tiny/api/3';
 
   resolveDomain(ctx: ShortLinkContext): string {
     return ctx.customDomain || this.defaultDomain;
@@ -28,17 +29,31 @@ export class TinyccAdapter implements ShortLinkCapability {
 
   async validateCredentials(ctx: ShortLinkContext): Promise<{ ok: boolean; error?: string }> {
     try {
-      const params = new URLSearchParams({
-        login: ctx.credentials.login,
-        apiKey: ctx.credentials.apiKey,
-        url: 'https://example.com/validate',
+      // Read-only account lookup on the current v3 API. The legacy /shorten
+      // probe minted a real link just to verify the credentials.
+      const response = await this._fetch(`${this.apiV3Base}/account`, {
+        method: 'GET',
+        headers: {
+          'X-Tinycc-User': ctx.credentials.login,
+          'X-Tinycc-Key': ctx.credentials.apiKey,
+          'Accept': 'application/json',
+        },
       });
-      const response = await this._fetch(`${this.apiBase}/shorten?${params.toString()}`, { method: 'GET' });
-      const data = (await response.json()) as any;
-      if (data?.error?.code === '0' || data?.error?.msg === 'ok') {
+      const text = await response.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // Non-JSON error page from the provider; surface the raw prefix below.
+      }
+      if (!response.ok) {
+        const message = data?.error?.message || text.slice(0, 200) || `HTTP ${response.status}`;
+        return { ok: false, error: `Tiny.cc error: ${message}` };
+      }
+      if (Number(data?.error?.code) === 0) {
         return { ok: true };
       }
-      return { ok: false, error: `Tiny.cc error: ${data?.error?.msg || 'Unknown error'} (code: ${data?.error?.code})` };
+      return { ok: false, error: `Tiny.cc error: ${data?.error?.message || 'Unknown error'} (code: ${data?.error?.code})` };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Failed to validate Tiny.cc credentials' };
     }

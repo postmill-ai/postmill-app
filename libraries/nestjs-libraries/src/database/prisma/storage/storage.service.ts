@@ -13,6 +13,11 @@ import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/pri
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 
+// Synthetic id presented for the implicit platform LOCAL provider when the org has no
+// explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
+// a real foreign-key value (MediaProviderConfig.storageProviderId = null means LOCAL).
+export const VIRTUAL_LOCAL_STORAGE_PROVIDER_ID = '__virtual_local__';
+
 type StorageConfigRow = {
   id: string;
   organizationId: string;
@@ -133,7 +138,7 @@ export class StorageService {
 
     if (!configs.some((c) => c.type === StorageProviderType.LOCAL)) {
       results.unshift({
-        id: '__virtual_local__',
+        id: VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
         organizationId: orgId,
         type: StorageProviderType.LOCAL,
         name: 'Local Storage',
@@ -472,7 +477,7 @@ export class StorageService {
     }
 
     return this.#buildAdapter({
-      id: '__virtual_local__',
+      id: VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
       organizationId: orgId,
       type: StorageProviderType.LOCAL,
       version: 'v1',
@@ -678,6 +683,18 @@ export class StorageService {
       lastId = media.id;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
+
+        // Enforce the destination's applicable quota (BYO config quota or the
+        // hosted cap for Postmill Storage) before writing. The rejection is
+        // per-file, so over-quota objects stay on the source while the rest of
+        // the batch can still migrate.
+        await this.assertWithinProviderQuota(
+          targetAdapter,
+          orgId,
+          buffer.length,
+          target.id
+        );
+
         const newPath = await targetAdapter.writeBuffer(buffer, media.type);
 
         // Verify the target object is complete before destroying the source (#51).
@@ -710,6 +727,23 @@ export class StorageService {
       nextCursor: done ? undefined : lastId,
       done,
     };
+  }
+
+  /**
+   * Validate that a client-supplied `storageProviderId` may be written onto a
+   * FileFolder. Only an org-owned, mounted config may become a mount root:
+   * mount() is the audited flow that creates them, and an unmounted config's
+   * bucket must not receive uploads through a hand-made folder binding. A
+   * foreign id is a 404 (never echo another org's config).
+   */
+  async assertFolderProviderBinding(id: string, orgId: string) {
+    const config = await this.#getOrgScopedConfig(id, orgId);
+    if (!config.mounted) {
+      throw new BadRequestException(
+        'Cannot bind a folder to a storage provider that is not mounted. Mount it first.'
+      );
+    }
+    return config;
   }
 
   async mount(id: string, orgId: string) {
@@ -766,7 +800,7 @@ export class StorageService {
         usage = null;
       }
       providerUsage.push({
-        id: localCard?.id || '__virtual_local__',
+        id: localCard?.id || VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
         name: 'Postmill Storage',
         usageBytes: usage,
       });

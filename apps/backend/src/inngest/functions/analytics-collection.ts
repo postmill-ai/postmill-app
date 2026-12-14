@@ -130,10 +130,12 @@ export const createAnalyticsSyncOrg = (analyticsActivity: AnalyticsActivity) =>
 
       // 6.9: fire the weekly "your week in numbers" digest once per week per org,
       // on Monday (UTC — the sweep's cron is TZ=UTC), after the sweep so the
-      // numbers include the freshest snapshots. The day check runs inside the
-      // step so it's memoized on replay; the activity is itself non-fatal and the
-      // step swallows errors, so this can never fail the sweep. Respects the
-      // `analytics` category preference automatically (via NotificationService).
+      // numbers include the freshest COMPLETE-day snapshots (the activity
+      // excludes today's partial day from both windows). The day check runs
+      // inside the step so it's memoized on replay; the activity is itself
+      // non-fatal and the step swallows errors, so this can never fail the
+      // sweep. Respects the `analytics` category preference automatically (via
+      // NotificationService).
       await step
         .run('weekly-summary', () => {
           if (dayjs.utc().day() !== 1) return Promise.resolve();

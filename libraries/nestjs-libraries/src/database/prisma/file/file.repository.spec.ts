@@ -651,3 +651,51 @@ describe('FileRepository — Designer export provenance', () => {
     }));
   });
 });
+
+describe('FileRepository — getFolderTree provider scoping (KAN-1435)', () => {
+  it('strips a provider row that belongs to another org', async () => {
+    const { repo, model } = makeRepo();
+    model.file.groupBy = vi.fn().mockResolvedValue([]);
+    model.fileFolder.findMany.mockResolvedValue([
+      {
+        id: 'own-folder',
+        name: 'Own',
+        parentId: null,
+        storageProviderId: 'own-provider',
+        storageProvider: {
+          id: 'own-provider',
+          organizationId: 'org-1',
+          type: 'CLOUDFLARE_R2',
+          name: 'My R2',
+        },
+        _count: { files: 0, children: 0 },
+      },
+      {
+        id: 'foreign-folder',
+        name: 'Foreign',
+        parentId: null,
+        storageProviderId: 'foreign-provider',
+        storageProvider: {
+          id: 'foreign-provider',
+          organizationId: 'org-2',
+          type: 'S3',
+          name: 'Someone else',
+        },
+        _count: { files: 0, children: 0 },
+      },
+    ]);
+
+    const tree = await repo.getFolderTree('org-1');
+    const own = tree.find((folder: any) => folder.id === 'own-folder');
+    const foreign = tree.find((folder: any) => folder.id === 'foreign-folder');
+
+    expect(own.storageProvider).toEqual({
+      id: 'own-provider',
+      type: 'CLOUDFLARE_R2',
+      name: 'My R2',
+    });
+    expect(own.storageProviderId).toBe('own-provider');
+    expect(foreign.storageProvider).toBeNull();
+    expect(foreign.storageProviderId).toBeNull();
+  });
+});

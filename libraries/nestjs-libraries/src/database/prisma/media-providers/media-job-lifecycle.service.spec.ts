@@ -617,6 +617,29 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
     });
 
+    it('treats the synthetic __virtual_local__ id as the local/base adapter', async () => {
+      const { service, jobs, pollJob, orgSettings, storageService, mediaRepository } = makeService();
+      jobs.set('job-1', makeJob());
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: '__virtual_local__',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(storageService.getLocalAdapterForOrg).toHaveBeenCalledWith('org-1', true);
+      expect(storageService.getAdapter).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          metadata: expect.objectContaining({ storageProviderId: null }),
+        }),
+      );
+      expect(jobs.get('job-1')!.status).toBe('completed');
+    });
+
     it('decodes data: URI artifacts without fetching', async () => {
       const { service, jobs, pollJob, storageAdapter } = makeService();
       jobs.set('job-1', makeJob());

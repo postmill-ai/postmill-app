@@ -11,7 +11,7 @@ with one `video_export` credit charged. Sibling docs: `agents/backend.md`,
 | Op | Job marker | What it does | Entry |
 |---|---|---|---|
 | `design` | `provider = 'chromium-ffmpeg'` | Encodes a Designer timeline composition (headless Chromium frame capture → FFmpeg) to mp4/webm/gif/animated-webp + thumbnail | `POST /design/render-video` → `VideoRenderService.enqueueRender` |
-| `merge` | `model = 'local/ffmpeg-merge'` | FFmpeg trim + xfade merge of stored clips | Replicate-studio clip-merge flow → `ReplicateRunnerService` (~line 450) resolves clips host-side into the workdir, then `VideoRenderService.enqueueMerge` |
+| `merge` | `model = 'local/ffmpeg-merge'`, `creditType = 'video_export'` | FFmpeg trim + xfade merge of stored clips | `POST /media/replicate/merge` (MEDIA + VIDEO_EXPORTS billing gate) → `ReplicateRunnerService.runMerge` resolves clips host-side into the workdir and creates a `video_export` job, then `VideoRenderService.enqueueMerge` |
 | template preview | `provider = 'chromium-ffmpeg'`, `creditType = 'none'`, payload carries `templateId` | Cheap animated-WebP thumbnail for a video-mode template (first 3 s, 12 fps, 0.5× scale) | Automatic fire-and-forget from `DesignTemplateController` create/update → `VideoRenderService.enqueueTemplatePreview` |
 
 ## Template animated previews
@@ -30,10 +30,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
   reduced `fps` (12) and `scale` (0.5) ride the existing payload/spec fields.
 - **No credit.** The job is created with `creditType: 'none'` (`NO_CREDIT` in
   video-render.service.ts) and `MediaJobsActivity.processRenderJob` skips
-  `recordCredit` for it. The sentinel exists because merge jobs run with a NULL
-  creditType and ARE charged — never switch to a null-means-free rule. The
-  VIDEO_EXPORTS in-flight gate (`countInFlightVideoExports`) counts only
-  `creditType = 'video_export'` rows, so previews hold no entitlement slot.
+  `recordCredit` for it. The sentinel exists because every other local render
+  (design exports and merges, both `video_export`) IS charged — never switch to
+  a null-means-free rule. The VIDEO_EXPORTS in-flight gate
+  (`countInFlightVideoExports`) counts only `creditType = 'video_export'` rows,
+  so previews hold no entitlement slot.
 - **Completion links the thumbnail.** The payload's `templateId` routes the
   completion in `processVideoRender`: the animated WebP is stored via
   `completeJobWithBuffer` with `metadata.internal = 'design-preview'` (hidden
@@ -47,10 +48,14 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
 
 ## Job flow
 
-1. **HTTP entry** — `apps/backend/src/api/routes/design.controller.ts`:
-   `POST /design/render-video` gated by `@CheckPolicies(Create MEDIA, Create VIDEO_EXPORTS)`
-   (billing; the `VIDEO_EXPORTS` check counts used credits **plus in-flight renders**) and
-   `@RequirePermission('media', 'create')`. Status polling: `GET /design/render-video/:jobId`
+1. **HTTP entry** — `apps/backend/src/api/routes/design.controller.ts` and
+   `apps/backend/src/api/routes/replicate-studio.controller.ts`:
+   `POST /design/render-video` and `POST /media/replicate/merge` are both gated by
+   `@CheckPolicies(Create MEDIA, Create VIDEO_EXPORTS)` (billing; the `VIDEO_EXPORTS`
+   check counts used credits **plus in-flight renders**) and
+   `@RequirePermission('media', 'create')`. A merge creates its job with
+   `creditType: 'video_export'`, so pending/processing merges reserve an in-flight slot
+   exactly like a Designer export. Status polling: `GET /design/render-video/:jobId`
    (org-scoped `getJob` — a foreign job id returns null, not data). While a job is
    `processing`, the endpoint reads the real frame-capture progress
    (`video-render:progress:<jobId>`) and returns a true percent; the static 50 midpoint
@@ -63,7 +68,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      `validateVideoComposition` bounds
      (dims ≤ `MAX_DIMENSION`, fps ≤ 240, `MAX_TRACKS`, `MAX_CLIPS_PER_TRACK` from
      `media/designer-doc/designer-doc.limits.ts`) — a resource-DoS guard on input that
-     drives Puppeteer/FFmpeg. The bounds apply to the EFFECTIVE render: the optional
+     drives Puppeteer/FFmpeg. Clip speeds and speed-curve point speeds are also checked
+     before rendering: a clip speed is either `0` (the Freeze Frame hold sentinel) or
+     `MIN_SPEED`..`MAX_SPEED` (`0.1`–`10`), and speed-curve points use the same
+     `0.1`–`10` range. The FFmpeg mixer's `atempoChain` re-guards the tempo and bounds
+     the filter chain, so a malformed composition can never grow the audio filtergraph
+     without limit. The bounds apply to the EFFECTIVE render: the optional
      `scale` (0.25–4 resolution multiplier) and `fps` (24|30|60 override) DTO fields
      are folded into the composition copy before validation, and ride the payload +
      `DesignRenderJobSpec.options.scale` through to the encoder. The stored document is

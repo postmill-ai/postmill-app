@@ -3,6 +3,7 @@ import { ProviderMetadata } from './domains/metadata';
 import {
   EncryptionPort,
   LoggerPort,
+  RedisPort,
   SafeFetchPort,
   TelemetryPort,
 } from './ports';
@@ -14,6 +15,8 @@ export interface ProviderRuntimeContext {
   fetch: SafeFetchPort;
   logger: LoggerPort;
   telemetry: TelemetryPort;
+  /** Shared Redis client for cross-replica provider state (optional in tests). */
+  redis?: RedisPort;
   orgId?: string;
   /** Domain-specific extras (e.g. full StorageProviderConfig). */
   extras?: Record<string, unknown>;

@@ -69,6 +69,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `TEMPLATE_STORE_URL` is itself loopback HTTP; this supports the documented two-repo local
   acceptance flow without permitting loopback redirects from a public store or relaxing any
   other `safeFetch` caller. The CIDR allowlist and DNS-pinned dispatcher still apply.
+- **Bound remote bodies by streaming, not by `Content-Length` alone.** Storage
+  `uploadSimple` remote reads go through `readRemoteUploadBody` (20 MB running cap) so a
+  malicious picture host with a missing/false header cannot exhaust the backend heap.
 
 ## Secrets at rest — EncryptionService
 
@@ -161,7 +164,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   granting org). It is never in the omitted-`scope` default (identity scopes only),
   is persisted on the grant at consent time, and is re-checked from the stored grant
   on every call — a revoked grant or expired token fails closed
-  (`FederationRepository.findByAccessToken`).
+  (`FederationRepository.findByAccessToken`). Consent and install also resolve the
+  granting member's **current** `media:create`/`media:manage` through `RolesService`
+  (the `OrgRbacGuard` path), so a read-only member cannot grant it and a later role
+  downgrade or removed/disabled membership closes existing tokens (`403 access_denied`).
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
@@ -193,7 +199,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   lifetime, so back-navigation does not trigger another render and HTTP remains `private, no-store`.
   Team Can
   view is a read-only route, not an ACL for teammates who already have edit permission. Re-enabling a
-  disabled link rotates its token and clears approval; every document update atomically clears approval
+  disabled link rotates its token once (conditional write; concurrent re-enables reuse the persisted
+  token) and clears approval; every document update atomically clears approval
   for the new revision while retaining comments. Organization import regenerates and disables
   DesignShare tokens while retaining feedback.
 
@@ -263,8 +270,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   (reads user messages out of the `{ method, params, body }` single-route envelope), and the
   model itself — the route builds `new CopilotRuntime({ agents: { default: new BuiltInAgent({
   model }) } })` on `AIModelProvider.governedLanguageModel('agent', orgId)`, which carries the
-  budget check + usage recording and prompt guardrails + telemetry
-  (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`). **No CopilotKit service
+  budget check + usage recording and prompt/output guardrails + telemetry for both
+  `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
+  **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry
   POSTMILL-APP-D) — never reintroduce one.

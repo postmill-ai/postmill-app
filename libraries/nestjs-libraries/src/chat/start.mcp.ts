@@ -590,7 +590,10 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: token,
+        // Never seed the request correlation id with the credential: the OTel
+        // span processor stamps requestId onto every span (`request.id`), which
+        // would export the bearer token to the telemetry backend.
+        requestId: randomUUID(),
         auth: auth.org,
         userId: auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -685,7 +688,9 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: token,
+        // Never seed the request correlation id with the credential (see the
+        // /mcp-oauth comment above).
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -721,7 +726,9 @@ export const startMcp = async (app: INestApplication) => {
       return;
     }
 
-    const rateLimitKey = `mcp-id:${req.params.id}`;
+    // Hash the path API key: the ioredis instrumentation serializes command
+    // arguments into `db.statement`, so a raw key here would reach telemetry.
+    const rateLimitKey = `mcp-id:${createHash('sha256').update(req.params.id as string).digest('hex')}`;
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;
@@ -780,7 +787,8 @@ export const startMcp = async (app: INestApplication) => {
     fixAcceptHeader(req);
     await runWithContext(
       {
-        requestId: id,
+        // `id` is the raw API key from the path — keep it out of span attributes.
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },
@@ -817,7 +825,9 @@ export const startMcp = async (app: INestApplication) => {
     }
 
     const id = req.params.id as string;
-    const rateLimitKey = `sse:${id}`;
+    // Hash the path API key: the ioredis instrumentation serializes command
+    // arguments into `db.statement`, so a raw key here would reach telemetry.
+    const rateLimitKey = `sse:${createHash('sha256').update(id).digest('hex')}`;
     if (!(await checkRateLimit(rateLimitKey))) {
       res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
       return;
@@ -867,7 +877,8 @@ export const startMcp = async (app: INestApplication) => {
 
     await runWithContext(
       {
-        requestId: id,
+        // `id` is the raw API key from the path — keep it out of span attributes.
+        requestId: randomUUID(),
         auth: req.auth.org,
         userId: req.auth.userId,
         access: { mode: 'mcp', scopes: authResult.scopes },

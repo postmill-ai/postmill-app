@@ -129,6 +129,33 @@ describe('Specialist agent builders', () => {
     expect(agent.hasOwnMemory()).toBe(false);
   });
 
+  it('specialist model resolvers read the organization from the MCP auth wrapper', async () => {
+    // MCP `ask_*` agent tools run with the authenticated { org, userId, role }
+    // wrapper under `authInfo` (not `organization`). The model callback resolves
+    // the org before the first model call — otherwise AI looks unconfigured.
+    const requestContext = {
+      get: (key: string) =>
+        key === 'authInfo'
+          ? { org: { id: 'org-mcp', name: 'Acme' }, userId: 'user-1', role: 'owner' }
+          : undefined,
+    };
+
+    const tools = await buildFlatTools();
+    const cases: Array<[any, string]> = [
+      [ContentAgentBuilder, 'agent'],
+      [MediaAgentBuilder, 'utility'],
+      [AnalyticsAgentBuilder, 'agent'],
+      [OpsAgentBuilder, 'utility'],
+    ];
+
+    for (const [Builder, scope] of cases) {
+      const provider = { languageModel: vi.fn().mockReturnValue({ id: 'fake-model' }) } as any;
+      const agent: any = new Builder(provider).agent(tools);
+      await agent.model({ requestContext });
+      expect(provider.languageModel).toHaveBeenCalledWith(scope, 'org-mcp');
+    }
+  });
+
   it('pickTools resolves tools by either map key or createTool id', () => {
     const tools = {
       integrationSchedulePostTool: { id: 'schedulePostTool' },

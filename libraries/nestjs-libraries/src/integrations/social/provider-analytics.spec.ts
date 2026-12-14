@@ -4,6 +4,7 @@ import { MastodonProvider } from '../../../../providers/kernel/src/domains/socia
 import { RedditProvider } from '../../../../providers/reddit/src/v1/social.adapter';
 import { TelegramProvider } from '../../../../providers/telegram/src/v1/social.adapter';
 import { DiscordProvider } from '../../../../providers/discord/src/v1/social.adapter';
+import { LinkedinPageProvider } from '../../../../providers/linkedin-page/src/v1/social.adapter';
 import { METRIC_REGISTRY, normalizeMetric } from './analytics.metrics';
 
 // Phase 7.1/7.2 — provider analytics adapters, offline recorded-fixture specs.
@@ -200,6 +201,92 @@ describe('Telegram analytics (7.2)', () => {
     assertAnalyticsShape(rows, 'telegram');
     expect(rows.map((r) => r.label)).toEqual(['Followers']);
     expect(rows[0].data[0].total).toBe('5678');
+  });
+});
+
+describe('LinkedIn Page analytics (KAN-1140)', () => {
+  let provider: LinkedinPageProvider;
+  const timeRange = { start: 1760000000000, end: 1760086400000 };
+
+  beforeEach(() => {
+    provider = new LinkedinPageProvider();
+  });
+
+  it('emits Impressions, Unique Impressions, and Likes from share statistics', async () => {
+    vi.spyOn(provider as any, 'fetch').mockImplementation(async (url: string) => {
+      if (url.includes('organizationPageStatistics')) {
+        return {
+          json: async () => ({
+            elements: [
+              {
+                totalPageStatistics: {
+                  views: { allPageViews: { pageViews: 42 } },
+                },
+                timeRange,
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('organizationalEntityFollowerStatistics')) {
+        return {
+          json: async () => ({
+            elements: [
+              {
+                followerGains: {
+                  organicFollowerGain: 3,
+                  paidFollowerGain: 1,
+                },
+                timeRange,
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        json: async () => ({
+          elements: [
+            {
+              totalShareStatistics: {
+                impressionCount: 1200,
+                uniqueImpressionsCount: 900,
+                likeCount: 17,
+                clickCount: 8,
+                shareCount: 4,
+                engagement: 29,
+                commentCount: 2,
+              },
+              timeRange,
+            },
+          ],
+        }),
+      };
+    });
+
+    const rows = await provider.analytics('org-1', 'token', 30);
+    const totals = Object.fromEntries(
+      rows.map((row) => [row.label, row.data[0]?.total])
+    );
+
+    expect(totals['Page Views']).toBe(42);
+    expect(totals['Organic Followers']).toBe(3);
+    expect(totals['Paid Followers']).toBe(1);
+    expect(totals['Clicks']).toBe(8);
+    expect(totals['Shares']).toBe(4);
+    expect(totals['Engagement']).toBe(29);
+    expect(totals['Comments']).toBe(2);
+    expect(totals['Impressions']).toBe(1200);
+    expect(totals['Unique Impressions']).toBe(900);
+    expect(totals['Likes']).toBe(17);
+
+    for (const row of rows) {
+      const key = normalizeMetric('linkedin-page', row.label);
+      expect(
+        key,
+        `[linkedin-page] label "${row.label}" did not resolve via normalizeMetric`
+      ).toBeDefined();
+      expect(METRIC_REGISTRY[key!]).toBeDefined();
+    }
   });
 });
 

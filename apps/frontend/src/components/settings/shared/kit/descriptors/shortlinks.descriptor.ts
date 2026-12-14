@@ -121,7 +121,12 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
       version: state.version || undefined,
     }),
     buildTestBody: (state) => ({
-      credentials: state.credentials,
+      // An untouched edit form starts with `{}`. Omit the key entirely so the
+      // backend validates the decrypted stored credentials + saved domain,
+      // instead of treating an empty object as a replacement credential set.
+      ...(Object.values(state.credentials).some((v) => v?.trim())
+        ? { credentials: state.credentials }
+        : {}),
       customDomain: state.extra.customDomain || undefined,
     }),
     seedState: (meta) =>

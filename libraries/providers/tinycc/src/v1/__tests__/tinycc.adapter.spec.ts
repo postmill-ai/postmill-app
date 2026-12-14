@@ -90,29 +90,51 @@ describe('TinyccAdapter', () => {
   });
 
   describe('validateCredentials', () => {
-    it('returns ok: true when API returns error code "0"', async () => {
+    it('validates against the read-only v3 account endpoint', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        mockResponse(200, { error: { code: '0', msg: 'ok' } })
+        mockResponse(200, { error: { code: 0, message: '' }, account: { username: 'myuser' } })
       );
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(true);
       expect(safeFetch).toHaveBeenCalledWith(
-        expect.stringContaining('tiny.cc/api/shorten?login=myuser&apiKey=test-api-key'),
-        expect.objectContaining({ method: 'GET' })
+        'https://tinycc.com/tiny/api/3/account',
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({
+            'X-Tinycc-User': 'myuser',
+            'X-Tinycc-Key': 'test-api-key',
+          }),
+        })
+      );
+      expect(safeFetch).not.toHaveBeenCalledWith(
+        expect.stringContaining('/shorten'),
+        expect.anything()
       );
 
       fetchSpy.mockRestore();
     });
 
-    it('returns ok: false when API returns error code other than "0"', async () => {
+    it('returns ok: false when the API reports an error code', async () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        mockResponse(200, { error: { code: '100', msg: 'Invalid login' } })
+        mockResponse(200, { error: { code: 1217, message: 'Access Denied' } })
       );
 
       const result = await adapter.validateCredentials(mockContext);
       expect(result.ok).toBe(false);
-      expect(result.error).toContain('Tiny.cc error: Invalid login');
+      expect(result.error).toContain('Tiny.cc error: Access Denied');
+
+      fetchSpy.mockRestore();
+    });
+
+    it('returns ok: false on a non-2xx HTTP response', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        mockResponse(401, { error: { code: 1217, message: 'Access Denied' } })
+      );
+
+      const result = await adapter.validateCredentials(mockContext);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('Tiny.cc error: Access Denied');
 
       fetchSpy.mockRestore();
     });

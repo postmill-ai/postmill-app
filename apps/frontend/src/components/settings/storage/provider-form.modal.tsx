@@ -55,6 +55,27 @@ const TYPE_FIELD_SPECS: Record<
   string,
   { credentials: ProviderExtraFieldSpec[]; config: ProviderExtraFieldSpec[] }
 > = {
+  BACKBLAZE_B2: {
+    // B2 calls the S3 credential pair keyId/applicationKey; the kernel adapter
+    // maps these declared names onto the S3 client's authentication fields.
+    credentials: [
+      {
+        type: 'password',
+        key: 'keyId',
+        label: 'Key ID',
+        placeholder: '005...',
+        required: true,
+      },
+      {
+        type: 'password',
+        key: 'applicationKey',
+        label: 'Application Key',
+        placeholder: '••••••••',
+        required: true,
+      },
+    ],
+    config: DEFAULT_CONFIG_SPECS,
+  },
   CLOUDFLARE_R2: {
     credentials: DEFAULT_CREDENTIAL_SPECS,
     // R2 has no default endpoint derivation — the backend adapter throws

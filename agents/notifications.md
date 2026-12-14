@@ -99,6 +99,12 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
   3). There are **no quiet hours and no per-user timezone scheduling** — digest timing
   is a fixed server cron (below).
+- Org-wide eligibility checks (`NotificationPreferenceService.orgHasCategoryEnabled`,
+  used by the weekly agent digest) mirror delivery eligibility: they count only
+  activated users with a non-disabled membership, and a linked comms app whose
+  per-link `categories[category]` is on counts as an opt-in even when every
+  `NotificationPreference` toggle is off. Conversely, inactive/disabled members or
+  undeliverable links must not keep an org-wide AI job alive on their own.
 - Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
   `NotificationPreferenceService.getDigestFrequencies`):
@@ -157,9 +163,12 @@ step retries are deduplicated by providers that support idempotency (Resend).
   :20-26; silently skips when unset, :137-140). Device tokens live in the `pushToken`
   Prisma model, registered via `RegisterPushTokenDto`
   (`notification-preference.dto.ts:130-140`); a token registered to another user is
-  never reassigned (:64-69). Multicast failures with
-  `messaging/invalid-registration-token` / `registration-token-not-registered`
-  deactivate the token (:175-199).
+  never reassigned (:64-69). FCM failures with
+  `messaging/invalid-registration-token` / `messaging/registration-token-not-registered`,
+  plus `messaging/invalid-argument` whose message names the registration token,
+  deactivate the affected token for both single-token sends and multicast responses
+  (`sendPushNotification` through `_deactivateTokens`, :132-242). Transient errors and
+  unrelated `invalid-argument` payload errors leave tokens active.
 - `NotificationService.hasEmailProvider()` / `hasPushProvider()` (:568-574) expose
   transport availability to callers/UI.
 

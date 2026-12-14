@@ -564,6 +564,7 @@ const CommsConfigFormInner: FC<{
         type="button"
         role="switch"
         aria-checked={enabled}
+        aria-label={t('enabled', 'Enabled')}
         onClick={() => setEnabled((v) => !v)}
         className="flex items-center gap-[8px]"
       >

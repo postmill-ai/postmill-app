@@ -61,6 +61,13 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `planChange` | `changePlan`, optionally `commitPendingTier` | `/billing/change-plan` → 400 |
 | `periodEndCancel` | (semantics of `setCancelAtPeriodEnd`) | the adapter cancels at the vendor **now** and returns the period end as `cancelAt`; the orchestrator keeps the row and the `payments-expire-canceled` cron tears it down after `cancelAt` (+1 day slack) |
 
+`verifyPaymentMethod` returns `false` **only** for a definitive rejection (a decline, or a request
+the vendor will never accept for this payment method); the adapter must already have detached the
+card and cancelled the vendor subscription. Transient vendor/network failures must **throw**:
+`applyEvent` lets the error escape, `handleWebhook` answers 500 without recording the event, and the
+vendor's redelivery retries the activation. Never acknowledge a transient failure as an invalid
+card — that permanently drops a legitimate trial.
+
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
 entering grace — without it the vendor's word is final), `pullSubscription(providerRef)` (poll
 fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTier`.
@@ -142,6 +149,10 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- Native `verifyPurchase` derives entitlement state from the vendor's **current** transaction
+  (Apple's status-item `signedTransactionInfo`), never from the receipt the app submitted. A
+  replayed older receipt must not restore a tier, period, expiry, or pending schedule the store
+  has since changed.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the

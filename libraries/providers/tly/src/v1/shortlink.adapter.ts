@@ -27,13 +27,14 @@ export class TlyAdapter implements ShortLinkCapability {
 
   async validateCredentials(ctx: ShortLinkContext): Promise<{ ok: boolean; error?: string }> {
     try {
-      const response = await this._fetch(`${this.apiBase}/link/shorten`, {
-        method: 'POST',
+      // Read-only account lookup. POST /link/shorten would mint a real link just
+      // to prove the token works.
+      const response = await this._fetch(`${this.apiBase}/account/user`, {
+        method: 'GET',
         headers: {
           'Authorization': `Bearer ${ctx.credentials.apiToken}`,
-          'Content-Type': 'application/json',
+          'Accept': 'application/json',
         },
-        body: JSON.stringify({ long_url: 'https://example.com/validate' }),
       });
       if (!response.ok) {
         const body = await response.text();

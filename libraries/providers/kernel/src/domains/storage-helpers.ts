@@ -18,6 +18,10 @@ import { ProviderModule, ProviderRuntimeContext } from '../module';
 import { LoggerPort, SafeFetchPort } from '../ports';
 import { StorageCapability, StorageFileEntry } from './storage';
 import { UploadValidationError } from '../errors';
+import {
+  readCappedArrayBuffer,
+  ResponseSizeLimitError,
+} from './media-guards';
 
 // ── file-type compat shim ──────────────────────────────────────────────────
 // `file-type` renamed its named exports between v16 (`fromBuffer` / `fromFile`)
@@ -110,6 +114,35 @@ export function parseDataUrl(
   return { buffer, mime };
 }
 
+// Remote `uploadSimple` sources are channel avatars/page pictures or generated
+// post images. Cap the download well above the 10 MB per-image upload limit but
+// low enough that a compromised/broken picture host cannot exhaust the backend
+// heap: the reader aborts as soon as the running total passes this.
+export const DEFAULT_REMOTE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Read a remote `uploadSimple` response into a Buffer with a hard byte cap.
+ * Unlike `response.arrayBuffer()`, this stops reading the moment the cap is
+ * exceeded, so a missing/false Content-Length cannot buffer the whole body.
+ * An over-cap response throws `UploadValidationError`, the same error an
+ * unsupported type raises.
+ */
+export async function readRemoteUploadBody(
+  response: Response,
+  maxBytes = DEFAULT_REMOTE_UPLOAD_MAX_BYTES,
+): Promise<Buffer> {
+  try {
+    return await readCappedArrayBuffer(response, maxBytes);
+  } catch (err) {
+    if (err instanceof ResponseSizeLimitError) {
+      throw new UploadValidationError(
+        `Remote file exceeds the maximum allowed size of ${maxBytes} bytes.`,
+      );
+    }
+    throw err;
+  }
+}
+
 function stripQueryStringAndExtractKey(filePath: string): string | undefined {
   let pathname: string;
   try {
@@ -187,8 +220,13 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'audio/mp3',
   'audio/mp4',
   'audio/wav',
+  'audio/x-wav',
   'audio/ogg',
   'audio/webm',
+  // Safari/MediaRecorder uploads sniff to these; the upload pipe admits them, so
+  // the artifact allowlist must too or a completed audio file cannot be moved.
+  'audio/x-m4a',
+  'audio/aac',
   'text/plain',
   'application/json',
   'font/ttf',
@@ -201,6 +239,9 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
 
 const STORED_ARTIFACT_EXTENSIONS: Record<string, string> = {
   'application/json': 'json',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/x-wav': 'wav',
   'text/plain': 'txt',
   'font/ttf': 'ttf',
   'font/otf': 'otf',
@@ -371,7 +412,7 @@ export class S3StorageBase implements StorageCapability {
       body = dataUrl.buffer;
     } else {
       const loadImage = await this._fetch(path);
-      body = Buffer.from(await loadImage.arrayBuffer());
+      body = await readRemoteUploadBody(loadImage);
     }
 
     const detected = await fromBuffer(body);
@@ -488,9 +529,7 @@ export class S3StorageBase implements StorageCapability {
     if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
       throw new Error(`Unsupported stored artifact type: ${mime}`);
     }
-    const ext =
-      detected?.ext ||
-      (mime === 'application/json' ? 'json' : mime === 'text/plain' ? 'txt' : 'bin');
+    const ext = detected?.ext || STORED_ARTIFACT_EXTENSIONS[mime] || 'bin';
     const key = this.newKey(ext);
 
     await this.client.send(
@@ -669,6 +708,17 @@ export interface S3StorageModuleConfig {
     region: string,
     endpoint: string | undefined,
   ) => string | undefined;
+  /**
+   * Maps the provider's declared credential keys onto the keys the S3 client
+   * authenticates with. Defaults to the standard `accessKeyId`/`secretAccessKey`
+   * pair; providers whose vendor terminology differs (Backblaze B2's
+   * `keyId`/`applicationKey`) declare the mapping here so the form, validation,
+   * persistence and S3 client all share one credential contract.
+   */
+  credentialMap?: {
+    accessKeyId: string;
+    secretAccessKey: string;
+  };
 }
 
 /**
@@ -705,13 +755,22 @@ export function makeS3StorageModule(
         const endpoint = cfg.resolveEndpoint
           ? cfg.resolveEndpoint(region, extras.endpoint)
           : extras.endpoint;
+        const credentialMap = cfg.credentialMap || {
+          accessKeyId: 'accessKeyId',
+          secretAccessKey: 'secretAccessKey',
+        };
+        const credentials = {
+          accessKeyId: this.ctx.credentials?.[credentialMap.accessKeyId],
+          secretAccessKey:
+            this.ctx.credentials?.[credentialMap.secretAccessKey],
+        } as { accessKeyId: string; secretAccessKey: string };
         if (extras.tenantId) {
           this.adapter = new PlatformS3StorageBase(
             this.ctx.logger,
             this.ctx.fetch,
             cfg.type,
             region,
-            this.ctx.credentials as any,
+            credentials,
             extras.bucket,
             endpoint,
             extras.publicUrl,
@@ -724,7 +783,7 @@ export function makeS3StorageModule(
             this.ctx.fetch,
             cfg.type,
             region,
-            this.ctx.credentials as any,
+            credentials,
             extras.bucket,
             endpoint,
             extras.publicUrl,

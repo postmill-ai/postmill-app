@@ -20,8 +20,9 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
 
+let mockVpnConfig: unknown = undefined;
 vi.mock('@postmill-ai/frontend/components/settings/vpn/hooks/useVpnConfig', () => ({
-  useVpnConfig: () => ({ data: undefined }),
+  useVpnConfig: () => ({ data: mockVpnConfig }),
 }));
 
 vi.mock(
@@ -148,7 +149,42 @@ function renderTokenForm(
 describe('ChannelConfigForm enable switch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockVpnConfig = undefined;
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+  });
+
+  it('names the VPN switch without losing the Enabled switch name', () => {
+    mockVpnConfig = {
+      providers: [
+        {
+          identifier: 'nordvpn',
+          name: 'NordVPN',
+          enabled: true,
+          isConfigured: true,
+          version: 'v1',
+          capabilities: {},
+          credentialFields: [],
+          proxyRegions: [
+            {
+              id: 'us',
+              label: 'United States',
+              host: 'us.example.com',
+              port: 1080,
+              protocol: 'socks5',
+            },
+          ],
+          enabledRegions: ['us'],
+          isDynamicRegions: false,
+        },
+      ],
+    };
+    renderForm(true, { edit: true });
+    expect(
+      screen
+        .getByRole('switch', { name: 'VPN connection' })
+        .getAttribute('aria-checked')
+    ).toBe('false');
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeTruthy();
   });
 
   it('is hidden before setup (create mode)', () => {
@@ -158,7 +194,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('allows enabling without a Client ID when a platform app is configured', () => {
     renderForm(true, { edit: true });
-    const toggle = screen.getByRole('switch');
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(mockToast).not.toHaveBeenCalledWith(CREDENTIALS_WARNING, 'warning');
@@ -166,7 +202,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('blocks enabling without a Client ID when no platform app is configured', () => {
     renderForm(false, { edit: true });
-    const toggle = screen.getByRole('switch');
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
     fireEvent.click(toggle);
     expect(mockToast).toHaveBeenCalledWith(CREDENTIALS_WARNING, 'warning');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -174,7 +210,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('saves an enabled credential set without clientId when a platform app is configured', async () => {
     renderForm(true, { edit: true });
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() =>
       expect(

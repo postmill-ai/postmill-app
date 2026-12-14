@@ -59,6 +59,7 @@ Once paired, the Designer's Sell Design dialog submits through `POST /template-s
 |---|---|---|
 | 401 | `{ "error": "invalid_token" }` | Missing/malformed/expired/revoked `posf_` token (tokens live 1 h) |
 | 403 | `{ "error": "insufficient_scope", … }` | The grant was not consented with `templates:install` — restart the flow with the scope |
+| 403 | `{ "error": "access_denied", … }` | The granting member's current role lacks `media:create`/`media:manage` (also returned at consent, so the install cannot start) |
 | 400 | `{ "message": … }` | Unreadable/foreign/too-new `.pdesign` file, or a schema-invalid document |
 
 The endpoint is throttled to 20 installs/minute per caller.
