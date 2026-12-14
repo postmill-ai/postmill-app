@@ -30,6 +30,7 @@ const browserTimezoneAbbr = (date: dayjs.Dayjs) =>
     .find((part) => part.type === 'timeZoneName')?.value || '';
 
 const stateLabel = (post: PublicCalendarPost) => {
+  if (post.state === 'QUEUE' && post.paused) return 'paused';
   if (post.state === 'DRAFT') {
     return post.approvalStatus === 'rejected'
       ? 'changes_requested'
@@ -52,6 +53,7 @@ const PublicPostCard: React.FC<{
     in_review: t('in_review', 'In review'),
     changes_requested: t('changes_requested', 'Changes requested'),
     approved: t('approved', 'Approved'),
+    paused: t('paused', 'Paused'),
     queue: t('scheduled', 'Scheduled'),
     published: t('published', 'Published'),
     error: t('failed', 'Failed'),
