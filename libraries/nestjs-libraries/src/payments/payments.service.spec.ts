@@ -468,6 +468,27 @@ describe('upcoming payment reminders', () => {
 });
 
 describe('upcoming payment reminder sweep', () => {
+  it('passes only the customer reference to a swept provider\'s live-state lookup', async () => {
+    const capability = fakeCapability({ name: 'paypal' });
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    const f = build(capability, { paymentId: 'I-1', paymentProvider: 'paypal' });
+    f.subscriptionService.findReminderCandidates.mockResolvedValue([
+      {
+        ...reminderSubscription({ provider: 'paypal' }),
+        organization: {
+          id: 'org-1',
+          paymentId: 'I-1',
+          paymentProvider: 'paypal',
+          isTrailing: false,
+        },
+      },
+    ]);
+
+    await f.service.sendUpcomingReminders(new Date('2030-01-12T00:00:00.000Z'));
+
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: 'I-1' });
+  });
+
   it('checks candidates beyond the 200-row page cap', async () => {
     const capability = fakeCapability({ name: 'paypal' });
     capability.fetchSubscriptionState.mockResolvedValue(
