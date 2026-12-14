@@ -2028,7 +2028,11 @@ describe('ManageModal', () => {
     await waitFor(() => expect(h.openModal).toHaveBeenCalled());
 
     const modal = h.openModal.mock.calls.at(-1)![0];
-    render(modal.children);
+    render(
+      typeof modal.children === 'function'
+        ? modal.children(vi.fn())
+        : modal.children
+    );
 
     fireEvent.change(
       screen.getByPlaceholderText('e.g. Product launch boilerplate'),

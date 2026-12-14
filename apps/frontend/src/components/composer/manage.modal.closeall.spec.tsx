@@ -349,9 +349,7 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
 
   const openRepeatFromMoreMenu = () => {
     fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
-    // The collapsed-footer label reuses the `repeat_post_every` key, whose
-    // English string is "Repeat: Never".
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat: Never' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Repeat' }));
   };
 
   it('closes only the repeat picker and keeps the composed post', () => {
