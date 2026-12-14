@@ -55,6 +55,29 @@ export interface DesignBulkCreatePayload {
   enqueuedAt: string;
 }
 
+// The 24 h Redis payload is the only other record of folder ownership. A copy
+// rides on the job row's `inputJson` until the runner replaces it with results,
+// so the expiry path can still roll back what enqueue pre-created (KAN-2091).
+interface DesignBulkCreateCleanup {
+  folderId?: string;
+  folderOwned?: boolean;
+}
+
+const parseCleanupManifest = (inputJson?: string | null): DesignBulkCreateCleanup | null => {
+  if (!inputJson) return null;
+  try {
+    const parsed = JSON.parse(inputJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const { folderId, folderOwned } = parsed as Record<string, unknown>;
+    return {
+      folderId: typeof folderId === 'string' ? folderId : undefined,
+      folderOwned: folderOwned === true,
+    };
+  } catch {
+    return null;
+  }
+};
+
 export interface DesignBulkCreateRowResult {
   row: number;
   designId?: string;
@@ -301,6 +324,16 @@ export class DesignBulkCreateService extends DesignBulkService {
         sourceName: input.sourceName?.trim() || sourceDesign?.name || sourceTemplate?.name || nameBase,
       });
       batchId = batch.id;
+      // Keep the rollback metadata on the job row: the payload's 24 h TTL can
+      // elapse before a runner reads it, and the expiry path must still remove
+      // the empty batch and its auto-created folder (KAN-2091).
+      const cleanup: DesignBulkCreateCleanup = {
+        folderId,
+        folderOwned: !input.folderId,
+      };
+      await this._aiSettings.updateMediaJob(orgId, job.id, {
+        inputJson: JSON.stringify(cleanup),
+      });
       const payload: DesignBulkCreatePayload = {
         organizationId: orgId,
         userId,
@@ -668,15 +701,52 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
   }
 
+  // The payload expired before any runner read it, so no designs/files were
+  // generated: only the batch metadata and the folder enqueue auto-created are
+  // left to remove. Each step is best-effort and must not mask the terminal
+  // failure.
+  private async _cleanupExpiredBulkCreate(
+    orgId: string,
+    jobId: string,
+    inputJson?: string | null,
+  ): Promise<void> {
+    const cleanup = parseCleanupManifest(inputJson);
+    if (cleanup?.folderOwned && cleanup.folderId) {
+      try {
+        await this._fileService.deleteFolder(orgId, cleanup.folderId);
+      } catch (error) {
+        this._logger.warn(
+          `Bulk Create ${jobId}: expired batch folder cleanup failed: ${(error as Error)?.message}`
+        );
+      }
+    }
+    try {
+      const batch = await this._designService.getBatchByJobId(orgId, jobId);
+      if (batch) await this._designService.deleteBatch(orgId, batch.id);
+    } catch (error) {
+      this._logger.warn(
+        `Bulk Create ${jobId}: expired batch metadata cleanup failed: ${(error as Error)?.message}`
+      );
+    }
+  }
+
   async processBulkCreate(jobId: string): Promise<void> {
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.operation !== DESIGN_BULK_CREATE_OPERATION || job.status !== 'pending') return;
     const orgId = job.organizationId;
     const raw = await ioRedis.get(payloadKey(jobId));
     if (!raw) {
+      // Only the dispatch that wins the pending→failed claim may fail the job
+      // and roll back what enqueue pre-created. A late dispatch must not delete
+      // the rows of a runner that already owns — or finished — the batch.
+      const claimed = await this._aiSettings.claimMediaJobStatus(orgId, jobId, ['pending'], 'failed');
+      if (!claimed) return;
+      await this._cleanupExpiredBulkCreate(orgId, jobId, job.inputJson);
       await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
         error: 'Bulk Create payload expired — please start the batch again',
+        // The manifest was only for this rollback; do not leave it looking like
+        // row results on the failed job.
+        inputJson: null,
       });
       // The dialog's poll may already be gone (closed, network drop); the
       // initiator must still learn the batch did not run.

@@ -91,6 +91,14 @@ const makeService = () => {
       status = update.status ?? status;
       Object.assign(job, update);
     }),
+    claimMediaJobStatus: vi.fn(
+      async (_org: string, _id: string, from: string[], to: string) => {
+        if (!from.includes(status)) return 0;
+        status = to;
+        job.status = to;
+        return 1;
+      }
+    ),
   };
   const designService = {
     createDesign: vi.fn(async (_org: string, _user: string, data: any) => {
@@ -258,6 +266,28 @@ describe('DesignBulkCreateService enqueue and status', () => {
 
     expect(fileService.createFolder).toHaveBeenCalledWith('org-1', { name: 'Launch (job-1)' });
     expect(JSON.parse(redis.get('design-bulk:payload:job-1')!).folderId).toBe('batch-folder');
+  });
+
+  it('records the auto-created folder on the job for expiry rollback', async () => {
+    const { service, aiSettings } = makeService();
+    await service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch',
+    });
+
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      inputJson: JSON.stringify({ folderId: 'batch-folder', folderOwned: true }),
+    });
+  });
+
+  it('records a caller-selected folder as not owned', async () => {
+    const { service, aiSettings } = makeService();
+    await service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch', folderId: 'folder-1',
+    });
+
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      inputJson: JSON.stringify({ folderId: 'folder-1', folderOwned: false }),
+    });
   });
 
   it('validates source context through org-scoped reads and rejects unavailable sources', async () => {
@@ -535,6 +565,11 @@ describe('DesignBulkCreateService enqueue and status', () => {
     expect(await service.getJob('org-1', 'job-1')).toBeNull();
     aiSettings.getMediaJobById.mockResolvedValueOnce({
       id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION, inputJson: '{bad',
+    });
+    await expect(service.getJob('org-1', 'job-1')).resolves.toMatchObject({ results: undefined });
+    aiSettings.getMediaJobById.mockResolvedValueOnce({
+      id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION,
+      inputJson: JSON.stringify({ folderId: 'batch-folder', folderOwned: true }),
     });
     await expect(service.getJob('org-1', 'job-1')).resolves.toMatchObject({ results: undefined });
     await expect(service.getJob('org-1', 'job-1')).resolves.not.toHaveProperty('inputJson');
@@ -1090,12 +1125,18 @@ describe('DesignBulkCreateService processing', () => {
     expect(renderService.renderPage).not.toHaveBeenCalled();
   });
 
-  it('marks an expired payload failed and notifies the initiator', async () => {
+  it('marks an expired payload failed through the pending→failed claim and notifies the initiator', async () => {
     const { service, aiSettings, notificationService } = makeService();
     await service.processBulkCreate('job-1');
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', expect.objectContaining({
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['pending'], 'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      error: expect.stringMatching(/expired/), inputJson: null,
+    });
+    expect(await aiSettings.getMediaJobByIdUnscoped('job-1')).toMatchObject({
       status: 'failed', error: expect.stringMatching(/expired/),
-    }));
+    });
     expect(notificationService.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Bulk Create failed',
@@ -1205,6 +1246,80 @@ describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
       'org-1',
       'job-1',
       expect.objectContaining({ status: 'failed' }),
+    );
+  });
+});
+
+describe('DesignBulkCreateService expired payload rollback (KAN-2091)', () => {
+  it('removes the pre-created empty batch and its owned folder when the payload expired', async () => {
+    const { service, aiSettings, designService, fileService } = makeService();
+    await service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch',
+    });
+    // The 24 h payload is gone before any runner reads it.
+    redis.delete('design-bulk:payload:job-1');
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(await aiSettings.getMediaJobByIdUnscoped('job-1')).toMatchObject({
+      status: 'failed', error: expect.stringMatching(/expired/),
+    });
+  });
+
+  it('removes a stale batch but preserves a caller-selected folder when the payload expired', async () => {
+    const { service, designService, fileService } = makeService();
+    await service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch', folderId: 'folder-1',
+    });
+    redis.delete('design-bulk:payload:job-1');
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+  });
+
+  it('removes a stale batch when a pending job has no cleanup manifest', async () => {
+    const { service, designService, fileService } = makeService();
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+  });
+
+  it('still fails the job and removes the batch when the expired folder cannot be removed', async () => {
+    const { service, aiSettings, designService, fileService } = makeService();
+    await service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch',
+    });
+    redis.delete('design-bulk:payload:job-1');
+    fileService.deleteFolder.mockRejectedValueOnce(new Error('Folder is not empty'));
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(await aiSettings.getMediaJobByIdUnscoped('job-1')).toMatchObject({
+      status: 'failed', error: expect.stringMatching(/expired/),
+    });
+  });
+
+  it('leaves the batch intact when another path owns the payload-expiry transition', async () => {
+    const { service, aiSettings, designService, fileService } = makeService();
+    await service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch',
+    });
+    redis.delete('design-bulk:payload:job-1');
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.deleteBatch).not.toHaveBeenCalled();
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      'org-1', 'job-1', expect.objectContaining({ error: expect.stringMatching(/expired/) })
     );
   });
 });
