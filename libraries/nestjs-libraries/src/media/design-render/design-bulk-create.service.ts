@@ -12,6 +12,7 @@ import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/des
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
@@ -150,6 +151,31 @@ export class DesignBulkCreateService extends DesignBulkService {
     private readonly _designExport: DesignExportService,
   ) {
     super(renderService);
+  }
+
+  /**
+   * Persist a File row for an object the caller just wrote. The caller gates the
+   * hosted meter before writing, but `saveGeneratedMedia` re-checks it while
+   * persisting the row — a concurrent job can consume the headroom in between,
+   * and the row insert can fail on its own. Remove the just-written object so the
+   * bucket keeps no unreferenced paid artifact; a cleanup failure is warn-only
+   * and never masks the original refusal.
+   */
+  private async _saveOrDiscard<T>(
+    adapter: IStorageAdapter,
+    path: string,
+    save: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await save();
+    } catch (err) {
+      await adapter.removeFile(path).catch((cleanupErr: Error) => {
+        this._logger.warn(
+          `Could not remove orphaned bulk-create object ${path}: ${cleanupErr.message}`,
+        );
+      });
+      throw err;
+    }
   }
 
   async getJob(orgId: string, jobId: string) {
@@ -480,17 +506,21 @@ export class DesignBulkCreateService extends DesignBulkService {
             owned: false,
           };
         } else {
+          // KAN-1701: gate the hosted meter before the paid write.
+          await this._storageService.assertWithinQuota(orgId, bytes.length);
           const path = await adapter.writeBuffer(
             bytes,
             metadata.format === 'jpeg' ? 'image/jpeg' : `image/${metadata.format || 'png'}`,
           );
-          const created = await this._fileService.saveGeneratedMedia(orgId, {
-            name: source.split('/').pop() || 'bulk-create-image',
-            path,
-            type: 'image',
-            fileSize: bytes.length,
-            metadata: { source: DESIGN_BULK_CREATE_OPERATION },
-          });
+          const created = await this._saveOrDiscard(adapter, path, () =>
+            this._fileService.saveGeneratedMedia(orgId, {
+              name: source.split('/').pop() || 'bulk-create-image',
+              path,
+              type: 'image',
+              fileSize: bytes.length,
+              metadata: { source: DESIGN_BULK_CREATE_OPERATION },
+            })
+          );
           persisted = {
             id: created.id,
             path: created.path,
@@ -542,15 +572,19 @@ export class DesignBulkCreateService extends DesignBulkService {
     data: { name: string; bytes: Buffer; folderId?: string; jobId: string }
   ): Promise<{ id: string; path: string }> {
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    // KAN-1701: refuse before the paid write; saveGeneratedMedia re-checks after.
+    await this._storageService.assertWithinQuota(orgId, data.bytes.length);
     const path = await adapter.writeBuffer(data.bytes, 'image/png');
-    return this._fileService.saveGeneratedMedia(orgId, {
-      name: data.name,
-      path,
-      type: 'image',
-      folderId: data.folderId,
-      fileSize: data.bytes.length,
-      metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: 'image/png' },
-    });
+    return this._saveOrDiscard(adapter, path, () =>
+      this._fileService.saveGeneratedMedia(orgId, {
+        name: data.name,
+        path,
+        type: 'image',
+        folderId: data.folderId,
+        fileSize: data.bytes.length,
+        metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: 'image/png' },
+      })
+    );
   }
 
   private async _saveDocument(
@@ -558,15 +592,19 @@ export class DesignBulkCreateService extends DesignBulkService {
     data: { name: string; bytes: Buffer; folderId?: string; jobId: string; thumbnail?: string }
   ): Promise<{ id: string; path: string }> {
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    // KAN-1701: same pre-write gate + delete-on-refused-save as _saveBuffer.
+    await this._storageService.assertWithinQuota(orgId, data.bytes.length);
     const path = await adapter.writeBuffer(data.bytes, data.name.endsWith('.csv') ? 'text/csv' : 'application/zip');
-    const created = await this._fileService.saveGeneratedMedia(orgId, {
-      name: data.name,
-      path,
-      type: 'document',
-      folderId: data.folderId,
-      fileSize: data.bytes.length,
-      metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: data.name.endsWith('.csv') ? 'text/csv' : 'application/zip' },
-    });
+    const created = await this._saveOrDiscard(adapter, path, () =>
+      this._fileService.saveGeneratedMedia(orgId, {
+        name: data.name,
+        path,
+        type: 'document',
+        folderId: data.folderId,
+        fileSize: data.bytes.length,
+        metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: data.name.endsWith('.csv') ? 'text/csv' : 'application/zip' },
+      })
+    );
     if (data.thumbnail) {
       try {
         await this._fileService.saveMediaInformation(orgId, {
@@ -820,18 +858,22 @@ export class DesignBulkCreateService extends DesignBulkService {
           },
           ...zipEntries,
         ], zipPath, (path) => adapter.readFileStream(path));
+        // KAN-1701: gate the hosted meter before the paid batch write.
+        await this._storageService.assertWithinQuota(orgId, zipSize);
         artifactPath = await adapter.writeFileStream(zipPath, 'application/zip');
       } finally {
         await rm(temporaryDirectory, { recursive: true, force: true });
       }
-      const artifactFile = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${payload.nameBase}.zip`,
-        path: artifactPath,
-        type: 'document',
-        folderId: payload.folderId,
-        fileSize: zipSize,
-        metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
-      });
+      const artifactFile = await this._saveOrDiscard(adapter, artifactPath, () =>
+        this._fileService.saveGeneratedMedia(orgId, {
+          name: `${payload.nameBase}.zip`,
+          path: artifactPath,
+          type: 'document',
+          folderId: payload.folderId,
+          fileSize: zipSize,
+          metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
+        })
+      );
       generatedFileIds.add(artifactFile.id);
       const current = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
       if (current?.status !== 'processing') {
