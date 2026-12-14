@@ -78,6 +78,60 @@ name so stale local tags can't fire a workflow.
    the image, and creates the release with the digest and a `docker save` tarball attached.
 3. Verify: `gh release view vX.Y.Z` and `docker pull ghcr.io/postmill-ai/postmill-app:vX.Y.Z`.
 
+**Production deploy verification** (the maintained Postmill host):
+
+Run these checks on the host as the user that runs the backend (the `systemd --user` unit's user),
+from the deployed checkout. They are the checks that unit tests cannot cover: the render image is
+present for the deploying user, the running backend reports a Sentry release, and the import-chunk
+validator works on the production Node runtime.
+
+1. **Build the render image before restarting the backend.**
+
+   ```bash
+   node tools/release/verify-deploy.mjs --build-render-image --skip-sentry
+   ```
+
+   This builds `docker/Containerfile.render` even when `localhost/postmill-render:latest` already
+   exists, so a stale image cannot survive a release, then verifies the image is visible to the
+   backend user. Do this before the restart in the next step: until the image is rebuilt, the new
+   backend renders with the previous release's image, and those renders can fail.
+
+2. **Tag backend Sentry events with the deployed revision.** In the backend unit's environment set
+   `SENTRY_RELEASE` to `$(git rev-parse HEAD)` (or the release tag, for example `v2.0.0`). The value
+   must change on every deploy; dotenv does not perform command substitution, so write the literal
+   SHA/tag. Then reload and restart:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user restart postmill-backend
+   ```
+
+3. **Verify the running backend's release.** This checks the running backend's `SENTRY_RELEASE`
+   against the deployed revision; the render image and import checks already ran in step 1. It is
+   read-only:
+
+   ```bash
+   node tools/release/verify-deploy.mjs \
+     --skip-render \
+     --skip-import \
+     --expect-sha "$(git rev-parse HEAD)"
+   ```
+
+   If you tagged the release and set `SENTRY_RELEASE` to the tag, pass `--expect-sha <tag>` instead
+   of the SHA. The last output line starts with `Deploy prerequisites verified.` Each failed check
+   prints the command or setting it needs.
+
+4. **Finish with the two end-to-end checks.** Trigger one Designer video export and confirm the job
+   completes without a render-image error. Then use a throwaway account to run **Setup → Import**
+   with an export archive over 3 MiB. Import only works for an organization that has not completed
+   setup and holds no data; imported channels arrive disabled, so nothing publishes. Confirm the
+   import finishes, delete the throwaway organization, and record the Node version, chunk size, and
+   result in the release ticket.
+
+> The script does not start a render, send a Sentry event, or touch the database. It reads the repo
+> `.env` and `/proc/<pid>/environ` for the backend unit; pass `--backend-pid` or `--env-file` when
+> the backend does not run under a `systemd --user` unit.
+
 **SDK release** (`@postmill-ai/postmill-sdk`, versioned independently):
 
 1. Bump `version` in `apps/sdk/package.json` and the version line in `docs/developer-docs/sdk.md`; merge.
