@@ -1543,7 +1543,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
      * its ORIGINAL track (clips never change track mid-drag); a cross-track
      * drop applies the same vertical track delta to every member on mouseup.
      */
-    group?: { trackId: string; clipId: string; origStart: number; origEnd: number }[];
+    group?: {
+      trackId: string;
+      clipId: string;
+      origStart: number;
+      origEnd: number;
+      freezeAtMs?: number;
+    }[];
   } | null>(null);
   // Set once a drag actually moved, so the click that follows mouseup does not
   // collapse a multi-selection the user just finished dragging.
@@ -2152,7 +2158,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       // Multi-clip move: snapshot every selected clip's geometry at pointerdown
       // so pointermove can apply one dx to all of them (silent writes, one
       // history entry on pointerup — the same discipline as a single drag).
-      let group: { trackId: string; clipId: string; origStart: number; origEnd: number }[] | undefined;
+      let group: {
+        trackId: string;
+        clipId: string;
+        origStart: number;
+        origEnd: number;
+        freezeAtMs?: number;
+      }[] | undefined;
       if (edge === 'move' && inSelection) {
         const state = store.getState();
         const groupVo = state.doc.outputs[currentOutput] as VideoOutput | undefined;
@@ -2162,7 +2174,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           if (memberTrack?.locked) return [];
           const member = memberTrack?.clips.find((c) => c.id === ref.clipId);
           return member
-            ? [{ trackId: ref.trackId, clipId: ref.clipId, origStart: member.startMs, origEnd: member.endMs }]
+            ? [{
+                trackId: ref.trackId,
+                clipId: ref.clipId,
+                origStart: member.startMs,
+                origEnd: member.endMs,
+                freezeAtMs: member.freezeAtMs,
+              }]
             : [];
         });
         if (snapshot.length > 1) group = snapshot;
@@ -2260,7 +2278,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         const clip = tracks
           .find((t) => t.id === m.trackId)
           ?.clips.find((c) => c.id === m.clipId);
-        return clip ? [{ ...m, startMs: clip.startMs, endMs: clip.endMs }] : [];
+        return clip
+          ? [{ ...m, startMs: clip.startMs, endMs: clip.endMs, freezeAtMs: clip.freezeAtMs }]
+          : [];
       });
     };
 
@@ -2331,10 +2351,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       if (dragging.edge === 'move') {
         if (dragging.group) {
           // Group clamp: the whole selection moves by one shared dx, bounded so
-          // the earliest clip cannot pass t=0 and the latest end cannot pass
-          // the output duration (same bounds a single drag respects).
+          // the earliest clip cannot pass t=0 and the latest visible end —
+          // freeze tail included — cannot pass the output duration (same bounds
+          // a single drag respects).
           const minStart = Math.min(...dragging.group.map((g) => g.origStart));
-          const maxEnd = Math.max(...dragging.group.map((g) => g.origEnd));
+          const maxEnd = Math.max(
+            ...dragging.group.map((g) => g.origEnd + (g.freezeAtMs || 0))
+          );
           let groupDx = Math.max(-minStart, Math.min(vo.durationMs - maxEnd, dx));
           // Snap guides apply to the primary clip only, then re-clamp so a
           // snap cannot push another member out of bounds.
@@ -2349,7 +2372,11 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           return;
         }
         const duration = dragging.origEnd - dragging.origStart;
-        let nextStart = Math.max(0, Math.min(vo.durationMs - duration, dragging.origStart + dx));
+        const visibleDuration = duration + (dragging.origClip.freezeAtMs || 0);
+        let nextStart = Math.max(
+          0,
+          Math.min(vo.durationMs - visibleDuration, dragging.origStart + dx)
+        );
         nextStart = snapEdges(nextStart, dragging.clipId);
         store.getState().updateClipSilent(currentOutput, dragging.trackId, dragging.clipId, {
           startMs: Math.round(nextStart),
@@ -2467,7 +2494,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
             );
             const resolved = resolveClipPlacement(
               obstacles,
-              { startMs: m.startMs, endMs: m.endMs, clipId: m.clipId },
+              {
+                startMs: m.startMs,
+                endMs: m.endMs,
+                freezeAtMs: m.freezeAtMs,
+                clipId: m.clipId,
+              },
               snapMs,
               liveVo.durationMs
             );
