@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MetricDetailPanel } from './metric.detail.panel';
 import { MetricDetailResponse } from '../utils';
 
@@ -37,7 +37,6 @@ const fullData: MetricDetailResponse = {
       postId: 'p1',
       content: 'Top post content',
       integrationId: 'i1',
-      integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
       publishedAt: '2024-01-01',
       value: 1000,
     },
@@ -52,6 +51,12 @@ const baseProps = {
   open: true,
   onClose: vi.fn(),
 };
+
+// The top-post row owns both the content line and the compact channel label.
+// Scope label assertions to it so a mover row (which can render the same
+// label) or the byChannel section cannot satisfy them.
+const topPostRow = (content = 'Top post content') =>
+  screen.getByText(content).parentElement as HTMLElement;
 
 describe('MetricDetailPanel', () => {
   it('renders nothing when closed', () => {
@@ -107,8 +112,32 @@ describe('MetricDetailPanel', () => {
     render(<MetricDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Top Posts')).toBeTruthy();
     expect(screen.getByText('Top post content')).toBeTruthy();
-    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
+    // Resolved through the byChannel fallback: the service row carries only
+    // integrationId, so the panel must look the channel up itself.
+    expect(within(topPostRow()).getByText('X · Twitter')).toBeTruthy();
     expect(screen.getByText('1,000')).toBeTruthy();
+  });
+
+  it('renders a legacy top-post integration object when present', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      topPosts: [
+        {
+          ...fullData.topPosts[0],
+          integration: {
+            id: 'i1',
+            name: 'Legacy Twitter',
+            identifier: 'legacy-x',
+            providerName: 'X Legacy',
+            picture: '/tw.png',
+          },
+        },
+      ],
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    // Distinct from the byChannel entry (X · Twitter) so the fallback cannot
+    // stand in for the nested integration object.
+    expect(within(topPostRow()).getByText('X Legacy · Legacy Twitter')).toBeTruthy();
   });
 
   it('hides topPosts section when empty', () => {

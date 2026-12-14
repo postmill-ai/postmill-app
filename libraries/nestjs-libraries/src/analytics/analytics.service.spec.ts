@@ -1335,7 +1335,19 @@ describe('AnalyticsService', () => {
       const r = await service.getMetricDetail(mockOrg as any, 'impressions', from, to, ['i1'], true);
       expect(r.previousTotal).not.toBeNull();
       expect(r.series[0]).toHaveProperty('previousValue');
-      expect(r.movers.up).toHaveLength(1);
+      expect(r.movers.up).toEqual([
+        {
+          integrationId: 'i1',
+          name: 'Test Channel',
+          identifier: 'instagram',
+          providerName: 'Instagram',
+          picture: 'https://example.com/pic.jpg',
+          value: 100,
+          previousValue: 50,
+          percentageChange: 100,
+        },
+      ]);
+      expect(r.movers.up[0]).not.toHaveProperty('change');
       expect(r.movers.down).toHaveLength(0);
     });
 
@@ -1366,7 +1378,20 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([
         { postId: 'p1', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'Top post', publishDate: d(2024, 1, 2) } },
       ]);
-      expect((await service.getMetricDetail(mockOrg as any, 'impressions', from, to, ['i1'], false)).topPosts).toHaveLength(1);
+      const r = await service.getMetricDetail(mockOrg as any, 'impressions', from, to, ['i1'], false);
+      // The drill panel consumes flat rows keyed by integrationId and value;
+      // nested integration/metrics objects were the shape mismatch KAN-174 fixed.
+      expect(r.topPosts).toEqual([
+        {
+          postId: 'p1',
+          content: 'Top post',
+          publishedAt: d(2024, 1, 2).toISOString(),
+          value: 50,
+          integrationId: 'i1',
+        },
+      ]);
+      expect(r.topPosts[0]).not.toHaveProperty('integration');
+      expect(r.topPosts[0]).not.toHaveProperty('metrics');
     });
 
     it('uses live fallback when coverage < threshold', async () => {
