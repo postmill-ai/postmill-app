@@ -35,7 +35,7 @@ Open the avatar menu → **Profile** → **Security** tab to see every active se
 - the IP address (when available),
 - the last-used timestamp.
 
-You can revoke any session except the current one with `POST /user/sessions/:id/revoke`. To revoke every other session, use **Log out all other sessions** (`POST /user/sessions/revoke-all`); after you confirm, the button also signs out the current device and returns you to the login page. Logging out (`POST /user/logout`) revokes **all** of your sessions and clears the cookies.
+You can revoke any session except the current one with `POST /user/sessions/:id/revoke`. To revoke every other session, use **Log out all other sessions** (`POST /user/sessions/revoke-all`); after you confirm, the button also signs out the current device and returns you to the login page. Logging out (`POST /user/logout`) revokes **all** of your sessions and clears the cookies. While a super-admin is impersonating another user, logging out revokes only the administrator's current session (all of the administrator's sessions if the current one can't be identified) and never touches the impersonated user's sessions. The session list and revoke actions likewise act on the administrator's own sessions.
 
 ## Session cleanup
 

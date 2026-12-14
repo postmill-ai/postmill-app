@@ -138,7 +138,7 @@ describe('PublicAuthMiddleware', () => {
       const org = { id: 'org-1', users: [{ roleRef: { key: 'owner' } }] };
       authContextResolver.resolve.mockResolvedValue({
         ok: true,
-        context: { user, org, impersonated: false },
+        context: { user, actor: user, org, impersonated: false },
       });
       const req = mockReq(undefined, 'GET', { auth: 'session-jwt', showorg: 'org-1' });
       const res = mockRes();
@@ -151,6 +151,7 @@ describe('PublicAuthMiddleware', () => {
         impersonateOrgUserId: undefined,
       });
       expect((req as any).user).toBe(user);
+      expect((req as any).actorUser).toBe(user);
       expect((req as any).org).toBe(org);
       expect((req as any).authSource).toBe('cookie');
       expect(next).toHaveBeenCalledTimes(1);
@@ -159,7 +160,12 @@ describe('PublicAuthMiddleware', () => {
     it('honors the impersonate cookie like the app AuthMiddleware', async () => {
       authContextResolver.resolve.mockResolvedValue({
         ok: true,
-        context: { user: { id: 'u2' }, org: { id: 'org-2' }, impersonated: true },
+        context: {
+          user: { id: 'u2' },
+          actor: { id: 'admin-1' },
+          org: { id: 'org-2' },
+          impersonated: true,
+        },
       });
       const req = mockReq(undefined, 'GET', { auth: 'session-jwt', impersonate: 'u2' });
       const res = mockRes();
@@ -169,6 +175,8 @@ describe('PublicAuthMiddleware', () => {
       expect(authContextResolver.resolve).toHaveBeenCalledWith(
         expect.objectContaining({ impersonateOrgUserId: 'u2' }),
       );
+      expect((req as any).user).toEqual({ id: 'u2' });
+      expect((req as any).actorUser).toEqual({ id: 'admin-1' });
       expect(next).toHaveBeenCalledTimes(1);
     });
 
