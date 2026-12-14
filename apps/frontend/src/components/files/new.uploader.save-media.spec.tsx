@@ -63,6 +63,8 @@ vi.mock('@uppy/core', () => {
     clear() {
       this.files = {};
     }
+
+    cancelAll() {}
   }
 
   return { default: FakeUppy, BasePlugin: class {} };
