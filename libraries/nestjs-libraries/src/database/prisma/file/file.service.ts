@@ -15,6 +15,7 @@ import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conv
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
+import { canonicalizeStorageObjectPath } from './storage-object-path';
 
 export interface ImportFromPathResult {
   buffer: Buffer;
@@ -838,16 +839,32 @@ export class FileService {
     folderId?: string | null
   ): Promise<boolean> {
     try {
+      // Resolve the same object identity the storage adapter would delete.
+      // A raw startsWith/exact-row check misses query/fragment/percent-encoded
+      // variants and would let the adapter delete a tracked File's bytes.
+      const canonicalPath = canonicalizeStorageObjectPath(filePath);
+      if (!canonicalPath) {
+        return false;
+      }
+
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
-      const belongsToOrg = prefixes.some((prefix) =>
-        filePath.startsWith(prefix)
+      const canonicalPrefixes = prefixes
+        .map((prefix) =>
+          canonicalizeStorageObjectPath(prefix, { allowTrailingSlash: true })
+        )
+        .filter((prefix): prefix is string => !!prefix);
+      const belongsToOrg = canonicalPrefixes.some((prefix) =>
+        canonicalPath.startsWith(prefix)
       );
       if (!belongsToOrg) {
         return false;
       }
 
-      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
+      const tracked = await this._fileRepository.findAnyByPath(
+        orgId,
+        canonicalPath
+      );
       if (tracked) {
         return false;
       }
@@ -856,7 +873,7 @@ export class FileService {
         folderId,
         orgId
       );
-      await adapter.removeFile(filePath);
+      await adapter.removeFile(canonicalPath);
       return true;
     } catch (err) {
       this._logger.warn(

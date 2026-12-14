@@ -1,0 +1,127 @@
+const HTTP_URL = /^https?:\/\//i;
+
+function stripQueryStringAndFragment(value: string): string {
+  const hashIndex = value.indexOf('#');
+  const withoutHash = hashIndex === -1 ? value : value.slice(0, hashIndex);
+  const queryIndex = withoutHash.indexOf('?');
+  return queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
+}
+
+function normalizePathSegments(
+  rawPath: string,
+  allowTrailingSlash: boolean,
+): { segments: string[]; trailingSlash: boolean } | null {
+  if (rawPath.startsWith('//')) {
+    return null;
+  }
+
+  const trailingSlash = rawPath.endsWith('/');
+  if (trailingSlash && !allowTrailingSlash) {
+    return null;
+  }
+
+  let body = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+  if (trailingSlash) {
+    body = body.slice(0, -1);
+  }
+  const rawSegments = body === '' ? [] : body.split('/');
+
+  const segments: string[] = [];
+  for (const rawSegment of rawSegments) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      return null;
+    }
+    if (
+      !decoded ||
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      decoded.includes('\0')
+    ) {
+      return null;
+    }
+    segments.push(encodeURIComponent(decoded));
+  }
+
+  return { segments, trailingSlash };
+}
+
+/**
+ * Derive the canonical storage-object identity used by the storage adapters
+ * from a client-supplied path or public URL: strip query/fragment, decode
+ * percent-encoded path segments once, reject traversal/ambiguous segment
+ * shapes, and re-encode each segment with the same encoding the platform
+ * storage URLs use.
+ *
+ * Prefixes use the same normalization with a trailing slash allowed.
+ */
+export function canonicalizeStorageObjectPath(
+  rawPath: string,
+  options: { allowTrailingSlash?: boolean } = {},
+): string | null {
+  const allowTrailingSlash = options.allowTrailingSlash ?? false;
+  if (!rawPath || rawPath !== rawPath.trim()) {
+    return null;
+  }
+
+  const stripped = stripQueryStringAndFragment(rawPath);
+  if (!stripped) {
+    return null;
+  }
+
+  if (HTTP_URL.test(stripped)) {
+    const schemeEnd = stripped.indexOf('://');
+    const scheme = stripped.slice(0, schemeEnd);
+    const rest = stripped.slice(schemeEnd + 3);
+    const slashIndex = rest.indexOf('/');
+    const authority = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+    const rawPathname = slashIndex === -1 ? '/' : rest.slice(slashIndex);
+    if (!authority || authority.includes('\\')) {
+      return null;
+    }
+
+    let origin: string;
+    try {
+      const parsed = new URL(`${scheme}://${authority}`);
+      if (
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash
+      ) {
+        return null;
+      }
+      origin = parsed.origin;
+    } catch {
+      return null;
+    }
+
+    const normalized = normalizePathSegments(rawPathname, allowTrailingSlash);
+    if (!normalized) {
+      return null;
+    }
+    if (normalized.segments.length === 0) {
+      return allowTrailingSlash ? `${origin}/` : null;
+    }
+    return `${origin}/${normalized.segments.join('/')}${
+      normalized.trailingSlash ? '/' : ''
+    }`;
+  }
+
+  const leadingSlash = stripped.startsWith('/');
+  const normalized = normalizePathSegments(stripped, allowTrailingSlash);
+  if (!normalized) {
+    return null;
+  }
+  if (normalized.segments.length === 0 && !allowTrailingSlash) {
+    return null;
+  }
+  return `${leadingSlash ? '/' : ''}${normalized.segments.join('/')}${
+    normalized.trailingSlash ? '/' : ''
+  }`;
+}

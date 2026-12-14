@@ -1104,6 +1104,53 @@ describe('FileService — discarding a refused save-media export', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it('canonicalizes query, fragment, and percent-encoded variants before lookup and removal', async () => {
+    const { service, repository, adapter } = makeDiscardService();
+    const variant =
+      'https://app.example.com/uploads/org-1/export%2Epng?v=2#preview';
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', variant),
+    ).resolves.toBe(true);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('keeps a tracked object reached through a canonical-equivalent variant', async () => {
+    const { service, repository, adapter } = makeDiscardService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/export%2Epng?v=2#preview',
+      ),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('refuses ambiguous or traversal storage paths without touching storage', async () => {
+    const { service, repository, adapter } = makeDiscardService();
+
+    for (const badPath of [
+      'https://app.example.com/uploads/org-1/../org-2/export.png',
+      'https://app.example.com/uploads/org-1/%2e%2e/org-2/export.png',
+      'https://app.example.com/uploads/org-1/a%2Fb.png',
+      'https://app.example.com/uploads/org-1/export%ZZ.png',
+    ]) {
+      await expect(
+        service.discardUntrackedStorageObject('org-1', badPath),
+      ).resolves.toBe(false);
+    }
+
+    expect(repository.findAnyByPath).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('swallows a removal failure so the original refusal survives', async () => {
     const { service } = makeDiscardService({
       removeFile: async () => {
@@ -1148,8 +1195,15 @@ describe('FileService — discarding a refused save-media export', () => {
       };
     }
 
-    function makeRealAdapterService(adapter: LocalStorage) {
-      const repository = { findAnyByPath: vi.fn().mockResolvedValue(null) };
+    function makeRealAdapterService(
+      adapter: LocalStorage,
+      trackedPaths: string[] = [],
+    ) {
+      const repository = {
+        findAnyByPath: vi.fn(async (_orgId: string, path: string) =>
+          trackedPaths.includes(path) ? { id: 'file-1' } : null,
+        ),
+      };
       const storage = {
         // A permissive prefix list simulates the pre-fix shared upload root;
         // the adapter's tenant confinement must still refuse the foreign key.
@@ -1180,6 +1234,41 @@ describe('FileService — discarding a refused save-media export', () => {
 
         await expect(
           service.discardUntrackedStorageObject('org-a', own.url),
+        ).resolves.toBe(true);
+        expect(existsSync(own.file)).toBe(false);
+      });
+    });
+
+    it('keeps a tracked object for query, fragment, and percent-encoded URL variants', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter, [own.url]);
+        const variants = [
+          own.url,
+          `${own.url}?v=2`,
+          `${own.url}#preview`,
+          'http://localhost:4200/uploads/org-a/2026/01/15/export%2Epng',
+        ];
+
+        for (const variant of variants) {
+          await expect(
+            service.discardUntrackedStorageObject('org-a', variant),
+          ).resolves.toBe(false);
+          expect(existsSync(own.file)).toBe(true);
+        }
+      });
+    });
+
+    it('removes an untracked same-organization object reached through a variant URL', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter);
+
+        await expect(
+          service.discardUntrackedStorageObject(
+            'org-a',
+            `${own.url}?v=2#download`,
+          ),
         ).resolves.toBe(true);
         expect(existsSync(own.file)).toBe(false);
       });
