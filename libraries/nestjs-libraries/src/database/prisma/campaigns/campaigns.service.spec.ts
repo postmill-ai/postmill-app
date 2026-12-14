@@ -32,9 +32,7 @@ function makeService(overrides: any = {}) {
     countByCampaignGroupedByType: vi
       .fn()
       .mockResolvedValue([{ entityType: 'INTEGRATION' }]),
-    listByCampaign: vi.fn().mockResolvedValue([
-      { entityType: 'INTEGRATION', entityId: 'i3' },
-    ]),
+    listByCampaign: vi.fn().mockResolvedValue([]),
     copyAllToCampaign: vi.fn().mockResolvedValue(undefined),
     ...overrides.campaignItems,
   };
@@ -295,7 +293,13 @@ describe('CampaignsService', () => {
   });
 
   it('builds the channel union (post-derived + tagged), deduped with postCount', async () => {
-    const { service } = makeService();
+    const { service } = makeService({
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue([
+          { entityType: 'INTEGRATION', entityId: 'i3' },
+        ]),
+      },
+    });
     const dash = await service.getDashboard('c1', 'org1');
     // i1 appears in two posts, i2 in one, i3 is tagged-only (no posts).
     expect(dash.channels).toEqual([
