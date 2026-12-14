@@ -10,6 +10,7 @@ import { PencilToolIcon } from '@postmill-ai/frontend/components/ui/icons/design
 import type { DesignerStore } from './designer.store';
 import { MoveTemplateModal } from './panels/move-template-modal';
 import { collectTemplateFolders, type TemplateFolder } from './panels/template-folders';
+import { readErrorMessage } from './read-error-message';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type DesignFolder = DesignerStore['designFolder'];
@@ -62,8 +63,15 @@ export const DesignerTitle: FC<{
     setLoadingFolders(true);
     try {
       const response = await fetch('/files/folders');
+      if (!response.ok) {
+        throw new Error(
+          response.status === 429
+            ? t('rate_limited', 'Too many requests. Please slow down and try again in a moment.')
+            : await readErrorMessage(response, t('designer_folders_failed', 'Failed to load folders'))
+        );
+      }
       const data = await response.json().catch(() => null);
-      if (!response.ok || !Array.isArray(data)) throw new Error(data?.message || 'Failed to load folders');
+      if (!Array.isArray(data)) throw new Error(t('designer_folders_failed', 'Failed to load folders'));
       const folders = (data as FileFolderNode[]).map(asTemplateFolder);
       const flat = collectTemplateFolders(folders);
       modals.openModal({
