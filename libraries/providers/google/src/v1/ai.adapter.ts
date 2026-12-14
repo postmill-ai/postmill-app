@@ -1,4 +1,5 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
@@ -122,8 +123,14 @@ export class GoogleAdapter implements AIProviderAdapter {
     return this._buildProvider(creds).languageModel(modelId);
   }
 
-  createLangchainModel(_creds: Record<string, string>, _modelId: string, _opts?: AIModelOptions): BaseChatModel {
-    throw new Error('Google Generative AI LangChain integration is not installed. Use languageModel() instead.');
+  createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
+    return new ChatGoogleGenerativeAI({
+      apiKey: creds.apiKey,
+      model: modelId,
+      temperature: opts?.temperature,
+      topP: opts?.topP,
+      maxOutputTokens: opts?.maxTokens,
+    });
   }
 
   createImageModel(creds: Record<string, string>, modelId: string): ImageModelV2 | undefined {
