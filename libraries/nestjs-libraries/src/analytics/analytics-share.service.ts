@@ -24,7 +24,7 @@ function resolveRange(rangePreset?: string): { from: string; to: string } {
   const days =
     rangePreset === '7d' ? 7 : rangePreset === '90d' ? 90 : 30; // default 30d
   const to = dayjs().format('YYYY-MM-DD');
-  const from = dayjs().subtract(days, 'day').format('YYYY-MM-DD');
+  const from = dayjs().subtract(days - 1, 'day').format('YYYY-MM-DD');
   return { from, to };
 }
 
@@ -61,9 +61,10 @@ export class AnalyticsShareService {
   // sharing is disabled (rotated tokens no longer match → null → controller 404).
   async buildPublicReport(token: string) {
     const share = await this._analyticsRepository.getShareByToken(token);
-    // A deleted organization takes its share with it (FK cascade); the explicit
-    // relation check also makes an already-orphaned row behave as unknown.
-    if (!share || !share.enabled || !share.organization) {
+    // A deleted organization takes its share with it (FK cascade). The repository
+    // read includes `organization`, so an explicit null marks an already-orphaned
+    // row and makes its token behave as unknown rather than generating a report.
+    if (!share || !share.enabled || share.organization === null) {
       return null;
     }
 
