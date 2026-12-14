@@ -399,6 +399,146 @@ function startsAlterTableAction(masked, index) {
   return /,\s*$/.test(rest) || /^[\p{L}\p{N}_$.\s"*]*$/u.test(rest);
 }
 
+// Skip whitespace and comments from `index`, returning the next significant
+// offset. Used to spot a function call whose name and `(` are separated by
+// whitespace or a comment.
+function skipWhitespaceAndComments(sql, index) {
+  let i = index;
+  for (;;) {
+    while (i < sql.length && /\s/.test(sql[i])) i++;
+    if (sql.startsWith('--', i)) {
+      const newline = sql.indexOf('\n', i);
+      i = newline === -1 ? sql.length : newline;
+    } else if (sql.startsWith('/*', i)) {
+      let nest = 1;
+      i += 2;
+      while (i < sql.length && nest > 0) {
+        if (sql.startsWith('/*', i)) {
+          nest++;
+          i += 2;
+        } else if (sql.startsWith('*/', i)) {
+          nest--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+    } else {
+      return i;
+    }
+  }
+}
+
+// The offset just after a quoted literal/identifier, dollar-quoted body or
+// comment starting at `index`, or -1 when `index` does not start one. This is
+// deliberately offset-preserving: callers only need to jump over text so that
+// punctuation inside it is not mistaken for expression syntax.
+function skipQuotedOrComment(sql, index) {
+  const char = sql[index];
+  const next = sql[index + 1];
+  if (char === '-' && next === '-') {
+    const newline = sql.indexOf('\n', index);
+    return newline === -1 ? sql.length : newline;
+  }
+  if (char === '/' && next === '*') {
+    let nest = 1;
+    let i = index + 2;
+    while (i < sql.length && nest > 0) {
+      if (sql.startsWith('/*', i)) {
+        nest++;
+        i += 2;
+      } else if (sql.startsWith('*/', i)) {
+        nest--;
+        i += 2;
+      } else {
+        i++;
+      }
+    }
+    return i;
+  }
+  if (char === "'") {
+    const escapes =
+      /[Ee]/.test(sql[index - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[index - 2] ?? '');
+    let i = index + 1;
+    while (i < sql.length) {
+      if (escapes && sql[i] === '\\') i += 2;
+      else if (sql[i] === "'" && sql[i + 1] === "'") i += 2;
+      else if (sql[i] === "'") return i + 1;
+      else i++;
+    }
+    return sql.length;
+  }
+  if (char === '"') {
+    let i = index + 1;
+    while (i < sql.length) {
+      if (sql[i] === '"') {
+        if (sql[i + 1] === '"') i += 2;
+        else return i + 1;
+      } else {
+        i++;
+      }
+    }
+    return sql.length;
+  }
+  if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[index - 1] ?? '')) {
+    const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(index));
+    if (tag) {
+      const close = sql.indexOf(tag[0], index + tag[0].length);
+      return close === -1 ? sql.length : close + tag[0].length;
+    }
+  }
+  return -1;
+}
+
+// The offset just after the `)` that closes the `(` at `openIndex`, skipping
+// parentheses inside strings, comments and dollar-quoted bodies.
+function matchingParenEnd(sql, openIndex) {
+  let depth = 0;
+  let i = openIndex;
+  while (i < sql.length) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = skip;
+      continue;
+    }
+    if (sql[i] === '(') {
+      depth++;
+    } else if (sql[i] === ')') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return sql.length;
+}
+
+// Split the arguments between `start` and `end` (the inside of a call's
+// parentheses) on top-level commas, leaving nested calls and literals intact.
+function splitArgumentSpans(sql, start, end) {
+  const spans = [];
+  let spanStart = start;
+  let depth = 0;
+  let i = start;
+  while (i < end) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = Math.min(skip, end);
+      continue;
+    }
+    if (sql[i] === '(') {
+      depth++;
+    } else if (sql[i] === ')') {
+      if (depth > 0) depth--;
+    } else if (sql[i] === ',' && depth === 0) {
+      spans.push({ start: spanStart, end: i });
+      spanStart = i + 1;
+    }
+    i++;
+  }
+  spans.push({ start: spanStart, end });
+  return spans;
+}
+
 // Read a plpgsql `EXECUTE command-string` expression starting at `start` (just
 // after the keyword) and flatten it to the SQL text it builds: string literals
 // and dollar-quoted arguments contribute their contents (with `format`
@@ -406,9 +546,14 @@ function startsAlterTableAction(masked, index) {
 // concatenation and the rest of the expression syntax become separators. That
 // lets a rename split across `EXECUTE 'ALTER TABLE x ' || 'RENAME TO y'`, or
 // wrapped in `format(...)` / parentheses, still be scanned as one statement.
-// A trailing `INTO`/`USING` clause is not part of the command string.
+// A function call or subquery that supplies a run-time value (e.g.
+// `quote_ident('x')`, `lower('X')`, `(SELECT 'x')`) is flattened to a single
+// identifier placeholder; the arguments of a non-`format` call are data, while
+// a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
+// stand in for the identifiers and values it interpolates. A trailing
+// `INTO`/`USING` clause is not part of the command string.
 // Returns { code, map, end }, where map[i] is the source offset of code[i].
-function readExecuteExpression(sql, start) {
+function readExecuteExpression(sql, start, limit = sql.length, { argument = false } = {}) {
   let i = start;
   let depth = 0;
   let code = '';
@@ -451,22 +596,34 @@ function readExecuteExpression(sql, start) {
     const decoded = escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
     appendContent(decoded.code, (k) => base + decoded.map[k]);
   };
+  const emitPlaceholder = (sourceIndex) => {
+    for (const ch of [' ', 'x', ' ']) {
+      code += ch;
+      map.push(sourceIndex);
+    }
+  };
+  const appendResult = (result) => {
+    for (let k = 0; k < result.code.length; k++) {
+      code += result.code[k];
+      map.push(result.map[k]);
+    }
+  };
 
-  while (i < sql.length) {
+  while (i < limit) {
     const char = sql[i];
     const next = sql[i + 1];
 
     if (char === '-' && next === '-') {
       flush();
       const newline = sql.indexOf('\n', i);
-      i = newline === -1 ? sql.length : newline;
+      i = newline === -1 || newline > limit ? limit : newline;
       continue;
     }
     if (char === '/' && next === '*') {
       flush();
       let nest = 1;
       i += 2;
-      while (i < sql.length && nest > 0) {
+      while (i < limit && nest > 0) {
         if (sql.startsWith('/*', i)) {
           nest++;
           i += 2;
@@ -484,14 +641,14 @@ function readExecuteExpression(sql, start) {
       const escapes =
         /[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '');
       let j = i + 1;
-      while (j < sql.length) {
+      while (j < limit) {
         if (escapes && sql[j] === '\\') j += 2;
         else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
         else if (sql[j] === "'") break;
         else j++;
       }
-      appendDecoded(sql.slice(i + 1, Math.min(j, sql.length)), i + 1, escapes);
-      i = Math.min(j + 1, sql.length);
+      appendDecoded(sql.slice(i + 1, Math.min(j, limit)), i + 1, escapes);
+      i = Math.min(j + 1, limit);
       continue;
     }
     if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
@@ -500,9 +657,9 @@ function readExecuteExpression(sql, start) {
         flush();
         const bodyStart = i + tag[0].length;
         const close = sql.indexOf(tag[0], bodyStart);
-        const bodyEnd = close === -1 ? sql.length : close;
+        const bodyEnd = close === -1 || close > limit ? limit : close;
         appendContent(sql.slice(bodyStart, bodyEnd), (k) => bodyStart + k);
-        i = close === -1 ? sql.length : close + tag[0].length;
+        i = close === -1 || close > limit ? limit : close + tag[0].length;
         continue;
       }
     }
@@ -510,7 +667,7 @@ function readExecuteExpression(sql, start) {
       // A quoted identifier is expression syntax, not command-string text.
       if (pending === -1) pending = i;
       i++;
-      while (i < sql.length) {
+      while (i < limit) {
         if (sql[i] === '"') {
           if (sql[i + 1] === '"') i += 2;
           else {
@@ -527,6 +684,55 @@ function readExecuteExpression(sql, start) {
     if (depth === 0 && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
       if (word && ['INTO', 'USING'].includes(word[0].toUpperCase())) break;
+    }
+    if (
+      /[\p{L}_]/u.test(char) &&
+      !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')
+    ) {
+      const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 128));
+      if (word) {
+        // A function call supplies a run-time value. Keep the whole call as one
+        // identifier placeholder so its arguments do not split the relation head
+        // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`).
+        const callOpen = skipWhitespaceAndComments(sql, i + word[0].length);
+        if (callOpen < limit && sql[callOpen] === '(') {
+          const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
+          if (word[0].toUpperCase() === 'FORMAT') {
+            // The format string is SQL text with placeholders; only that
+            // argument is scanned, the remaining arguments are values.
+            pending = -1;
+            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+            if (args.length > 0 && args[0].start < args[0].end) {
+              appendResult(
+                readExecuteExpression(sql, args[0].start, args[0].end, { argument: true })
+              );
+            } else {
+              emitPlaceholder(i);
+            }
+          } else {
+            emitPlaceholder(pending === -1 ? i : pending);
+            pending = -1;
+          }
+          i = callEnd;
+          continue;
+        }
+      }
+    }
+    if (char === '(') {
+      // A scalar subquery supplies a run-time value; flatten it to a single
+      // placeholder rather than scanning its SELECT list as command-string text.
+      const inner = skipWhitespaceAndComments(sql, i + 1);
+      const innerWord = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(inner, inner + 64));
+      if (
+        innerWord &&
+        ['SELECT', 'WITH', 'VALUES', 'TABLE'].includes(innerWord[0].toUpperCase())
+      ) {
+        flush();
+        const end = Math.min(matchingParenEnd(sql, i), limit);
+        emitPlaceholder(i);
+        i = end;
+        continue;
+      }
     }
     if (char === '(') depth++;
     else if (char === ')' && depth > 0) depth--;

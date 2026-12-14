@@ -602,6 +602,33 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames whose table name comes from a function call or subquery', () => {
+  // A function call or scalar subquery supplies the relation name at run time.
+  // Its arguments are values, so the call must flatten to one identifier token
+  // instead of leaving the argument literal where the relation head is parsed.
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') || ' RENAME COLUMN a TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') || ' RENAME CONSTRAINT old TO new'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || format('%I', t) || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || lower('X') || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || (SELECT 'x') || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || format('ALTER TABLE ' || '%I' || ' RENAME TO y', t); END $$;\n" +
+    // Controls: a plain variable and a concatenated literal already yielded a
+    // single relation token and must keep working.
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || t || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || 'x' || ' RENAME TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 9, result.stderr);
+});
+
 test('does not flag EXECUTE parameters, INTO targets or RAISE messages', () => {
   const sql =
     "DO $$ BEGIN EXECUTE format('SELECT %I', 't') USING 'ALTER TABLE x RENAME TO y'; END $$;\n" +
