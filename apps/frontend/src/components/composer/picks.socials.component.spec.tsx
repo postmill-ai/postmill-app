@@ -390,7 +390,11 @@ describe('PicksSocialsComponent', () => {
     ).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    const done = screen.getByRole('button', { name: 'Done' });
+    // The tour engine clicks this marked control when it leaves the channels
+    // step, so an open picker is committed instead of left over the editor.
+    expect(done.getAttribute('data-tour-commit')).toBe('channels');
+    fireEvent.click(done);
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(8);
   });
 

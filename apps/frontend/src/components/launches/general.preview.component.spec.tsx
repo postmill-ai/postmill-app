@@ -288,6 +288,13 @@ describe('GeneralPreviewComponent header wrapping', () => {
     expect(name.classList.contains('min-h-[22px]')).toBe(true);
     expect(name.classList.contains('h-[22px]')).toBe(false);
     expect(name.classList.contains('wrap-break-word')).toBe(true);
+
+    const badge = screen.getAllByTestId('icon-verified')[0].parentElement!;
+    expect(badge.classList.contains('shrink-0')).toBe(true);
+    const handle = screen.getAllByText('@sunny-bakery.example')[0];
+    expect(handle.classList.contains('min-w-0')).toBe(true);
+    expect(handle.classList.contains('wrap-break-word')).toBe(true);
+
     const preview = container.querySelector('.preview')!;
     expect(
       header.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING

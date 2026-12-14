@@ -182,6 +182,24 @@ describe('AlertRulesModal', () => {
     expect(screen.getByRole('button', { name: 'Enabled' })).toBeTruthy();
   });
 
+  it('renders a saved "at or below" threshold rule as a sentence', () => {
+    stub({ data: [{ ...RULE, comparator: 'lte' }] });
+    render(<AlertRulesModal />);
+    expect(
+      screen.getByText('Tell me when Followers on Instagram · Insta is at or below 1,000')
+    ).toBeTruthy();
+  });
+
+  it('renders a saved "goes up by" percentage rule as a sentence', () => {
+    stub({
+      data: [{ ...RULE, comparator: 'change_pct', direction: 'up', threshold: 20 }],
+    });
+    render(<AlertRulesModal />);
+    expect(
+      screen.getByText('Tell me when Followers on Instagram · Insta goes up by 20%')
+    ).toBeTruthy();
+  });
+
   it('uses the translated full-sentence template in the rules list', () => {
     mockT.mockImplementation((k: string, d: string, vars?: Record<string, unknown>) =>
       k === 'alert_rule_sentence_gte'

@@ -24,6 +24,7 @@ import {
   serializedTextLength,
 } from './text-serialization';
 import { alignEditorTexts, storeToDomOffset } from './text-run-map';
+import { announceTextEditDiscarded } from './text-edit-session';
 
 interface TextEditingProps {
   element: DesignerElement;
@@ -735,16 +736,31 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     commitRef.current = commit;
   });
 
+  /**
+   * End the session without a commit. The overlay is about to unmount with no
+   * blur, so the Text panel's remembered highlight no longer addresses any
+   * visible text — tell it to forget the range before the editor node goes.
+   */
+  const discard = useCallback(() => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    announceTextEditDiscarded(element.id);
+    onComplete();
+  }, [element.id, onComplete]);
+
   useEffect(
     () => () => {
       // Unmount without a blur means the edit target vanished mid-edit
       // (output switch, undo, a collab doc replace). Commit through the same
       // path rather than dropping the typed text; the canvas's onUpdate
       // re-resolves the target, so a genuinely gone element is a no-op and
-      // only the state cleanup matters.
+      // only the state cleanup matters. The panel must not keep styling a
+      // remembered range for a session that ended this way either.
+      if (settledRef.current) return;
       commitRef.current();
+      announceTextEditDiscarded(element.id);
     },
-    []
+    [element.id]
   );
 
   const handleBlur = (e: React.FocusEvent<HTMLDivElement>) => {
@@ -779,8 +795,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     if (e.key === 'Escape') {
       // Discard: settle WITHOUT committing, but always complete — a settled
       // overlay that stayed mounted would keep the Konva text hidden.
-      settledRef.current = true;
-      onComplete();
+      discard();
       return;
     }
     const fontSizeDelta = fontSizeShortcutDelta(e);

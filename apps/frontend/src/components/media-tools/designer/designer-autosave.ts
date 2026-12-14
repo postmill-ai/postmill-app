@@ -140,6 +140,19 @@ export interface DesignAutosave {
   ensureCreated: () => Promise<string>;
   /** The in-flight create promise, or null when idle. */
   createInFlight: () => Promise<string> | null;
+  /**
+   * Invalidate writes captured before a version restore. A save still waiting
+   * on its preview must not PUT the pre-restore document after the restore
+   * request has overwritten it on the server. Scoped to one design, so a
+   * pending write for another design in the same session is unaffected.
+   */
+  invalidatePendingWrites: (designId?: string) => void;
+  /**
+   * Persist the restored document through the normal save queue, after any
+   * still-settling write, resolving when this write settles. The store is
+   * marked saved only if this write actually adopts the restored doc.
+   */
+  persistRestored: (sentDoc: DesignerDoc) => Promise<SaveResult>;
 }
 
 export const createDesignAutosave = ({
@@ -155,7 +168,10 @@ export const createDesignAutosave = ({
     isUserNamed: boolean;
     immediate: boolean;
     networkStarted: boolean;
+    /** Bumped by invalidatePendingWrites; older requests are dropped unsent. */
+    epoch: number;
   };
+  class StaleWriteError extends Error {}
   type PendingSave = {
     name: string;
     started: boolean;
@@ -202,6 +218,12 @@ export const createDesignAutosave = ({
   const createdDesignIds = new WeakMap<DesignerDoc, { id: string; session: number }>();
   const lastPersistedDocs = new Map<string, DesignerDoc>();
   let writeSequence = 0;
+  const writeEpochs = new Map<string, number>();
+  const epochKey = (request: SaveRequest) => request.designId ?? `new:${request.session}`;
+  const epochFor = (designId: string | null, session: number) =>
+    writeEpochs.get(designId ?? `new:${session}`) ?? 0;
+  const isStaleWrite = (request: SaveRequest) =>
+    request.epoch !== (writeEpochs.get(epochKey(request)) ?? 0);
   const latestWriteStarted = new Map<string, number>();
   const latestSuccessfulWrites = new Map<string, {
     sequence: number;
@@ -349,10 +371,15 @@ export const createDesignAutosave = ({
     return activeNewQueue;
   };
 
-  const enqueueSave = (request: SaveRequest): Promise<SaveResult> => {
+  const enqueueSave = (request: SaveRequest, force = false): Promise<SaveResult> => {
     const queue = queueFor(request);
     const pending = queue.pending.get(request.sentDoc) ?? [];
-    const existing = pending.find((entry) => entry.name === request.sentName);
+    // An invalidated entry will be dropped unsent, so joining it would silently
+    // swallow this request — the failed-restore recovery save is the reason a
+    // fresh write must be queued for the current document.
+    const existing = force
+      ? undefined
+      : pending.find((entry) => entry.name === request.sentName && !isStaleWrite(entry.request));
     if (existing) {
       if (request.immediate) previewTasks.get(request.sentDoc)?.start();
       return existing.promise;
@@ -532,10 +559,12 @@ export const createDesignAutosave = ({
       isUserNamed: state.isUserNamed,
       immediate: true,
       networkStarted: false,
+      epoch: epochFor(state.designId, state.designSession),
     });
   };
 
   const putDoc = async (request: SaveRequest & { designId: string }) => {
+    if (isStaleWrite(request)) throw new StaleWriteError();
     const { designId, sentDoc, sentName, immediate } = request;
     const failed = retryStateFor(request).lastFailed;
     let preview: PreviewUpload = {};
@@ -553,6 +582,15 @@ export const createDesignAutosave = ({
           preview = {};
         }
       }
+    }
+    // The preview upload is the long pole: a restore can land while this write
+    // waited on it. Drop it unsent rather than overwriting the restored doc.
+    if (isStaleWrite(request)) {
+      if (preview.previewFileId) {
+        previewTasks.delete(sentDoc);
+        fetchFn(`/files/${preview.previewFileId}/trash`, { method: 'POST' }).catch(() => {});
+      }
+      throw new StaleWriteError();
     }
     const body = JSON.stringify({ name: sentName, doc: sentDoc, isUserNamed: request.isUserNamed, ...preview });
     let res: Response;
@@ -582,7 +620,13 @@ export const createDesignAutosave = ({
     setBounded(latestWriteStarted, designId, sequence);
     beginSaving();
     try {
-      const persistedDoc = await putDoc(request);
+      let persistedDoc: DesignerDoc | undefined;
+      try {
+        persistedDoc = await putDoc(request);
+      } catch (err) {
+        if (err instanceof StaleWriteError) return 'skipped';
+        throw err;
+      }
       const newerSuccess = latestSuccessfulWrites.get(designId);
       const repair = newerSuccess && newerSuccess.sequence > sequence &&
         latestWriteStarted.get(designId) === newerSuccess.sequence
@@ -612,6 +656,7 @@ export const createDesignAutosave = ({
   };
 
   const persist = async (request: SaveRequest): Promise<SaveResult> => {
+    if (isStaleWrite(request)) return 'skipped';
     const state = store.getState();
     const retryState = retryStateFor(request);
     if (request.immediate) resumeImmediate(request);
@@ -677,6 +722,7 @@ export const createDesignAutosave = ({
       isUserNamed: state.isUserNamed,
       immediate,
       networkStarted: false,
+      epoch: epochFor(state.designId, state.designSession),
     };
   };
 
@@ -699,6 +745,15 @@ export const createDesignAutosave = ({
     return result;
   };
 
+  const invalidatePendingWrites = (designId?: string) => {
+    const state = store.getState();
+    const key = designId ?? state.designId ?? `new:${state.designSession}`;
+    writeEpochs.set(key, (writeEpochs.get(key) ?? 0) + 1);
+  };
+
+  const persistRestored = (sentDoc: DesignerDoc): Promise<SaveResult> =>
+    enqueueSave(requestFor(sentDoc, true), true);
+
   return {
     save,
     saveNow,
@@ -708,5 +763,7 @@ export const createDesignAutosave = ({
       const queue = state.designId ? designQueues.get(state.designId) : activeNewQueue;
       return queue?.createPromise ?? null;
     },
+    invalidatePendingWrites,
+    persistRestored,
   };
 };

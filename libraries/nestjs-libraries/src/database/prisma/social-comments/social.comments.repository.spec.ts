@@ -885,6 +885,8 @@ describe('SocialCommentsRepository', () => {
         })
       );
     });
+  });
+
   describe('soft-deleted post isolation', () => {
   it('filters the inbox by Post.deletedAt even without a campaign filter', async () => {
     await repository.getInbox('org1', 'u1', { limit: 1 } as any);
@@ -935,6 +937,20 @@ describe('SocialCommentsRepository', () => {
       })
     );
   });
-});
+
+  it('filters the campaign comment count by Post.deletedAt', async () => {
+    mockSocialComment.count.mockResolvedValue(2);
+
+    const result = await repository.countByCampaign('org1', 'campaign1');
+
+    expect(mockSocialComment.count).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org1',
+        deletedAt: null,
+        post: { campaignId: 'campaign1', deletedAt: null },
+      },
+    });
+    expect(result).toBe(2);
+  });
   });
 });

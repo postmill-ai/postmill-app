@@ -233,18 +233,20 @@ export const PauseHeaderAction: FC = () => {
   const t = useT();
   const { loading, pause } = usePauseActions();
 
-  if (
-    !pauseStatus ||
-    (permissions.isResolved && !permissions.hasPermission('posts', 'manage'))
-  ) {
+  if (!pauseStatus) {
     return null;
   }
+  // The paused chip is status, not an action: every member who can open the
+  // calendar must see it, even when they cannot pause or resume.
   if (pauseStatus.paused) {
     return (
       <span className="h-[32px] px-[12px] rounded-full bg-dangerText/10 text-dangerText text-[12px] font-[600] inline-flex items-center">
         {t('paused', 'Paused')}
       </span>
     );
+  }
+  if (permissions.isResolved && !permissions.hasPermission('posts', 'manage')) {
+    return null;
   }
 
   return (

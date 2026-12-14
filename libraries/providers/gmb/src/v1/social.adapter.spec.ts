@@ -80,5 +80,24 @@ describe('GmbProvider Google SDK transport', () => {
       { method: 'POST', headers, body, signal, duplex: 'half' },
       'gmb'
     );
+
+    await expect(
+      fetchImpl('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        timeout: 120_000,
+      })
+    ).resolves.toBe(response);
+    expect(raw).toHaveBeenCalledWith(
+      'https://mybusinessaccountmanagement.googleapis.com/v1/accounts',
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        body: undefined,
+        signal: undefined,
+        timeoutMs: 120_000,
+      },
+      'gmb'
+    );
   });
 });

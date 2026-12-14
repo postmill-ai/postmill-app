@@ -340,6 +340,27 @@ describe('CalendarItem card layout (C2)', () => {
       fireEvent.click(edit);
       expect(props.editPost).toHaveBeenCalledOnce();
     });
+
+    it('offers only the safe published actions, never the public preview', () => {
+      const props = baseProps({
+        state: 'PUBLISHED',
+        post: basePost({ state: 'PUBLISHED' }),
+      });
+      render(<CalendarItem {...props} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Edit Post' })).toBeNull();
+      expect(
+        screen.getByRole('menuitem', { name: 'Duplicate as new post' })
+      ).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'View on X' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Statistics' })).toBeTruthy();
+      expect(
+        screen.getByRole('menuitem', { name: 'Remove from Postmill only' })
+      ).toBeTruthy();
+    });
   });
 
   describe('draft post', () => {

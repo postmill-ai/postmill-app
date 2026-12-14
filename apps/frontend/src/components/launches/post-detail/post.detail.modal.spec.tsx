@@ -170,7 +170,11 @@ vi.mock(
 );
 
 vi.mock('./comment.thread', () => ({
-  CommentThread: () => <div data-testid="comment-thread">CommentThread</div>,
+  CommentThread: ({ postContent }: any) => (
+    <div data-testid="comment-thread" data-post-content={postContent || ''}>
+      CommentThread
+    </div>
+  ),
 }));
 
 import useSWR from 'swr';
@@ -771,6 +775,14 @@ describe('PostDetailModal', () => {
     expect(screen.getByTestId('comment-thread')).toBeTruthy();
   });
 
+  it('gives CommentThread the post body for AI reply drafts', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+    expect(
+      screen.getByTestId('comment-thread').getAttribute('data-post-content'),
+    ).toBe('Hello world');
+  });
+
   // Published posts never see the "not yet published" empty state — the thread
   // itself reports unsupported/empty channels.
   it('renders CommentThread for PUBLISHED even when releaseId is "missing"', () => {
@@ -1129,6 +1141,27 @@ describe('PostDetailModal', () => {
         ),
       );
       expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
+    it('treats a campaign draft without an approval status as pending', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              campaignId: 'camp-1',
+              approvalStatus: null,
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Pending approval')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
     });
 
     it('requires campaign approval before scheduling', () => {

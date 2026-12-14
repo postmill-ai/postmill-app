@@ -8,6 +8,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { PanelSkeletonGrid, PanelError } from './panel-states';
 import { VersionCompareDialog, type DesignVersionMeta } from './version-compare-dialog';
+import type { DesignAutosave } from '../designer-autosave';
 
 /**
  * Version history (server-persisted, unlike the in-memory History panel).
@@ -23,9 +24,15 @@ import { VersionCompareDialog, type DesignVersionMeta } from './version-compare-
 interface VersionsPanelProps {
   store: ReturnType<typeof import('../designer.store').createDesignerStore>;
   onSaveVersion: () => void;
+  /**
+   * The designer's save pipeline. Restore keeps the restored document dirty
+   * until this pipeline persists it, so a pre-restore write cannot outlive the
+   * restore and be shown as Saved.
+   */
+  designAutosave?: DesignAutosave;
 }
 
-export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) => {
+export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion, designAutosave }) => {
   const fetch = useFetch();
   const t = useT();
   const toaster = useToaster();
@@ -69,6 +76,10 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
       });
       if (!approved || !designId) return false;
       setBusyId(version.id);
+      // Drop writes captured before the restore. One may still be waiting on a
+      // preview upload; it must not PUT the pre-restore document after the
+      // restore request has overwritten it on the server.
+      designAutosave?.invalidatePendingWrites(designId);
       try {
         // The server takes the safety snapshot and overwrites the design doc;
         // the response is the updated design.
@@ -77,26 +88,37 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion }) 
         });
         if (!res.ok) throw new Error('restore failed');
         const updated = await res.json();
-        const hasPendingRename = store.getState().designName !== updated.name;
         // New history entry (undoable in-session), NOT loadDesign: a store
         // reset would wipe the undo stack and bypass the collab Yjs sync,
         // which watches store doc changes.
         store.getState().replaceDocTrusted(updated.doc);
         store.getState().pushHistory('restore_version');
-        // Restore persists only the doc; leave a differing local name dirty so
-        // the autosave triggered above still writes it.
-        if (!hasPendingRename) store.getState().markSaved();
         toaster.show(t('designer_version_restored', 'Version restored'), 'success');
         mutate();
+        if (designAutosave) {
+          // Keep the restored doc dirty until it is durable. persistRestored
+          // queues behind any still-settling pre-restore write and only then
+          // marks the design saved (including a pending local rename).
+          try {
+            await designAutosave.persistRestored(store.getState().doc);
+          } catch {
+            // The write pipeline reports its own failures and retries; the
+            // restore itself already succeeded.
+          }
+        }
         return true;
       } catch {
+        // Invalidation may have dropped a pending save; resave the current doc.
+        if (designAutosave && store.getState().isDirty) {
+          designAutosave.save(store.getState().doc);
+        }
         toaster.show(t('designer_restore_failed', 'Failed to restore version'), 'warning');
         return false;
       } finally {
         setBusyId(null);
       }
     },
-    [decision, designId, fetch, store, toaster, t, mutate]
+    [decision, designAutosave, designId, fetch, store, toaster, t, mutate]
   );
 
   const handlePreview = useCallback((version: DesignVersionMeta) => {

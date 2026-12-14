@@ -39,6 +39,8 @@ interface CommentThreadProps {
   integrationId: string;
   releaseId: string;
   integrationName: string;
+  /** The post body, so AI reply drafts get the post and parent comment separately. */
+  postContent?: string;
 }
 
 type LikeOverride = { likedByMe: boolean; likeCount: number };
@@ -88,8 +90,9 @@ const CommentItem: FC<{
   depth: number;
   postId: string;
   integrationName: string;
+  postContent?: string;
   mutate: () => void;
-}> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, mutate }) => {
+}> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, postContent, mutate }) => {
   const t = useT();
   const fetch = useFetch();
   const [replying, setReplying] = useState(false);
@@ -246,6 +249,7 @@ const CommentItem: FC<{
             replyToCommentId={comment.id}
             onClose={() => setReplying(false)}
             integrationName={integrationName}
+            postContent={postContent}
             parentCommentText={comment.content}
             onSubmitted={() => {
               setReplying(false);
@@ -263,6 +267,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
   integrationId,
   releaseId,
   integrationName,
+  postContent,
 }) => {
   const t = useT();
   const { data, error, isLoading, mutate } = useSocialComments(postId);
@@ -429,6 +434,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
           depth={depth}
           postId={postId}
           integrationName={integrationName}
+          postContent={postContent}
           mutate={mutate}
         />
         {depth < 3 && children.map((child) => renderCommentTree(child, depth + 1))}

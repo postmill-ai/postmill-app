@@ -68,6 +68,18 @@ describe('post pause controls', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  it('shows the paused status chip to members without posts:manage', () => {
+    permissionState.hasPermission.mockReturnValue(false);
+    calendarState.pauseStatus = { paused: true };
+
+    render(<PauseHeaderAction />);
+
+    expect(screen.getByText('Paused')).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: /pause all posts/i })
+    ).toBeNull();
+  });
+
   it('confirms with live counts and pauses through the API', async () => {
     calendarState.pauseStatus = {
       paused: false,

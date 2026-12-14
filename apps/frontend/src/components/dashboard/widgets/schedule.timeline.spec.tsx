@@ -237,13 +237,21 @@ describe('ScheduleTimeline', () => {
   it('hides the Fill mutation from a read-only viewer', () => {
     mockCanCreatePosts = false;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
-      data: { days: [{ date: '2026-07-08', count: 0 }], gaps: ['2026-07-08'] },
+      data: {
+        days: [
+          { date: '2026-07-08', count: 1 },
+          { date: '2026-07-09', count: 0 },
+        ],
+        gaps: ['2026-07-09'],
+      },
       error: undefined,
       isLoading: false,
       mutate: vi.fn(),
     });
 
     render(<ScheduleTimeline />);
+    // A non-empty day keeps the timeline rendered instead of the empty state.
+    expect(screen.getByRole('region', { name: 'Upcoming schedule' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull();
   });
 

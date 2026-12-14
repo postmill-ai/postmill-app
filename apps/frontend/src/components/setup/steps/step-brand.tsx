@@ -103,7 +103,7 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
     if (!dirty) return true;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      showToast(t('name_required', 'Name is required'), 'warning');
+      showToast(t('brand_name_missing', 'Name is required'), 'warning');
       return false;
     }
     setSaving(true);
@@ -125,16 +125,16 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
               method: 'PUT',
               body: JSON.stringify(body),
             });
-            if (!response.ok) throw new Error(await responseError(response, t('create_failed', 'Failed to create brand')));
+            if (!response.ok) throw new Error(await responseError(response, t('brand_create_failed', 'Failed to create brand')));
             return response.json();
           })()
-        : await createBrand(fetch, body, t('create_failed', 'Failed to create brand'));
+        : await createBrand(fetch, body, t('brand_create_failed', 'Failed to create brand'));
       setBrandId(saved.id);
       setDirty(false);
       await mutate();
       return true;
     } catch (error) {
-      showToast(error instanceof Error ? error.message : t('create_failed', 'Failed to create brand'), 'warning');
+      showToast(error instanceof Error ? error.message : t('brand_create_failed', 'Failed to create brand'), 'warning');
       return false;
     } finally {
       setSaving(false);

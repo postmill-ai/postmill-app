@@ -161,6 +161,12 @@ export function SetupWizard() {
       }
     }
     setCompletedSteps((prev) => new Set(prev).add(currentStep));
+    setSkippedSteps((prev) => {
+      if (!prev.has(currentStep)) return prev;
+      const next = new Set(prev);
+      next.delete(currentStep);
+      return next;
+    });
     setCurrentStep((step) => Math.min(step + 1, steps.length - 1));
   }, [currentStepId, aiProviderActive, advancing, currentStep, steps.length]);
 
@@ -297,7 +303,7 @@ export function SetupWizard() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-[12px] mobile:justify-end">
+        <div className="flex items-center gap-[12px] mobile:flex-wrap mobile:justify-end">
           {currentStepId === 'llm' && (
             <span className="text-[12px] text-newTableText me-[4px]">
               {t('setup_next_extras', 'Next: Extras (optional)')}

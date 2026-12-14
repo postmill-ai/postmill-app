@@ -945,7 +945,13 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     },
     rejected: { cls: 'text-red-500', label: t('rejected', 'Rejected') },
   };
-  const approval = approvalStyles[activePost?.approvalStatus || ''] || null;
+  // Campaign drafts created before the approval flow (or tagged into a campaign
+  // later) can have no stored status. Planning treats those as pending, so the
+  // detail rail must too — otherwise Schedule is blocked with no way to approve.
+  const approvalStatus =
+    activePost?.approvalStatus ||
+    (isDraft && activePost?.campaignId ? 'pending' : '');
+  const approval = approvalStyles[approvalStatus] || null;
   const selectedDraftDateValue =
     draftDateSelection && draftDateSelection.postId === activePost?.id
       ? draftDateSelection.date
@@ -1903,6 +1909,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 integrationId={activePost?.integration?.id || ''}
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
+                postContent={activePost?.content || ''}
               />
             )}
           </div>

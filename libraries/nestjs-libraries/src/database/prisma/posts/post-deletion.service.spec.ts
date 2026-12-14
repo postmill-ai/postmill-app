@@ -291,6 +291,54 @@ describe('PostDeletionService', () => {
     expect(result.outcome).toBe('deleted');
   });
 
+  it('refreshes an expired channel token once for every release in the group', async () => {
+    const expired = () =>
+      integration({ tokenExpiration: new Date(Date.now() - 60_000) });
+    const reply = post({
+      id: 'post-2',
+      parentPostId: 'post-1',
+      releaseId: 'release-2',
+      integration: expired(),
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([
+      post({ integration: expired() }),
+      reply,
+    ]);
+    refreshIntegrationService.refresh.mockResolvedValue({ accessToken: 'new-token' });
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(result.outcome).toBe('deleted');
+    expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(1);
+    expect(provider.deletePost).toHaveBeenCalledTimes(2);
+    for (const call of provider.deletePost.mock.calls) {
+      expect(call[1]).toBe('new-token');
+    }
+  });
+
+  it('reuses one refresh across releases after a RefreshTokenError', async () => {
+    const reply = post({
+      id: 'post-2',
+      parentPostId: 'post-1',
+      releaseId: 'release-2',
+    });
+    postsRepository.getPostsByGroupIncludingDeleted.mockResolvedValue([post(), reply]);
+    provider.deletePost.mockImplementation((_id, accessToken) =>
+      accessToken === 'token-1'
+        ? Promise.reject(new RefreshTokenError('x', '{}', '{}', 'expired'))
+        : Promise.resolve({ status: 'deleted' })
+    );
+
+    const result = await service.deleteRemote('org-1', 'group-1', 'user-1');
+
+    expect(result.outcome).toBe('deleted');
+    expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(1);
+    expect(provider.deletePost).toHaveBeenCalledTimes(3);
+    expect(
+      provider.deletePost.mock.calls.filter((call) => call[1] === 'new-token')
+    ).toHaveLength(2);
+  });
+
   it('maps a failed refresh to reconnect_required without a local delete', async () => {
     refreshIntegrationService.refresh.mockResolvedValue(false);
     provider.deletePost.mockRejectedValue(new RefreshTokenError('x', '{}', '{}', 'expired'));

@@ -2293,6 +2293,49 @@ describe('imported post mutation guards', () => {
     expect(postRepository.updateReleaseId).not.toHaveBeenCalled();
   });
 
+  it.each(['schedule', 'draft'] as const)(
+    'rejects a public API status change to %s for an imported post',
+    async (status) => {
+      const { service, postRepository } = makePostsService({
+        postRepository: {
+          getPostById: vi.fn().mockResolvedValue({
+            id: 'post-1',
+            creationMethod: 'IMPORT',
+            state: 'PUBLISHED',
+            publishDate: '2026-12-01T00:00:00.000Z',
+            integration: { providerIdentifier: 'x' },
+          }),
+          changeState: vi.fn(),
+        },
+      });
+      const startSpy = vi.spyOn(service, 'startWorkflow');
+
+      await expect(
+        service.changePostStatus('org-1', 'post-1', status)
+      ).rejects.toThrow('Imported posts are read-only');
+      expect(postRepository.changeState).not.toHaveBeenCalled();
+      expect(startSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a group date edit for an imported group, including the update action', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroup: vi.fn().mockResolvedValue([{ creationMethod: 'IMPORT' }]),
+        getPostRootsByGroup: vi.fn().mockResolvedValue([
+          { id: 'post-1', state: 'PUBLISHED', integration: null },
+        ]),
+        changeGroupDate: vi.fn(),
+      },
+    });
+
+    await expect(
+      service.changeGroupDate('org-1', 'group-1', '2030-01-01', 'update')
+    ).rejects.toThrow('Imported posts are read-only');
+    expect(postRepository.getPostRootsByGroup).not.toHaveBeenCalled();
+    expect(postRepository.changeGroupDate).not.toHaveBeenCalled();
+  });
+
   it('rejects a composer update targeting an imported group', async () => {
     const { service } = makePostsService({
       postRepository: {

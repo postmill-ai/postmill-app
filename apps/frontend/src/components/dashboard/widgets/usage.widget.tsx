@@ -29,6 +29,10 @@ export const UsageWidget: FC = () => {
 
   const hasAi = !aiError && aiUsage;
 
+  // With neither half available, a failed fetch is not "no data":
+  // /dashboard/usage is gated on billing:read, so the empty state points at
+  // the missing access. It reuses the analytics Usage tab's copy key so the
+  // two surfaces cannot drift.
   if (!hasPlan && !hasAi) {
     return (
       <EmptyState

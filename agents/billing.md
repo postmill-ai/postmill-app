@@ -175,6 +175,9 @@ super-admin branch to the billing path.
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
   `payments-expire-canceled` tears it down after `cancelAt` (Stripe/manual rows are excluded from that query).
+  The sweep stamps `Subscription.expiryCheckedAt` on every row it visits and orders never-checked
+  rows first, then oldest-checked, so a row that cannot be torn down rotates through the capped
+  batch instead of blocking newer expired rows.
   A null-to-set `cancelAt` transition sends one localized transactional email to each active owner;
   duplicate snapshots and resume do not renotify. Delivery is non-fatal and billing-off sends nothing.
 - **Price-env changes grandfather:** a new `ADDON_*_PRICE_CENTS` value creates a new Stripe

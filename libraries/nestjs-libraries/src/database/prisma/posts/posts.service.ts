@@ -2077,6 +2077,7 @@ export class PostsService {
     date: string,
     action: 'schedule' | 'update' = 'schedule'
   ) {
+    await this._assertGroupNotImported(orgId, group);
     const posts = await this._postRepository.getPostRootsByGroup(orgId, group);
     if (!posts.length) {
       throw new NotFoundException('Post not found');

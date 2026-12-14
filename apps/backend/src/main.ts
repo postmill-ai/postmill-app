@@ -32,7 +32,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { createGracefulShutdown } from './services/graceful-shutdown';
-import { shouldExitOnParentDeath } from './services/parent-process-guard';
+import { startParentProcessGuard } from './services/parent-process-guard';
 import { CORS_EXPOSED_HEADERS } from './cors.config';
 
 // v3.6.0 added BigInt columns (e.g. Organization.localStorageQuotaBytes,
@@ -51,10 +51,7 @@ import { CORS_EXPOSED_HEADERS } from './cors.config';
 // Exit when our parent dies so the freshly compiled instance can bind. Starting
 // under init is valid in a container and is not a parent-death event.
 if (isDev()) {
-  const initialParentPid = process.ppid;
-  setInterval(() => {
-    if (shouldExitOnParentDeath(initialParentPid, process.ppid)) process.exit(0);
-  }, 2000).unref();
+  startParentProcessGuard();
 }
 
 async function start() {

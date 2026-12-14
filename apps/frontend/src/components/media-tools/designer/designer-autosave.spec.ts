@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createDesignerStore } from './designer.store';
+import { createDesignerStore, type DesignerDoc } from './designer.store';
 import { createAutosaveSubscription, createDesignAutosave, type PreviewUpload } from './designer-autosave';
 
 /**
@@ -941,6 +941,77 @@ describe('createDesignAutosave retry bound', () => {
     expect(store.getState().doc.outputs[0].children).toHaveLength(2);
     expect(store.getState().doc.outputs[0].children[0].src).toBe('data:image/png;base64,aGVsbG8=');
     expect(store.getState().isDirty).toBe(true);
+  });
+
+  it('drops a pre-restore write waiting on its preview and saves the restored document', async () => {
+    const store = createDesignerStore();
+    store.getState().setDesignId('design-restore');
+    addText(store, 'Before restore');
+    const oldDoc = store.getState().doc;
+    let resolveOldPreview!: (preview: PreviewUpload) => void;
+    const oldPreview = new Promise<PreviewUpload>((resolve) => {
+      resolveOldPreview = resolve;
+    });
+    const uploadPreview = vi.fn((doc: DesignerDoc) =>
+      doc === oldDoc ? oldPreview : Promise.resolve({ previewFileId: 'restored-preview' }));
+    const fetchMock = vi.fn(() => Promise.resolve(okJson({})));
+    const autosave = createDesignAutosave({ store, fetchFn: fetchMock, uploadPreview });
+
+    autosave.save(oldDoc);
+    await flush();
+    // The pre-restore write is now parked on its preview upload.
+
+    autosave.invalidatePendingWrites('design-restore');
+    const restoredDoc = JSON.parse(JSON.stringify(oldDoc));
+    restoredDoc.outputs[0].name = 'Restored output';
+    store.getState().replaceDocTrusted(restoredDoc);
+    store.getState().pushHistory('restore_version');
+    const saved = autosave.persistRestored(store.getState().doc);
+
+    resolveOldPreview({ previewFileId: 'stale-preview' });
+    await expect(saved).resolves.toBe('persisted');
+
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-restore');
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse((puts[0][1] as RequestInit).body as string).doc.outputs[0].name)
+      .toBe('Restored output');
+    expect(callsTo(fetchMock, 'POST', '/files/stale-preview/trash')).toHaveLength(1);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('queues a fresh write after invalidation instead of joining the dropped entry', async () => {
+    const store = createDesignerStore();
+    store.getState().setDesignId('design-recover');
+    addText(store, 'Unsaved edit');
+    const pendingDoc = store.getState().doc;
+    let resolveParkedPreview!: (preview: PreviewUpload) => void;
+    const parkedPreview = new Promise<PreviewUpload>((resolve) => {
+      resolveParkedPreview = resolve;
+    });
+    const uploadPreview = vi
+      .fn()
+      .mockReturnValueOnce(parkedPreview)
+      .mockResolvedValue({ previewFileId: 'recovery-preview' });
+    const fetchMock = vi.fn(() => Promise.resolve(okJson({})));
+    const autosave = createDesignAutosave({ store, fetchFn: fetchMock, uploadPreview });
+
+    autosave.save(pendingDoc);
+    await flush();
+    // A restore invalidates the parked write, then fails before replacing the
+    // document; the recovery save must not join that dropped entry.
+    autosave.invalidatePendingWrites('design-recover');
+    autosave.save(store.getState().doc);
+    await flush();
+    expect(callsTo(fetchMock, 'PUT', '/media/designs/design-recover')).toHaveLength(0);
+
+    resolveParkedPreview({ previewFileId: 'stale-preview' });
+    await flush();
+
+    const puts = callsTo(fetchMock, 'PUT', '/media/designs/design-recover');
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse((puts[0][1] as RequestInit).body as string).doc).toEqual(pendingDoc);
+    expect(callsTo(fetchMock, 'POST', '/files/stale-preview/trash')).toHaveLength(1);
+    expect(store.getState().isDirty).toBe(false);
   });
 });
 

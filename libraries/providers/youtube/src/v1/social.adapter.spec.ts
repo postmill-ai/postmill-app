@@ -144,10 +144,20 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
       )
     );
 
-    expect(safeFetch).toHaveBeenCalledWith('https://cdn.example.com/video.mp4');
-    expect(safeFetch).toHaveBeenCalledWith('https://cdn.example.com/thumb.jpg');
+    expect(safeFetch).toHaveBeenCalledWith('https://cdn.example.com/video.mp4', {
+      timeoutMs: 300_000,
+    });
+    expect(safeFetch).toHaveBeenCalledWith('https://cdn.example.com/thumb.jpg', {
+      timeoutMs: 300_000,
+    });
     expect(mockInsert).toHaveBeenCalledTimes(1);
     expect(mockSet).toHaveBeenCalledTimes(1);
+    expect(mockInsert).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 300_000,
+    });
+    expect(mockSet).toHaveBeenCalledWith(expect.anything(), {
+      timeout: 300_000,
+    });
 
     const insertMediaBody = mockInsert.mock.calls[0][0].media.body;
     expect(insertMediaBody).toBeDefined();
@@ -207,7 +217,9 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
       )
     ).rejects.toThrow('Blocked URL');
 
-    expect(safeFetch).toHaveBeenCalledWith('http://192.168.1.1/video.mp4');
+    expect(safeFetch).toHaveBeenCalledWith('http://192.168.1.1/video.mp4', {
+      timeoutMs: 300_000,
+    });
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
@@ -268,6 +280,25 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
       { method: 'POST', headers, body, signal, duplex: 'half' },
       'youtube'
     );
+
+    await expect(
+      fetchImpl('https://www.googleapis.com/upload/youtube/v3/videos', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        timeout: 300_000,
+      })
+    ).resolves.toBe(response);
+    expect(raw).toHaveBeenCalledWith(
+      'https://www.googleapis.com/upload/youtube/v3/videos',
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: undefined,
+        signal: undefined,
+        timeoutMs: 300_000,
+      },
+      'youtube'
+    );
   });
 
   it('uses the controlled transporter for YouTube Data and Analytics clients', async () => {
@@ -310,6 +341,26 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
         headers: { Accept: 'application/json' },
         body: undefined,
         signal: undefined,
+      },
+      'youtube'
+    );
+
+    await apiClients[0].options.transporterOptions.fetchImplementation(
+      'https://www.googleapis.com/upload/youtube/v3/videos',
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        timeout: 300_000,
+      }
+    );
+    expect(raw).toHaveBeenCalledWith(
+      'https://www.googleapis.com/upload/youtube/v3/videos',
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: undefined,
+        signal: undefined,
+        timeoutMs: 300_000,
       },
       'youtube'
     );
