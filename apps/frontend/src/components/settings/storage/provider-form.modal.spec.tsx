@@ -94,3 +94,42 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
     expect(screen.queryByText(/Last updated/)).toBeNull();
   });
 });
+
+describe('ProviderFormModal — Backblaze B2 credential contract (KAN-1173)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const fill = (placeholder: string, value: string) =>
+    fireEvent.change(screen.getByPlaceholderText(placeholder), {
+      target: { value },
+    });
+
+  it('renders the B2 key fields and submits keyId/applicationKey', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const onSaved = vi.fn();
+    render(
+      <ProviderFormModal onClose={() => {}} onSaved={onSaved} presetType="BACKBLAZE_B2" />
+    );
+
+    expect(screen.getByText('Key ID')).toBeTruthy();
+    expect(screen.getByText('Application Key')).toBeTruthy();
+
+    fill('My Storage', 'My B2');
+    fill('005...', 'b2-key-id');
+    fill('••••••••', 'b2-application-key');
+    fireEvent.click(screen.getByText('Add Provider'));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, { body: string }];
+    expect(url).toBe('/settings/storage');
+    const body = JSON.parse(init.body);
+    expect(body.type).toBe('BACKBLAZE_B2');
+    expect(body.credentials).toEqual({
+      keyId: 'b2-key-id',
+      applicationKey: 'b2-application-key',
+    });
+    expect(body.credentials).not.toHaveProperty('accessKeyId');
+    expect(body.credentials).not.toHaveProperty('secretAccessKey');
+  });
+});

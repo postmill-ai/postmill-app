@@ -31,9 +31,13 @@ settings UI lists.
    - `src/index.ts` — default-exports `[<id>StorageModule]`.
    - `src/v1/{index.ts, metadata.ts, storage.adapter.ts}`.
 3. **Fast path — factory.** In `src/v1/storage.adapter.ts` call
-   `makeS3StorageModule({ type, displayName, credentialFields, resolveRegion?, resolveEndpoint? })`
+   `makeS3StorageModule({ type, displayName, credentialFields, resolveRegion?, resolveEndpoint?, credentialMap? })`
    from `@postmill-ai/provider-kernel` (`libraries/providers/kernel/src/domains/storage-helpers.ts`);
    11 of 14 providers are this one file.
+   - If the vendor names the S3 credential pair differently (Backblaze B2: `keyId`/`applicationKey`),
+     declare those names in `credentialFields` and add `credentialMap: { accessKeyId: 'keyId',
+     secretAccessKey: 'applicationKey' }` so the factory translates them into the S3 client's
+     authentication fields. The settings form must then collect the same declared names.
    - Set `metadata` on the returned module; `metadata.ts` uses `kind: 'action'`,
      `domains: []`, `id` = `type.toLowerCase()` (factory sets `manifest.providerId`
      = `type.toLowerCase()` automatically).
@@ -60,7 +64,8 @@ settings UI lists.
    - `apps/frontend/src/components/settings/storage/provider-form.modal.tsx`: `TYPE_FIELD_SPECS` —
      add **only** if fields differ from the S3 defaults
      (`accessKeyId`/`secretAccessKey` + `region`/`bucket`/`endpoint`/`publicUrl`); unlisted types
-     fall back to `DEFAULT_CREDENTIAL_SPECS`/`DEFAULT_CONFIG_SPECS` (precedent: `MEDIALOCKER` entry).
+     fall back to `DEFAULT_CREDENTIAL_SPECS`/`DEFAULT_CONFIG_SPECS` (precedents: `BACKBLAZE_B2`
+     vendor credential names, `MEDIALOCKER` entry).
    - Optional icon: `apps/frontend/src/components/shared/provider-icon.tsx`
      (`ICONS`/`FALLBACK_COLORS`/`LABEL_MAP`); otherwise a 2-letter fallback tile renders.
 7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes plus PDF and
