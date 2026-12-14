@@ -242,7 +242,7 @@ export class CampaignsController {
 
   @Post('/:id/copy')
   @RequirePermission('posts', 'create')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Create, Sections.CAMPAIGNS])
   async copy(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -313,7 +313,9 @@ export class CampaignsController {
 
   @Post('/:id/promote')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  // Promotion moves approved drafts into the scheduled queue, so it consumes
+  // post allowance: Create is the only POSTS_PER_MONTH action the cap blocks.
+  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async promoteDrafts(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
