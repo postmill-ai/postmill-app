@@ -11,6 +11,7 @@ import { makeId, makeOauthState } from '../social-make-id';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import dayjs from 'dayjs';
 import {
+  BadBody,
   SocialAbstract,
   ValidityMedia,
 } from '../social-base';
@@ -1170,7 +1171,31 @@ export class InstagramProvider
 
       const response = await this.fetch(url);
       const json = await response.json() as any;
-      const data = json?.data || [];
+
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real data array may produce one. A 2xx error envelope or a body without
+      // `data` must throw, otherwise the sync treats it as proof that every
+      // stored comment was deleted (agents/providers/social.md §7).
+      if (json?.error) {
+        const raw = JSON.stringify(json);
+        throw new BadBody(
+          this.identifier,
+          raw,
+          '{}',
+          instagramOAuthErrorDetail(raw) || 'Instagram comment fetch failed'
+        );
+      }
+
+      if (!Array.isArray(json?.data)) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Instagram comment fetch returned a malformed response'
+        );
+      }
+
+      const data = json.data;
 
       const comments: SocialCommentDTO[] = data.map((item: any) => ({
         platformCommentId: item.id,

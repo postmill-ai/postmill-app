@@ -13,6 +13,13 @@ interface SaveOptions {
   saveFolderId?: string | null;
   campaignId?: string;
   /**
+   * The design this save REPLACES when a chat revision creates a new `Design`
+   * row (KAN-2104). Registration retires the superseded design's delivered
+   * page rows too, so Files holds one current set per revised variant instead
+   * of one set per revision.
+   */
+  supersedesDesignId?: string;
+  /**
    * Register a quota-counted `File` row per rendered page. TRUE only for the
    * final delivery state: the conductor's QC loops re-render every page on
    * every pass, and registering each pass multiplied the org's File rows (and
@@ -136,24 +143,120 @@ export class AiDesignerSaverService {
     options: SaveOptions = {}
   ): Promise<AiDesignerRenderResult['outputPreviews']> {
     const baseName = options.name || 'ai-design';
+    // The set this registration supersedes: every live page row the previous
+    // registration minted for this design — and, when a chat revision created
+    // a NEW Design row, for the design it replaced (KAN-2104). Only the
+    // design's page-1 preview pointer was retired before; pages 2..N of the
+    // earlier revision stayed live in Files and in hosted usage.
+    const supersededIds = [
+      ...new Set(
+        [designId, options.supersedesDesignId].filter(
+          (id): id is string => !!id
+        )
+      ),
+    ];
+    const superseded = (
+      await Promise.all(
+        supersededIds.map((id) =>
+          this._fileService.findAiDesignerDeliveryPreviews(orgId, id)
+        )
+      )
+    ).flat();
+    // The replaced design survives a chat revision — it stays in My Designs
+    // and remains the chat session's target. The row its `previewFileId`
+    // points at is its gallery card, so that ONE row must stay live
+    // (KAN-2104 review). Its other pages are still retired; the design being
+    // re-registered loses its whole old set. Without this, retention later
+    // hard-deletes the row and the FK sets `previewFileId` to null, blanking
+    // the card.
+    const replacedDesign =
+      options.supersedesDesignId && options.supersedesDesignId !== designId
+        ? await this._designService.getDesign(orgId, options.supersedesDesignId)
+        : null;
+    const retainedPreviewFileId = replacedDesign?.previewFileId ?? null;
     const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
+    const registeredIds: string[] = [];
     let pageIndex = 0;
-    for (const preview of result.outputPreviews) {
-      const file = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${baseName}-${preview.formatId || pageIndex}.png`,
-        path: preview.url,
-        type: 'image/png',
-        folderId: options.saveFolderId ?? null,
+    try {
+      for (const preview of result.outputPreviews) {
+        const file = await this._fileService.saveGeneratedMedia(orgId, {
+          name: `${baseName}-${preview.formatId || pageIndex}.png`,
+          path: preview.url,
+          type: 'image/png',
+          folderId: options.saveFolderId ?? null,
+          // Stamp every page so the NEXT registration can retire this whole
+          // set (KAN-2104). Deliberately not `aiDesigner`/`internal`: these
+          // rows are deliverables and must stay visible in Files.
+          metadata: {
+            aiDesignerDelivery: 'preview',
+            designId,
+            pageIndex,
+          },
+        });
+        outputPreviews.push({ ...preview, fileId: file.id });
+        registeredIds.push(file.id);
+        pageIndex++;
+      }
+      await this._designService.updateDesign(orgId, designId, {
+        previewFileId: outputPreviews[0]?.fileId,
       });
-      outputPreviews.push({ ...preview, fileId: file.id });
-      pageIndex++;
+    } catch (err) {
+      // All-or-nothing: retire any rows this attempt minted, but leave the
+      // superseded set (and its pointer) untouched so a failed revision keeps
+      // a complete, current delivery. The page buffers themselves stay — the
+      // conductor still delivers those preview URLs.
+      await this._rollbackDeliveryRows(orgId, registeredIds);
+      throw err;
     }
-    // The tracked buffers are the delivered files now — never deleted.
+    // The tracked buffers are the delivered files now — never deleted by a
+    // transient cleanup.
     this._transientPreviewPaths.delete(designId);
-    await this._designService.updateDesign(orgId, designId, {
-      previewFileId: outputPreviews[0]?.fileId,
-    });
+    // Only after the new rows and the design pointer landed: retire the whole
+    // superseded set so a multi-page design holds one current delivery and
+    // counts once toward Files usage. The replaced design's page-1 row is
+    // kept — it is that design's live gallery card (KAN-2104 review).
+    await this._retireDeliveryPreviews(
+      orgId,
+      superseded.filter((preview) => preview.id !== retainedPreviewFileId)
+    );
     return outputPreviews;
+  }
+
+  /** Best-effort removal of the rows a failed registration minted. */
+  private async _rollbackDeliveryRows(orgId: string, ids: string[]) {
+    for (const id of ids) {
+      try {
+        await this._fileService.softDelete(id, orgId);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to roll back an uncommitted delivery preview ${id}: ${aiDesignerFailureLog(err)}`
+        );
+      }
+    }
+  }
+
+  /**
+   * Retire a superseded delivery set: soft-delete each live row so Files shows
+   * one current set and `getStorageBytes` (the hosted quota) counts the design
+   * once. The stored objects deliberately stay: every delivered page URL and
+   * fileId is embedded in the persisted delivery message, and the superseded
+   * design's card still points at page 1 — deleting the object would break
+   * that history. The objects are reused, not orphaned. Best-effort per row:
+   * one failed cleanup must not fail a successful registration.
+   */
+  private async _retireDeliveryPreviews(
+    orgId: string,
+    previews: { id: string }[]
+  ) {
+    for (const preview of previews) {
+      try {
+        await this._fileService.softDelete(preview.id, orgId);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to retire a superseded delivery preview row ${preview.id}: ${aiDesignerFailureLog(err)}`
+        );
+      }
+    }
   }
 
   private async _renderAndPersistFiles(

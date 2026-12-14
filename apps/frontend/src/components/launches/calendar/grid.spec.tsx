@@ -337,11 +337,17 @@ describe('CalendarColumn grouped recovery', () => {
     vi.clearAllMocks();
     mocks.cardProps = undefined;
     mocks.display = 'week';
+    // Keep the cell and the fixtures in local wall time so both posts fall
+    // inside the week cell's hour on every host, including fractional offsets.
+    // With the shared UTC fixtures, Pacific/Chatham (+13:45) puts the cell near
+    // the end of the local day and the 10:15Z post on the next local day, so no
+    // card renders and the recovery bindings cannot be asserted.
+    const recoveryPost = { publishDate: '2030-01-02T10:15:00' };
     mocks.posts = [
-      { ...first, state: 'PUBLISHED' },
-      { ...second, state: 'ERROR' },
+      { ...first, ...recoveryPost, state: 'PUBLISHED' },
+      { ...second, ...recoveryPost, state: 'ERROR' },
     ];
-    renderColumn();
+    render(<CalendarColumn getDate={dayjs('2030-01-02T10:00:00')} />);
   });
 
   it('binds retry and reconnect to the failed channel instead of the first post', async () => {

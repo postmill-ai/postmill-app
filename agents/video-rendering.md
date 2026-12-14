@@ -77,6 +77,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      so those stay unresolved instead of failing later inside the render. The File
      row must also be visual media (`image*`/`video*`); a document, audio or
      untyped row stays unresolved, because the frame renderer cannot decode it.
+     An image background additionally requires an `image*` row: the frame renderer
+     paints it with `loadImage`, so a `video*` row (valid for a clip) is reported
+     as unresolved instead of being injected as `src` and decode-failing silently.
      `DesignService.importDesign` applies the same resolution to a
      raw `.json` doc before persisting it, so an imported clip is renderable in the
      editor and previews too (an unresolvable reference stays verbatim rather than

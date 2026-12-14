@@ -17,6 +17,20 @@ const makeDoc = () =>
     ],
   } as any);
 
+const makePagesDoc = (pageCount: number) =>
+  ({
+    mode: 'image',
+    outputs: Array.from({ length: pageCount }, (_, index) => ({
+      id: `o${index + 1}`,
+      formatId: `page-${index + 1}`,
+      name: `Page ${index + 1}`,
+      width: 1080,
+      height: 1080,
+      background: '#ffffff',
+      children: [],
+    })),
+  } as any);
+
 describe('AiDesignerSaverService file naming', () => {
   let renderService: {
     renderAllPages: ReturnType<typeof vi.fn>;
@@ -31,10 +45,15 @@ describe('AiDesignerSaverService file naming', () => {
     removeFile: ReturnType<typeof vi.fn>;
   };
   let storageService: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
-  let fileService: { saveGeneratedMedia: ReturnType<typeof vi.fn> };
+  let fileService: {
+    saveGeneratedMedia: ReturnType<typeof vi.fn>;
+    findAiDesignerDeliveryPreviews: ReturnType<typeof vi.fn>;
+    softDelete: ReturnType<typeof vi.fn>;
+  };
   let designService: {
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
+    getDesign: ReturnType<typeof vi.fn>;
   };
   let service: AiDesignerSaverService;
 
@@ -62,10 +81,13 @@ describe('AiDesignerSaverService file naming', () => {
         id: 'file-1',
         path: data.path,
       })),
+      findAiDesignerDeliveryPreviews: vi.fn(async () => []),
+      softDelete: vi.fn(async () => undefined),
     };
     designService = {
       createDesign: vi.fn(async () => ({ id: 'design-1' })),
       updateDesign: vi.fn(async () => undefined),
+      getDesign: vi.fn(async () => null),
     };
     service = new AiDesignerSaverService(
       renderService as any,
@@ -296,7 +318,11 @@ describe('AiDesignerSaverService deferred preview registration', () => {
     writeBuffer: ReturnType<typeof vi.fn>;
     removeFile: ReturnType<typeof vi.fn>;
   };
-  let fileService: { saveGeneratedMedia: ReturnType<typeof vi.fn> };
+  let fileService: {
+    saveGeneratedMedia: ReturnType<typeof vi.fn>;
+    findAiDesignerDeliveryPreviews: ReturnType<typeof vi.fn>;
+    softDelete: ReturnType<typeof vi.fn>;
+  };
   let designService: {
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
@@ -325,10 +351,13 @@ describe('AiDesignerSaverService deferred preview registration', () => {
         id: `file-for-${data.path}`,
         path: data.path,
       })),
+      findAiDesignerDeliveryPreviews: vi.fn(async () => []),
+      softDelete: vi.fn(async () => undefined),
     };
     designService = {
       createDesign: vi.fn(async () => ({ id: 'design-1' })),
       updateDesign: vi.fn(async () => undefined),
+      getDesign: vi.fn(async () => null),
     };
     service = new AiDesignerSaverService(
       renderService as any,
@@ -405,5 +434,297 @@ describe('AiDesignerSaverService deferred preview registration', () => {
       registerPreviews: false,
     });
     expect(adapter.removeFile).not.toHaveBeenCalledWith('/uploads/pass-2.png');
+  });
+
+  it('stamps every delivered page so a later registration can find the whole set', async () => {
+    renderService.renderAllPages.mockResolvedValue([
+      Buffer.from('page-1'),
+      Buffer.from('page-2'),
+    ]);
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { registerPreviews: false }
+    );
+
+    await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'announcement-v1',
+    });
+
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalledTimes(2);
+    expect(
+      fileService.saveGeneratedMedia.mock.calls.map(([, data]) => data.metadata)
+    ).toEqual([
+      { aiDesignerDelivery: 'preview', designId: 'design-1', pageIndex: 0 },
+      { aiDesignerDelivery: 'preview', designId: 'design-1', pageIndex: 1 },
+    ]);
+  });
+
+  it('retires every page of the previous delivery when a design is revised', async () => {
+    renderService.renderAllPages.mockResolvedValue([
+      Buffer.from('page-1'),
+      Buffer.from('page-2'),
+    ]);
+    let written = 0;
+    adapter.writeBuffer.mockReset();
+    adapter.writeBuffer.mockImplementation(
+      async () => `/uploads/render-${++written}.png`
+    );
+
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { registerPreviews: false }
+    );
+    const first = await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'announcement-v1',
+    });
+    expect(first.map((preview) => preview.fileId)).toEqual([
+      'file-for-/uploads/render-1.png',
+      'file-for-/uploads/render-2.png',
+    ]);
+
+    // The previous registration's rows are what the repository will return to
+    // the revision — page 1 AND page 2.
+    fileService.findAiDesignerDeliveryPreviews.mockResolvedValue([
+      { id: first[0].fileId, path: first[0].url },
+      { id: first[1].fileId, path: first[1].url },
+    ]);
+    adapter.removeFile.mockClear();
+    fileService.softDelete.mockClear();
+    designService.updateDesign.mockClear();
+
+    const revised = await service.updateDesign(
+      'org1',
+      saved.designId,
+      'revised-1',
+      makePagesDoc(2),
+      { name: 'announcement-v1-revised', registerPreviews: false }
+    );
+    const second = await service.registerPreviews(
+      'org1',
+      saved.designId,
+      revised,
+      { name: 'announcement-v1-revised' }
+    );
+
+    // A fresh row per page, and the design points at page 1 of the new set.
+    expect(second.map((preview) => preview.fileId)).toEqual([
+      'file-for-/uploads/render-3.png',
+      'file-for-/uploads/render-4.png',
+    ]);
+    expect(designService.updateDesign).toHaveBeenLastCalledWith(
+      'org1',
+      'design-1',
+      { previewFileId: 'file-for-/uploads/render-3.png' }
+    );
+
+    // Both superseded rows are retired — the old page-2 row is not left live
+    // in Files or in the usage meter. The objects stay because the delivered
+    // URLs are embedded in the persisted delivery message.
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['file-for-/uploads/render-1.png', 'org1'],
+      ['file-for-/uploads/render-2.png', 'org1'],
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('retires pages the revised design no longer has', async () => {
+    let written = 0;
+    adapter.writeBuffer.mockReset();
+    adapter.writeBuffer.mockImplementation(
+      async () => `/uploads/render-${++written}.png`
+    );
+    renderService.renderAllPages.mockResolvedValue([
+      Buffer.from('page-1'),
+      Buffer.from('page-2'),
+      Buffer.from('page-3'),
+    ]);
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(3),
+      { registerPreviews: false }
+    );
+    const first = await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'announcement-v1',
+    });
+    fileService.findAiDesignerDeliveryPreviews.mockResolvedValue(
+      first.map((preview) => ({ id: preview.fileId, path: preview.url }))
+    );
+    fileService.softDelete.mockClear();
+    adapter.removeFile.mockClear();
+
+    // The revision collapses three pages down to one.
+    renderService.renderAllPages.mockResolvedValue([Buffer.from('page-1')]);
+    const revised = await service.updateDesign(
+      'org1',
+      saved.designId,
+      'revised-1',
+      makePagesDoc(1),
+      { name: 'announcement-v1-revised', registerPreviews: false }
+    );
+    const second = await service.registerPreviews(
+      'org1',
+      saved.designId,
+      revised,
+      { name: 'announcement-v1-revised' }
+    );
+
+    expect(second).toHaveLength(1);
+    expect(fileService.softDelete).toHaveBeenCalledTimes(3);
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['file-for-/uploads/render-1.png', 'org1'],
+      ['file-for-/uploads/render-2.png', 'org1'],
+      ['file-for-/uploads/render-3.png', 'org1'],
+    ]);
+  });
+
+  it('keeps the previous delivery when a re-registration fails part-way', async () => {
+    renderService.renderAllPages.mockResolvedValue([
+      Buffer.from('page-1'),
+      Buffer.from('page-2'),
+    ]);
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { registerPreviews: false }
+    );
+    const first = await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'announcement-v1',
+    });
+    fileService.findAiDesignerDeliveryPreviews.mockResolvedValue(
+      first.map((preview) => ({ id: preview.fileId, path: preview.url }))
+    );
+    fileService.softDelete.mockClear();
+    adapter.removeFile.mockClear();
+
+    // Page 1's new row is minted, page 2's insert (quota, storage, …) throws.
+    fileService.saveGeneratedMedia
+      .mockImplementationOnce(async (_org: string, data: { path: string }) => ({
+        id: `new-for-${data.path}`,
+        path: data.path,
+      }))
+      .mockImplementationOnce(async () => {
+        throw new Error('quota exceeded');
+      });
+
+    await expect(
+      service.registerPreviews('org1', saved.designId, saved, {
+        name: 'announcement-v1-revised',
+      })
+    ).rejects.toThrow('quota exceeded');
+
+    // The partial new row is rolled back; the committed delivery is untouched,
+    // so the design still has one complete current set.
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['new-for-/uploads/pass-1.png', 'org1'],
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('retires the superseded design pages when a chat revision registers a new design', async () => {
+    // A chat revision creates a NEW Design row; the rows to retire belong to
+    // the design it replaced, not to the row being registered.
+    fileService.findAiDesignerDeliveryPreviews.mockImplementation(
+      async (_org: string, designId: string) =>
+        designId === 'design-old'
+          ? [
+              { id: 'old-page-1', path: '/uploads/old-page-1.png' },
+              { id: 'old-page-2', path: '/uploads/old-page-2.png' },
+            ]
+          : []
+    );
+    designService.getDesign.mockResolvedValue({
+      id: 'design-old',
+      previewFileId: 'old-page-1',
+    });
+
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'revised-1',
+      makeDoc(),
+      { name: 'ai-design-revised-1', registerPreviews: false }
+    );
+    const registered = await service.registerPreviews(
+      'org1',
+      saved.designId,
+      saved,
+      {
+        name: 'ai-design-revised-1',
+        supersedesDesignId: 'design-old',
+      }
+    );
+
+    expect(
+      fileService.findAiDesignerDeliveryPreviews.mock.calls.map(
+        ([, designId]) => designId
+      )
+    ).toEqual(['design-1', 'design-old']);
+    // The replaced design's page-1 row is its live gallery card, so it is NOT
+    // retired (KAN-2104 review): a soft-deleted row would be hard-deleted by
+    // retention and the FK would blank `previewFileId`.
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['old-page-2', 'org1'],
+    ]);
+    expect(fileService.softDelete).not.toHaveBeenCalledWith(
+      'old-page-1',
+      'org1'
+    );
+    // …while their objects stay: the superseded design's card and the
+    // persisted delivery message still reference those URLs.
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(designService.updateDesign).toHaveBeenCalledWith(
+      'org1',
+      'design-1',
+      { previewFileId: registered[0].fileId }
+    );
+  });
+
+  it('keeps the replaced design preview pointer resolvable across a chat revision', async () => {
+    // The replaced design stays in My Designs, so its page-1 `previewFileId`
+    // row must survive the revision's retirement sweep (KAN-2104 review).
+    fileService.findAiDesignerDeliveryPreviews.mockImplementation(
+      async (_org: string, designId: string) =>
+        designId === 'design-old'
+          ? [
+              { id: 'old-page-1', path: '/uploads/old-page-1.png' },
+              { id: 'old-page-2', path: '/uploads/old-page-2.png' },
+              { id: 'old-page-3', path: '/uploads/old-page-3.png' },
+            ]
+          : [{ id: 'own-old-page-1', path: '/uploads/own-old-page-1.png' }]
+    );
+    designService.getDesign.mockResolvedValue({
+      id: 'design-old',
+      previewFileId: 'old-page-2',
+    });
+
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'revised-1',
+      makeDoc(),
+      { name: 'ai-design-revised-1', registerPreviews: false }
+    );
+    await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'ai-design-revised-1',
+      supersedesDesignId: 'design-old',
+    });
+
+    // The replaced design keeps exactly the row its pointer references; its
+    // other pages and every one of the revised design's own old rows retire.
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['own-old-page-1', 'org1'],
+      ['old-page-1', 'org1'],
+      ['old-page-3', 'org1'],
+    ]);
   });
 });

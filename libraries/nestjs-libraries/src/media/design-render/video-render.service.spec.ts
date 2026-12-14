@@ -376,6 +376,42 @@ describe('VideoRenderService', () => {
     },
   );
 
+  it('resolves a fileId-only image background from an image File row', async () => {
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-bg',
+      path: '/uploads/org/bg.png',
+      type: 'image/png',
+    });
+    const composition = { ...videoOutput(5000), bg: { type: 'image', fileId: 'file-bg' } };
+
+    await service.enqueueRender(orgId, { composition });
+
+    const payloadCall = vi.mocked(ioRedis.set).mock.calls.find(
+      (call) => call[0] === 'video-render:payload:job-1',
+    );
+    expect(JSON.parse(payloadCall![1] as string).composition.bg).toMatchObject({
+      type: 'image',
+      fileId: 'file-bg',
+      src: '/uploads/org/bg.png',
+    });
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to enqueue when a fileId-only image background resolves to a video File row', async () => {
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-bg',
+      path: '/uploads/org/2026/background',
+      type: 'video/mp4',
+    });
+    const composition = { ...videoOutput(5000), bg: { type: 'image', fileId: 'file-bg' } };
+
+    await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+      'Media for background (file file-bg) could not be resolved',
+    );
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+    expect(inngestClient.send).not.toHaveBeenCalled();
+  });
+
   it('resolves fileId-only clips for template previews too', async () => {
     fileService.getFileById.mockResolvedValue({
       id: 'file-clip',

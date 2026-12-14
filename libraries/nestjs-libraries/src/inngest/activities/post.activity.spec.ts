@@ -578,7 +578,7 @@ describe('PostActivity.postThreadFinisher', () => {
   });
   const integration = { providerIdentifier: 'x' } as any;
 
-  it.each(['x', 'threads'])('publishes a media-free closing reply for %s', async (providerIdentifier) => {
+  it.each(['x', 'threads', 'bluesky'])('publishes a media-free closing reply for %s', async (providerIdentifier) => {
     const { activity } = build();
     const postComment = vi.spyOn(activity, 'postComment').mockResolvedValue([]);
     const post = makePost({
@@ -610,7 +610,7 @@ describe('PostActivity.postThreadFinisher', () => {
   it.each([
     { settings: { active_thread_finisher: false, thread_finisher: 'Closing post' } },
     { settings: { active_thread_finisher: true, thread_finisher: '  ' } },
-    { settings: { active_thread_finisher: true, thread_finisher: 'Closing post' }, providerIdentifier: 'bluesky' },
+    { settings: { active_thread_finisher: true, thread_finisher: 'Closing post' }, providerIdentifier: 'telegram' },
   ])('skips disabled, blank, or unsupported finishers', async ({ settings, providerIdentifier }) => {
     const { activity } = build();
     const postComment = vi.spyOn(activity, 'postComment').mockResolvedValue([]);

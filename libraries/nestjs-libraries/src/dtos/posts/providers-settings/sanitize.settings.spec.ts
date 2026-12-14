@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository',
@@ -48,6 +50,7 @@ import { EmptySettings } from '@postmill-ai/nestjs-libraries/dtos/posts/provider
 import { InstagramDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/instagram.dto';
 import { XDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/x.dto';
 import { ThreadsSettingsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/threads.settings.dto';
+import { BlueskyDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/bluesky.settings.dto';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 
@@ -61,6 +64,29 @@ const contamination = {
   thread_finisher: 'That is a wrap',
   active_thread_finisher: true,
 };
+
+describe('BlueskyDto', () => {
+  it('accepts a thread finisher within Bluesky’s 300-char limit', async () => {
+    const dto = plainToInstance(BlueskyDto, {
+      active_thread_finisher: true,
+      thread_finisher: 'That’s a wrap',
+    });
+
+    await expect(validate(dto)).resolves.toHaveLength(0);
+  });
+
+  it('rejects a thread finisher longer than Bluesky’s 300-char limit', async () => {
+    const dto = plainToInstance(BlueskyDto, {
+      active_thread_finisher: true,
+      thread_finisher: 'a'.repeat(301),
+    });
+
+    const errors = await validate(dto);
+    expect(errors.some((error) => error.property === 'thread_finisher')).toBe(
+      true
+    );
+  });
+});
 
 describe('declaredSettingsKeys', () => {
   it('derives keys from class-validator metadata (no hand-maintained lists)', () => {
@@ -88,7 +114,10 @@ describe('declaredSettingsKeys', () => {
     expect(declaredSettingsKeys(ThreadsSettingsDto)).toEqual(
       new Set(['__type', 'active_thread_finisher', 'thread_finisher'])
     );
-    // `None` providers (mastodon/bluesky/telegram/...) map to EmptySettings.
+    expect(declaredSettingsKeys(BlueskyDto)).toEqual(
+      new Set(['__type', 'active_thread_finisher', 'thread_finisher'])
+    );
+    // `None` providers (mastodon/telegram/...) map to EmptySettings.
     expect(declaredSettingsKeys(EmptySettings)).toEqual(new Set(['__type']));
   });
 });
@@ -118,6 +147,15 @@ describe('sanitizeProviderSettings', () => {
     });
   });
 
+  it('bluesky: keeps thread finisher + cross-cutting, drops foreign keys', () => {
+    const clean = sanitizeProviderSettings('bluesky', { ...contamination });
+    expect(clean).toEqual({
+      firstComment: 'cross-cutting, kept',
+      thread_finisher: 'That is a wrap',
+      active_thread_finisher: true,
+    });
+  });
+
   it('instagram: keeps post_type/collaborators, drops thread finisher keys', () => {
     const clean = sanitizeProviderSettings('instagram', { ...contamination });
     expect(clean).toEqual({
@@ -127,7 +165,7 @@ describe('sanitizeProviderSettings', () => {
     });
   });
 
-  it.each(['mastodon', 'bluesky', 'telegram', 'nostr', 'vk'])(
+  it.each(['mastodon', 'telegram', 'nostr', 'vk'])(
     '%s (None provider): everything except cross-cutting keys is stripped',
     (identifier) => {
       const clean = sanitizeProviderSettings(identifier, { ...contamination });
@@ -314,11 +352,14 @@ describe('PostsService.mapTypeToPost — multi-channel create with contaminated 
       mapped.posts.map((p: any) => [p.integration.id, p.settings])
     );
 
-    // None providers: foreign keys stripped, cross-cutting firstComment kept.
+    // Bluesky: own thread-finisher keys survive; foreign keys are stripped.
     expect(byId['bluesky-1']).toEqual({
       __type: 'bluesky',
       firstComment: 'cross-cutting, kept',
+      thread_finisher: 'That is a wrap',
+      active_thread_finisher: true,
     });
+    // None providers: foreign keys stripped, cross-cutting firstComment kept.
     expect(byId['mastodon-1']).toEqual({
       __type: 'mastodon',
       firstComment: 'cross-cutting, kept',

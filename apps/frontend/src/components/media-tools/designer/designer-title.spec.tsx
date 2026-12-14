@@ -17,6 +17,15 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: toastShow }),
 }));
+// The real useT suspends on i18next's async resource backend. Without a
+// Suspense boundary some runs commit an empty tree and every query fails
+// (KAN-2031); these assertions use the English fallbacks anyway.
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, options?: Record<string, unknown>) =>
+    fallback.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+      String(options?.[name] ?? '')
+    ),
+}));
 
 describe('DesignerTitle', () => {
   beforeEach(() => {
@@ -94,6 +103,28 @@ describe('DesignerTitle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Move to folder' }));
     await waitFor(() => expect(toastShow).toHaveBeenCalledWith('Folders unavailable', 'warning'));
+    expect(openModal).not.toHaveBeenCalled();
+  });
+
+  it('replaces a throttled folder load with the rate-limit notice', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }),
+    });
+    render(
+      <DesignerTitle store={createDesignerStore()} applyingFilters={false} onMoveFolder={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move to folder' }));
+    await waitFor(() => expect(toastShow).toHaveBeenCalledWith(
+      'Too many requests. Please slow down and try again in a moment.',
+      'warning'
+    ));
+    expect(toastShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('ThrottlerException'),
+      expect.anything()
+    );
     expect(openModal).not.toHaveBeenCalled();
   });
 });

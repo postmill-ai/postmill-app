@@ -75,6 +75,7 @@ describe('Facebook - comment capabilities', () => {
       expect(result.comments[0].content).toBe('Great post!');
       expect(result.comments[0].likeCount).toBe(5);
       expect(result.comments[0].likedByMe).toBe(true);
+      expect(result.nextCursor).toBe('next-cursor');
     });
 
     it('includes cursor in URL when provided', async () => {
@@ -97,6 +98,29 @@ describe('Facebook - comment capabilities', () => {
       await expect(
         provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
       ).rejects.toThrow('API error');
+    });
+
+    it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        error: { message: '(#190) Invalid OAuth access token.', type: 'OAuthException', code: 190 },
+      }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow('Invalid OAuth access token.');
+    });
+
+    it('throws on a 2xx body without a data array instead of reporting an empty set', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ paging: { cursors: {} } }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow(/malformed response/i);
+    });
+
+    it('throws when data is present but is not an array', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ data: { id: 'not-an-array' } }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow(/malformed response/i);
     });
   });
 

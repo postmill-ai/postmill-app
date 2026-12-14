@@ -598,4 +598,92 @@ describe('InstagramProvider', () => {
       );
     });
   });
+
+  describe('fetchComments — authoritative empty only for a real data array', () => {
+    const integration = {} as Integration;
+
+    // Captures every constructor argument so the assertions can see the
+    // user-facing message the real BadBodyError keeps.
+    class CapturingBadBodyError extends Error {
+      constructor(
+        public identifier: string,
+        public json: string,
+        public body: unknown,
+        message = ''
+      ) {
+        super(message);
+        this.name = 'BadBodyError';
+      }
+    }
+
+    const setPorts = (
+      undiciFetch: (url: string, init?: RequestInit) => Promise<Response>
+    ) => {
+      const ports = setupPorts(undiciFetch);
+      ports.BadBodyError = CapturingBadBodyError as any;
+      setSocialFetchPorts(ports);
+    };
+
+    const fetchComments = () =>
+      provider.fetchComments('ig-1', 'access___user', 'media-1', undefined, integration);
+
+    it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ error: { message: 'Invalid OAuth access token.', code: 190 } })
+      );
+      setPorts(undiciFetch);
+
+      const err = await fetchComments().catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toBe('Invalid OAuth access token.');
+      expect(err.json).toContain('"code":190');
+    });
+
+    it('throws when a 2xx body carries no data array', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ paging: { cursors: {} } }));
+      setPorts(undiciFetch);
+
+      const err = await fetchComments().catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/malformed response/i);
+    });
+
+    it('throws when data is present but is not an array', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ data: { id: 'not-an-array' } }));
+      setPorts(undiciFetch);
+
+      const err = await fetchComments().catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/malformed response/i);
+    });
+
+    it('returns no comments for a successful authoritative empty data array', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ data: [], paging: {} }));
+      setPorts(undiciFetch);
+
+      const result = await fetchComments();
+
+      expect(result.comments).toEqual([]);
+      expect(result.nextCursor).toBeUndefined();
+    });
+
+    it('returns comments and the next cursor from a successful page', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({
+          data: [{ id: 'comment-1', from: { id: 'user-9' } }],
+          paging: { cursors: { after: 'cursor-2' } },
+        })
+      );
+      setPorts(undiciFetch);
+
+      const result = await fetchComments();
+
+      expect(result.comments).toHaveLength(1);
+      expect(result.comments[0].platformCommentId).toBe('comment-1');
+      expect(result.nextCursor).toBe('cursor-2');
+    });
+  });
 });

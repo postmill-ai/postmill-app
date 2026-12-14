@@ -437,7 +437,7 @@ export class PostActivity {
   ) {
     const settings = JSON.parse(post.settings || '{}');
     if (
-      !['x', 'threads'].includes(integration.providerIdentifier) ||
+      !['x', 'threads', 'bluesky'].includes(integration.providerIdentifier) ||
       !settings.active_thread_finisher ||
       typeof settings.thread_finisher !== 'string' ||
       !settings.thread_finisher.trim()

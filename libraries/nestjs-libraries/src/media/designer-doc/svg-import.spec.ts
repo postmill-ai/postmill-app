@@ -281,6 +281,31 @@ describe('parseSvgDocument', () => {
     expect(performance.now() - started).toBeLessThan(400);
   });
 
+  it('scans unmatched closing tags at depth in linear time', () => {
+    // Every `</x>` matches no frame. Rebuilding the frame-name list for each
+    // one made the scan quadratic on malformed documents.
+    const depth = 4_000;
+    // An innermost frame carries the only uniquely observable transform, so a
+    // close handler that pops the top frame on a mismatched tag (instead of
+    // leaving the still-open frames alone) lands the rect at the wrong y.
+    const svg =
+      `<svg viewBox="0 0 10 10"><g transform="translate(5 0)">` +
+      `${'<g>'.repeat(depth - 1)}<g transform="translate(0 3)">` +
+      `${'</x>'.repeat(depth)}<rect width="4" height="4"/></g></g></svg>`;
+    expect(svg.length).toBeGreaterThanOrEqual(28_000);
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(performance.now() - started).toBeLessThan(50);
+    // The unmatched closes must not disturb the frames that are still open.
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 5,
+      minY: 3,
+      maxX: 9,
+      maxY: 7,
+    });
+  });
+
   it('applies a transform on the shape itself', () => {
     const [shape] = parseSvgDocument(
       '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(50 20)"/></svg>'

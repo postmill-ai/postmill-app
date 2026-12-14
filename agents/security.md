@@ -451,6 +451,21 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   mask them to per-field booleans; connect codes are returned only from link
   create/regenerate responses. Never log tokens, secrets, codes, or raw webhook bodies.
 
+## Client-supplied storage paths — tenant ownership, never prefix-only
+
+- A path accepted from the client (`/files/save-media`, `/files/bulk/save`) must resolve to an
+  object the caller's organization owns. The platform upload root and platform bucket are shared by
+  every tenant, so "starts with the public URL" is **not** ownership.
+- Platform storage is tenant-partitioned: `StorageService.getOrgStoragePublicPrefixes` returns
+  `<publicUrl>/<orgId>/` for the platform base. Org-owned provider configs keep their configured
+  public URL (already org-scoped). Never re-broaden a platform prefix to the shared root.
+- Local and platform-S3 adapters enforce the same boundary at read/remove time. `LocalStorage`
+  resolves every key inside `UPLOAD_DIRECTORY/<tenantId>` and rejects a public URL whose leading
+  key segment is another tenant; `PlatformS3StorageBase.objectKey` rejects keys outside
+  `<tenantId>/`. Adapter confinement is the backstop when a caller passes a permissive prefix list.
+- Delete paths come from the caller's `File` row (`getFileById(org, id)`), so adoption is the only
+  way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
+
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 
 - `/org-portability/*` management routes are in `authenticatedController` (session + CSRF). Export

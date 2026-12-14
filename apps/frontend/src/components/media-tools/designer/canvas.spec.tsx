@@ -23,6 +23,18 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 
+const paintMocks = vi.hoisted(() => ({
+  beginPaint: vi.fn(),
+  movePaint: vi.fn(),
+  endPaint: vi.fn(),
+  beginSelection: vi.fn(),
+  moveSelection: vi.fn(),
+  endSelection: vi.fn(),
+  closePolygonalLasso: vi.fn(),
+  runObjectSelection: vi.fn(),
+  clearSelection: vi.fn(),
+}));
+
 vi.mock('./use-paint-tools', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./use-paint-tools')>();
   return {
@@ -31,15 +43,7 @@ vi.mock('./use-paint-tools', async (importOriginal) => {
       selection: null,
       lassoPoints: null,
       paintNonce: 0,
-      beginPaint: vi.fn(),
-      movePaint: vi.fn(),
-      endPaint: vi.fn(),
-      beginSelection: vi.fn(),
-      moveSelection: vi.fn(),
-      endSelection: vi.fn(),
-      closePolygonalLasso: vi.fn(),
-      runObjectSelection: vi.fn(),
-      clearSelection: vi.fn(),
+      ...paintMocks,
     }),
   };
 });
@@ -53,6 +57,7 @@ let offsetWidth: number;
 let offsetHeight: number;
 
 beforeEach(() => {
+  vi.clearAllMocks();
   frames = new Map();
   resizeCallbacks = [];
   offsetWidth = 500;
@@ -171,14 +176,27 @@ const expectTransformerAuthoringBox = (stage: Konva.Stage, element: DesignerElem
   expect(transformer.height()).toBeCloseTo(element.height * scale.scaleY, 5);
 };
 
-const renderCanvas = async (store: ReturnType<typeof createDesignerStore>, onInsertMedia?: InsertDesignerMedia, dockedWorkspaceOpen = false) => {
+const renderCanvas = async (
+  store: ReturnType<typeof createDesignerStore>,
+  onInsertMedia?: InsertDesignerMedia,
+  dockedWorkspaceOpen = false,
+  aiAvailable?: boolean
+) => {
   if (!root) {
     const host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
   }
   await act(async () => {
-    root!.render(<DesignerCanvas store={store} showRulers={false} onInsertMedia={onInsertMedia} dockedWorkspaceOpen={dockedWorkspaceOpen} />);
+    root!.render(
+      <DesignerCanvas
+        store={store}
+        showRulers={false}
+        onInsertMedia={onInsertMedia}
+        dockedWorkspaceOpen={dockedWorkspaceOpen}
+        aiAvailable={aiAvailable}
+      />
+    );
   });
   return Konva.stages[Konva.stages.length - 1];
 };
@@ -867,6 +885,51 @@ describe('DesignerCanvas tool shortcuts', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
     });
     expect(store.getState().activeTool).toBe('object-select');
+  });
+});
+
+describe('DesignerCanvas AI tool availability', () => {
+  const clickWithObjectSelection = async (aiAvailable: boolean) => {
+    const store = imageStore();
+    store.getState().setSelectedIds(['target-image']);
+    const stage = await renderCanvas(store, undefined, false, aiAvailable);
+    // Activate after mount so the availability reconciliation effect has
+    // already run and the click exercises the handler guard itself.
+    await act(async () => store.getState().setActiveTool('object-select'));
+    vi.spyOn(stage, 'getRelativePointerPosition').mockReturnValue({ x: 50, y: 60 });
+    const evt = new MouseEvent('mousedown', { button: 0, bubbles: true });
+    await act(async () => {
+      stage.fire('mousedown', { evt, target: stage });
+    });
+    return { store };
+  };
+
+  it('runs object selection when AI is available', async () => {
+    await clickWithObjectSelection(true);
+
+    expect(paintMocks.runObjectSelection).toHaveBeenCalledWith('target-image');
+    expect(paintMocks.beginSelection).not.toHaveBeenCalled();
+  });
+
+  it('falls back to quick selection instead of calling the AI endpoint when AI is unavailable', async () => {
+    const { store } = await clickWithObjectSelection(false);
+
+    expect(paintMocks.runObjectSelection).not.toHaveBeenCalled();
+    expect(paintMocks.beginSelection).toHaveBeenCalledWith(
+      'quick-select',
+      { x: 50, y: 60 },
+      expect.anything()
+    );
+    expect(store.getState().activeTool).toBe('quick-select');
+  });
+
+  it('reconciles an already-active object selection tool when AI becomes unavailable', async () => {
+    const store = imageStore();
+    store.getState().setActiveTool('object-select');
+
+    await renderCanvas(store, undefined, false, false);
+
+    expect(store.getState().activeTool).toBe('quick-select');
   });
 });
 

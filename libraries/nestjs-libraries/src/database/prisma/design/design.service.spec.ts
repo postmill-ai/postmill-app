@@ -2099,6 +2099,50 @@ describe('DesignService', () => {
       },
     );
 
+    const videoDocWithFileIdOnlyBackground = () => {
+      const doc = videoDocWithFileIdOnlyClip();
+      (doc.outputs[0] as any).bg = { type: 'image', fileId: 'file-bg' };
+      return doc;
+    };
+
+    it('resolves a fileId-only imported image background from an image File row', async () => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-bg',
+        path: '/uploads/org-1/bg.png',
+        type: 'image/png',
+      });
+      repository.create.mockImplementation((payload: any) => payload);
+
+      const created = await service.importDesign('org-1', 'user-1', {
+        buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyBackground())),
+        originalname: 'fileid-only-bg.json',
+      });
+
+      expect(created.doc.outputs[0].bg).toMatchObject({
+        type: 'image',
+        fileId: 'file-bg',
+        src: '/uploads/org-1/bg.png',
+      });
+    });
+
+    it('keeps an imported image background backed by a video File row verbatim', async () => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-bg',
+        path: '/uploads/org-1/2026/background',
+        type: 'video/mp4',
+      });
+      repository.create.mockImplementation((payload: any) => payload);
+
+      const created = await service.importDesign('org-1', 'user-1', {
+        buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyBackground())),
+        originalname: 'fileid-only-bg.json',
+      });
+
+      // An image background cannot draw a video: import keeps the reference so
+      // enqueue can report it instead of the renderer silently dropping it.
+      expect(created.doc.outputs[0].bg).toEqual({ type: 'image', fileId: 'file-bg' });
+    });
+
     it('falls back to "Imported design" when there is no usable name', async () => {
       repository.create.mockImplementation((payload: any) => payload);
 

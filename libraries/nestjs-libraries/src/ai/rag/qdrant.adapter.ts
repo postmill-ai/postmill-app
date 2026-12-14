@@ -13,21 +13,42 @@ interface QdrantConfig {
 export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
   readonly type = 'qdrant' as const;
   private _client: any = null;
+  private _clientPromise: Promise<any> | null = null;
 
   constructor(private _cfg: QdrantConfig) {}
 
   private async _getClient(): Promise<any> {
     if (this._client) return this._client;
-    const { QdrantClientWrapper } = await import('@reaatech/hybrid-rag-qdrant');
-    this._client = new QdrantClientWrapper({
-      url: this._cfg.url,
-      apiKey: this._cfg.apiKey,
-      collectionName: this._cfg.collectionName,
-      vectorSize: this._cfg.dimension,
-      distance: this._cfg.distance || 'Cosine',
-    });
-    await this._client.initialize();
-    return this._client;
+    // Cache only a successfully initialized wrapper. A rejected initialize()
+    // leaves the wrapper's internal init promise rejected forever, so reusing it
+    // would make every later call fail even after the store recovers. Concurrent
+    // callers share the one in-flight attempt, and a failure clears it so the
+    // next call starts a fresh wrapper.
+    if (!this._clientPromise) {
+      this._clientPromise = (async () => {
+        const { QdrantClientWrapper } = await import('@reaatech/hybrid-rag-qdrant');
+        const client = new QdrantClientWrapper({
+          url: this._cfg.url,
+          apiKey: this._cfg.apiKey,
+          collectionName: this._cfg.collectionName,
+          vectorSize: this._cfg.dimension,
+          distance: this._cfg.distance || 'Cosine',
+        });
+        await client.initialize();
+        return client;
+      })().then(
+        (client) => {
+          this._client = client;
+          this._clientPromise = null;
+          return client;
+        },
+        (err) => {
+          this._clientPromise = null;
+          throw err;
+        },
+      );
+    }
+    return this._clientPromise;
   }
 
   async probe(): Promise<boolean> {

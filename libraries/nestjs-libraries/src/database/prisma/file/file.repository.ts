@@ -1017,6 +1017,33 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Live delivery `File` rows a design's last preview registration minted —
+   * one per page. A revision registers a fresh set, and this is how the
+   * superseded set (ALL pages, not just the design's page-1 preview pointer)
+   * is found and retired. The stamp deliberately avoids the `aiDesigner` and
+   * `internal` metadata keys: delivered previews ARE library files.
+   */
+  findAiDesignerDeliveryPreviews(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null as null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: designId } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
   /** Of the given ids, the ones actually stamped as AI Designer references. */
   findAiDesignerReferenceFiles(org: string, ids: string[]) {
     if (!ids.length) return Promise.resolve([]);
