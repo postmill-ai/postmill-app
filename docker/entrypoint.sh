@@ -29,8 +29,17 @@ PLACEHOLDER_ORIGIN='https://backend-url-not-set.postmill.invalid'
 esc() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
 
 # connect-src holds the bare ORIGIN (no /api path) — compute it the same way
-# apps/frontend/next.config.ts does. Empty when the URL is unparseable.
-BACKEND_ORIGIN="$(node -e 'try { console.log(new URL(process.env.NEXT_PUBLIC_BACKEND_URL).origin); } catch {}')"
+# apps/frontend/next.config.ts does. Only HTTP(S) URLs have a usable origin.
+if ! BACKEND_ORIGIN="$(node -e '
+  try {
+    const url = new URL(process.env.NEXT_PUBLIC_BACKEND_URL);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.origin === "null") process.exit(1);
+    console.log(url.origin);
+  } catch { process.exit(1); }
+')"; then
+  printf '%s\n' 'ERROR: NEXT_PUBLIC_BACKEND_URL must be a valid absolute HTTP(S) URL (for example, http://localhost:4007/api).' >&2
+  exit 1
+fi
 
 # What is currently baked into .next: the placeholder on first boot, else the
 # values from the previous run's state file.
@@ -39,6 +48,17 @@ PREV_ORIGIN="$PLACEHOLDER_ORIGIN"
 if [ -f "$STATE_FILE" ]; then
   PREV_URL="$(sed -n '1p' "$STATE_FILE")"
   PREV_ORIGIN="$(sed -n '2p' "$STATE_FILE")"
+  case "$PREV_ORIGIN" in
+    http://*|https://*) ;;
+    *)
+      printf '%s\n' 'ERROR: Invalid previous backend URL state; recreate the all-in-one container before restarting.' >&2
+      exit 1
+      ;;
+  esac
+  if [ -z "$PREV_URL" ]; then
+    printf '%s\n' 'ERROR: Invalid previous backend URL state; recreate the all-in-one container before restarting.' >&2
+    exit 1
+  fi
 fi
 
 if [ "$PREV_URL" != "$NEXT_PUBLIC_BACKEND_URL" ] && [ -n "$PREV_ORIGIN" ] && grep -rlqF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null; then
