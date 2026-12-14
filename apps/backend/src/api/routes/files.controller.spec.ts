@@ -5,6 +5,7 @@ import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/
 import { FilesController } from './files.controller';
 
 const mockImportFromPath = vi.fn();
+const mockDiscardUntrackedStorageObject = vi.fn();
 const mockSaveFile = vi.fn();
 const mockBulkSave = vi.fn();
 const mockGetByIds = vi.fn();
@@ -34,6 +35,7 @@ const mockImportFromUrl = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
   FileService: class {
     importFromPath = mockImportFromPath;
+    discardUntrackedStorageObject = mockDiscardUntrackedStorageObject;
     saveFile = mockSaveFile;
     bulkSave = mockBulkSave;
     getByIds = mockGetByIds;
@@ -379,6 +381,86 @@ describe('FilesController', () => {
       const result = await controller.saveMedia(org, { path: 'https://cdn.example.com/x.png' } as any);
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
+    });
+
+    describe('a refused save does not orphan the export', () => {
+      beforeEach(() => {
+        mockDiscardUntrackedStorageObject.mockReset();
+        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
+      });
+
+      it('discards the exported object when the File row save is refused', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+        mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+
+        await expect(
+          controller.saveMedia(org, {
+            name: 'asset.png',
+            path: 'https://cdn.example.com/uploads/asset.png',
+            folderId: 'folder-1',
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          'https://cdn.example.com/uploads/asset.png',
+          'folder-1',
+        );
+      });
+
+      it('discards the exported object when the path probe is refused', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockRejectedValue(new HttpException('Storage object not found', 404));
+
+        await expect(
+          controller.saveMedia(org, {
+            name: 'asset.png',
+            path: 'https://cdn.example.com/uploads/asset.png',
+          } as any),
+        ).rejects.toMatchObject({ status: 404 });
+
+        expect(mockSaveFile).not.toHaveBeenCalled();
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          'https://cdn.example.com/uploads/asset.png',
+          undefined,
+        );
+      });
+
+      it('surfaces the original refusal when cleanup itself fails', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+        mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+        mockDiscardUntrackedStorageObject.mockRejectedValue(new Error('provider down'));
+
+        await expect(
+          controller.saveMedia(org, {
+            name: 'asset.png',
+            path: 'https://cdn.example.com/uploads/asset.png',
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          'https://cdn.example.com/uploads/asset.png',
+          undefined,
+        );
+      });
+
+      it('never touches storage when the save succeeded', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+        mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+        const result = await controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any);
+
+        expect(result).toEqual({ id: 'file-1' });
+        expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
+      });
     });
   });
 

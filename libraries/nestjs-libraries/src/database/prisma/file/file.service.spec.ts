@@ -1032,3 +1032,83 @@ describe('FileService — folder storage binding (KAN-1435)', () => {
     expect(model.fileFolder.create).toHaveBeenCalled();
   });
 });
+
+describe('FileService — discarding a refused save-media export', () => {
+  const filePath = 'https://app.example.com/uploads/org-1/export.png';
+
+  function makeDiscardService(
+    overrides: {
+      prefixes?: string[];
+      trackedRow?: { id: string } | null;
+      removeFile?: (path: string) => Promise<void>;
+    } = {},
+  ) {
+    const adapter = {
+      removeFile: vi.fn().mockImplementation(overrides.removeFile ?? (async () => undefined)),
+    };
+    const repository = {
+      findAnyByPath: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
+        overrides.prefixes ?? ['https://app.example.com/uploads/'],
+      ),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+    return { service, repository, storage, adapter };
+  }
+
+  it('removes an org-owned object no File row references', async () => {
+    const { service, repository, storage, adapter } = makeDiscardService();
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(true);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(storage.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+    expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('skips a path outside the org storage prefixes without touching storage', async () => {
+    const { service, storage, repository, adapter } = makeDiscardService();
+    const foreignPath = 'https://cdn.attacker.example/uploads/org-1/export.png';
+
+    // A look-alike path that merely contains a known prefix must not pass.
+    await expect(
+      service.discardUntrackedStorageObject('org-1', foreignPath),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPath).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the object when a File row still references it', async () => {
+    // A save that committed the row but failed on the response, or a re-save of
+    // a trashed path, must never delete bytes another row still points at.
+    const { service, repository, adapter } = makeDiscardService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(service.discardUntrackedStorageObject('org-1', filePath)).resolves.toBe(
+      false,
+    );
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('swallows a removal failure so the original refusal survives', async () => {
+    const { service } = makeDiscardService({
+      removeFile: async () => {
+        throw new Error('provider down');
+      },
+    });
+
+    await expect(service.discardUntrackedStorageObject('org-1', filePath)).resolves.toBe(
+      false,
+    );
+  });
+});

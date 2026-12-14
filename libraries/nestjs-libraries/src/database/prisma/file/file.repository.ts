@@ -427,6 +427,23 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Any row referencing this storage path, live or trashed.
+   *
+   * Cleanup paths that delete bytes must use this (not `getFileByPath`) so an
+   * object a trashed row still points at is never removed: restoring the row
+   * would otherwise hand the user a File that resolves to nothing.
+   */
+  findAnyByPath(org: string, filePath: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        path: filePath,
+      },
+      select: { id: true },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {

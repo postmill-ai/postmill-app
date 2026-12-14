@@ -814,6 +814,58 @@ export class FileService {
     }
   }
 
+  /**
+   * Discard an exported object whose `save-media` save was refused.
+   *
+   * The export is already written to storage before `/files/save-media` runs,
+   * so a definitive refusal (quota, unreadable object, DB failure) must not
+   * leave untracked bytes behind consuming the org's quota — the paid export
+   * would leak silently.
+   *
+   * Guards:
+   * - only paths under an org storage prefix are eligible (never delete bytes
+   *   from another org or an arbitrary client-supplied URL);
+   * - an object any File row still references — live *or* trashed — is kept;
+   * - failures are logged and swallowed: the caller must surface the original
+   *   refusal, and cleanup is best-effort.
+   *
+   * @returns true when the object was removed, false when it was skipped or
+   * removal failed.
+   */
+  async discardUntrackedStorageObject(
+    orgId: string,
+    filePath: string,
+    folderId?: string | null
+  ): Promise<boolean> {
+    try {
+      const prefixes =
+        await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      const belongsToOrg = prefixes.some((prefix) =>
+        filePath.startsWith(prefix)
+      );
+      if (!belongsToOrg) {
+        return false;
+      }
+
+      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
+      if (tracked) {
+        return false;
+      }
+
+      const adapter = await this._storageService.resolveAdapterForFolder(
+        folderId,
+        orgId
+      );
+      await adapter.removeFile(filePath);
+      return true;
+    } catch (err) {
+      this._logger.warn(
+        `Could not discard untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+      );
+      return false;
+    }
+  }
+
   // ── Import from URL ──────────────────────────────────────────
 
   async importFromUrl(

@@ -22,6 +22,7 @@ function makeController() {
     bulkMove: vi.fn().mockResolvedValue({ count: 0 }),
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1' }),
     saveFile: vi.fn().mockResolvedValue({ id: 'file-1' }),
+    discardUntrackedStorageObject: vi.fn().mockResolvedValue(false),
     bulkSave: vi.fn().mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]),
     importFromPath: vi.fn(async (orgId: string, filePath: string, folderId?: string | null) => {
       const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
