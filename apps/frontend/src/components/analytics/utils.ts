@@ -197,6 +197,7 @@ export interface DayDetailResponse {
   date: string;
   metric: string;
   label?: string;
+  format?: 'count' | 'percent' | 'currency' | 'number' | 'time';
   value: number;
   byChannel: { integrationId: string; name: string; identifier: string; providerName?: string; picture: string; value: number }[];
   posts: Post[];
