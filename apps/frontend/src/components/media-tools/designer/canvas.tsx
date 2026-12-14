@@ -489,6 +489,13 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // like any other, so nothing is forced to the Move tool any more.
   const effectiveTool = store((s) => s.activeTool);
   const toolCursor = getTool(effectiveTool)?.cursor || 'default';
+  // The rail hides AI-only tools when the provider disappears, but the store
+  // can still hold one chosen while AI was available. Reconcile it to the
+  // AI-free sibling so the cursor and click behavior match what the rail shows.
+  useEffect(() => {
+    if (aiAvailable || store.getState().activeTool !== 'object-select') return;
+    store.getState().setActiveTool('quick-select');
+  }, [aiAvailable, store]);
   const selectedClip = store((s) => s.selectedClip);
   const selectedClips = store((s) => s.selectedClips);
   // Re-resolve attached nodes only when a selection/playhead boundary changes,
@@ -999,6 +1006,14 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       // Selection tools: marquee, lasso, quick/object selection.
       if (isSelectionTool(effectiveTool) && pos) {
         if (effectiveTool === 'object-select') {
+          // The tool can stay active after a provider is removed or agent
+          // readiness re-resolves false. Never fire the paid remove-background
+          // call in that state; hand the click to the AI-free Quick Selection.
+          if (!aiAvailable) {
+            store.getState().setActiveTool('quick-select');
+            paint.beginSelection('quick-select', pos, e.evt);
+            return;
+          }
           if (selectedIds.length === 1) void paint.runObjectSelection(selectedIds[0]);
           return;
         }
@@ -1168,6 +1183,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       t,
       zoom,
       isVideo,
+      aiAvailable,
       pageOutput,
       currentOutput,
       currentPage,
