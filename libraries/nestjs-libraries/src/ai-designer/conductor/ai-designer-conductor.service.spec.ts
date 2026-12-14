@@ -1221,6 +1221,93 @@ describe('AiDesignerConductorService pipeline execution', () => {
     );
   });
 
+  it('names the full workspace storage instead of generic missing-imagery notes', async () => {
+    const emitter = makeEmitter();
+    const plan = {
+      variantId: 'v1',
+      skill: 'meme',
+      concept: 'A scenic promo',
+      slots: [{ id: 'image', role: 'image', kind: 'image' }],
+      assetNeeds: [
+        { slotId: 'image', brief: 'mountain lake at dawn', prefer: 'generate' },
+      ],
+      palette: [],
+      typeScale: {},
+      background: { kind: 'solid' },
+    };
+    const service = {
+      getSessionForUser: vi.fn().mockResolvedValue({
+        id: SESSION_ID,
+        state: 'awaiting_plan',
+        mode: 'prompt',
+        brief: { intent: 'x', lastPlans: [plan] },
+        config: { channels: ['ig-post'], variants: 1 },
+        activeDesignIds: null,
+      }),
+      updateSession: vi.fn().mockResolvedValue(undefined),
+      appendMessage: vi.fn().mockResolvedValue({ id: 'msg-1' }),
+    };
+    const saver = {
+      saveDesign: vi.fn().mockImplementation((orgId, userId, variantId) =>
+        Promise.resolve({
+          designId: `design-${variantId}`,
+          variantId,
+          outputPreviews: [],
+        })
+      ),
+    };
+    const { conductor } = makeConductor({ service });
+    (conductor as any)._saver = saver;
+    (conductor as any)._dispatchAgent = vi.fn().mockImplementation((_, agentId) => {
+      if (agentId === 'asset') {
+        // The asset agent's pre-flight found no hosted-storage headroom and
+        // deliberately skipped every billable need.
+        return Promise.resolve({
+          content: JSON.stringify({
+            type: 'assets',
+            assets: {},
+            storageFull: true,
+          }),
+        });
+      }
+      if (agentId === 'copywriter') {
+        return Promise.resolve({
+          content: JSON.stringify({ type: 'copy', texts: {} }),
+        });
+      }
+      if (agentId === 'composer') {
+        return Promise.resolve({
+          content: JSON.stringify({ type: 'doc', doc: { layers: [] } }),
+        });
+      }
+      return Promise.resolve({ content: '{}' });
+    });
+    (conductor as any)._parseDesignDoc = vi.fn().mockReturnValue({ layers: [] });
+
+    await conductor.handleAcceptPlan(
+      SESSION_ID,
+      ctx,
+      'reply-1',
+      undefined,
+      false,
+      undefined,
+      emitter
+    );
+
+    const noteCalls = (service.appendMessage as ReturnType<typeof vi.fn>).mock.calls
+      .filter(
+        (call) =>
+          call[0].kind === 'markdown' && call[0].content.md.includes('Heads up')
+      );
+    expect(noteCalls).toHaveLength(1);
+    expect(noteCalls[0][0].content.md).toContain(
+      'the workspace storage is full'
+    );
+    expect(noteCalls[0][0].content.md).not.toContain(
+      'no imagery could be generated for'
+    );
+  });
+
   it('posts one umbrella note when the asset agent returns a non-assets payload', async () => {
     const emitter = makeEmitter();
     const plan = {

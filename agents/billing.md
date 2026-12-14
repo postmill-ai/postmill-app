@@ -53,6 +53,11 @@ All four readers go through it: `PermissionsService` enforcement, the storage up
 (`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
 (`dashboard.service.ts`). Never re-implement the merge at a call site.
 
+Callers that must decide **before** spending money (the AI Designer asset agent) use
+`StorageService.hasHostedStorageHeadroom` — a non-throwing one-byte probe of the same
+`used >= cap` boundary. It fails open on unexpected meter errors; save-time
+`assertWithinQuota` remains the authoritative enforcement.
+
 Per-section enforcement inside `check()`:
 
 - `CHANNEL` — count non-`refreshNeeded` integrations; a refresh (`?refresh=<id>` of an

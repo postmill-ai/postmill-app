@@ -32,6 +32,7 @@ const makeService = () => {
     getLocalAdapterForOrg: vi.fn().mockResolvedValue({
       writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
     }),
+    hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
   };
   const stockMedia = {
     searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
@@ -46,6 +47,7 @@ const makeService = () => {
     ),
     aiDefaults,
     fileService,
+    storageService,
     stockMedia,
   };
 };
@@ -125,6 +127,26 @@ describe('AiDesignerAssetService', () => {
     expect(Object.keys(parsed.assets).length).toBe(8);
     expect(aiDefaults.textToImage).toHaveBeenCalledTimes(8);
   });
+
+  // KAN-2054: a hosted org at its cap used to pay for a generation whose
+  // import then 402'd, then stock and the gradient were refused too. With no
+  // headroom, no asset can be kept — so the agent must not start billable work
+  // and must tell the conductor why the imagery is missing.
+  it('skips billable work and reports storageFull when the workspace has no headroom', async () => {
+    const { service, aiDefaults, fileService, storageService, stockMedia } =
+      makeService();
+    storageService.hasHostedStorageHeadroom.mockResolvedValue(false);
+
+    const response = await (service as any)._handler(makeContext());
+
+    const parsed = JSON.parse(response.content);
+    expect(parsed.storageFull).toBe(true);
+    expect(parsed.assets).toEqual({});
+    expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+    expect(stockMedia.searchPhotos).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
 });
 
 describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () => {
@@ -152,13 +174,18 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
         ],
       }),
     };
+    const storageService = {
+      getLocalAdapterForOrg: vi.fn(),
+      hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
+    };
     return {
       ...base,
       stockMedia,
+      storageService,
       service: new AiDesignerAssetService(
         base.aiDefaults as any,
         base.fileService as any,
-        { getLocalAdapterForOrg: vi.fn() } as any,
+        storageService as any,
         stockMedia as any
       ),
     };
@@ -199,6 +226,25 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
 
     const parsed = JSON.parse(response.content);
     expect(parsed.assets['icon']).toBeUndefined();
+  });
+
+  // Icons inline as SVG instead of writing a File, so a full hosted-storage
+  // meter must not drop them along with the storage-writing needs.
+  it('still resolves icons when hosted storage is full', async () => {
+    const { service, storageService, stockMedia, aiDefaults } = makeKindService();
+    storageService.hasHostedStorageHeadroom.mockResolvedValue(false);
+
+    const response = await (service as any)._handler(
+      request({ slotId: 'icon', brief: 'pizza slice icon', prefer: 'either', kind: 'icon' })
+    );
+
+    const parsed = JSON.parse(response.content);
+    // No storage-writing need was in this request, so there is no
+    // storage-full degradation to report; the icon still resolves.
+    expect(parsed.storageFull).toBeUndefined();
+    expect(parsed.assets['icon'].iconBody).toContain('<path');
+    expect(stockMedia.searchIcons).toHaveBeenCalled();
+    expect(aiDefaults.textToImage).not.toHaveBeenCalled();
   });
 
   it("resolves a kind:'vector' need through stock vector search", async () => {
@@ -774,6 +820,7 @@ describe('AiDesignerAssetService degradation hardening (workstream 5)', () => {
       getLocalAdapterForOrg: vi
         .fn()
         .mockRejectedValue(new Error('storage exploded')),
+      hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
     };
     const errorSpy = vi
       .spyOn((service as any)._logger, 'error')
@@ -832,6 +879,7 @@ describe('AiDesignerAssetService intrinsic size analysis (round 7 workstream D)'
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
       }),
+      hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
     };
     const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
     return {
@@ -1001,6 +1049,7 @@ describe('AiDesignerAssetService gradient fallback aspect (round 7 C4)', () => {
           return '/fallback.png';
         }),
       }),
+      hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
     };
     const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
     const service = new AiDesignerAssetService(
@@ -1083,7 +1132,7 @@ describe('AiDesignerAssetService image-to-image conditioning (PR D)', () => {
     const service = new AiDesignerAssetService(
       aiDefaults as any,
       base.fileService as any,
-      { getLocalAdapterForOrg: vi.fn() } as any,
+      base.storageService as any,
       base.stockMedia as any
     );
     return { ...base, aiDefaults, service };
@@ -1401,7 +1450,10 @@ describe('AiDesignerAssetService intermediate stamping', () => {
     const vectorService = new AiDesignerAssetService(
       { textToImage: vi.fn() } as any,
       fileService as any,
-      { getLocalAdapterForOrg: vi.fn() } as any,
+      {
+        getLocalAdapterForOrg: vi.fn(),
+        hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
+      } as any,
       stockMedia as any
     );
 
