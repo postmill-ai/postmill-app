@@ -39,12 +39,12 @@ export interface ProviderConfigItem {
 
 export interface ProviderListShellProps {
   providers: ProviderConfigItem[];
-  onConfigure: (identifier: string) => void;
+  onConfigure: (identifier: string, provider: ProviderConfigItem) => void;
   /**
    * Reopen the configure modal preset to the latest active version (plan §9.3).
    * Falls back to `onConfigure` when not provided.
    */
-  onUpgrade?: (identifier: string) => void;
+  onUpgrade?: (identifier: string, provider: ProviderConfigItem) => void;
   onSetActive?: (identifier: string) => void;
   onRemove: (identifier: string) => void;
   onToggle?: (identifier: string, enabled: boolean) => void;
@@ -290,7 +290,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                       type="button"
                       className="text-[12px] font-medium rounded-[6px] px-[10px] py-[3px] bg-amber-500/20 text-amber-800 dark:text-amber-400 hover:bg-amber-500/30 transition-colors whitespace-nowrap"
                       onClick={() =>
-                        (onUpgrade ?? onConfigure)(provider.identifier)
+                        (onUpgrade ?? onConfigure)(provider.identifier, provider)
                       }
                     >
                       {t('upgrade', 'Upgrade')}
@@ -309,7 +309,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                     <button
                       type="button"
                       className="text-[12px] font-medium rounded-[6px] px-[10px] py-[3px] bg-red-500/20 text-dangerText hover:bg-red-500/30 transition-colors whitespace-nowrap"
-                      onClick={() => onConfigure(provider.identifier)}
+                      onClick={() => onConfigure(provider.identifier, provider)}
                     >
                       {t('reconfigure', 'Reconfigure')}
                     </button>
@@ -362,7 +362,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                   <>
                     <button
                       className="text-[12px] text-btnPrimaryAccent hover:underline"
-                      onClick={() => onConfigure(provider.identifier)}
+                      onClick={() => onConfigure(provider.identifier, provider)}
                     >
                       {provider.isConfigured ? t('edit', 'Edit') : t('configure', 'Configure')}
                     </button>
