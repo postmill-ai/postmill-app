@@ -1659,6 +1659,50 @@ describe('bulkCreate — per-provider validation + media_url import', () => {
     expect(rows[0]).toMatchObject({ success: true, postId: 'post-1' });
   });
 
+  it('accepts a zone-less future scheduleAt on a positive-offset host', async () => {
+    // Pin a positive-offset host zone: in a UTC process dayjs and dayjs.utc
+    // parse a zone-less string to the same instant, so only a moved zone
+    // exercises the bug. The threads pool ignores a runtime `process.env.TZ`
+    // change (V8 only re-reads the zone on the main thread), so emulate an
+    // Asia/Tokyo host by making the multi-argument Date constructor read
+    // wall-clock components as UTC+9. `dayjs.utc` goes through Date.UTC and is
+    // unaffected.
+    const RealDate = Date;
+    const tokyoOffsetMs = 9 * 60 * 60 * 1000;
+    class TokyoHostDate extends RealDate {
+      constructor(...args: any[]) {
+        if (args.length >= 2) {
+          const [year, month, day = 1, hour = 0, minute = 0, second = 0, ms = 0] = args;
+          super(
+            RealDate.UTC(year, month, day, hour, minute, second, ms) - tokyoOffsetMs
+          );
+        } else if (args.length === 1) {
+          super(args[0] as any);
+        } else {
+          super();
+        }
+      }
+    }
+
+    vi.stubGlobal('Date', TokyoHostDate);
+    try {
+      const { service, createSpy } = setup();
+      // Bulk import documents zone-less times as UTC. Two hours from now in UTC
+      // is still in the future, but a positive-offset host parses it as nine
+      // hours earlier local wall time and would reject the row as past.
+      const scheduleAt = dayjs.utc().add(2, 'hour').format('YYYY-MM-DDTHH:mm:00');
+
+      const { rows } = await service.bulkCreate('org-1', {
+        rows: [{ content: 'hello', channels: ['int-1'], scheduleAt }],
+      } as any);
+
+      expect(rows[0]).toMatchObject({ success: true, postId: 'post-1' });
+      expect(createSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('imports media_url into the org media library and attaches it to the post', async () => {
     const importFromUrl = vi
       .fn()
