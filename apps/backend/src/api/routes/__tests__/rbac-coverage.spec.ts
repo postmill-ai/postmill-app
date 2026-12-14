@@ -223,19 +223,14 @@ const INTENTIONALLY_UNGATED = new Set<string>([
   // job's org from the Redis payload), writes only an ephemeral progress key.
   'DesignRenderFrameController.renderProgress',
 
-  // Billing self-service endpoints (subscribe, cancel, trial finish, etc.). These are
-  // intentionally open to any authenticated org member managing their own subscription;
-  // privileged billing operations (refunds, charge list, admin cancel) are gated below.
+  // Billing self-service endpoints (discount, trial finish, checkout, proration preview).
+  // These are intentionally open to any authenticated org member managing their own
+  // subscription; every other billing mutation carries @RequirePermission('billing', 'manage').
   'BillingController.applyDiscount',
   'BillingController.finishTrial',
   'BillingController.embedded',
   'BillingController.subscribe',
-  'BillingController.cancel',
   'BillingController.prorate',
-  'BillingController.lifetime',
-  'BillingController.changePlan',
-  'BillingController.manageAddons',
-  'BillingController.cancelAddon',
 
   // Enterprise onboarding/integration handshake endpoints. Auth is via signed JWT +
   // API-key hash, not org RBAC.
@@ -257,9 +252,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
 
   // Super-admin-only quota endpoint; gated by `@UseGuards(SuperAdminGuard)`.
   'StorageController.setOrgQuota',
-
-  // Stateless outbound webhook sender; no org config is mutated.
-  'WebhookController.sendWebhook',
 
   // Transient short-link classifier — inspects message text and returns a
   // boolean recommendation; persists no org config.
@@ -381,6 +373,19 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
         `(@CheckPolicies is the billing gate, not RBAC), or if genuinely intentionally ungated, add to ` +
         `INTENTIONALLY_UNGATED with a justification:\n` +
         offenders.join('\n')
+    ).toEqual([]);
+  });
+
+  it('the allowlist names only handlers that are actually ungated', () => {
+    // A stale entry for a handler that already carries @RequirePermission would let a
+    // later removal of that gate pass the check above unnoticed.
+    const stale = handlers
+      .filter((h) => h.exempt && h.gated)
+      .map((h) => `${h.controller}.${h.method}`);
+    expect(
+      stale,
+      `INTENTIONALLY_UNGATED lists handler(s) that carry @RequirePermission. Remove them:\n` +
+        stale.join('\n')
     ).toEqual([]);
   });
 
