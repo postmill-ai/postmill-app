@@ -68,7 +68,9 @@ optional `targetUserIds`/`targetRoles` filters.
 export that could not be copied into the selected folder and was filed at its owning storage root
 instead. It targets only the uploading user, uses the `media` category, links to `/files`, and caps
 delivery to in-app (`email`/`push`/`comms` off) so the transient uploader warning is backed by a
-record that survives a reload or a later toast.
+record that survives a reload or a later toast. A bulk save writes row-by-row, so a failed sibling
+does not roll back the rows that committed; the sender still runs for those saved rows (and only
+those) before the batch's error is returned.
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences

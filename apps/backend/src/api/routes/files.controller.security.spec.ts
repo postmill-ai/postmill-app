@@ -23,7 +23,9 @@ function makeController() {
     bulkMove: vi.fn().mockResolvedValue({ count: 0 }),
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1' }),
     saveFile: vi.fn().mockResolvedValue({ id: 'file-1' }),
-    bulkSave: vi.fn().mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]),
+    bulkSaveWithOutcomes: vi
+      .fn()
+      .mockResolvedValue({ saved: [{ id: 'file-1' }, { id: 'file-2' }] }),
     importFromPath: vi.fn(async (orgId: string, filePath: string, folderId?: string | null) => {
       const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
       if (!prefixes.some((prefix: string) => filePath.startsWith(prefix))) {
@@ -245,7 +247,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
-      expect(fileService.bulkSave).not.toHaveBeenCalled();
+      expect(fileService.bulkSaveWithOutcomes).not.toHaveBeenCalled();
     });
 
     it('rejects the batch if any object does not exist', async () => {
@@ -263,7 +265,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
 
-      expect(fileService.bulkSave).not.toHaveBeenCalled();
+      expect(fileService.bulkSaveWithOutcomes).not.toHaveBeenCalled();
     });
 
     it('saves the batch when every path is valid and reachable', async () => {
@@ -278,7 +280,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       } as any);
 
       expect(adapter.readFile).toHaveBeenCalledTimes(2);
-      expect(fileService.bulkSave).toHaveBeenCalledWith('org-1', [
+      expect(fileService.bulkSaveWithOutcomes).toHaveBeenCalledWith('org-1', [
         { name: 'a.png', path: 'https://app.example.com/uploads/a.png', fileSize: 5 },
         { name: 'b.png', path: 'https://app.example.com/uploads/b.png', fileSize: 5 },
       ]);

@@ -549,15 +549,23 @@ export class FilesController {
       );
       throw err;
     }
-    const saved = await this._fileService.bulkSave(org.id, items);
-    const fallbacks = items.filter((item) => item.notice);
+    // Row writes are independent: a failed sibling must not suppress the
+    // durable receipt for a fallback row that did save.
+    const { saved, error } = await this._fileService.bulkSaveWithOutcomes(
+      org.id,
+      items
+    );
+    const fallbacks = saved.filter((file) => file.notice);
     if (fallbacks.length > 0) {
       await this._notifyMediaSaveFallback(
         user.id,
         org.id,
-        fallbacks.map((item) => item.name),
+        fallbacks.map((file) => file.name),
         fallbacks[0].folderId
       );
+    }
+    if (error) {
+      throw error;
     }
     return saved;
   }
