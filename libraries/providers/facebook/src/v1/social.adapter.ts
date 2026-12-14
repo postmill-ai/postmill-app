@@ -557,63 +557,66 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     let finalUrl = '';
     if (isStory) {
       let lastPostId = '';
+      let published = false;
       for (const media of firstPost?.media || []) {
         const isVideoStory = hasExtension(media.path, 'mp4');
-        if (isVideoStory) {
-          const { video_id, upload_url } = await (
-            await this.fetch(
-              `https://graph.facebook.com/v20.0/${id}/video_stories?upload_phase=start&access_token=${accessToken}`,
-              {
-                method: 'POST',
-              },
-              'start video story upload'
-            )
-          ).json();
-
-          await this.fetch(
-            upload_url,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `OAuth ${accessToken}`,
-                file_url: media.path,
-              },
-            },
-            'upload video story'
-          );
-
-          let videoStatus = 'in_progress';
-          while (videoStatus !== 'ready') {
-            const { status } = await (
+        const publishStory = async () => {
+          if (isVideoStory) {
+            const { video_id, upload_url } = await (
               await this.fetch(
-                `https://graph.facebook.com/v20.0/${video_id}?fields=status&access_token=${accessToken}`,
-                undefined,
-                '',
-                0,
-                true
+                `https://graph.facebook.com/v20.0/${id}/video_stories?upload_phase=start&access_token=${accessToken}`,
+                {
+                  method: 'POST',
+                },
+                'start video story upload'
               )
             ).json();
-            videoStatus = status?.video_status || 'in_progress';
-            if (videoStatus === 'error') {
-              throw new Error('Video processing failed');
-            }
-            if (videoStatus !== 'ready') {
-              await timer(10000);
-            }
-          }
 
-          const { post_id: storyPostId } = await (
             await this.fetch(
-              `https://graph.facebook.com/v20.0/${id}/video_stories?upload_phase=finish&video_id=${video_id}&access_token=${accessToken}`,
+              upload_url,
               {
                 method: 'POST',
+                headers: {
+                  Authorization: `OAuth ${accessToken}`,
+                  file_url: media.path,
+                },
               },
-              'finish video story upload'
-            )
-          ).json();
+              'upload video story'
+            );
 
-          lastPostId = storyPostId;
-        } else {
+            let videoStatus = 'in_progress';
+            while (videoStatus !== 'ready') {
+              const { status } = await (
+                await this.fetch(
+                  `https://graph.facebook.com/v20.0/${video_id}?fields=status&access_token=${accessToken}`,
+                  undefined,
+                  '',
+                  0,
+                  true
+                )
+              ).json();
+              videoStatus = status?.video_status || 'in_progress';
+              if (videoStatus === 'error') {
+                throw new Error('Video processing failed');
+              }
+              if (videoStatus !== 'ready') {
+                await timer(10000);
+              }
+            }
+
+            const { post_id: storyPostId } = await (
+              await this.fetch(
+                `https://graph.facebook.com/v20.0/${id}/video_stories?upload_phase=finish&video_id=${video_id}&access_token=${accessToken}`,
+                {
+                  method: 'POST',
+                },
+                'finish video story upload'
+              )
+            ).json();
+
+            return storyPostId;
+          }
+
           const { id: photoId } = await (
             await this.fetch(
               `https://graph.facebook.com/v20.0/${id}/photos?access_token=${accessToken}`,
@@ -641,8 +644,16 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             )
           ).json();
 
-          lastPostId = storyPostId;
-        }
+          return storyPostId;
+        };
+
+        // Only the first story may surface a retriable throttle: once a story
+        // is live, a later retriable error would make Inngest replay the loop
+        // and publish the earlier stories again.
+        lastPostId = published
+          ? await this.fetchAfterWrite(publishStory)
+          : await publishStory();
+        published = true;
       }
 
       finalId = lastPostId;

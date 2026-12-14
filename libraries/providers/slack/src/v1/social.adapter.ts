@@ -366,18 +366,25 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     this._assertSlackOk(posted, 'post');
     const { ts, channel: responseChannel } = posted;
 
-    // Get permalink for the message
-    const { permalink } = await (
-      await this.fetch(
-        `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      )
-    ).json();
+    // Get permalink for the message. The message is already posted, so this
+    // lookup is best-effort: a failure must not escape as a retriable error
+    // (Inngest would re-run chat.postMessage and duplicate the message).
+    let permalink = '';
+    try {
+      ({ permalink } = await (
+        await this.fetch(
+          `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        )
+      ).json());
+    } catch {
+      permalink = '';
+    }
 
     return [
       {
@@ -436,18 +443,24 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     this._assertSlackOk(posted, 'comment');
     const { ts, channel: responseChannel } = posted;
 
-    // Get permalink for the comment
-    const { permalink } = await (
-      await this.fetch(
-        `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      )
-    ).json();
+    // Get permalink for the comment. The reply is already posted, so this
+    // lookup is best-effort and must not become a retriable error.
+    let permalink = '';
+    try {
+      ({ permalink } = await (
+        await this.fetch(
+          `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        )
+      ).json());
+    } catch {
+      permalink = '';
+    }
 
     return [
       {
