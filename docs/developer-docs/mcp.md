@@ -57,7 +57,7 @@ Redis-backed with an in-memory fallback:
 - **Max requests**: 200 per window per key
 - **Key pattern**: `ratelimit:mcp:{entrypoint}:{identifier}`
 
-Keys are per-entrypoint (e.g. `mcp-oauth:{ip}`, `mcp:{ip}`, `mcp-id:{apiKey}`, `sse:{id}`, `media-mcp:{orgId}`). When Redis is unavailable, the rate limiter falls back to an in-memory `Map` with the same window.
+Keys are per-entrypoint (e.g. `mcp-oauth:{ip}`, `mcp:{ip}`, `mcp-id:{sha256(apiKey)}`, `sse:{sha256(apiKey)}`, `media-mcp:{orgId}`). When Redis is unavailable, the rate limiter falls back to an in-memory `Map` with the same window.
 
 `/media-mcp` uses its own rate limiter: 30 requests per 60-second window.
 
