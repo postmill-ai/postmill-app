@@ -54,12 +54,29 @@ export const usePostRecovery = (onRecovered?: () => void) => {
       if (reconnectingChannelId) return;
       setReconnectingChannelId(channel.id);
       try {
+        let { customFields, isCustomFields } = channel;
+        // Post rows carry only the integration table columns, so a reconnect
+        // started from the calendar or post detail has no
+        // `customFields`/`isCustomFields`. Those are provider metadata on the
+        // org's integration list; resolve them at click time so every calendar
+        // column does not subscribe to (and revalidate) that list.
+        if (customFields === undefined && isCustomFields === undefined) {
+          const listResponse = await fetch('/integrations/list');
+          const list = listResponse.ok
+            ? (await listResponse.json().catch(() => null))?.integrations
+            : undefined;
+          const entry = Array.isArray(list)
+            ? list.find((item: { id?: string }) => item?.id === channel.id)
+            : undefined;
+          customFields = entry?.customFields;
+          isCustomFields = entry?.isCustomFields;
+        }
         const action = resolveReconnectAction({
           providerIdentifier: channel.providerIdentifier,
           integrationId: channel.id,
           providerConfigId: channel.providerConfigId,
-          customFields: channel.customFields,
-          isCustomFields: channel.isCustomFields,
+          customFields,
+          isCustomFields,
         });
         if (action.kind === 'settings') {
           router.push(action.path);
