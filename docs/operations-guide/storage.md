@@ -153,8 +153,12 @@ scoped/bucket-level keys.
 **Credential format:**
 - Access key: the `Access Key ID` shown after creation
 - Secret key: the `Secret Access Key` shown after creation
-- Endpoint: `https://[region].idrivee2.com` (region is shown in the bucket details, e.g.
-  `https://ewr1.idrivee2.com` for us-east-1)
+- Region: the bucket's region code (see [IDrive e2 endpoint URLs](https://www.idrive.com/s3-storage-e2/e2-endpoint-urls),
+  e.g. `us-east-1` or `eu-south-1`)
+- Endpoint: optional. When left blank, Postmill derives `https://s3.[region].idrivee2.com`
+  from the region code, e.g. `us-east-1` → `https://s3.us-east-1.idrivee2.com`. If you use an
+  alias or legacy region code, enter the endpoint explicitly. An unrecognised region without
+  an endpoint is rejected before any connection attempt.
 
 ### Other S3-compatible providers (per-tenant)
 
