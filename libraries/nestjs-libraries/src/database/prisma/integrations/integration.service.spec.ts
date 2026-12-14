@@ -49,6 +49,26 @@ describe('IntegrationService.getIntegrationsHealth', () => {
   });
 });
 
+describe('IntegrationService.hasActiveIntegration', () => {
+  it('delegates the organization-scoped probe to the repository', async () => {
+    const repository = {
+      hasActiveIntegration: vi.fn().mockResolvedValue(false),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(service.hasActiveIntegration('org-1')).resolves.toBe(false);
+    expect(repository.hasActiveIntegration).toHaveBeenCalledWith('org-1');
+  });
+});
+
 describe('IntegrationService.findFreeDateTime', () => {
   it('returns per-channel parsed schedules for the selected channels', async () => {
     const repository = {

@@ -307,6 +307,10 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  hasActiveIntegration(org: string) {
+    return this._integrationRepository.hasActiveIntegration(org);
+  }
+
   getIntegrationsHealth(org: string) {
     return this._integrationRepository.getIntegrationsHealth(org);
   }

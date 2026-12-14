@@ -125,7 +125,7 @@ Base: `/public/v1`
 | GET | `/public/v1/integration-settings/:id` | Get integration rules, max length, settings schema, tools |
 | GET | `/public/v1/social/:integration` | Start a channel connection: the OAuth URL, or the connect state for direct providers |
 | POST | `/public/v1/integration-trigger/:id` | Trigger a dynamic provider tool |
-| GET | `/public/v1/is-connected` | Check whether the org has any active integration |
+| GET | `/public/v1/is-connected` | Check whether the org has at least one active integration (not deleted, not disabled, finished connecting, and not needing reauthentication) |
 
 `GET /public/v1/social/:integration` requires an explicit provider version:
 
