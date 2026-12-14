@@ -461,7 +461,13 @@ export function useUppyUploader(props: {
           );
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId?: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
             return p.flatMap((item) => ({
@@ -473,6 +479,12 @@ export function useUppyUploader(props: {
               // defensively so one unannotated result cannot reject the whole
               // completion before the other rows are saved.
               order: +(item.user_meta?.addedOrder ?? 0),
+              // Transloadit echoes the uploader's per-file metadata on each
+              // result, so the folder stamped when the file was added travels
+              // with it. Derived results may omit the folder; fall back to the
+              // folder open at completion, then to the library root.
+              folderId:
+                item.user_meta?.folderId || folderIdRef.current || undefined,
             }));
           }),
           (item) => item.name
@@ -487,13 +499,14 @@ export function useUppyUploader(props: {
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
         const saveResults = await Promise.all(
-          toSave.map(async ({ name, path, originalName, order }) => {
+          toSave.map(async ({ name, path, originalName, folderId, order }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
               body: JSON.stringify({
                 name,
                 originalName,
                 path,
+                ...(folderId ? { folderId } : {}),
               }),
             });
 
