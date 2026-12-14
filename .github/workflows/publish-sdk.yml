@@ -41,11 +41,11 @@ jobs:
 
       # The release tag is the publication contract; apps/sdk/package.json is the
       # canonical version. Every real publication (tag push or manual run) must be
-      # backed by a remote sdk-vX.Y.Z tag, and a run started from a tag must use the
-      # matching tag. Dry-run rehearsals may run before the tag exists. A version npm
-      # already has is an error on a fresh run (forgot to bump) but expected on a
-      # re-run after a partial failure — then the npm step is skipped so the remaining
-      # steps can finish.
+      # backed by a remote sdk-vX.Y.Z tag, the checked-out commit must be that tag's
+      # commit, and a run started from a tag must use the matching tag. Dry-run
+      # rehearsals may run before the tag exists. A version npm already has is an error
+      # on a fresh run (forgot to bump) but expected on a re-run after a partial
+      # failure — then the npm step is skipped so the remaining steps can finish.
       - name: Resolve and gate the version
         run: |
           VER=$(node -p "require('./apps/sdk/package.json').version")
@@ -61,7 +61,17 @@ jobs:
               echo "::error::Required release tag '${RELEASE_TAG}' does not exist on origin. Push the tag before publishing; a manual run may only rehearse with dry_run enabled."
               exit 1
             fi
-            echo "OK: release tag ${RELEASE_TAG} exists on origin."
+            if ! git fetch --force --depth=1 origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "::error::Could not fetch release tag '${RELEASE_TAG}' from origin. Refusing to publish code that is not confirmed to match the tag."
+              exit 1
+            fi
+            TAG_COMMIT=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+            HEAD_COMMIT=$(git rev-parse HEAD)
+            if [ "${TAG_COMMIT}" != "${HEAD_COMMIT}" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' points at ${TAG_COMMIT}, but this run is publishing ${HEAD_COMMIT}. Start the manual run from the tag (or its commit) so the published code matches the tag."
+              exit 1
+            fi
+            echo "OK: release tag ${RELEASE_TAG} exists on origin and points at the checked-out commit."
           fi
           if [ -n "$(npm view "${PKG}@${VER}" version 2>/dev/null)" ]; then
             if [ "${{ github.run_attempt }}" -gt 1 ]; then
