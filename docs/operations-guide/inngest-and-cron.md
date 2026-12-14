@@ -143,6 +143,8 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | 90 days | AI Designer chat sessions hard-deleted |
 | `IP_RETENTION_DAYS` | 90 days | `User`/`Session` IP and user agent nulled |
 
+Retention values may be fractional (for example `0.5` = 12 hours) and are honored as written. A value that is not positive and finite, or that is too small to produce a cutoff before the current time, is rejected in favor of the documented default so recently deleted data is never purged immediately.
+
 ### Campaign tags
 
 | Configuration | Default | Effect |
