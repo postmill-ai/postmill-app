@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   closeAll: vi.fn(),
   mutate: vi.fn(),
   toast: vi.fn(),
+  hasPermission: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -29,7 +30,7 @@ vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () =>
   useRoles: () => ({ data: [] }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ hasPermission: () => true, isOwner: true }),
+  usePermissions: () => ({ hasPermission: mocks.hasPermission, isOwner: true }),
 }));
 vi.mock('swr', () => ({
   default: () => ({ data: [], mutate: mocks.mutate, isLoading: false, error: undefined }),
@@ -44,6 +45,8 @@ describe('TeamsComponent', () => {
     mocks.closeAll.mockReset();
     mocks.mutate.mockReset();
     mocks.toast.mockReset();
+    mocks.hasPermission.mockReset();
+    mocks.hasPermission.mockReturnValue(true);
   });
 
   afterEach(cleanup);
@@ -56,5 +59,17 @@ describe('TeamsComponent', () => {
     const modal = mocks.openModal.mock.calls[0][0] as { children: React.ReactNode };
     const { container } = render(modal.children);
     expect(container.querySelector('form')?.getAttribute('method')).toBe('post');
+  });
+
+  it('hides Manage roles when settings update is allowed without members manage', () => {
+    mocks.hasPermission.mockImplementation(
+      (resource: string, action: string) =>
+        (resource === 'settings' && action === 'update') ||
+        (resource === 'members' && action === 'read')
+    );
+
+    render(<TeamsComponent />);
+
+    expect(screen.queryByRole('button', { name: 'Manage roles' })).toBeNull();
   });
 });

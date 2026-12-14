@@ -57,7 +57,7 @@ organisation:
   custom roles. A member who lacks a permission receives **HTTP 403** on the gated action
   (distinct from a 402, which means your plan doesn't include the feature).
 - **Custom roles** — the **Manage roles** button on the Team page (visible to members with
-  `members:manage` or `settings:update`) opens a modal that lets an admin clone a system role, toggle individual permissions grouped by
+  `members:manage`) opens a modal that lets an admin clone a system role, toggle individual permissions grouped by
   resource, create/edit/delete custom roles (system roles can't be deleted), and assign a role to
   a team member.
 - **Datatable** — the team list shows each member's name, role, and status (Active / Pending), and
