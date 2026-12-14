@@ -3,6 +3,7 @@ import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import {
   PrismaRepository,
   PrismaService,
+  PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { FileRepository } from './file.repository';
 
@@ -12,6 +13,7 @@ describe('FileRepository working-asset visibility (integration)', () => {
     const repository = new FileRepository(
       new PrismaRepository<'file'>(prisma as unknown as PrismaService),
       new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
     );
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const orgOne = `file-library-org-one-${suffix}`;
@@ -126,6 +128,7 @@ describe('FileRepository stable pagination (integration)', () => {
     const repository = new FileRepository(
       new PrismaRepository<'file'>(prisma as unknown as PrismaService),
       new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
     );
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const org = `file-sort-org-${suffix}`;
@@ -179,6 +182,7 @@ describe('FileRepository source design provenance (integration)', () => {
     const repository = new FileRepository(
       new PrismaRepository<'file'>(prisma as unknown as PrismaService),
       new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
     );
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const orgOne = `design-export-org-one-${suffix}`;

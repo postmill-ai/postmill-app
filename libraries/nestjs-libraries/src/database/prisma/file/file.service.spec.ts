@@ -47,6 +47,7 @@ function makeRepo(model = makeModel()) {
 function makeService(fileRepo: FileRepository) {
   const storageService = {
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
     resolveAdapterForFolder: vi.fn().mockResolvedValue({
       getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
       readFile: vi.fn().mockResolvedValue(Buffer.from('file')),

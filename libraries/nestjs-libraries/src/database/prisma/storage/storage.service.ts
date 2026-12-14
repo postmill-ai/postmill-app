@@ -489,11 +489,15 @@ export class StorageService {
     });
   }
 
-  // Enforce per-org local storage quota before a local write (#57).
-  async assertWithinQuota(orgId: string, incomingBytes: number) {
+  /**
+   * Effective hosted-storage cap in bytes, or `null` when the org is
+   * unmetered: self-host deployments, and BYO-entitled plans with a mounted
+   * bucket.
+   */
+  async #hostedStorageCap(orgId: string): Promise<number | null> {
     // Self-host deployments are fully unlocked.
     if (!billingEnabled()) {
-      return;
+      return null;
     }
 
     const subscription =
@@ -509,24 +513,66 @@ export class StorageService {
       plan.byo_storage &&
       mounted.some((c) => c.type !== StorageProviderType.LOCAL)
     ) {
-      return;
+      return null;
     }
 
     // Effective cap: plan + add-on extras + super-admin limitOverrides, all
     // merged in one place so the upload path honors overrides too.
-    const capBytes =
+    return (
       mergeEffectiveLimits(plan, subscription).storage_gb *
       1024 *
       1024 *
-      1024;
-    const used = await this._fileRepository.getStorageBytes(orgId);
+      1024
+    );
+  }
 
-    if (used + incomingBytes > capBytes) {
-      throw new HttpException(
-        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
-        402
-      );
+  #hostedQuotaError() {
+    return new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402
+    );
+  }
+
+  // Enforce per-org local storage quota before a local write (#57).
+  async assertWithinQuota(orgId: string, incomingBytes: number) {
+    const capBytes = await this.#hostedStorageCap(orgId);
+    if (capBytes === null) {
+      return;
     }
+
+    const used = await this._fileRepository.getStorageBytes(orgId);
+    if (used + incomingBytes > capBytes) {
+      throw this.#hostedQuotaError();
+    }
+  }
+
+  /**
+   * Quota-check and media insert as one per-org critical section.
+   *
+   * `assertWithinQuota` alone is check-then-insert: concurrent uploads each
+   * read the same committed usage, all pass, and the org ends up over its cap.
+   * This takes a Postgres advisory lock keyed on the org (see
+   * `FileRepository.withOrgQuotaLock`) and re-reads usage inside it; `write`
+   * must insert through the supplied transaction client so the lock is held
+   * until the row is committed. Unmetered orgs skip the lock entirely.
+   */
+  async withHostedStorageQuota<T>(
+    orgId: string,
+    incomingBytes: number,
+    write: (tx?: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T> {
+    const capBytes = await this.#hostedStorageCap(orgId);
+    if (capBytes === null) {
+      return write();
+    }
+
+    return this._fileRepository.withOrgQuotaLock(orgId, async (tx) => {
+      const used = await this._fileRepository.getStorageBytes(orgId, tx);
+      if (used + incomingBytes > capBytes) {
+        throw this.#hostedQuotaError();
+      }
+      return write(tx);
+    });
   }
 
   // Platform-hosted storage has no config id and keeps the hosted quota in both
