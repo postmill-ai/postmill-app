@@ -4983,6 +4983,8 @@
   "failed_to_load_short_links": "短縮リンクの読み込みに失敗しました",
   "failed_to_load_preferences": "環境設定の読み込みに失敗しました",
   "failed_to_copy_campaign": "キャンペーンのコピーに失敗しました",
+  "copy_campaign_unconfirmed": "コピーを確認できませんでした。完了している場合は、キャンペーン一覧で確認できます。",
+  "view_campaigns": "キャンペーンを表示",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

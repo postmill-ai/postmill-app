@@ -166,7 +166,62 @@ describe('CopyCampaignModal — KAN-2004', () => {
     expect(sentKey(1)).toBe(sentKey(0));
   });
 
-  it('treats a 2xx with an unreadable body as a completed copy', async () => {
+  it('reports a second ambiguous 5xx as unconfirmed instead of a definitive failure', async () => {
+    h.fetchImpl = vi.fn(() => Promise.resolve(fail(503)));
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          "We couldn't confirm the copy. If it completed, you can find it in your campaigns list.",
+          'warning',
+          '/campaigns',
+          'View campaigns'
+        ),
+      { timeout: 3000 }
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Failed to copy campaign',
+      'warning'
+    );
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sentKey(1)).toBe(sentKey(0));
+    expect(h.onDone).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+    expect(h.routerPush).not.toHaveBeenCalled();
+  });
+
+  it('reports the in-progress 409 from an interrupted same-key copy as unconfirmed', async () => {
+    h.fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(fail(500))
+      .mockResolvedValueOnce(fail(409));
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          "We couldn't confirm the copy. If it completed, you can find it in your campaigns list.",
+          'warning',
+          '/campaigns',
+          'View campaigns'
+        ),
+      { timeout: 3000 }
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'Failed to copy campaign',
+      'warning'
+    );
+    expect(h.onDone).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+    expect(h.routerPush).not.toHaveBeenCalled();
+  });
+
+  it('does not present an unreadable 2xx body as a failure', async () => {
     h.fetchImpl = vi.fn(() =>
       Promise.resolve({
         ok: true,

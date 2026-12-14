@@ -4983,6 +4983,8 @@
   "failed_to_load_short_links": "Shortlinks laden mislukt",
   "failed_to_load_preferences": "Voorkeuren laden mislukt",
   "failed_to_copy_campaign": "Campagne kopiëren mislukt",
+  "copy_campaign_unconfirmed": "We konden de kopie niet bevestigen. Als deze is voltooid, vind je hem in je campagnelijst.",
+  "view_campaigns": "Campagnes bekijken",
   "ai_org_budget_title": "Organisatiebudget",
   "ai_org_budget_help": "Een harde bovengrens voor de totale AI-uitgaven over alle providers. Zodra die is bereikt worden aanroepen geweigerd, ongeacht limieten per provider.",
   "ai_org_budget_enabled": "Budgetlimiet organisatie",

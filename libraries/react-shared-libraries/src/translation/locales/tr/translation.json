@@ -4983,6 +4983,8 @@
   "failed_to_load_short_links": "Kısa bağlantılar yüklenemedi",
   "failed_to_load_preferences": "Tercihler yüklenemedi",
   "failed_to_copy_campaign": "Kampanya kopyalanamadı",
+  "copy_campaign_unconfirmed": "Kopyalamayı doğrulayamadık. Tamamlandıysa kampanya listenizde bulabilirsiniz.",
+  "view_campaigns": "Kampanyaları görüntüle",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

@@ -4988,6 +4988,8 @@
   "failed_to_load_short_links": "Échec du chargement des liens courts",
   "failed_to_load_preferences": "Échec du chargement des préférences",
   "failed_to_copy_campaign": "Échec de la copie de la campagne",
+  "copy_campaign_unconfirmed": "Nous n'avons pas pu confirmer la copie. Si elle a abouti, vous la trouverez dans votre liste de campagnes.",
+  "view_campaigns": "Voir les campagnes",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

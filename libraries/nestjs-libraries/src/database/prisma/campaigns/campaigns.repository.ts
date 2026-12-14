@@ -53,6 +53,15 @@ export class CampaignsRepository {
     });
   }
 
+  // A copy is replayed only once every step has committed; the claim row exists
+  // from the create onward, so completion is recorded separately.
+  markCopyCompleted(id: string, organizationId: string) {
+    return this._prisma.campaign.update({
+      where: { id, organizationId },
+      data: { copyCompletedAt: new Date() },
+    });
+  }
+
   // Lightweight fetch for the per-entity campaign selector (id/name/color/dates).
   findByIds(organizationId: string, ids: string[]) {
     return this._prisma.campaign.findMany({

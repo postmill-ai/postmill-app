@@ -73,15 +73,36 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
   // actually completed. Retry once with the same idempotency key: the server
   // replays the finished copy, so this can never create a second campaign. A 4xx
   // is definitive and returned to the caller unchanged.
-  const requestCopyWithRetry = useCallback(async () => {
+  //
+  // A second ambiguous outcome (another rejected fetch or 5xx, or the 409 the
+  // server returns for an interrupted same-key copy) is reported as unconfirmed:
+  // the copy may exist and must not be presented as a definitive failure.
+  const requestCopyWithRetry = useCallback(async (): Promise<
+    { kind: 'response'; res: Response } | { kind: 'unconfirmed' }
+  > => {
+    const ambiguous = (res: Response) =>
+      !res.ok && (res.status >= 500 || res.status === 409);
+
+    let first: Response | undefined;
     try {
-      const first = await requestCopy();
-      if (first.ok || first.status < 500) return first;
+      first = await requestCopy();
     } catch {
-      /* ambiguous — retry below */
+      first = undefined;
     }
+
+    if (first && (first.ok || first.status < 500)) {
+      return ambiguous(first) ? { kind: 'unconfirmed' } : { kind: 'response', res: first };
+    }
+
     await wait(RETRY_DELAY_MS);
-    return requestCopy();
+    try {
+      const second = await requestCopy();
+      return ambiguous(second)
+        ? { kind: 'unconfirmed' }
+        : { kind: 'response', res: second };
+    } catch {
+      return { kind: 'unconfirmed' };
+    }
   }, [requestCopy]);
 
   const showUnconfirmed = useCallback(() => {
@@ -101,16 +122,16 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
     inFlightRef.current = true;
     setLoading(true);
     try {
-      let res: Response;
-      try {
-        res = await requestCopyWithRetry();
-      } catch {
-        // Still no response after a same-key retry: the copy may or may not have
-        // committed, so point the user at the list rather than claim failure.
+      const outcome = await requestCopyWithRetry();
+      if (outcome.kind === 'unconfirmed') {
+        // Still no confirmed result after a same-key retry: the copy may or may
+        // not have committed, so point the user at the list rather than claim
+        // failure.
         showUnconfirmed();
         return;
       }
 
+      const { res } = outcome;
       if (!res.ok) {
         toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
         return;
@@ -181,7 +202,7 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
           type="button"
           onClick={copy}
           loading={loading}
-          disabled={!copyName.trim()}
+          disabled={!copyName.trim() || loading}
         >
           {t('copy_campaign', 'Copy Campaign')}
         </Button>

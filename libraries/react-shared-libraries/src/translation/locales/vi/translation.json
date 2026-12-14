@@ -4983,6 +4983,8 @@
   "failed_to_load_short_links": "Không tải được liên kết rút gọn",
   "failed_to_load_preferences": "Không tải được tùy chọn",
   "failed_to_copy_campaign": "Không sao chép được chiến dịch",
+  "copy_campaign_unconfirmed": "Chúng tôi không thể xác nhận bản sao. Nếu đã hoàn tất, bạn có thể tìm thấy nó trong danh sách chiến dịch.",
+  "view_campaigns": "Xem chiến dịch",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

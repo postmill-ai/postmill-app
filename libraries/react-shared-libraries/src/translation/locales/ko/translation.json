@@ -4983,6 +4983,8 @@
   "failed_to_load_short_links": "단축 링크를 불러오지 못했습니다",
   "failed_to_load_preferences": "환경설정을 불러오지 못했습니다",
   "failed_to_copy_campaign": "캠페인을 복사하지 못했습니다",
+  "copy_campaign_unconfirmed": "복사를 확인할 수 없습니다. 완료된 경우 캠페인 목록에서 확인할 수 있습니다.",
+  "view_campaigns": "캠페인 보기",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

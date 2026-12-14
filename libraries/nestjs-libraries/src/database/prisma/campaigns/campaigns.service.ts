@@ -1,4 +1,10 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
@@ -75,8 +81,12 @@ export class CampaignsService {
 
   // Internal copy-idempotency bookkeeping must never reach API clients.
   private _publicCampaign<T extends Record<string, any>>(row: T) {
-    const { copyIdempotencyKey: _copyIdempotencyKey, ...campaign } = row;
-    return campaign as Omit<T, 'copyIdempotencyKey'>;
+    const {
+      copyIdempotencyKey: _copyIdempotencyKey,
+      copyCompletedAt: _copyCompletedAt,
+      ...campaign
+    } = row;
+    return campaign as Omit<T, 'copyIdempotencyKey' | 'copyCompletedAt'>;
   }
 
   private static _copyFingerprint(sourceId: string, idempotencyKey: string) {
@@ -85,12 +95,23 @@ export class CampaignsService {
       .digest('hex');
   }
 
+  private static _copyInProgress() {
+    return new ConflictException({
+      statusCode: 409,
+      error: 'Conflict',
+      code: 'CAMPAIGN_COPY_IN_PROGRESS',
+      message:
+        'This campaign copy is still incomplete. Check your campaigns list before copying again.',
+    });
+  }
+
   private mapCampaign(row: any) {
     const {
       posts,
       shareToken,
       shareEnabled,
       copyIdempotencyKey: _copyIdempotencyKey,
+      copyCompletedAt: _copyCompletedAt,
       ...campaign
     } = row;
     return {
@@ -127,6 +148,7 @@ export class CampaignsService {
       shareToken,
       shareEnabled,
       copyIdempotencyKey: _copyIdempotencyKey,
+      copyCompletedAt: _copyCompletedAt,
       ...safeCampaign
     } = campaign;
     return safeCampaign;
@@ -185,7 +207,9 @@ export class CampaignsService {
       );
     }
     this._validateDateOrder(params.startDate, params.endDate);
-    return this._campaignsRepository.create({ ...params, goals });
+    return this._publicCampaign(
+      await this._campaignsRepository.create({ ...params, goals })
+    );
   }
 
   async update(id: string, organizationId: string, data: {
@@ -220,11 +244,15 @@ export class CampaignsService {
       data.startDate === undefined ? campaign?.startDate : data.startDate,
       data.endDate === undefined ? campaign?.endDate : data.endDate,
     );
-    return this._campaignsRepository.update(id, organizationId, { ...data, goals });
+    return this._publicCampaign(
+      await this._campaignsRepository.update(id, organizationId, { ...data, goals })
+    );
   }
 
-  remove(id: string, organizationId: string) {
-    return this._campaignsRepository.softDelete(id, organizationId);
+  async remove(id: string, organizationId: string) {
+    return this._publicCampaign(
+      await this._campaignsRepository.softDelete(id, organizationId)
+    );
   }
 
   countCreatedBy(organizationId: string, userId: string) {
@@ -607,7 +635,13 @@ export class CampaignsService {
         organizationId,
         fingerprint
       );
-      if (existing) return this._publicCampaign(existing);
+      if (existing) {
+        // A claim exists from the insert onward; only a fully copied campaign
+        // may be replayed as success. An interrupted first attempt leaves the
+        // claim without a completion timestamp.
+        if (!existing.copyCompletedAt) throw CampaignsService._copyInProgress();
+        return this._publicCampaign(existing);
+      }
     }
 
     const name = options.name || `${source.name} (Copy)`;
@@ -644,7 +678,12 @@ export class CampaignsService {
           organizationId,
           fingerprint
         );
-        if (existing) return this._publicCampaign(existing);
+        if (existing) {
+          // The winner may still be copying tags/drafts; never hand back a
+          // partial campaign as if the copy were finished.
+          if (!existing.copyCompletedAt) throw CampaignsService._copyInProgress();
+          return this._publicCampaign(existing);
+        }
       }
       throw err;
     }
@@ -690,6 +729,13 @@ export class CampaignsService {
       details: JSON.stringify({ sourceId: id, sourceName: source.name }),
     });
 
+    // The copy is only replayable once every step has committed. If this update
+    // is lost the retry reports in-progress rather than a partial success. Only
+    // idempotent copies carry a claim, so only they need a completion marker.
+    if (fingerprint) {
+      await this._campaignsRepository.markCopyCompleted(copy.id, organizationId);
+    }
+
     return this._publicCampaign(copy);
   }
 
@@ -698,14 +744,18 @@ export class CampaignsService {
     if (!campaign) throw new NotFoundException('Campaign not found');
 
     const token = randomBytes(32).toString('hex');
-    return this._campaignsRepository.update(id, organizationId, {
-      shareToken: token,
-      shareEnabled: true,
-    });
+    return this._publicCampaign(
+      await this._campaignsRepository.update(id, organizationId, {
+        shareToken: token,
+        shareEnabled: true,
+      })
+    );
   }
 
   async disableShare(id: string, organizationId: string) {
-    return this._campaignsRepository.update(id, organizationId, { shareEnabled: false });
+    return this._publicCampaign(
+      await this._campaignsRepository.update(id, organizationId, { shareEnabled: false })
+    );
   }
 
   async findByShareToken(token: string) {

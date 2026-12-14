@@ -5000,6 +5000,8 @@
   "failed_to_load_short_links": "Failed to load short links",
   "failed_to_load_preferences": "Failed to load preferences",
   "failed_to_copy_campaign": "Failed to copy campaign",
+  "copy_campaign_unconfirmed": "We couldn't confirm the copy. If it completed, you can find it in your campaigns list.",
+  "view_campaigns": "View campaigns",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

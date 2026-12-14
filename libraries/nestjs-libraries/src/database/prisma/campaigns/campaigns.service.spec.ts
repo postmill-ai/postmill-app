@@ -16,6 +16,7 @@ function makeService(overrides: any = {}) {
     }),
     findByOrg: vi.fn().mockResolvedValue([]),
     findByCopyIdempotencyKey: vi.fn().mockResolvedValue(null),
+    markCopyCompleted: vi.fn().mockResolvedValue({ id: 'c1' }),
     getEngagement: vi.fn().mockResolvedValue({ totalComments: 0 }),
     getPostStateCounts: vi.fn().mockResolvedValue({}),
     getUpcomingQueuePosts: vi.fn().mockResolvedValue([]),
@@ -893,6 +894,7 @@ describe('CampaignsService', () => {
       organizationId: 'org1',
       name: 'Source (Copy)',
       copyIdempotencyKey: 'stored-fingerprint',
+      copyCompletedAt: new Date(),
     };
     const { service, campaignsRepository, campaignTagService, postsService, audit } = makeService({
       campaignsRepository: {
@@ -911,6 +913,83 @@ describe('CampaignsService', () => {
     expect(campaignTagService.copyTags).not.toHaveBeenCalled();
     expect(postsService.createPost).not.toHaveBeenCalled();
     expect(audit.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to replay an interrupted copy as success', async () => {
+    const existing = {
+      id: 'copy-partial',
+      organizationId: 'org1',
+      name: 'Source (Copy)',
+      copyIdempotencyKey: 'stored-fingerprint',
+      copyCompletedAt: null,
+    };
+    const { service, campaignsRepository, campaignTagService } = makeService({
+      campaignsRepository: {
+        findByCopyIdempotencyKey: vi.fn().mockResolvedValue(existing),
+      },
+    });
+
+    await expect(service.copy('src', 'org1', 'u2', {}, 'retry-key')).rejects.toMatchObject({
+      status: 409,
+    });
+
+    expect(campaignsRepository.create).not.toHaveBeenCalled();
+    expect(campaignTagService.copyTags).not.toHaveBeenCalled();
+  });
+
+  it('treats an incomplete winner of the unique-key race as in progress', async () => {
+    const create = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+    const { service } = makeService({
+      campaignsRepository: {
+        create,
+        findByCopyIdempotencyKey: vi.fn().mockResolvedValue({
+          id: 'copy-partial',
+          organizationId: 'org1',
+          copyCompletedAt: null,
+        }),
+      },
+    });
+
+    await expect(service.copy('src', 'org1', 'u2', {}, 'same-key')).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('marks the copy complete only after tags, drafts and audit have committed', async () => {
+    const { service, campaignsRepository, campaignTagService, postsService, audit } =
+      makeService();
+
+    await service.copy('src', 'org1', 'u2', {}, 'client-key');
+
+    expect(campaignTagService.copyTags).toHaveBeenCalledTimes(1);
+    expect(postsService.getCampaignDrafts).toHaveBeenCalledTimes(1);
+    expect(audit.create).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith('c1', 'org1');
+    const order = (fn: any) => fn.mock.invocationCallOrder[0];
+    expect(order(campaignsRepository.markCopyCompleted)).toBeGreaterThan(
+      order(campaignTagService.copyTags)
+    );
+    expect(order(campaignsRepository.markCopyCompleted)).toBeGreaterThan(
+      order(postsService.getCampaignDrafts)
+    );
+    expect(order(campaignsRepository.markCopyCompleted)).toBeGreaterThan(
+      order(audit.create)
+    );
+  });
+
+  it('does not mark a copy complete when a copy step fails', async () => {
+    const { service, campaignsRepository, campaignTagService } = makeService({
+      campaignTagService: {
+        copyTags: vi.fn().mockRejectedValue(new Error('transient tag failure')),
+      },
+    });
+
+    await expect(service.copy('src', 'org1', 'u2', {}, 'client-key')).rejects.toThrow(
+      'transient tag failure'
+    );
+    expect(campaignsRepository.markCopyCompleted).not.toHaveBeenCalled();
   });
 
   it('stores a source-scoped fingerprint, never the raw key, when copying', async () => {
@@ -933,6 +1012,7 @@ describe('CampaignsService', () => {
       organizationId: 'org1',
       name: 'Source (Copy)',
       copyIdempotencyKey: 'stored-fingerprint',
+      copyCompletedAt: new Date(),
     };
     const create = vi
       .fn()
@@ -976,6 +1056,8 @@ describe('CampaignsService', () => {
     expect(campaignsRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({ copyIdempotencyKey: undefined })
     );
+    // Nothing can ever replay this copy, so it needs no completion marker write.
+    expect(campaignsRepository.markCopyCompleted).not.toHaveBeenCalled();
   });
 
   it('continues copying when a single draft fails and logs the error', async () => {
