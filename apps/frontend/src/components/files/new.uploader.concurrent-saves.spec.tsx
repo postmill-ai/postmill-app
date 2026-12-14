@@ -469,4 +469,51 @@ describe('useUppyUploader overlapping batches', () => {
     });
     expect(h.locked).toBe(false);
   });
+
+  it('releases the lock after a retried Transloadit file finishes its assembly', async () => {
+    const { uppy } = renderUploader();
+    await act(async () => {});
+
+    const failedId = addFile(uppy, 'a.png');
+    const error = new Error('assembly failed');
+    uppy.setFileState(failedId, { error });
+
+    // The failing batch leaves the file retryable and releases the lock.
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [{ id: failedId, meta: { addedOrder: '0' }, error }],
+        transloadit: [{ results: {} }],
+      });
+    });
+    expect(h.locked).toBe(false);
+
+    // A per-file retry re-locks and starts a fresh Transloadit assembly.
+    uppy.setFileState(failedId, {
+      error: null,
+      transloadit: { assembly: 'asm-retry' },
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', uppy.getState().files[failedId]);
+    });
+    expect(h.locked).toBe(true);
+
+    // Uploading the bytes is not settlement: the assembly still has to finish
+    // encoding, so the composer stays locked past upload-success.
+    await act(async () => {
+      await uppy.emit('upload-success', uppy.getState().files[failedId], {
+        body: savedMedia('a.png'),
+      });
+    });
+    expect(h.locked).toBe(true);
+
+    // The retried assembly finishing settles the retry and unlocks.
+    await act(async () => {
+      await uppy.emit('transloadit:complete', {
+        assembly_id: 'asm-retry',
+        results: {},
+      });
+    });
+    expect(h.locked).toBe(false);
+  });
 });

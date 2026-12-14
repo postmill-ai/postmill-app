@@ -454,6 +454,27 @@ export function useUppyUploader(props: {
       completedFileIds.delete(file.id);
       retryingFileIds.add(file.id);
     });
+    // Uppy's single-file `retryUpload` emits `upload-retry` and `upload-success`
+    // but never `complete`, so a retried file has no way back to the idle check
+    // on its own. The retried assembly's completion is its settlement signal:
+    // only then has encoding finished, so only then may the lock be released.
+    uppy.on('transloadit:complete', (status) => {
+      const retriedFileIds = uppy
+        .getFiles()
+        .filter(
+          (file) =>
+            retryingFileIds.has(file.id) &&
+            (!(file as any).transloadit?.assembly ||
+              (file as any).transloadit.assembly === status?.assembly_id)
+        )
+        .map((file) => file.id);
+      if (retriedFileIds.length === 0) return;
+      for (const fileId of retriedFileIds) {
+        retryingFileIds.delete(fileId);
+        completedFileIds.add(fileId);
+      }
+      releaseLockIfIdle();
+    });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
       const fallback = tRef.current(
