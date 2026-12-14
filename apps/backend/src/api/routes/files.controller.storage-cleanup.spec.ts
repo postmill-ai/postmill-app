@@ -251,10 +251,64 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it("never removes another org's local object through a dot-segment alias", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
+    const writeLocal = async (orgId: string, name: string) => {
+      const dir = path.join(tmpDir, orgId, '2026', '01', '15');
+      await fs.mkdir(dir, { recursive: true });
+      const fullPath = path.join(dir, name);
+      await fs.writeFile(fullPath, `${orgId}-${name}`);
+      return {
+        fullPath,
+        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/${name}`,
+      };
+    };
+    const own = await writeLocal('org-1', 'own.png');
+    const foreign = await writeLocal('org-2', 'victim.png');
+
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
+
+    const adapter = new LocalStorage(
+      { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      tmpDir,
+      'org-1',
+    );
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['http://localhost:4200/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const ctrl = makeController(fileRepo, storageService);
+    const aliasedForeign = foreign.url.replace(
+      '/uploads/org-2/',
+      '/uploads/org-1/../org-2/',
+    );
+
+    await expect(
+      ctrl.bulkSaveFiles(org, {
+        items: [
+          { name: 'own.png', path: own.url },
+          { name: 'victim.png', path: aliasedForeign },
+        ],
+      } as any),
+    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+
+    await expect(fs.access(own.fullPath)).rejects.toThrow();
+    await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
+
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
   it.each([
     ['query string', (url: string) => `${url}?cache=1`],
     ['fragment', (url: string) => `${url}#preview`],
     ['percent-encoded segment', (url: string) => url.replace('victim.png', '%76ictim.png')],
+    ['dot segment', (url: string) => url.replace('/2026/01/15/victim.png', '/./2026/01/15/victim.png')],
+    ['percent-encoded dot segment', (url: string) => url.replace('/2026/01/15/victim.png', '/%2e/2026/01/15/victim.png')],
+    ['repeated segment separators', (url: string) => url.replace('/2026/01/15/victim.png', '/2026//01//15//victim.png')],
   ])('keeps a tracked local object when the item path carries a %s', async (_label, mutate) => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
     const writeLocal = async (orgId: string, name: string) => {

@@ -11,6 +11,7 @@ import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compa
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { posix as pathPosix } from 'path';
 import { Readable } from 'stream';
 
 export interface ImportFromPathResult {
@@ -18,23 +19,71 @@ export interface ImportFromPathResult {
   fileSize: number;
 }
 
+const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
+
+/**
+ * Collapse dot segments and repeated separators in a storage path while
+ * preserving the URL origin, matching the object key both local (path.resolve)
+ * and platform-S3 (URL pathname + segment validation) adapters resolve.
+ */
+function normalizeStoragePath(filePath: string): string {
+  if (!filePath) {
+    return filePath;
+  }
+  const url = STORAGE_URL_PREFIX.exec(filePath);
+  if (!url) {
+    return pathPosix.normalize(filePath);
+  }
+  const origin = url[1];
+  const rawPath = url[2];
+  if (!rawPath) {
+    return origin;
+  }
+  const normalizedPath = pathPosix.normalize(
+    rawPath.startsWith('/') ? rawPath : `/${rawPath}`,
+  );
+  return `${origin}${normalizedPath}`;
+}
+
 /**
  * The candidate spellings a storage path may resolve to the same object key.
- * Local and platform-S3 adapters ignore query/fragment and decode percent
- * escapes, so a client can submit a tracked object's URL with a cache-buster
- * or encoded segment. Tracking/ownership checks must compare every form before
- * a refusal cleanup is allowed to unlink an object.
+ * Local and platform-S3 adapters ignore query/fragment, trim surrounding
+ * whitespace (platform S3), decode percent escapes, and collapse dot/repeated
+ * segments, so a client can submit a tracked object's URL through an alias.
+ * Tracking/ownership checks must compare every form before a refusal cleanup is
+ * allowed to unlink an object.
  */
 export function storagePathVariants(filePath: string): string[] {
-  const variants = new Set<string>([filePath]);
-  const stripped = filePath.split(/[?#]/, 1)[0];
-  variants.add(stripped);
-  try {
-    variants.add(decodeURIComponent(stripped));
-  } catch {
-    // Malformed percent-encoding: adapters reject it too; keep raw/stripped.
+  const variants = new Set<string>();
+  const add = (value: string) => {
+    if (value) {
+      variants.add(value);
+    }
+  };
+  const addNormalized = (value: string) => {
+    add(value);
+    add(normalizeStoragePath(value));
+  };
+
+  const bases = [filePath];
+  const trimmed = filePath.trim();
+  if (trimmed && trimmed !== filePath) {
+    bases.push(trimmed);
   }
-  return [...variants].filter(Boolean);
+  for (const base of bases) {
+    add(base);
+    const stripped = base.split(/[?#]/, 1)[0];
+    addNormalized(stripped);
+    if (!stripped) {
+      continue;
+    }
+    try {
+      addNormalized(decodeURIComponent(stripped));
+    } catch {
+      // Malformed percent-encoding: adapters reject it too; keep raw/stripped.
+    }
+  }
+  return [...variants];
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -835,19 +884,34 @@ export class FileService {
     folderId?: string | null,
   ): Promise<boolean> {
     try {
+      const variants = storagePathVariants(filePath);
+      // Ignore whitespace-padded raw spellings when checking ownership: platform
+      // S3 trims them before resolving the key, and local storage would not
+      // resolve the padded path to an owned object at all.
+      const ownershipVariants = variants.filter(
+        (variant) => variant === variant.trim(),
+      );
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
-      const owned = prefixes.some((prefix) => filePath.startsWith(prefix));
+      const owned =
+        ownershipVariants.length > 0 &&
+        ownershipVariants.every((variant) =>
+          prefixes.some((prefix) => variant.startsWith(prefix)),
+        );
       if (!owned) {
         return false;
       }
 
-      if (!this._isInPlatformTenantNamespace(orgId, filePath)) {
+      if (
+        !ownershipVariants.every((variant) =>
+          this._isInPlatformTenantNamespace(orgId, variant),
+        )
+      ) {
         return false;
       }
 
       const tracked = await this._fileRepository.findAnyByStorageReference(
-        storagePathVariants(filePath)
+        variants
       );
       if (tracked) {
         return false;

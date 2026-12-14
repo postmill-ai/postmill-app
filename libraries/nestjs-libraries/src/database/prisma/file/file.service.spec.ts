@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, HttpException } from '@nestjs/common';
-import { FileService } from './file.service';
+import { FileService, storagePathVariants } from './file.service';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
@@ -881,6 +881,91 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).toHaveBeenCalledWith(trackedUrl);
   });
 
+  it.each([
+    ['dot segment', 'https://app.example.com/uploads/org-1/./2026/01/15/export.png'],
+    ['percent-encoded dot segment', 'https://app.example.com/uploads/org-1/%2e/2026/01/15/export.png'],
+    ['repeated separators', 'https://app.example.com/uploads/org-1/2026//01//15//export.png'],
+  ])('checks the canonical tracked path for a %s alias', async (_label, aliasedUrl) => {
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixes: ['https://app.example.com/uploads/org-1/'],
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', aliasedUrl),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+      expect.arrayContaining([canonical]),
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('checks the trimmed canonical path for a platform-S3 URL alias', async () => {
+    const originalEnv = {
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+      S3_BUCKET: process.env.S3_BUCKET,
+      S3_REGION: process.env.S3_REGION,
+      S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+    };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://cdn.example.com/org-1/'],
+        trackedRow: { id: 'file-1' },
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          '  https://cdn.example.com/org-1/./2026//01/15/export.png  ',
+        ),
+      ).resolves.toBe(false);
+
+      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+        expect.arrayContaining([canonical]),
+      );
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('skips cleanup when a dot-segment alias escapes the caller tenant', async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://app.example.com/uploads/org-1/'],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          'https://app.example.com/uploads/org-1/../org-2/export.png',
+        ),
+      ).resolves.toBe(false);
+
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+      expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
   it('logs and swallows a removal failure so the original refusal survives', async () => {
     const { service } = makeImportService({
       removeFile: async () => {
@@ -891,6 +976,22 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+});
+
+describe('storagePathVariants', () => {
+  it('includes raw, decoded, trimmed, and canonical object-path spellings', () => {
+    const variants = storagePathVariants(
+      '  https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png?cache=1  ',
+    );
+
+    expect(variants).toEqual(
+      expect.arrayContaining([
+        '  https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png?cache=1  ',
+        'https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      ]),
+    );
   });
 });
 
