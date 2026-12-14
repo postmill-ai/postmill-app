@@ -129,8 +129,9 @@ export async function proxy(request: NextRequest) {
   // (handled below) needs its own branch because its `code` would look like a
   // GitHub callback to the generic branch and would not be parked. Carry the
   // intended destination as returnUrl: ReturnUrlComponent (mounted for every
-  // /auth* page) parks it in localStorage and navigateAfterAuth restores it,
-  // which every sign-in path already reaches via layout.context's reload header.
+  // /auth* page) parks it in localStorage, keyed by the authentication attempt,
+  // and navigateAfterAuth restores it, which every sign-in path already reaches
+  // via layout.context's reload header.
   if (nextUrl.pathname === '/oauth/authorize' && !authCookie) {
     // Keep this relative: ReturnUrlComponent and navigateAfterAuth resolve it
     // against the browser's public origin. nextUrl.origin can be the internal
