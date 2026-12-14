@@ -2060,6 +2060,21 @@ describe('AnalyticsService', () => {
       expect(result.persisted).toBe(1);
     });
 
+    it('bypasses only the failure backoff so a marker cannot block manual recovery', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (integrationService.checkAnalytics as any).mockResolvedValue([]);
+
+      await service.refreshChannel(mockOrg as any, 'i1');
+
+      expect(integrationService.checkAnalytics).toHaveBeenCalledWith(
+        mockOrg,
+        'i1',
+        '30',
+        false,
+        true
+      );
+    });
+
     it('404s an unknown integration', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
       await expect(service.refreshChannel(mockOrg as any, 'nope')).rejects.toThrow(NotFoundException);

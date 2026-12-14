@@ -21,6 +21,9 @@ export const UsageWidget: FC = () => {
 
   if (usageLoading) return <TabSkeleton variant="list" />;
 
+  // On first load, wait for the AI request only when the plan has nothing to
+  // show yet. With plan usage the bars render immediately; the AI section's
+  // inline pulse covers its own revalidation once data exists.
   const hasPlan = hasPlanUsage(usage);
   if (!hasPlan && aiLoading && !aiUsage) return <TabSkeleton variant="list" />;
 

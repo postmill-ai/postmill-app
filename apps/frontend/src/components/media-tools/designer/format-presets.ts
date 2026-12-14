@@ -19,7 +19,7 @@ const GROUP_DEFINITIONS: ReadonlyArray<{
 }> = [
   { key: 'instagram', label: 'Instagram', provider: 'instagram' },
   { key: 'facebook', label: 'Facebook', provider: 'facebook' },
-  { key: 'x', label: 'X (Twitter)', provider: 'x' },
+  { key: 'x', label: 'X', provider: 'x' },
   { key: 'linkedin', label: 'LinkedIn', provider: 'linkedin' },
   { key: 'threads', label: 'Threads', provider: 'threads' },
   { key: 'tiktok', label: 'TikTok', provider: 'tiktok' },

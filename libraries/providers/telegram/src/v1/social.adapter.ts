@@ -269,9 +269,20 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     const bot = this.createBot(botToken || '');
     let messageId: number | null = null;
     const mediaFiles = message.media || [];
-    const text = striptags(message.message || '', ['u', 'strong', 'p'])
+    const text = striptags(message.message || '', [
+      'u',
+      'strong',
+      'p',
+      'em',
+      's',
+      'code',
+    ])
       .replace(/<strong>/g, '<b>')
       .replace(/<\/strong>/g, '</b>')
+      // Telegram accepts <i>, <s> and <code>; the composer's html editor now
+      // emits <em>, <s> and <code> for Italic, Strikethrough and Monospace.
+      .replace(/<em>/g, '<i>')
+      .replace(/<\/em>/g, '</i>')
       .replace(/<p>(.*?)<\/p>/g, '$1\n');
 
     const processedMedia = this.processMedia(mediaFiles);

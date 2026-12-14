@@ -101,7 +101,9 @@ Deep tour of the libraries: `agents/libraries.md`.
 4. `BigInt.prototype.toJSON = Number` — Express `JSON.stringify` throws on BigInt columns
    (e.g. `StorageProviderConfig.quotaBytes`); serialized as JS number.
 5. `NestFactory.create(AppModule, { rawBody: true, cors: … })` — CORS allowlist:
-   `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`.
+   `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`. Response
+   headers that cross-origin browser callers may read live in `CORS_EXPOSED_HEADERS`
+   (`apps/backend/src/cors.config.ts`); keep the list there, not inline in `main.ts`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
    5 seconds → force remaining HTTP connections → `app.close()` (then Redis/Prisma).
 7. Socket.IO `IoAdapter` on the same HTTP server (`/collaboration`, `/ai-designer` namespaces).

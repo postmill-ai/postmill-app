@@ -52,13 +52,37 @@ export const SelectCurrent: FC<{
         label: t('all_channels', 'All channels'),
         onClick: () => selectTab('global'),
       },
-      ...selectedIntegrations.map(({ integration }) => ({
-        key: integration.id,
-        label: `${getChannelPlatformName(integration)} · ${integration.name}`,
-        onClick: () => selectTab(integration.id),
-      })),
+      ...selectedIntegrations.map(({ integration }) => {
+        const platform = getChannelPlatformName(integration);
+        const label = `${platform} · ${integration.name}`;
+        const validation = providerValidation[integration.id];
+        const error =
+          validation?.valid === false
+            ? validation.errors[0] ||
+              t('please_fix_your_settings', 'Please fix your settings')
+            : null;
+        return {
+          key: integration.id,
+          // The ⋮ menu renders `label` and is built before `renderItem`, so the
+          // required-field marker has to live on the item itself too.
+          label: error ? (
+            <span className="flex items-center gap-[6px]">
+              <span
+                aria-hidden="true"
+                data-validation-indicator={integration.id}
+                className="h-[6px] w-[6px] shrink-0 rounded-full bg-dangerText"
+              />
+              <span>{label}</span>
+            </span>
+          ) : (
+            label
+          ),
+          ariaLabel: error ? `${label} · ${error}` : label,
+          onClick: () => selectTab(integration.id),
+        };
+      }),
     ],
-    [selectTab, selectedIntegrations, t],
+    [providerValidation, selectTab, selectedIntegrations, t],
   );
 
   return (

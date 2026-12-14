@@ -175,11 +175,14 @@ vi.mock(
 
 // Lightweight stubs for the remaining heavy children.
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: ({ onOpenChange }: any) => (
-    <button
-      data-testid="close-channel-picker"
-      onClick={() => onOpenChange?.(false)}
-    />
+  PicksSocialsComponent: ({ onOpenChange, open }: any) => (
+    <>
+      <button
+        data-testid="close-channel-picker"
+        onClick={() => onOpenChange?.(false)}
+      />
+      {open && <div data-testid="channel-picker-open" />}
+    </>
   ),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
@@ -376,7 +379,7 @@ describe('ManageModal', () => {
     const options = [
       ['Tags', 'Tags'],
       ['Post color', 'Post color'],
-      ['Repeat: Never', 'Repeat: Never'],
+      ['Repeat', 'Repeat'],
     ];
 
     for (const [item, title] of options) {
@@ -1527,6 +1530,8 @@ describe('ManageModal', () => {
     expect(props.instructions).toContain('Attached media metadata for each post');
     expect(props.instructions).toContain('cannot watch or listen to it');
     expect(props.instructions).toContain('names the video file');
+    expect(props.instructions).toContain('applies even when the post text is empty');
+    expect(props.instructions).toContain('ground the caption you propose in that alt text');
     expect(props.instructions).not.toContain('addPostContentFor');
     expect(props.instructions).not.toContain('addPostFor');
   });
@@ -1625,6 +1630,63 @@ describe('ManageModal', () => {
     expect(h.openModal).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Color on the calendar' })
     );
+  });
+
+  it('blocks a submit while the channel picker has an uncommitted draft', async () => {
+    renderModal();
+    fireEvent.click(screen.getByTestId('open-channel-picker'));
+    expect(screen.getByTestId('channel-picker-open')).toBeDefined();
+
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(h.toasterShow).toHaveBeenCalledWith(
+      'Select Done to apply your channel changes before saving',
+      'warning'
+    );
+    expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter(
+        (call: any[]) => call[0] === '/posts/valid'
+      )
+    ).toHaveLength(0);
+    expect(screen.getByTestId('channel-picker-open')).toBeDefined();
+  });
+
+  it('opens the current channel details when submit-time validation fails', async () => {
+    h.state.current = 'int1';
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            ...VALID_OK[0],
+            valid: false,
+            settingsError: 'Title is required',
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+    const fix = vi.fn();
+    h.state.selectedIntegrations[0].ref.current.fix = fix;
+
+    renderModal();
+    const disclosure = screen.getByRole('button', { name: /X Settings/ });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        expect.stringContaining('Title is required'),
+        'warning'
+      )
+    );
+    expect(fix).toHaveBeenCalled();
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('renders Settings as a themed disclosure instead of a primary-blue bar', () => {

@@ -55,6 +55,27 @@ describe('ToolbarDropdown', () => {
     ).toBeNull();
   });
 
+  it('closes on Escape but stays open on other keys', () => {
+    render(
+      <ToolbarDropdown label="AI" icon={<span />}>
+        <MenuItem nested label="Content Tools">
+          <button type="button">Open Content Tools</button>
+        </MenuItem>
+      </ToolbarDropdown>
+    );
+
+    fireEvent.click(screen.getByText('AI'));
+    const menu = screen.getByRole('menu', { name: 'AI' });
+
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+
+    expect(screen.getByRole('menu', { name: 'AI' })).toBeTruthy();
+
+    fireEvent.keyDown(menu, { key: 'Escape' });
+
+    expect(screen.queryByRole('menu', { name: 'AI' })).toBeNull();
+  });
+
   it('keeps the Prompt Library inline panel open inside the menu', () => {
     render(
       <ToolbarDropdown label="AI" icon={<span />}>

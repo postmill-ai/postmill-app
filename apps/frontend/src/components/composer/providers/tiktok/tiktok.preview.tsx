@@ -3,7 +3,7 @@
 import { useIntegration } from '@postmill-ai/frontend/components/launches/helpers/use.integration';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
-import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import { FC, ReactNode } from 'react';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
@@ -28,16 +28,7 @@ export const TiktokPreview: FC<{
   const t = useT();
 
   const renderContent = topValue.map((p) => {
-    const newContent = stripHtmlValidation(
-      'normal',
-      p.content.replace(
-        /<span.*?data-mention-id="([.\s\S]*?)"[.\s\S]*?>([.\s\S]*?)<\/span>/gi,
-        (match, match1, match2) => {
-          return `[[[${match2}]]]`;
-        }
-      ),
-      true
-    );
+    const newContent = toPreviewText(p.content, integration?.editor);
 
     const { start, end } = textSlicer(
       integration?.identifier || '',

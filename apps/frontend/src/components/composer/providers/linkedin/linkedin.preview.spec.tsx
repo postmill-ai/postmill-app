@@ -65,9 +65,9 @@ describe('LinkedinPreview feed media', () => {
       { id: 'landscape', path: '/landscape.jpg', width: 1200, height: 630 },
     ]);
 
-    const mediaLink = screen.getByRole('link');
-    expect(Number(mediaLink.style.aspectRatio)).toBeCloseTo(1200 / 630, 5);
-    expect(mediaLink.className).not.toContain('h-[280px]');
+    const media = screen.getByTestId('composer-media-preview');
+    expect(Number(media.style.aspectRatio)).toBeCloseTo(1200 / 630, 5);
+    expect(media.className).not.toContain('h-[280px]');
     expect(
       screen.queryByText(/will crop this image to 4:5/)
     ).toBeNull();
@@ -78,7 +78,9 @@ describe('LinkedinPreview feed media', () => {
       { id: 'portrait', path: '/portrait.jpg', width: 1080, height: 1350 },
     ]);
 
-    expect(screen.getByRole('link').style.aspectRatio).toBe('0.8');
+    expect(
+      screen.getByTestId('composer-media-preview').style.aspectRatio
+    ).toBe('0.8');
     expect(
       screen.queryByText(/will crop this image to 4:5/)
     ).toBeNull();
@@ -89,7 +91,9 @@ describe('LinkedinPreview feed media', () => {
       { id: 'story', path: '/story.jpg', width: 1080, height: 1920 },
     ]);
 
-    expect(screen.getByRole('link').style.aspectRatio).toBe('0.8');
+    expect(
+      screen.getByTestId('composer-media-preview').style.aspectRatio
+    ).toBe('0.8');
     expect(
       screen.getByText('LinkedIn will crop this image to 4:5')
     ).toBeTruthy();
@@ -98,14 +102,14 @@ describe('LinkedinPreview feed media', () => {
   it('loads dimensions for legacy media without stored dimensions', () => {
     renderPreview([{ id: 'legacy', path: '/legacy.jpg' }]);
 
-    const mediaLink = screen.getByRole('link');
+    const media = screen.getByTestId('composer-media-preview');
     const image = screen.getByAltText('Media preview');
-    expect(mediaLink.style.aspectRatio).toBe('1.91');
+    expect(media.style.aspectRatio).toBe('1.91');
 
     setNaturalDimensions(image, 1080, 1920);
     fireEvent.load(image);
 
-    expect(mediaLink.style.aspectRatio).toBe('0.8');
+    expect(media.style.aspectRatio).toBe('0.8');
     expect(
       screen.getByText('LinkedIn will crop this image to 4:5')
     ).toBeTruthy();
@@ -118,10 +122,12 @@ describe('LinkedinPreview feed media', () => {
     ]);
 
     const mediaLinks = screen.getAllByRole('link');
+    const mediaItems = screen.getAllByTestId('composer-media-preview');
     expect(mediaLinks).toHaveLength(2);
-    expect(mediaLinks[0].style.aspectRatio).toBe('0.8');
-    expect(mediaLinks[1].style.aspectRatio).toBe('0.8');
-    expect(mediaLinks[0].parentElement?.className).toContain('grid-cols-2');
-    expect(mediaLinks[0].parentElement?.className).not.toContain('h-[280px]');
+    expect(mediaItems).toHaveLength(2);
+    expect(mediaItems[0].style.aspectRatio).toBe('0.8');
+    expect(mediaItems[1].style.aspectRatio).toBe('0.8');
+    expect(mediaItems[0].parentElement?.className).toContain('grid-cols-2');
+    expect(mediaItems[0].parentElement?.className).not.toContain('h-[280px]');
   });
 });

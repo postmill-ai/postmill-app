@@ -121,6 +121,14 @@ export const analyzeDesignerPreflight = (
     groupId?: string;
     originId?: string;
     text?: string;
+    startMs?: number;
+    endMs?: number;
+  };
+
+  const sharesFrame = (a: TextTarget, b: TextTarget) => {
+    if (a.startMs === undefined || a.endMs === undefined ||
+        b.startMs === undefined || b.endMs === undefined) return true;
+    return a.startMs < b.endMs && b.startMs < a.endMs;
   };
 
   const addTextOverlaps = (
@@ -140,6 +148,7 @@ export const analyzeDesignerPreflight = (
         if ((a.groupId && a.groupId === b.groupId) ||
             (a.originId && a.originId === b.originId) ||
             (a.text !== undefined && a.text === b.text) ||
+            !sharesFrame(a, b) ||
             !intersects(a.box, b.box)) continue;
         add('text-overlap', 'designer_preflight_text_overlap', {
           target: targetName(output, pageNumber),
@@ -419,6 +428,8 @@ export const analyzeDesignerPreflight = (
           groupId: clip.groupId,
           originId: clip.originId,
           text: clip.text,
+          startMs: clip.startMs,
+          endMs: clip.endMs,
         });
         safeZone(output, layout?.box || null, clip.rotation, outputIndex, 0, undefined, clipTarget);
         if (visualMedia) unassess('contrast', 'designer_preflight_unassessed_contrast_image', output, outputIndex, 0, undefined, clipTarget);

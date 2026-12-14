@@ -24,6 +24,7 @@ vi.mock('@postmill-ai/backend/providers.generated', () => ({
 }));
 
 import { createPostPublishFunctions } from './post-publish';
+import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
@@ -470,6 +471,50 @@ describe('runPostPublish handler', () => {
     expect(payload.data.occurrenceDate).toBe(nextOccurrence.toISOString());
   });
 
+  it('KAN-163 — repeat-post works on the slimmed getPostsList shape, not a raw row', async () => {
+    const full = rootPost({ intervalInDays: 1 });
+    // The worker never sees the Prisma row: getPostsList strips heavy and
+    // secret fields before the post enters Inngest step state. Build that real
+    // shape here instead of an unslimmed fixture so a dropped field fails.
+    const realActivity = new PostActivity(
+      { getPostsRecursively: vi.fn(async () => [full]) } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { getSubscription: vi.fn(async () => ({ id: 'sub-1' })) } as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    const [slimmed] = await realActivity.getPostsList('org-1', 'post-1');
+    expect(slimmed.createdAt).toEqual(full.createdAt);
+
+    const handler = getHandler(
+      makeActivity({
+        getPost: vi.fn(async () => slimmed),
+        getPostsList: vi.fn(async () => [slimmed]),
+      })
+    );
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(step.sendEvent).toHaveBeenCalledTimes(1);
+    const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+      unknown,
+      any
+    ];
+    const nextOccurrence = new Date(full.publishDate);
+    nextOccurrence.setUTCDate(nextOccurrence.getUTCDate() + 1);
+    expect(payload.id).toBe(
+      `post_post-1_repeat_0_${nextOccurrence.getTime()}`
+    );
+    expect(payload.data.repeat).toBe(true);
+  });
+
   it('resumed repeat-post advances from the scheduled occurrence cursor', async () => {
     const post = rootPost({
       publishDate: '2026-07-01T00:00:00.000Z',
@@ -600,5 +645,63 @@ describe('runPostPublish handler', () => {
     const firstId = await run('2026-07-02T00:00:00.000Z');
     const secondId = await run('2026-07-03T00:00:00.000Z');
     expect(firstId).not.toBe(secondId);
+  });
+
+  it('4.4f — a repeat chains occurrenceDate so consecutive occurrences stay distinct', async () => {
+    const post = rootPost({ intervalInDays: 1 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    const run = async (event: any) => {
+      const step = makeStep();
+      await handler({ step, event });
+      const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+        unknown,
+        any
+      ];
+      return payload;
+    };
+
+    const first = await run(
+      runEvent({ occurrenceDate: '2026-07-02T00:00:00.000Z' })
+    );
+    // Feed the first event's data back in, the way Inngest queues the next run.
+    const second = await run({ data: first.data });
+
+    expect(second.data.occurrenceDate).toBe('2026-07-04T00:00:00.000Z');
+    expect(second.id).toBe(
+      `post_post-1_repeat_0_${Date.parse('2026-07-04T00:00:00.000Z')}`
+    );
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('4.4f — a legacy repeat without occurrenceDate anchors on publishDate', async () => {
+    const publishDate = '2026-07-10T00:00:00.000Z';
+    const post = rootPost({ intervalInDays: 2, publishDate });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    // In-flight events emitted before occurrenceDate shipped carry no cursor;
+    // they must still schedule exactly one distinct next occurrence.
+    await handler({
+      step,
+      event: runEvent({ postNow: true, repeat: true }),
+    });
+
+    const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+      unknown,
+      any
+    ];
+    expect(payload.data.occurrenceDate).toBe('2026-07-12T00:00:00.000Z');
+    expect(payload.id).toBe(
+      `post_post-1_repeat_0_${Date.parse('2026-07-12T00:00:00.000Z')}`
+    );
   });
 });

@@ -739,6 +739,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const schedule = useCallback(
     (type: SubmitType) => async () => {
+      // The footer sits outside the channel picker, so a submit click must not
+      // silently discard the picker's uncommitted draft and save the previous
+      // selection. Ask the user to apply it with Done first.
+      if (channelPickerOpen) {
+        toaster.show(
+          t(
+            'apply_channel_changes_before_saving',
+            'Select Done to apply your channel changes before saving'
+          ),
+          'warning'
+        );
+        return;
+      }
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
@@ -891,6 +904,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 }`,
                 'warning'
               );
+              // This can fail for the already-current tab (for example when the
+              // background preflight aborted), so reveal the disclosure before
+              // routing focus the same way the preflight Fix path does.
+              setShowSettings(true);
               focus(item.id, 'fix');
               setLoading(false);
               return;
@@ -1034,6 +1051,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runPreflight,
       selectedIntegrations,
       global,
+      channelPickerOpen,
+      setShowSettings,
       props.dateExplicit,
       t,
       toaster,
@@ -1089,7 +1108,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const openRepeat = useCallback(() => {
     modal.openModal({
-      title: t('repeat_post_every', 'Repeat Post Every...'),
+      title: t('repeat', 'Repeat'),
       children: (
         <div className="min-w-[280px]">
           <RepeatComponent
@@ -1455,7 +1474,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   { label: t('tags', 'Tags'), onClick: openTags },
                   { label: t('post_color', 'Post color'), onClick: openColorPicker },
                   {
-                    label: t('repeat_post_every', 'Repeat Post Every...'),
+                    label: t('repeat', 'Repeat'),
                     onClick: openRepeat,
                   },
                 ]}
@@ -1527,6 +1546,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               <>
                 <Button
                   secondary
+                  data-composer-submit
                   disabled={loading || locked}
                   onClick={schedule('draft')}
                   className="h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px]"
@@ -1549,6 +1569,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             )}
             {addEditSets && (
               <button
+                data-composer-submit
                 className="text-white text-[15px] font-[600] min-w-[180px] btnSub disabled:cursor-not-allowed disabled:opacity-80 outline-hidden gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#2B5CD3] ps-[20px] pe-[16px]"
                 disabled={
                   selectedIntegrations.length === 0 || loading || locked
@@ -1561,6 +1582,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             {!addEditSets && (
               <Button
                 data-testid="composer-primary-action"
+                data-composer-submit
                 loading={loading}
                 disabled={
                   selectedIntegrations.length === 0 || loading || locked
@@ -1646,7 +1668,9 @@ Use the setPosts action with the complete ordered array of post content strings 
 
 "Current content of posts" contains post text in order. "Attached media metadata for each post" contains the matching 1-based postNumber and its attached media. Use available file names, media types, dimensions, duration, alt text, descriptions, source design names, and post text to inform your suggestions. Never claim that you have watched a video, listened to audio, or seen on-screen text or pixels.
 
-When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes.
+When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes. The video limitation sentence applies even when the post text is empty.
+
+When a post has an attached image with alt text, ground the caption you propose in that alt text.
 `}
                   labels={{
                     title: t('your_assistant', 'Your Assistant'),

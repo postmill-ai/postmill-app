@@ -258,6 +258,12 @@ export const PicksSocialsComponent: FC<{
         (dialog) => !dialog.contains(containerRef.current),
       );
     const handleMouseDown = (e: MouseEvent) => {
+      // Submitting from the composer footer is not a discard gesture: the
+      // footer is outside this panel, but the submit handler blocks while the
+      // draft is uncommitted instead of silently using the previous selection.
+      if ((e.target as HTMLElement | null)?.closest?.('[data-composer-submit]')) {
+        return;
+      }
       if (
         containerRef.current &&
         !containerRef.current.contains(e.target as Node) &&

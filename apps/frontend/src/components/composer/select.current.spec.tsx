@@ -6,6 +6,7 @@ import {
   fireEvent,
   cleanup,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { SelectCurrent } from './select.current';
 import { useLaunchStore } from './store';
@@ -236,6 +237,42 @@ describe('SelectCurrent', () => {
 
     fireEvent.click(tab);
     expect(useLaunchStore.getState().current).toBe('dribbble-1');
+  });
+
+  it('marks an invalid channel folded into the More channels menu', () => {
+    const integrations = Array.from({ length: 9 }, (_, index) => ({
+      ...integration,
+      id: `facebook-${index + 1}`,
+      name: `Account ${index + 1}`,
+      identifier: 'facebook',
+      providerName: 'Facebook',
+    }));
+    const invalid = integrations[8];
+    useLaunchStore.setState({
+      integrations,
+      selectedIntegrations: integrations.map((item) => ({
+        integration: item,
+        settings: {},
+      })),
+      current: 'global',
+      internal: [],
+      providerValidation: {
+        [invalid.id]: { valid: false, errors: ['Title is required'] },
+      },
+    });
+    render(<SelectCurrent onEditChannels={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'More channels' })[0],
+    );
+
+    const entry = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: 'Facebook · Account 9 · Title is required',
+    });
+    expect(entry.textContent).toContain('Facebook · Account 9');
+    expect(
+      entry.querySelector(`[data-validation-indicator="${invalid.id}"]`),
+    ).not.toBeNull();
   });
 
   it('keeps the locked presentation', () => {

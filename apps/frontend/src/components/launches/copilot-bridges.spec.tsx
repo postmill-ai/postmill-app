@@ -200,6 +200,46 @@ describe('EditorCopilotBridge', () => {
     });
   });
 
+  it('falls back to file alt text when the composer media alt is empty', async () => {
+    h.fetchImpl = vi.fn(async () =>
+      response({
+        results: [
+          {
+            id: 'image-1',
+            name: 'photo.png',
+            originalName: null,
+            type: 'image',
+            alt: 'Fetched image alt',
+            description: null,
+            metadata: null,
+          },
+        ],
+      })
+    );
+
+    renderBridge([
+      {
+        content: '',
+        media: [{ id: 'image-1', path: '/uploads/photo.png', alt: '' }],
+      },
+    ]);
+
+    await waitFor(() => {
+      expect(latestReadable(mediaDescription)?.value).toEqual([
+        {
+          postNumber: 1,
+          media: [
+            {
+              fileName: 'photo.png',
+              type: 'image',
+              alt: 'Fetched image alt',
+            },
+          ],
+        },
+      ]);
+    });
+  });
+
   it('uses the shared extension helper for AVI and MKV video fallbacks', async () => {
     renderBridge([
       {
