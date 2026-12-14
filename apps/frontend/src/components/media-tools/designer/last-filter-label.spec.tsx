@@ -89,5 +89,12 @@ describe('Filter ▸ Last Filter command label', () => {
       }
     }
     expect(readCatalog('fr')['designer_filter_gaussian-blur']).toBe('Flou gaussien');
+
+    // Extrude and Pinch must stay distinct so Filter ▸ Last Filter names the
+    // filter it will actually re-run (Photoshop zh-CN: 凸出 vs 挤压).
+    const zh = readCatalog('zh');
+    expect(zh['designer_filter_extrude']).toBe('凸出');
+    expect(zh['designer_filter_pinch']).toBe('挤压');
+    expect(zh['designer_filter_extrude']).not.toBe(zh['designer_filter_pinch']);
   });
 });
