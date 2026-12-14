@@ -520,12 +520,14 @@ don't build from a container running as root with the checkout mounted into it: 
 root-owned build output behind, and the next build as the service user then fails with `EACCES`
 (for example on `apps/frontend/.next`).
 
-To recover, give the build output back to the service user from the repository root, and check for
-any other root-owned files outside `node_modules`:
+To recover, give the build output back to the service user from the repository root, then hand back
+any other root-owned files. The scan below skips `node_modules` to stay fast; if `pnpm install` still
+fails with `EACCES`, `chown` it too or reinstall it as the service user:
 
 ```bash
 sudo chown -R <service-user>: apps/frontend/.next
 sudo find . -path ./node_modules -prune -o -user root -print
+sudo chown -R <service-user>: node_modules   # only when node_modules is root-owned
 ```
 
 On a live server, don't delete `apps/frontend/.next` to fix this: the running frontend serves from
