@@ -65,8 +65,10 @@ What the fetch wrapper does automatically:
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
   **406 → finish-trial dialog**. Concurrent refusals of the same kind share one pending decision (and
-  one billing-tab side effect), so a multi-artifact batch prompts once. If it returns false the fetch
-  never resolves — don't swallow that.
+  one billing-tab side effect), so a multi-artifact batch prompts once. Abandoning that dialog — a
+  store-wide `closeAll`, or the modal host unmounting — settles it as a decline, so the batch's
+  requests resolve and the next refusal prompts again. If it returns false the fetch never resolves —
+  don't swallow that.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

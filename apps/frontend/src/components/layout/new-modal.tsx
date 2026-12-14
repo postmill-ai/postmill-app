@@ -43,6 +43,13 @@ interface OpenModalInterface {
   withCloseButton?: boolean;
   askClose?: boolean | (() => boolean);
   onClose?: () => void;
+  /** Called when the store drops this modal without its own close path
+   * running: a store-wide `closeAll`, a `closeById` from elsewhere, or the
+   * modal host unmounting. It can fire more than once for one dialog (a store
+   * close followed by the unmount), so handlers must be idempotent. Decision
+   * dialogs use it to settle as declined so a caller awaiting the answer is
+   * never parked forever. */
+  onDismiss?: () => void;
   children: ReactNode | ((close: () => void) => ReactNode);
   classNames?: {
     modal?: string;
@@ -63,7 +70,7 @@ interface State extends ModalManagerStoreInterface {
   modalManager: Array<{ id: string } & OpenModalInterface>;
 }
 
-const useModalStore = create<State>((set) => ({
+const useModalStore = create<State>((set, get) => ({
   modalManager: [],
   openModal: (params) => {
     const newId = params.id || makeId(20);
@@ -76,11 +83,20 @@ const useModalStore = create<State>((set) => ({
       ],
     }));
   },
-  closeById: (id) =>
+  closeById: (id) => {
+    const dismissed = get().modalManager.find((modal) => modal.id === id);
     set((state) => ({
       modalManager: state.modalManager.filter((modal) => modal.id !== id),
-    })),
-  closeAll: () => set({ modalManager: [] }),
+    }));
+    // The store removed the entry, so the caller-owned onClose path may not
+    // run; let an awaiting dialog settle instead of hanging on its promise.
+    dismissed?.onDismiss?.();
+  },
+  closeAll: () => {
+    const dismissed = get().modalManager;
+    set({ modalManager: [] });
+    dismissed.forEach((modal) => modal.onDismiss?.());
+  },
 }));
 
 // True while any modal is open — used e.g. to hide the mobile bottom nav so a
@@ -127,6 +143,18 @@ export const Component: FC<{
   const focusRef = useModalFocusTrap(true);
   const decision = useDecisionModal();
   const t = useT();
+  // A host teardown unmounts the dialog while the store still holds it, so the
+  // store-level dismissal in closeById/closeAll never runs. Mirror it here.
+  const onDismissRef = useRef(modal.onDismiss);
+  useEffect(() => {
+    onDismissRef.current = modal.onDismiss;
+  }, [modal.onDismiss]);
+  useEffect(
+    () => () => {
+      onDismissRef.current?.();
+    },
+    []
+  );
   const closeModalFunction = useCallback(async () => {
     const askClose = typeof modal.askClose === 'function'
       ? modal.askClose()
@@ -488,8 +516,9 @@ export const useDecisionModal = () => {
         // settle both: Escape, the header close button, and a backdrop click
         // only run `onClose`, so resolving the inner promise alone left the
         // awaited decision (the 402/406 dialog in the fetch wrapper) pending
-        // forever. Settle once, so an explicit choice that also closes the
-        // modal cannot overwrite it.
+        // forever. A store-wide close or host teardown reaches us as
+        // onDismiss; both count as declining. Settle once, so an explicit
+        // choice that also closes the modal cannot overwrite it.
         let settled = false;
         const settle = (value: boolean) => {
           if (settled) return;
@@ -501,6 +530,7 @@ export const useDecisionModal = () => {
           title,
           askClose: false,
           onClose: () => settle(false),
+          onDismiss: () => settle(false),
           children: (
             <DecisionModal
               onlyApprove={onlyApprove}
