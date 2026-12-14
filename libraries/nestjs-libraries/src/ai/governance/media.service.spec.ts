@@ -872,6 +872,17 @@ describe('AiMediaService', () => {
       const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
       expect(result).toBe('text');
     });
+
+    it('surfaces the real provider failure instead of claiming STT is unavailable', async () => {
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockRejectedValue(new Error('deepgram rejected the credentials')),
+      });
+      const { service } = setup([adapter]);
+
+      await expect(
+        service.speechToText(Buffer.from('audio'), { orgId: 'org-1' }),
+      ).rejects.toThrow('deepgram rejected the credentials');
+    });
   });
 
   // ── Image edits ──

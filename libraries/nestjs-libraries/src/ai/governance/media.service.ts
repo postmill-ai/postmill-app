@@ -1465,6 +1465,7 @@ export class AiMediaService {
   ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'stt');
 
+    let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToText) continue;
       await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
@@ -1496,12 +1497,20 @@ export class AiMediaService {
 
         return text;
       } catch (err) {
+        lastError = err as Error;
         this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} STT failed: ${(err as Error).message} — trying next`,
+          `Media provider ${candidate.adapter.identifier} STT failed: ${lastError.message} — trying next`,
         );
       }
     }
 
+    // Candidates resolved but every CALL failed (e.g. an upstream timeout): the
+    // provider IS configured — rethrow the real error (mirrors textToSpeech)
+    // instead of misreporting it as "not available" (a 409 telling the user to
+    // configure a provider they already have).
+    if (lastError) {
+      throw lastError;
+    }
     throw new CapabilityNotAvailable(
       'Speech-to-text is not available. Configure an STT-capable media provider (Deepgram or OpenAI) in Settings > Media.',
       'speech',
