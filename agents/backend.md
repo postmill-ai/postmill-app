@@ -267,8 +267,12 @@ Invariants:
   provider that cannot embed, whose catalog has no embedding entry, or whose embedding model's width
   does not match the configured vector-store dimension indexes text-only instead of failing the job
   (the dimension is checked from the catalog entry before the call and from the returned vectors
-  after it, for hubs that do not declare one). The Knowledge status reports the embedding model the
-  org's AI provider resolves, or none.
+  after it, for hubs that do not declare one). Those rows carry a `:text-only` content-hash suffix
+  that no later run reproduces, so a backfill re-indexes them with vectors once a model is available.
+  An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
+  before any rows or content hash are committed; the job is retried and a later backfill indexes the
+  source once the provider is fixed. The Knowledge status reports the embedding model the org's AI
+  provider resolves, or none.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
   60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers

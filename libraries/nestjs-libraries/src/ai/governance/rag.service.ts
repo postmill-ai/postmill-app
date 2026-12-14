@@ -74,6 +74,19 @@ interface RagHit {
   score: number;
 }
 
+/**
+ * The org's AI provider has no embedding capability at all (Anthropic-only,
+ * DeepSeek-only, or AI off) as opposed to an embedding call that failed.
+ * Indexing treats this as text-only rather than a retryable failure, so those
+ * orgs keep lexical Knowledge search.
+ */
+class EmbeddingUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EmbeddingUnavailableError';
+  }
+}
+
 interface RagQueueJob {
   kind?: 'index' | 'delete-source';
   organizationId: string;
@@ -367,14 +380,41 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     );
 
     let embeddings: number[][] = [];
+    // A provider with no embedding capability (or a model whose vectors do not
+    // fit the vector store) indexes text-only (BM25 still finds it) instead of
+    // dead-lettering every source. The committed hash gets a suffix that can
+    // never match a later computed hash, so a backfill after an embedding model
+    // is configured (or the store dimension is fixed) re-indexes the source with
+    // vectors.
+    let textOnly = false;
     if (pgvectorAvailable || useExternal) {
       // A previous attempt may have paid for embeddings and then failed while
       // writing the vector store. Reuse that paid work instead of embedding the
       // same chunks again on every retry.
-      embeddings = (await this._readEmbeddingCache(embeddingCacheKey)) ?? [];
-      if (embeddings.length === 0) {
-        embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
-        await this._writeEmbeddingCache(embeddingCacheKey, embeddings);
+      const cached = await this._readEmbeddingCache(embeddingCacheKey);
+      if (cached && this._embeddingsComplete(cached, chunks.length)) {
+        embeddings = cached;
+      } else {
+        try {
+          embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
+        } catch (err) {
+          if (!(err instanceof EmbeddingUnavailableError)) throw err;
+          textOnly = true;
+          this._logger.warn(
+            `Indexing ${sourceType}:${sourceId} text-only: ${(err as Error).message}`,
+          );
+        }
+        if (!textOnly) {
+          // Never commit the source (and its content hash) without a vector for
+          // every chunk. A partial or empty result would make later saves and
+          // backfills skip it as unchanged while vector search can never find it.
+          if (!this._embeddingsComplete(embeddings, chunks.length)) {
+            throw new Error(
+              `Embedding provider returned ${embeddings.length} vector(s) for ${chunks.length} chunk(s)`,
+            );
+          }
+          await this._writeEmbeddingCache(embeddingCacheKey, embeddings);
+        }
       }
     }
 
@@ -382,7 +422,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       organizationId,
       sourceType,
       sourceId,
-      contentHash,
+      // Text-only rows carry a hash no later run can reproduce, so configuring
+      // an embedding model re-indexes them instead of skipping them forever.
+      contentHash: textOnly ? `${contentHash}:text-only` : contentHash,
       indexVersion,
       chunks,
       embeddings,
@@ -578,27 +620,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     try {
       const rag = await this._getRagSettings();
       const dimension = await this._getEmbeddingDimension();
-      let model: any;
-      try {
-        model = await this._aiModelProvider.embeddingModel('utility', organizationId, {
-          modelId: rag.embeddingModel,
-          dimension,
-        });
-      } catch (err) {
-        // No embedding capability is a supported configuration, not a failure:
-        // index the chunks text-only so lexical search still works. Transient
-        // provider failures keep flowing to the outer catch.
-        if (err instanceof CapabilityNotAvailable) {
-          this._logger.warn(
-            `Embeddings unavailable for organization ${organizationId}; indexing text-only: ${err.message}`,
-          );
-          return [];
-        }
-        throw err;
-      }
+      // The provider resolves the embedding model (an explicit RAG override,
+      // else its catalog's embedding entry) and throws `CapabilityNotAvailable`
+      // when it cannot embed at all; the catch below maps that to text-only.
+      const model = await this._aiModelProvider.embeddingModel('utility', organizationId, {
+        modelId: rag.embeddingModel,
+        dimension,
+      });
       if (!model) {
-        this._logger.warn('No embedding model available, skipping embedding computation');
-        return [];
+        throw new EmbeddingUnavailableError('No embedding model available for RAG indexing');
       }
 
       const batchSize = 20;
@@ -617,18 +647,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // The vector column has one fixed width. A provider whose catalog entry
-      // does not declare a dimension (hubs, custom endpoints) can still return
-      // vectors that the store rejects; drop them rather than failing the whole
-      // index job. The chunks themselves are still indexed for lexical search.
-      if (allEmbeddings.length > 0 && allEmbeddings[0].length !== dimension) {
-        this._logger.warn(
-          `Embedding dimension ${allEmbeddings[0].length} does not match the RAG vector store ` +
-            `dimension ${dimension} for organization ${organizationId}; indexing text-only.`,
-        );
-        return [];
-      }
-
       // §3.6/#25/#16 — spend-tag embedding usage. Backfill spend is recorded with
       // scope='backfill' (exempt from the interactive hard cap by BudgetService) and
       // attributed to the initiating admin (userId). Best-effort: a failed ledger write
@@ -642,11 +660,53 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         (model as any)?.modelId,
       );
 
+      // The vector column has one fixed width. A provider whose catalog entry
+      // does not declare a dimension (hubs, custom endpoints) can still return
+      // vectors the store would reject. That is a permanent configuration
+      // mismatch for this store, so index the chunks text-only (lexical search
+      // still works) under the non-reproducible `:text-only` hash, so a
+      // backfill after the dimension is fixed re-indexes with vectors. Spend is
+      // recorded above because the provider did the work before the width was
+      // known.
+      if (allEmbeddings.length > 0 && allEmbeddings[0].length !== dimension) {
+        throw new EmbeddingUnavailableError(
+          `Embedding dimension ${allEmbeddings[0].length} does not match the RAG vector store ` +
+            `dimension ${dimension} for organization ${organizationId}`,
+        );
+      }
+
       return allEmbeddings;
     } catch (err) {
+      // Callers decide how to degrade: searches fall back to text; indexing
+      // fails (so the worker retries) unless the provider simply has no
+      // embedding capability, which is a permanent text-only condition.
+      if (err instanceof EmbeddingUnavailableError) throw err;
+      if (this._isEmbeddingUnavailable(err)) {
+        throw new EmbeddingUnavailableError((err as Error).message);
+      }
       this._logger.warn(`Failed to compute embeddings: ${(err as Error).message}`);
-      return [];
+      throw err;
     }
+  }
+
+  private _isEmbeddingUnavailable(err: unknown): boolean {
+    if (err instanceof CapabilityNotAvailable) return true;
+    // AI-off orgs fail config resolution before the adapter is reached. The
+    // provider does not exist for them, so no model change can fix a retry —
+    // like a provider without createEmbeddingModel, this is text-only.
+    const message = err instanceof Error ? err.message : '';
+    return message.includes('AI is not configured for this organization');
+  }
+
+  private _embeddingsComplete(
+    embeddings: number[][] | null | undefined,
+    chunkCount: number,
+  ): boolean {
+    return (
+      Array.isArray(embeddings) &&
+      embeddings.length === chunkCount &&
+      embeddings.every((embedding) => Array.isArray(embedding) && embedding.length > 0)
+    );
   }
 
   private async _recordEmbeddingSpend(
