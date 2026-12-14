@@ -74,8 +74,8 @@ function CollapsibleSection({
         aria-expanded={open}
         aria-controls={open ? contentId : undefined}
         onClick={onToggle}
-        className="w-full bg-transparent! text-textColor! hover:bg-boxHover border-0 rounded-[12px] px-[16px] py-[14px]"
-        innerClassName="w-full justify-between gap-[16px]"
+        className="w-full h-auto! min-h-[40px] bg-transparent! text-textColor! hover:bg-boxHover border-0 rounded-[12px] px-[16px]! py-[14px]"
+        innerClassName="w-full justify-between! gap-[16px]"
       >
         <span className="flex flex-col items-start gap-[3px] text-start">
           <span className="text-[14px] font-[600]">{title}</span>
