@@ -71,6 +71,7 @@ function makeController() {
     stockMediaService as any,
     resolution as any,
     {} as any,
+    {} as any,
   );
   return { ctrl, fileService, storageService, adapter, stockMediaService, resolution };
 }
@@ -188,7 +189,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, storageService, fileService } = makeController();
 
       await expect(
-        ctrl.saveMedia(org, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
+        ctrl.saveMedia(org, { id: 'user-1' } as any, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
       expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
@@ -199,7 +200,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, storageService, fileService } = makeController();
 
       await expect(
-        ctrl.saveMedia(org, {
+        ctrl.saveMedia(org, { id: 'user-1' } as any, {
           name: 'name',
           path: 'https://app.example.com/uploads/org-2/2026/01/15/private.png',
           originalName: 'private.png',
@@ -215,7 +216,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
 
       await expect(
-        ctrl.saveMedia(org, { name: 'name', path: 'https://app.example.com/uploads/org-1/missing.png', originalName: 'missing.png' } as any),
+        ctrl.saveMedia(org, { id: 'user-1' } as any, { name: 'name', path: 'https://app.example.com/uploads/org-1/missing.png', originalName: 'missing.png' } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
 
       expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
@@ -228,6 +229,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
 
       const result = await ctrl.saveMedia(
         org,
+        { id: 'user-1' } as any,
         { name: 'saved.png', path: 'https://app.example.com/uploads/org-1/owned.png', originalName: 'owned.png' } as any,
       );
 

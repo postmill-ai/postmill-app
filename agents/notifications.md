@@ -75,7 +75,7 @@ Convenience senders already on the service — use them when they fit instead of
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
+`notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
@@ -113,6 +113,16 @@ only completions that returned true; a failed completion whose row cannot be re-
 dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
 aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
 notify.
+
+`notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed? })` is the
+durable record for a refused `POST /files/save-media`. The assembly was already produced (and paid
+for) but no `File` row was written, so `FilesController` persists one in-app `media` row naming the
+file, the refusal reason, and where the object remains (or that cleanup removed it when
+`discardUntrackedStorageObject` succeeded) (link `/files`; email, push, and comms off;
+`targetUserIds` and `inAppTargetUserId` limited to the uploader). It runs in the controller's catch
+block after the best-effort cleanup, and a notification failure is logged rather than allowed to
+mask the original save error. The uploader additionally refuses to hand a non-2xx/error-envelope
+response to its host (see `apps/frontend/src/components/files/save-media-batch.ts`).
 
 ## The 10 categories — three lockstep places
 

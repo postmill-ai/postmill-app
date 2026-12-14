@@ -649,6 +649,51 @@ export class NotificationService {
     });
   }
 
+  /**
+   * Durable record of a `/files/save-media` refusal.
+   *
+   * The assembled artifact has already been produced (and paid for), but no
+   * File row was written — before this, the only trace was a server warn log,
+   * so the user had to notice the missing library item by themselves. One
+   * in-app `media` row names the file, the refusal reason, and where the object
+   * remains (or that best-effort cleanup removed it). Email/push/comms are off:
+   * this is library state for the requester, not an alert campaign.
+   */
+  async notifyMediaSaveFailed(params: {
+    orgId: string;
+    userId?: string;
+    fileName: string;
+    path: string;
+    status?: number;
+    detail?: string;
+    removed?: boolean;
+  }): Promise<void> {
+    const { orgId, userId, status, removed } = params;
+    const fileName = (params.fileName || 'file').slice(0, 255);
+    const path = params.path.slice(0, 1024);
+    const detail = (params.detail || 'the save request was refused').slice(0, 300);
+
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'A finished upload was not added to Files',
+      message: removed
+        ? `"${fileName}" finished uploading but could not be added to your media library (${detail}). The unsaved object at ${path} was removed from storage.`
+        : `"${fileName}" finished uploading but could not be added to your media library (${detail}). The finished file remains in storage at ${path}.`,
+      link: '/files',
+      metadata: {
+        fileName,
+        path,
+        reason: 'save-media',
+        ...(status === undefined ? {} : { status }),
+        ...(removed ? { removed: true } : {}),
+      },
+      targetUserIds: userId ? [userId] : undefined,
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;

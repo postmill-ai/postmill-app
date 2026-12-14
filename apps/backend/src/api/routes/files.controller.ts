@@ -16,8 +16,10 @@ import {
 } from '@nestjs/common';
 import { UploadValidationError } from '@postmill-ai/provider-kernel';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiTags } from '@nestjs/swagger';
@@ -57,6 +59,39 @@ import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limit
 const TMP_UPLOAD_DIR = path.join(tmpdir(), 'postmill-uploads');
 try { mkdirSync(TMP_UPLOAD_DIR, { recursive: true }); } catch {}
 
+/**
+ * Turn a save-media refusal into the status + human reason persisted on the
+ * notification. HttpExceptions carry user-facing messages by design; any other
+ * error is reported generically so internals never surface in the library
+ * notice.
+ */
+export function describeSaveMediaFailure(err: unknown): {
+  status?: number;
+  detail: string;
+} {
+  if (!(err instanceof HttpException)) {
+    return { detail: 'the save request failed unexpectedly' };
+  }
+
+  const status = err.getStatus();
+  const response = err.getResponse();
+  const raw =
+    typeof response === 'string'
+      ? response
+      : response && typeof response === 'object' && 'message' in response
+        ? (response as { message?: unknown }).message
+        : err.message;
+  const message = Array.isArray(raw)
+    ? raw.filter((part): part is string => typeof part === 'string').join('; ')
+    : raw;
+
+  return {
+    status,
+    detail:
+      typeof message === 'string' && message.trim() ? message.trim() : err.message,
+  };
+}
+
 @ApiTags('Files')
 @Controller('/files')
 export class FilesController {
@@ -67,7 +102,8 @@ export class FilesController {
     private _storageService: StorageService,
     private _stockMediaService: StockMediaService,
     private _resolution: ProviderResolutionService,
-    private _videoThumbnailService: VideoThumbnailService
+    private _videoThumbnailService: VideoThumbnailService,
+    private _notificationService: NotificationService
   ) {}
 
   // Uploaded videos get an async thumbnail (fire-and-forget — the upload
@@ -261,6 +297,7 @@ export class FilesController {
   @RequirePermission('media', 'create')
   async saveMedia(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: SaveMediaDto
   ) {
     if (!body.name) {
@@ -282,14 +319,51 @@ export class FilesController {
       // that paid object behind as untracked bytes. Best-effort: the helper only
       // removes org-owned paths no File row references, and the original
       // refusal always surfaces.
+      let removed = false;
       try {
-        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
+        removed = Boolean(
+          await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId)
+        );
       } catch (cleanupErr) {
         this._logger.warn(
           `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
         );
       }
+      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
       throw err;
+    }
+  }
+
+  /**
+   * A completed assembly is already produced and stored, but a refused
+   * save-media leaves no File row. Persist a direct, per-user in-app notice
+   * naming the file and the storage path where it remains (or that the
+   * best-effort cleanup removed it), so the missing library item is
+   * discoverable after the request (the warn log is not). Never let a
+   * notification failure mask the original save error.
+   */
+  private async _recordSaveMediaFailure(
+    orgId: string,
+    userId: string | undefined,
+    body: SaveMediaDto,
+    err: unknown,
+    removed: boolean
+  ) {
+    const { status, detail } = describeSaveMediaFailure(err);
+    try {
+      await this._notificationService.notifyMediaSaveFailed({
+        orgId,
+        userId,
+        fileName: body.name,
+        path: body.path,
+        status,
+        detail,
+        ...(removed ? { removed: true } : {}),
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record save-media failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
     }
   }
 

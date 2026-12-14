@@ -49,6 +49,7 @@ function makeController(fileRepo: FileRepository, storageService: any) {
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
   );
 }
 
