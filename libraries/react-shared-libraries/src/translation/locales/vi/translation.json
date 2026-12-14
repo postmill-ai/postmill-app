@@ -3199,6 +3199,7 @@
   "try_different_keyword": "Hãy thử một từ khóa khác hoặc một trong các tìm kiếm phổ biến sau.",
   "upload_target_removed": "Bài đăng mà tệp tải lên này thuộc về đã bị xóa, vì vậy tệp đính kèm không được thêm vào bài đăng khác.",
   "upload_failed": "Tải lên thất bại",
+  "upload_finished_after_composer_closed": "Tải lên đã hoàn tất sau khi trình soạn thảo đóng. Phương tiện của bạn đã được lưu vào Tệp.",
   "uploaded_n_files": "Đã tải lên {{count}} tệp",
   "uploading_ellipsis": "Đang tải lên…",
   "uploading_to_all_files": "Đang tải lên vào Tất cả tệp",

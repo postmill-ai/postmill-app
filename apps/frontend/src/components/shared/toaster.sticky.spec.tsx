@@ -1,0 +1,64 @@
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Toaster, useToaster } from '@postmill-ai/react/toaster/toaster';
+
+const Harness = () => {
+  const toaster = useToaster();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          toaster.show('Saved to Files', 'success', '/files', 'Open in Files', true)
+        }
+      >
+        show sticky
+      </button>
+      <button
+        type="button"
+        onClick={() => toaster.show('Saved', 'success')}
+      >
+        show transient
+      </button>
+      <Toaster />
+    </>
+  );
+};
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('Toaster sticky notices', () => {
+  it('keeps a sticky notice and its Files action up until dismissed', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show sticky'));
+    expect(screen.getByText('Saved to Files')).toBeTruthy();
+    expect(screen.getByText('Open in Files')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText('Saved to Files')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.queryByText('Saved to Files')).toBeNull();
+  });
+
+  it('still auto-hides a non-sticky notice', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show transient'));
+    expect(screen.getByText('Saved')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(4200);
+    });
+    expect(screen.queryByText('Saved')).toBeNull();
+  });
+});

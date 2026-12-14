@@ -243,6 +243,11 @@ export function useUppyUploader(props: {
   const toastRef = useRef(toast);
   const setLockedRef = useRef(setLocked);
   const tRef = useRef(t);
+  // A batch can still be uploading/saving when the composer closes. The Uppy
+  // instance deliberately outlives the component (aborting would leave the
+  // already-saved rows orphaned), so the host callbacks must stop being
+  // treated as a delivery target once the host has unmounted.
+  const hostMountedRef = useRef(true);
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
@@ -279,6 +284,55 @@ export function useUppyUploader(props: {
       setLockedRef.current(false);
     };
   }, []);
+
+  useEffect(() => {
+    hostMountedRef.current = true;
+    return () => {
+      hostMountedRef.current = false;
+    };
+  }, []);
+
+  // The upload survives the composer unmounting, so a completed batch that the
+  // composer can no longer receive still needs to tell the user where its media
+  // went. A plain Files row is easy to miss; this notice is sticky until the
+  // user dismisses it and links straight to the Files page (or folder).
+  const notifySavedOutsideComposer = () => {
+    const folderId = folderIdRef.current;
+    const href = folderId
+      ? `/files?folderId=${encodeURIComponent(folderId)}`
+      : '/files';
+    toastRef.current.show(
+      tRef.current(
+        'upload_finished_after_composer_closed',
+        'The upload finished after the composer closed. Your media was saved to Files.'
+      ),
+      'success',
+      href,
+      tRef.current('open_in_files', 'Open in Files'),
+      true
+    );
+  };
+
+  const deliverSavedMedia = (savedMedia: any[]) => {
+    if (savedMedia.length === 0) {
+      return;
+    }
+
+    // Never hand media to a callback owned by an unmounted host: it would
+    // update a store/state nobody is rendering and report success silently.
+    if (!hostMountedRef.current) {
+      notifySavedOutsideComposer();
+      return;
+    }
+
+    try {
+      callbacksRef.current.onUploadSuccess(savedMedia);
+    } catch {
+      // The host is mounted but could not accept the batch. The media rows are
+      // already persisted, so fall back to the same durable Files notice.
+      notifySavedOutsideComposer();
+    }
+  };
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -476,7 +530,6 @@ export function useUppyUploader(props: {
       // The owning editor can be gone by the time a slow upload finishes
       // (deleted item, channel switch, composer close). Never deliver media to
       // a store entry that no longer represents this upload.
-      if (disposedRef.current) return;
       // Uppy retries every file that still carries an error when a later batch
       // starts. When that retry succeeds and the new batch has files of its
       // own, Uppy discards the retry result and `complete` only carries the new
@@ -509,7 +562,9 @@ export function useUppyUploader(props: {
 
       removeSuccessfulFiles(successfulFiles.map((file) => file.id));
 
-      callbacksRef.current.onEnd();
+      if (hostMountedRef.current) {
+        callbacksRef.current.onEnd();
+      }
       // Rejecting every file in a selection leaves Uppy with an empty upload
       // run. It still emits `complete` with no files, which must not be
       // reported as a successful batch or read as a Transloadit assembly.
@@ -606,7 +661,6 @@ export function useUppyUploader(props: {
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
 
-        if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
@@ -641,18 +695,19 @@ export function useUppyUploader(props: {
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          if (hostMountedRef.current) {
+            for (const savedFile of savedRows) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
           }
-          callbacksRef.current.onUploadSuccess(savedRows);
+          deliverSavedMedia(savedRows);
         }
         return;
       }
 
-      if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      deliverSavedMedia(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

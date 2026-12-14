@@ -3202,6 +3202,7 @@
   "try_different_keyword": "Tente outra palavra-chave ou uma destas buscas populares.",
   "upload_target_removed": "A publicação à qual este envio pertencia foi removida, por isso o anexo não foi adicionado a outra publicação.",
   "upload_failed": "Falha no envio",
+  "upload_finished_after_composer_closed": "O envio foi concluído depois que o editor foi fechado. Suas mídias foram salvas em Arquivos.",
   "uploaded_n_files": "{{count}} arquivo enviado(s)",
   "uploading_ellipsis": "Enviando…",
   "uploading_to_all_files": "Enviando para Todos os arquivos",
