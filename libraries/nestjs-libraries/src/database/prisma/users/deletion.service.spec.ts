@@ -132,6 +132,7 @@ describe('DeletionService', () => {
     it.each([
       ['federationGrant', { userId: 'u-1' }],
       ['design', { createdById: 'u-1' }],
+      ['designBatch', { createdById: 'u-1' }],
       ['comments', { userId: 'u-1' }],
       ['postCommentRead', { userId: 'u-1' }],
       ['oAuthAuthorization', { userId: 'u-1' }],

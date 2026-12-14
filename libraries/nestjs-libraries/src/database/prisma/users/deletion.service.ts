@@ -91,6 +91,10 @@ export class DeletionService {
       //  DesignVersion.createdById is SetNull: versions this user saved on a
       //  TEAMMATE's design are preserved, anonymized to createdById = null.)
       await tx.design.deleteMany({ where: { createdById: userId } });
+      // DesignBatch.createdById is RESTRICT. Only Bulk Create sets Design.batchId,
+      // always with the batch creator as the design's creator, so the delete
+      // above has already emptied this user's batches.
+      await tx.designBatch.deleteMany({ where: { createdById: userId } });
       await tx.comments.deleteMany({ where: { userId } });
       await tx.postCommentRead.deleteMany({ where: { userId } });
       await tx.oAuthAuthorization.deleteMany({ where: { userId } });
@@ -105,7 +109,7 @@ export class DeletionService {
 
       // Every RESTRICT FK to User is cleared above: UserOrganization, Comments,
       // PostCommentRead, OAuthAuthorization, FederationGrant, ApiKey, Design,
-      // AiDesignerSession. A new required User relation without
+      // DesignBatch, AiDesignerSession. A new required User relation without
       // onDelete: Cascade MUST be added here, or account deletion 500s.
       // Cascade-marked children (Session, UserProfile, NotificationPreference,
       // NotificationDigestQueue, PushToken, NotificationRead, CommsUserLink)
