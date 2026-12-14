@@ -1307,6 +1307,8 @@
   "upload_complete": "اكتمل الرفع",
   "upload_media": "رفع الوسائط",
   "uploaded_file_success": "تم رفع {{fileName}}.",
+  "upload_saved_to_folder": "تم الحفظ في \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "تم الحفظ في المجلد الذي بدأ منه الرفع",
   "upload_category_image": "صورة",
   "upload_category_video": "فيديو",
   "upload_category_audio": "صوت",

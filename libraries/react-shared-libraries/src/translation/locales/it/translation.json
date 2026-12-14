@@ -1298,6 +1298,8 @@
   "upload_complete": "Caricamento completato",
   "upload_media": "Carica contenuto multimediale",
   "uploaded_file_success": "{{fileName}} caricato.",
+  "upload_saved_to_folder": "Salvato in \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Salvato nella cartella in cui è iniziato il caricamento",
   "upload_category_image": "immagine",
   "upload_category_video": "video",
   "upload_category_audio": "audio",

@@ -1301,6 +1301,8 @@
   "upload_complete": "Загрузка завершена",
   "upload_media": "Загрузить медиа",
   "uploaded_file_success": "{{fileName}} загружен.",
+  "upload_saved_to_folder": "Сохранено в \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Сохранено в папке, где началась загрузка",
   "upload_category_image": "изображение",
   "upload_category_video": "видео",
   "upload_category_audio": "аудио",

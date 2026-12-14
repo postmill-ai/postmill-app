@@ -1298,6 +1298,8 @@
   "upload_complete": "Envio concluído",
   "upload_media": "Enviar mídia",
   "uploaded_file_success": "{{fileName}} enviado.",
+  "upload_saved_to_folder": "Salvo em \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Salvo na pasta onde o envio começou",
   "upload_category_image": "imagem",
   "upload_category_video": "vídeo",
   "upload_category_audio": "áudio",

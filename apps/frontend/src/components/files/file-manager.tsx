@@ -18,7 +18,7 @@ import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { childrenOf, findFolder, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -284,6 +284,11 @@ export const FileManager: FC<{
       ? resolveFolderPath(foldersData, urlSegments)
       : null
     : manualFolderId;
+  // The uploader echoes this in its "saved to…" notice when the user has
+  // navigated away before the assembly finishes (root has no folder row).
+  const selectedFolderName = selectedFolderId
+    ? findFolder(foldersData || [], selectedFolderId)?.name ?? null
+    : null;
 
   // Whichever way the folder changed — a click, a deep link, Back — the browse
   // state it belonged to is stale. Adjusting during render (rather than in an
@@ -764,6 +769,7 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
+                  folderName={selectedFolderName}
                   onUploadComplete={refresh}
                   variant="header"
                 />

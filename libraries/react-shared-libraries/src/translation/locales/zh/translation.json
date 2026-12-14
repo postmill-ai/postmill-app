@@ -1295,6 +1295,8 @@
   "upload_complete": "上传完成",
   "upload_media": "上传媒体",
   "uploaded_file_success": "{{fileName}} 已上传。",
+  "upload_saved_to_folder": "已保存到“{{folderName}}”",
+  "upload_saved_to_folder_unnamed": "已保存到开始上传时所在的文件夹",
   "upload_category_image": "图片",
   "upload_category_video": "视频",
   "upload_category_audio": "音频",

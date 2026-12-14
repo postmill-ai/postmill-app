@@ -1295,6 +1295,8 @@
   "upload_complete": "Yükleme tamamlandı",
   "upload_media": "Medya yükle",
   "uploaded_file_success": "{{fileName}} yüklendi.",
+  "upload_saved_to_folder": "\"{{folderName}}\" klasörüne kaydedildi",
+  "upload_saved_to_folder_unnamed": "Yüklemenin başladığı klasöre kaydedildi",
   "upload_category_image": "görsel",
   "upload_category_video": "video",
   "upload_category_audio": "ses",

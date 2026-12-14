@@ -46,8 +46,19 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: ({ label }: { label?: string }) => (
-    <div data-testid={label ? 'empty-uploader' : 'uploader'}>{label}</div>
+  FileUploader: ({
+    label,
+    folderName,
+  }: {
+    label?: string;
+    folderName?: string | null;
+  }) => (
+    <div
+      data-testid={label ? 'empty-uploader' : 'uploader'}
+      data-folder-name={folderName ?? ''}
+    >
+      {label}
+    </div>
   ),
 }));
 
@@ -171,6 +182,17 @@ describe('FileManager folders in the browse area', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
     expect(screen.queryByText('This folder is empty')).toBeNull();
+  });
+
+  it('hands the uploader the open folder’s name for its save notice', async () => {
+    navigation.pathname = '/files/Brand%20assets';
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('uploader').getAttribute('data-folder-name')).toBe(
+        'Brand assets'
+      )
+    );
   });
 
   it('shows the empty state only when there are neither folders nor files', async () => {

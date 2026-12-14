@@ -1324,6 +1324,8 @@
   "upload_complete": "Unggahan selesai",
   "upload_media": "Unggah media",
   "uploaded_file_success": "{{fileName}} berhasil diunggah.",
+  "upload_saved_to_folder": "Disimpan ke \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Disimpan ke folder tempat unggahan dimulai",
   "upload_category_image": "gambar",
   "upload_category_video": "video",
   "upload_category_audio": "audio",

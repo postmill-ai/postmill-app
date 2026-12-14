@@ -1295,6 +1295,8 @@
   "upload_complete": "Tải lên hoàn tất",
   "upload_media": "Tải lên phương tiện",
   "uploaded_file_success": "Đã tải lên {{fileName}}.",
+  "upload_saved_to_folder": "Đã lưu vào \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Đã lưu vào thư mục nơi bắt đầu tải lên",
   "upload_category_image": "hình ảnh",
   "upload_category_video": "video",
   "upload_category_audio": "âm thanh",

@@ -11,16 +11,19 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 
 export const FileUploader: FC<{
   folderId: string | null;
+  /** Display name of `folderId`, echoed in the completion notice. */
+  folderName?: string | null;
   onUploadComplete: () => void;
   variant?: 'default' | 'header';
   label?: string;
-}> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
+}> = ({ folderId, folderName, onUploadComplete, variant = 'default', label }) => {
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
 
   const uppy = useUppyUploader({
     folderId,
+    folderName,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async () => {
       onUploadComplete();

@@ -195,6 +195,12 @@ export function useUppyUploader(props: {
   onEnd: () => void;
   allowedFileTypes: string;
   folderId?: string | null;
+  /**
+   * Display name of {@link folderId}, used to tell the user where a finished
+   * upload was filed when they have since navigated to another folder. The
+   * library root has no folder row, so it stays null.
+   */
+  folderName?: string | null;
   preserveFilesOnError?: boolean;
   validateBeforeAdd?: boolean;
 }) {
@@ -204,6 +210,7 @@ export function useUppyUploader(props: {
     onFileUploadError,
     allowedFileTypes,
     folderId,
+    folderName,
     onStart,
     onEnd,
     preserveFilesOnError = false,
@@ -223,6 +230,12 @@ export function useUppyUploader(props: {
   const limitsRef = useRef<UploadLimits>(DEFAULT_LIMITS);
   const allowedFileTypesRef = useRef(allowedFileTypes);
   const folderIdRef = useRef(folderId);
+  const folderNameRef = useRef(folderName);
+  // Folder that was open when the batch started. The completion notice names
+  // the destination from the saved row's folderId; this snapshot only supplies
+  // that destination's display name after the user has navigated elsewhere.
+  const batchFolderIdRef = useRef<string>(folderId ?? '');
+  const batchFolderNameRef = useRef<string | null>(folderName ?? null);
   const callbacksRef = useRef({
     onUploadSuccess,
     onFileUploadSuccess,
@@ -242,6 +255,7 @@ export function useUppyUploader(props: {
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
+  folderNameRef.current = folderName;
   callbacksRef.current = {
     onUploadSuccess,
     onFileUploadSuccess,
@@ -341,6 +355,43 @@ export function useUppyUploader(props: {
       uppy.once('thumbnail:all-generated' as any, remove);
     };
 
+    // Results are filed where the upload started, so a user who opened another
+    // folder while it ran sees that folder refresh with no new rows. Say where
+    // the files actually landed. The save response carries the authoritative
+    // folderId (the server falls back to the root for a missing folder), so it
+    // is preferred over the requested folder; the snapshot only supplies the
+    // display name.
+    const reportFiledElsewhere = (
+      savedFiles: Array<{ folderId?: string | null } | null | undefined>
+    ) => {
+      const destinations = new Set(
+        savedFiles.map((file) => file?.folderId ?? '')
+      );
+      if (!savedFiles.length || destinations.size !== 1) return;
+      const [destinationId] = destinations;
+      if (destinationId === (folderIdRef.current ?? '')) return;
+
+      const destinationName =
+        destinationId === ''
+          ? tRef.current('all_files', 'All Files')
+          : destinationId === batchFolderIdRef.current
+            ? batchFolderNameRef.current
+            : null;
+      toastRef.current.show(
+        destinationName
+          ? tRef.current(
+              'upload_saved_to_folder',
+              'Saved to "{{folderName}}"',
+              { folderName: destinationName }
+            )
+          : tRef.current(
+              'upload_saved_to_folder_unnamed',
+              'Saved to the folder the upload started in'
+            ),
+        'success'
+      );
+    };
+
     uppy.addPreProcessor((fileIDs) => {
       return new Promise<void>((resolve, reject) => {
         const files = uppy.getFiles();
@@ -403,6 +454,8 @@ export function useUppyUploader(props: {
     });
     uppy.on('upload-start', () => {
       if (disposedRef.current) return;
+      batchFolderIdRef.current = folderIdRef.current ?? '';
+      batchFolderNameRef.current = folderNameRef.current ?? null;
       callbacksRef.current.onStart();
     });
     uppy.on('upload-retry', (file) => {
@@ -557,6 +610,7 @@ export function useUppyUploader(props: {
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {
+          reportFiledElsewhere(savedRows);
           for (const savedFile of savedRows) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
           }
@@ -568,7 +622,9 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      const savedFiles = sortedSuccessful.map((p) => p.response.body);
+      reportFiledElsewhere(savedFiles);
+      callbacksRef.current.onUploadSuccess(savedFiles);
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

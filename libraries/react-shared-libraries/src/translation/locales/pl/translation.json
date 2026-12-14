@@ -1332,6 +1332,8 @@
   "upload_complete": "Przesyłanie zakończone",
   "upload_media": "Prześlij multimedia",
   "uploaded_file_success": "Przesłano {{fileName}}.",
+  "upload_saved_to_folder": "Zapisano w \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Zapisano w folderze, w którym rozpoczęto przesyłanie",
   "upload_category_image": "obraz",
   "upload_category_video": "wideo",
   "upload_category_audio": "audio",

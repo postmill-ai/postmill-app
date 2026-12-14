@@ -1295,6 +1295,8 @@
   "upload_complete": "Upload abgeschlossen",
   "upload_media": "Medien hochladen",
   "uploaded_file_success": "{{fileName}} wurde hochgeladen.",
+  "upload_saved_to_folder": "Gespeichert in \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Gespeichert im Ordner, in dem der Upload begonnen hat",
   "upload_category_image": "Bild",
   "upload_category_video": "Video",
   "upload_category_audio": "Audio",

@@ -1334,6 +1334,8 @@
   "upload_complete": "Upload complete",
   "upload_media": "Upload media",
   "uploaded_file_success": "Uploaded {{fileName}}.",
+  "upload_saved_to_folder": "Saved to \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Saved to the folder the upload started in",
   "upload_category_image": "image",
   "upload_category_video": "video",
   "upload_category_audio": "audio",

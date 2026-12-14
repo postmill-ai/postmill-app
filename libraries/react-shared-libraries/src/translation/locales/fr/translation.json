@@ -1298,6 +1298,8 @@
   "upload_complete": "Téléversement terminé",
   "upload_media": "Téléverser un média",
   "uploaded_file_success": "{{fileName}} a été téléversé.",
+  "upload_saved_to_folder": "Enregistré dans « {{folderName}} »",
+  "upload_saved_to_folder_unnamed": "Enregistré dans le dossier où le téléversement a commencé",
   "upload_category_image": "image",
   "upload_category_video": "vidéo",
   "upload_category_audio": "audio",

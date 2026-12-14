@@ -1298,6 +1298,8 @@
   "upload_complete": "Subida completada",
   "upload_media": "Subir contenido multimedia",
   "uploaded_file_success": "Se subió {{fileName}}.",
+  "upload_saved_to_folder": "Guardado en \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Guardado en la carpeta donde comenzó la subida",
   "upload_category_image": "imagen",
   "upload_category_video": "vídeo",
   "upload_category_audio": "audio",

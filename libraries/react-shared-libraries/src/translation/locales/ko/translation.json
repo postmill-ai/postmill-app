@@ -1295,6 +1295,8 @@
   "upload_complete": "업로드 완료",
   "upload_media": "미디어 업로드",
   "uploaded_file_success": "{{fileName}}을(를) 업로드했습니다.",
+  "upload_saved_to_folder": "\"{{folderName}}\"에 저장되었습니다",
+  "upload_saved_to_folder_unnamed": "업로드가 시작된 폴더에 저장되었습니다",
   "upload_category_image": "이미지",
   "upload_category_video": "동영상",
   "upload_category_audio": "오디오",

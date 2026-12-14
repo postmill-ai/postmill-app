@@ -1324,6 +1324,8 @@
   "upload_complete": "Upload voltooid",
   "upload_media": "Media uploaden",
   "uploaded_file_success": "{{fileName}} geüpload.",
+  "upload_saved_to_folder": "Opgeslagen in \"{{folderName}}\"",
+  "upload_saved_to_folder_unnamed": "Opgeslagen in de map waarin de upload is begonnen",
   "upload_category_image": "afbeelding",
   "upload_category_video": "video",
   "upload_category_audio": "audio",
