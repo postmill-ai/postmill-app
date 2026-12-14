@@ -3183,6 +3183,7 @@
   "try_different_keyword": "请尝试其他关键词，或使用以下热门搜索。",
   "upload_target_removed": "此次上传所属的帖子已被删除，因此附件未添加到其他帖子。",
   "upload_failed": "上传失败",
+  "upload_finished_after_composer_closed": "编辑器关闭后上传已完成。您的媒体已保存到文件: {{files}}",
   "uploaded_n_files": "已上传 {{count}} 个文件",
   "uploading_ellipsis": "上传中…",
   "uploading_to_all_files": "正在上传到所有文件",

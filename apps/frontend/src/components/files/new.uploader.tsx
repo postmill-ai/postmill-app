@@ -239,6 +239,12 @@ export function useUppyUploader(props: {
   const toastRef = useRef(toast);
   const setLockedRef = useRef(setLocked);
   const tRef = useRef(t);
+  // A batch can still be uploading/saving when its host (the composer editor)
+  // unmounts. The Uppy instance deliberately outlives the component so the
+  // already-uploaded artifacts can still be persisted, but a callback owned by
+  // the unmounted host is no longer a valid delivery target: it would write
+  // into a reset store and report success to nobody.
+  const hostMountedRef = useRef(true);
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
@@ -275,6 +281,79 @@ export function useUppyUploader(props: {
       setLockedRef.current(false);
     };
   }, []);
+
+  useEffect(() => {
+    hostMountedRef.current = true;
+    return () => {
+      hostMountedRef.current = false;
+    };
+  }, []);
+
+  // Saved media whose host is gone must not vanish into the Files list without
+  // a trace. Name the files (first few, then a count) in a sticky notice that
+  // survives until dismissed and links straight to the Files page.
+  const notifySavedOutsideComposer = (savedMedia: any[]) => {
+    const names = savedMedia
+      .map((file) => file?.originalName || file?.name)
+      .filter(
+        (name): name is string =>
+          typeof name === 'string' && name.trim().length > 0
+      );
+    const shown = names.slice(0, 3);
+    const remaining = names.length - shown.length;
+    const namedFiles = shown.length
+      ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
+      : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: savedMedia.length,
+        });
+    const folderId = folderIdRef.current;
+    const href = folderId
+      ? `/files?folderId=${encodeURIComponent(folderId)}`
+      : '/files';
+
+    toastRef.current.show(
+      tRef.current(
+        'upload_finished_after_composer_closed',
+        'The upload finished after the composer closed. Saved to Files: {{files}}',
+        { files: namedFiles }
+      ),
+      'success',
+      href,
+      tRef.current('open_in_files', 'Open in Files'),
+      true
+    );
+  };
+
+  // Hand persisted media to the live host, or fall back to the sticky Files
+  // notice when the host is gone (or can no longer accept the batch).
+  // `notifyPerFile` is only for the Transloadit save path, where this is the
+  // first per-file callback; local uploads already fired it from upload-success.
+  const deliverSavedMedia = (
+    savedMedia: any[],
+    notifyPerFile = false
+  ) => {
+    if (!hostMountedRef.current) {
+      if (savedMedia.length > 0) {
+        notifySavedOutsideComposer(savedMedia);
+      }
+      return;
+    }
+
+    try {
+      if (notifyPerFile) {
+        for (const savedFile of savedMedia) {
+          callbacksRef.current.onFileUploadSuccess?.(savedFile);
+        }
+      }
+      callbacksRef.current.onUploadSuccess(savedMedia);
+    } catch {
+      // The host is mounted but could not accept the batch. The media rows are
+      // already persisted, so fall back to the same sticky Files notice.
+      if (savedMedia.length > 0) {
+        notifySavedOutsideComposer(savedMedia);
+      }
+    }
+  };
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -399,10 +478,12 @@ export function useUppyUploader(props: {
         setLockedRef.current(false);
         fileOrderIndex = 0;
       }
-      callbacksRef.current.onEnd();
+      if (hostMountedRef.current) {
+        callbacksRef.current.onEnd();
+      }
     });
     uppy.on('upload-start', () => {
-      if (disposedRef.current) return;
+      if (disposedRef.current || !hostMountedRef.current) return;
       callbacksRef.current.onStart();
     });
     uppy.on('upload-retry', (file) => {
@@ -427,7 +508,9 @@ export function useUppyUploader(props: {
         ),
       });
       if (!hasErrorInfo) uppy.info(message, 'error', 5000);
-      callbacksRef.current.onFileUploadError?.(file, message);
+      if (hostMountedRef.current) {
+        callbacksRef.current.onFileUploadError?.(file, message);
+      }
     });
     uppy.on('complete', async (result) => {
       // The owning editor can be gone by the time a slow upload finishes
@@ -436,7 +519,9 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
-      callbacksRef.current.onEnd();
+      if (hostMountedRef.current) {
+        callbacksRef.current.onEnd();
+      }
       // Sort results by original add order to maintain file sequence
       const sortedSuccessful = [...result.successful].sort((a, b) => {
         const orderA = +((a.meta as any)?.addedOrder ?? 0);
@@ -522,7 +607,6 @@ export function useUppyUploader(props: {
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
 
-        if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
@@ -557,10 +641,7 @@ export function useUppyUploader(props: {
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
-          }
-          callbacksRef.current.onUploadSuccess(savedRows);
+          deliverSavedMedia(savedRows, true);
         }
         return;
       }
@@ -568,7 +649,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      deliverSavedMedia(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore
@@ -581,7 +662,9 @@ export function useUppyUploader(props: {
         isPaused: false,
       });
       if (transloaditRef.current.length === 0) {
-        callbacksRef.current.onFileUploadSuccess?.(response.body, file);
+        if (hostMountedRef.current) {
+          callbacksRef.current.onFileUploadSuccess?.(response.body, file);
+        }
         // Uppy's single-file retryUpload does not emit `complete`.
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);

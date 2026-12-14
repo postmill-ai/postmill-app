@@ -3212,6 +3212,7 @@
   "try_different_keyword": "Probeer een ander trefwoord of een van deze populaire zoekopdrachten.",
   "upload_target_removed": "De post waar deze upload bij hoorde is verwijderd, dus de bijlage is niet aan een andere post toegevoegd.",
   "upload_failed": "Uploaden mislukt",
+  "upload_finished_after_composer_closed": "De upload is voltooid nadat de editor was gesloten. Je media is opgeslagen in Bestanden: {{files}}",
   "uploaded_n_files": "{{count}} bestand geüpload",
   "uploading_ellipsis": "Uploaden…",
   "uploading_to_all_files": "Uploaden naar Alle bestanden",

@@ -1,0 +1,384 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A batch can outlive its composer. These tests keep one fake Uppy instance so
+// a `complete` event can be emitted after the host hook has unmounted, which is
+// exactly the situation the uploader has to handle without a live host.
+const h = vi.hoisted(() => ({
+  instances: [] as any[],
+  transloadit: [] as string[],
+  folderId: null as string | null,
+  fetch: null as null | ((url: string, init?: any) => Promise<any>),
+  locked: false,
+  toasts: [] as any[][],
+}));
+
+vi.mock('@uppy/core', () => {
+  class FakeUppy {
+    handlers = new Map<string, ((...args: any[]) => any)[]>();
+    files: Record<string, any> = {};
+    counter = 0;
+
+    constructor() {
+      h.instances.push(this);
+    }
+
+    on(event: string, handler: (...args: any[]) => any) {
+      const list = this.handlers.get(event) || [];
+      list.push(handler);
+      this.handlers.set(event, list);
+      return this;
+    }
+
+    emit(event: string, ...args: any[]) {
+      return Promise.all(
+        (this.handlers.get(event) || []).map((handler) => handler(...args))
+      );
+    }
+
+    addPreProcessor() {}
+    use() {}
+    setOptions() {}
+    setFileMeta() {}
+    setFileState() {}
+    setState() {}
+    iteratePlugins() {}
+    once(event: string, handler: (...args: any[]) => any) {
+      this.on(event, handler);
+    }
+    log() {}
+    info() {}
+
+    getFiles() {
+      return Object.values(this.files);
+    }
+
+    getState() {
+      return { files: this.files };
+    }
+
+    addFile(file: any) {
+      const id = file.id || `file-${++this.counter}`;
+      const stored = { ...file, id };
+      this.files[id] = stored;
+      this.emit('file-added', stored);
+      return id;
+    }
+
+    removeFile(id: string) {
+      const file = this.files[id];
+      if (!file) return;
+      delete this.files[id];
+      this.emit('file-removed', file);
+    }
+
+    clear() {
+      this.files = {};
+    }
+  }
+
+  return { default: FakeUppy, BasePlugin: class {} };
+});
+
+vi.mock('@uppy/compressor', () => ({
+  default: class Compressor {
+    prepareUpload() {}
+  },
+}));
+vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
+  getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
+}));
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => ({
+    backendUrl: 'http://backend.test',
+    disableImageCompression: true,
+    transloadit: h.transloadit,
+  }),
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({
+    show: (...args: any[]) => {
+      h.toasts.push(args);
+    },
+  }),
+}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string, params?: Record<string, any>) => {
+    let text = fallback || key;
+    for (const [name, value] of Object.entries(params || {})) {
+      text = text.replaceAll(`{{${name}}}`, String(value));
+    }
+    return text;
+  },
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => h.fetch,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: (selector: (state: any) => any) =>
+    selector({
+      setLocked: (locked: boolean) => {
+        h.locked = locked;
+      },
+    }),
+}));
+
+import { useUppyUploader } from './new.uploader';
+
+const NOTICE_PREFIX =
+  'The upload finished after the composer closed. Saved to Files: ';
+
+const file = (name: string) => ({ name, size: 10, type: 'image/png' });
+
+const localComplete = (id: string, name: string, order = 0) => ({
+  successful: [
+    {
+      id,
+      meta: { addedOrder: String(order) },
+      response: { body: { id: `media-${name}`, name } },
+    },
+  ],
+  failed: [],
+});
+
+const transloaditComplete = (id: string, name: string, order = 0) =>
+  multiTransloaditComplete([{ id, name, order }]);
+
+const multiTransloaditComplete = (
+  entries: { id: string; name: string; order?: number }[]
+) => ({
+  successful: entries.map(({ id, name, order = 0 }) => ({
+    id,
+    meta: { addedOrder: String(order) },
+    response: { body: {} },
+  })),
+  failed: [],
+  transloadit: [
+    {
+      results: {
+        ':original': entries.map(({ name, order = 0 }) => ({
+          url: `https://cdn.test/${name}`,
+          name,
+          user_meta: { addedOrder: String(order) },
+        })),
+      },
+    },
+  ],
+});
+
+const rendered = () => {
+  const onUploadSuccess = vi.fn();
+  const onFileUploadSuccess = vi.fn();
+  const onFileUploadError = vi.fn();
+  const onEnd = vi.fn();
+  const onStart = vi.fn();
+  const hook = renderHook(() =>
+    useUppyUploader({
+      onUploadSuccess,
+      onFileUploadSuccess,
+      onFileUploadError,
+      onStart,
+      onEnd,
+      allowedFileTypes: 'image/*',
+      folderId: h.folderId,
+    })
+  );
+  return {
+    ...hook,
+    uppy: h.instances[0],
+    onUploadSuccess,
+    onFileUploadSuccess,
+    onFileUploadError,
+    onEnd,
+    onStart,
+  };
+};
+
+const queue = (uppy: any, name: string) => {
+  let id = '';
+  act(() => {
+    id = uppy.addFile(file(name));
+  });
+  return id;
+};
+
+beforeEach(() => {
+  h.instances = [];
+  h.transloadit = [];
+  h.folderId = null;
+  h.locked = false;
+  h.toasts = [];
+  h.fetch = vi.fn((url: string, init?: any) => {
+    if (url === '/files/limits') {
+      return Promise.resolve({ json: async () => ({}) });
+    }
+    if (url === '/files/save-media') {
+      const body = JSON.parse(init?.body ?? '{}');
+      return Promise.resolve({
+        json: async () => ({
+          id: `media-${body.name}`,
+          name: body.name,
+          originalName: body.originalName,
+          path: `/uploads/${body.name}`,
+          type: 'image',
+        }),
+      });
+    }
+    return Promise.resolve({ json: async () => ({}) });
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('useUppyUploader when the composer unmounts mid-batch', () => {
+  it('still hands a completed local batch to a mounted host and shows no notice', async () => {
+    const { uppy, onUploadSuccess } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png'));
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toasts).toHaveLength(0);
+    expect(h.locked).toBe(false);
+  });
+
+  it('does not call the stale host callback and shows a sticky notice naming the saved file after unmount', async () => {
+    h.transloadit = ['transloadit-key'];
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd, onStart, unmount } =
+      rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    expect(h.locked).toBe(true);
+
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    // The saved row exists in Files, but the unmounted editor must not be
+    // treated as a delivery target.
+    expect(h.fetch).toHaveBeenCalledWith('/files/save-media', expect.anything());
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        `${NOTICE_PREFIX}a.png`,
+        'success',
+        '/files',
+        'Open in Files',
+        true,
+      ],
+    ]);
+    expect(h.locked).toBe(false);
+  });
+
+  it('names up to three saved files and counts the rest', async () => {
+    h.transloadit = ['transloadit-key'];
+    const { uppy, unmount } = rendered();
+    await act(async () => {});
+
+    const names = ['a.png', 'b.png', 'c.png', 'd.png'];
+    const entries = names.map((name, index) => ({
+      id: queue(uppy, name),
+      name,
+      order: index,
+    }));
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', multiTransloaditComplete(entries));
+    });
+
+    expect(h.toasts[0][0]).toBe(
+      `${NOTICE_PREFIX}a.png, b.png, c.png (+1)`
+    );
+    expect(h.toasts[0][4]).toBe(true);
+  });
+
+  it('gives the Files notice the batch folder when there is one', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'folder 1';
+    const { uppy, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(h.toasts).toEqual([
+      [
+        expect.any(String),
+        'success',
+        '/files?folderId=folder%201',
+        'Open in Files',
+        true,
+      ],
+    ]);
+  });
+
+  it('shows the same notice when a mounted host throws while accepting saved media', async () => {
+    h.transloadit = ['transloadit-key'];
+    const { uppy, onUploadSuccess } = rendered();
+    onUploadSuccess.mockImplementation(() => {
+      throw new Error('composer is gone');
+    });
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toasts).toEqual([
+      [
+        `${NOTICE_PREFIX}a.png`,
+        'success',
+        '/files',
+        'Open in Files',
+        true,
+      ],
+    ]);
+    expect(h.locked).toBe(false);
+  });
+
+  it('covers the release-base local completion path after unmount', async () => {
+    const { uppy, onUploadSuccess, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        `${NOTICE_PREFIX}a.png`,
+        'success',
+        '/files',
+        'Open in Files',
+        true,
+      ],
+    ]);
+    expect(h.locked).toBe(false);
+  });
+});

@@ -3212,6 +3212,7 @@
   "try_different_keyword": "Coba kata kunci lain atau salah satu pencarian populer ini.",
   "upload_target_removed": "Posting tempat unggahan ini berasal telah dihapus, jadi lampiran tidak ditambahkan ke posting lain.",
   "upload_failed": "Unggahan gagal",
+  "upload_finished_after_composer_closed": "Unggahan selesai setelah editor ditutup. Media Anda disimpan di File: {{files}}",
   "uploaded_n_files": "{{count}} file diunggah",
   "uploading_ellipsis": "Mengunggah…",
   "uploading_to_all_files": "Mengunggah ke Semua file",
