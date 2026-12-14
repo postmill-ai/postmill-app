@@ -7,6 +7,7 @@ import { NO_CAMPAIGN_FILTER } from './calendar/model';
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   mutateBrands: vi.fn(),
+  posts: [] as any[],
   brands: [
     {
       id: 'brand-1',
@@ -42,7 +43,7 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 vi.mock('swr', () => ({
   default: (key: string) => ({
     data: key.startsWith('/posts-')
-      ? { posts: [], comments: [] }
+      ? { posts: mocks.posts, comments: [] }
       : key === 'undated-drafts'
       ? [{ id: 'undated-1', campaignId: null, tags: [] }]
       : [],
@@ -66,12 +67,16 @@ const Consumer = () => {
     <div>
       <span data-testid="timezone">{calendar.timezone}</span>
       <span data-testid="brand">{calendar.activeBrandId}</span>
+      <span data-testid="posts">
+        {calendar.posts.map((post) => post.id).join(',')}
+      </span>
       <span data-testid="undated-posts">
         {calendar.undatedPosts.map((post) => post.id).join(',')}
       </span>
       <button onClick={() => calendar.setCampaignFilter([NO_CAMPAIGN_FILTER])}>
         No campaign
       </button>
+      <button onClick={() => calendar.setRecurringOnly(true)}>Recurring only</button>
       <button onClick={() => calendar.setActiveBrandId('brand-2')}>Second brand</button>
       <button onClick={() => void calendar.setTimezone('Asia/Manila')}>Save zone</button>
     </div>
@@ -141,4 +146,29 @@ describe('CalendarWeekProvider undated draft campaign filters', () => {
     fireEvent.click(screen.getByText('No campaign'));
     expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
   });
+});
+
+describe('CalendarWeekProvider recurring filter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([-3, 0])(
+    'excludes a stored interval of %i days and keeps positive intervals',
+    (intervalInDays) => {
+      mocks.posts = [
+        { id: 'nonpositive', intervalInDays, campaignId: null, tags: [] },
+        { id: 'positive', intervalInDays: 7, campaignId: null, tags: [] },
+      ];
+      render(
+        <CalendarWeekProvider integrations={[]}>
+          <Consumer />
+        </CalendarWeekProvider>
+      );
+
+      fireEvent.click(screen.getByText('Recurring only'));
+
+      expect(screen.getByTestId('posts').textContent).toBe('positive');
+    }
+  );
 });

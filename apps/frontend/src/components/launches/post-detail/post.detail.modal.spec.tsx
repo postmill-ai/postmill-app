@@ -1437,6 +1437,20 @@ describe('PostDetailModal', () => {
       expect(screen.queryByText('Recurring')).toBeNull();
     });
 
+    it.each([-3, 0])(
+      'omits the recurring row for a stored interval of %i days',
+      (intervalInDays) => {
+        stubData({
+          postData: detailsPost({ intervalInDays }),
+          analyticsData: baseAnalyticsData(),
+        });
+        render(<PostDetailModal postId="post-1" />);
+
+        expect(screen.queryByText('Recurring')).toBeNull();
+        expect(screen.queryByText('Repeats every {{count}} days')).toBeNull();
+      }
+    );
+
     it('renders the creator avatar + name when createdById resolves via the team', () => {
       stubData({
         postData: detailsPost({ createdById: 'user-9' }),

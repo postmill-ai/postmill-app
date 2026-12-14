@@ -130,7 +130,7 @@ interface StoreState {
   setTab: (tab: 0 | 1) => void;
   setHide: (hide: boolean) => void;
   setDate: (date: dayjs.Dayjs) => void;
-  setRepeater: (repeater: number) => void;
+  setRepeater: (repeater: number | undefined) => void;
   setTags: (tags: { label: string; value: string }[]) => void;
   setIsCreateSet: (isCreateSet: boolean) => void;
   setTotalChars?: (totalChars: number) => void;
@@ -678,7 +678,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       date,
     })),
-  setRepeater: (repeater: number) =>
+  setRepeater: (repeater: number | undefined) =>
     set((state) => ({
       repeater,
     })),

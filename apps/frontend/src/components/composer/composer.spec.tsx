@@ -49,9 +49,14 @@ const existingData = {
   ],
 };
 
-const renderComposer = () =>
+const renderComposer = (intervalInDays?: number) =>
   render(
-    <ExistingDataContextProvider value={existingData}>
+    <ExistingDataContextProvider
+      value={{
+        ...existingData,
+        posts: existingData.posts.map((post) => ({ ...post, intervalInDays })),
+      }}
+    >
       <Composer allIntegrations={[channel]} integrations={[channel]} />
     </ExistingDataContextProvider>
   );
@@ -126,5 +131,22 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  it.each([-3, 0])(
+    'loads a stored interval of %i days as no repeat',
+    async (intervalInDays) => {
+      renderComposer(intervalInDays);
+
+      await expectLoadedPost();
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
+
+  it('preserves a positive stored repeat interval', async () => {
+    renderComposer(7);
+
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
   });
 });
