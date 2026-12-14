@@ -44,6 +44,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
+import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -2811,8 +2812,16 @@ export const createDesignerStore = (
         // (filters, scale, position…), or the whole inspector goes dead.
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
-        if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const freezeAtMs = Math.max(0, patched.freezeAtMs ?? clip.freezeAtMs ?? 0);
+        const timingEdited = updates.startMs !== undefined || updates.endMs !== undefined;
+        const freezeEdited = Object.prototype.hasOwnProperty.call(updates, 'freezeAtMs');
+        if (timingEdited) {
+          // A freeze written in the same update is the value the timing must
+          // reserve room for; otherwise the clip's current freeze still applies.
+          // An explicit `freezeAtMs: undefined` clears it before the base end is
+          // clamped, so clearing a freeze can also extend the clip in one edit.
+          const freezeAtMs = freezeEdited
+            ? Math.max(0, updates.freezeAtMs ?? 0)
+            : Math.max(0, clip.freezeAtMs ?? 0);
           // The freeze tail is visible content: the BASE end must leave room
           // for it inside the composition. A move that would overflow is
           // shifted back as a whole (keeping its duration); an edge trim is
@@ -2880,6 +2889,22 @@ export const createDesignerStore = (
               };
             }
           }
+        }
+        // Clamp only when the update writes the freeze field. Timeline drags
+        // edit start/end on every pointer move and resolve collisions at the
+        // drop, so re-clamping an existing freeze per tick would shrink and
+        // lose it mid-drag — a later position could not restore it.
+        if (freezeEdited) {
+          const boundedFreezeAtMs = clampFreezeAtMs(
+            Math.max(0, updates.freezeAtMs ?? 0),
+            { id: clip.id, endMs: patched.endMs ?? clip.endMs },
+            track.clips,
+            vo.durationMs
+          );
+          patched = {
+            ...patched,
+            freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
+          };
         }
         // Linked-by-default across video variants: content/style updates
         // propagate to same-originId clips on the other outputs; geometry and
