@@ -745,6 +745,7 @@
   "edit_autopost": "自動投稿を編集",
   "add_autopost_title": "自動投稿を追加",
   "webhook_deleted_successfully": "Webhookが正常に削除されました",
+  "webhook_delete_failed": "Webhookを削除できませんでした",
   "all_integrations": "すべての連携",
   "specific_integrations": "特定の連携",
   "post_on_next_available_slot": "次の利用可能なスロットで投稿",

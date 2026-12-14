@@ -751,6 +751,7 @@
   "edit_autopost": "Редактировать автопост",
   "add_autopost_title": "Добавить автопост",
   "webhook_deleted_successfully": "Вебхук успешно удалён",
+  "webhook_delete_failed": "Не удалось удалить вебхук",
   "all_integrations": "Все интеграции",
   "specific_integrations": "Конкретные интеграции",
   "post_on_next_available_slot": "Опубликовать в следующем доступном слоте",

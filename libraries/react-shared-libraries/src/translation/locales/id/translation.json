@@ -746,6 +746,7 @@
   "edit_autopost": "Edit autopost",
   "add_autopost_title": "Tambahkan autopost",
   "webhook_deleted_successfully": "Webhook berhasil dihapus",
+  "webhook_delete_failed": "Tidak dapat menghapus webhook",
   "all_integrations": "Semua integrasi",
   "specific_integrations": "Integrasi tertentu",
   "post_on_next_available_slot": "Posting pada slot tersedia berikutnya",

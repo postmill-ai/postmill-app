@@ -745,6 +745,7 @@
   "edit_autopost": "Autopost bearbeiten",
   "add_autopost_title": "Autopost hinzufügen",
   "webhook_deleted_successfully": "Webhook erfolgreich gelöscht",
+  "webhook_delete_failed": "Webhook konnte nicht gelöscht werden",
   "all_integrations": "Alle Integrationen",
   "specific_integrations": "Spezifische Integrationen",
   "post_on_next_available_slot": "Im nächsten verfügbaren Zeitfenster posten",

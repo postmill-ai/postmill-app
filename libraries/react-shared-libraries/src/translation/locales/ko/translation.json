@@ -745,6 +745,7 @@
   "edit_autopost": "자동 게시 수정",
   "add_autopost_title": "자동 게시 추가",
   "webhook_deleted_successfully": "웹훅이 성공적으로 삭제되었습니다",
+  "webhook_delete_failed": "웹훅을 삭제할 수 없습니다",
   "all_integrations": "모든 통합",
   "specific_integrations": "특정 통합",
   "post_on_next_available_slot": "다음 사용 가능한 시간에 게시",

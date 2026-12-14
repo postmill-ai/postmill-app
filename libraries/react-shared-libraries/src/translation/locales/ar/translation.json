@@ -757,6 +757,7 @@
   "edit_autopost": "تعديل النشر التلقائي",
   "add_autopost_title": "إضافة نشر تلقائي",
   "webhook_deleted_successfully": "تم حذف الويب هوك بنجاح",
+  "webhook_delete_failed": "تعذّر حذف الويب هوك",
   "all_integrations": "جميع التكاملات",
   "specific_integrations": "تكاملات محددة",
   "post_on_next_available_slot": "النشر في أول وقت متاح",

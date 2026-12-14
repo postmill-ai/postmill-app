@@ -746,6 +746,7 @@
   "edit_autopost": "Autopost bewerken",
   "add_autopost_title": "Autopost toevoegen",
   "webhook_deleted_successfully": "Webhook verwijderd",
+  "webhook_delete_failed": "Webhook kon niet worden verwijderd",
   "all_integrations": "Alle integraties",
   "specific_integrations": "Specifieke integraties",
   "post_on_next_available_slot": "Posten in het volgende beschikbare tijdslot",

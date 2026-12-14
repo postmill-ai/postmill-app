@@ -745,6 +745,7 @@
   "edit_autopost": "Chỉnh sửa tự động đăng",
   "add_autopost_title": "Thêm tự động đăng",
   "webhook_deleted_successfully": "Đã xóa webhook thành công",
+  "webhook_delete_failed": "Không thể xóa webhook",
   "all_integrations": "Tất cả tích hợp",
   "specific_integrations": "Tích hợp cụ thể",
   "post_on_next_available_slot": "Đăng vào khung giờ tiếp theo có sẵn",

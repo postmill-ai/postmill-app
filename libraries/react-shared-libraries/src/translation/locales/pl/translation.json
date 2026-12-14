@@ -754,6 +754,7 @@
   "edit_autopost": "Edytuj autopost",
   "add_autopost_title": "Dodaj autopost",
   "webhook_deleted_successfully": "Webhook został usunięty",
+  "webhook_delete_failed": "Nie udało się usunąć webhooka",
   "all_integrations": "Wszystkie integracje",
   "specific_integrations": "Wybrane integracje",
   "post_on_next_available_slot": "Opublikuj w najbliższym wolnym przedziale",
