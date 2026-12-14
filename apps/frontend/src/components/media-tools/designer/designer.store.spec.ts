@@ -111,6 +111,40 @@ describe('createDesignerStore', () => {
     expect(state.isUserNamed).toBe(false);
   });
 
+  it('marks accepted guide mutations dirty without adding history', () => {
+    const store = createDesignerStore();
+    const historyLength = store.getState().history.length;
+    const output = () => store.getState().doc.outputs[0] as DesignerOutput;
+
+    store.getState().addGuide('x', 100);
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides?.x).toEqual([100]);
+
+    store.getState().markSaved();
+    store.getState().moveGuide('x', 0, 200);
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides?.x).toEqual([200]);
+
+    store.getState().markSaved();
+    store.getState().moveGuide('x', 0, null);
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides?.x).toEqual([]);
+
+    store.getState().markSaved();
+    store.getState().addGuide('y', 300);
+    store.getState().markSaved();
+    store.getState().clearGuides();
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides).toEqual({ x: [], y: [] });
+    expect(store.getState().history).toHaveLength(historyLength);
+
+    store.getState().markSaved();
+    const doc = store.getState().doc;
+    store.getState().moveGuide('x', 0, 400);
+    expect(store.getState().doc).toBe(doc);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('marks the design as user-named only on an explicit rename', () => {
     const store = createDesignerStore();
     act(() => store.getState().setDesignName('Generated default'));
