@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiRagRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-rag/ai-rag.repository';
 import { OrgDefaultModelRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-default-model.repository';
@@ -9,6 +9,7 @@ import { SCOPE_TO_CATEGORY } from '../defaults/default-categories';
 import { BudgetService } from './budget.service';
 import { BudgetExceeded } from './errors';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { PgVectorStoreAdapter } from '../rag/pgvector.adapter';
 import { QdrantVectorStoreAdapter } from '../rag/qdrant.adapter';
 import { PineconeVectorStoreAdapter } from '../rag/pinecone.adapter';
@@ -899,12 +900,57 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       : { ok: false, error: 'pgvector extension is not available in PostgreSQL' };
   }
 
-  async onModuleInit(): Promise<void> {
-    this._startWorker();
+  onModuleInit(): void {
+    // The liveness key must exist before the first pop: peers use it to tell
+    // this worker's in-flight list from a crashed worker's leftover list.
+    this._startHeartbeat();
+    // Recovery is best-effort and must not block application boot when Redis is
+    // unreachable. The worker starts once recovery has finished (or failed).
+    this._recoveryPromise = this._recoverOrphanedJobs(true)
+      .catch((err) => {
+        this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+      })
+      .finally(() => {
+        this._startWorker();
+        this._startRecoveryTimer();
+      });
   }
 
   async onModuleDestroy(): Promise<void> {
+    this._shuttingDown = true;
     this._workerRunning = false;
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = undefined;
+    }
+    if (this._heartbeatTimer) {
+      clearInterval(this._heartbeatTimer);
+      this._heartbeatTimer = undefined;
+    }
+    if (this._recoveryTimer) {
+      clearInterval(this._recoveryTimer);
+      this._recoveryTimer = undefined;
+    }
+
+    // Stop taking new jobs, then give the one in flight a bounded chance to
+    // finish. Only after the job settles (or is safely requeued) may the
+    // worker's connection close: closing it first would leave the item in the
+    // worker's processing list with no lrem/requeue.
+    const inFlight = this._inFlightItem;
+    const drained = inFlight ? await this._waitForInFlight(this._shutdownGraceMs) : true;
+    if (!drained && inFlight) {
+      try {
+        await this._requeue(inFlight);
+        this._logger.warn(
+          `RAG worker shutdown timed out after ${this._shutdownGraceMs}ms; requeued ${this._sourceLabel(inFlight)}`,
+        );
+      } catch (err) {
+        this._logger.error(
+          `RAG worker shutdown could not requeue the in-flight job: ${(err as Error).message}`,
+        );
+      }
+    }
+
     // Closing the duplicate client unblocks any in-flight BRPOP so the worker
     // loop can exit instead of hanging on shutdown.
     try {
@@ -912,22 +958,153 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // Ignore shutdown races.
     }
-    try {
-      await this._workerPromise;
-    } catch {
-      // Ignore worker errors during shutdown.
+    if (drained) {
+      try {
+        await this._workerPromise;
+      } catch {
+        // Ignore worker errors during shutdown.
+      }
+    } else {
+      // The job is still running and has already been requeued. Do not block
+      // shutdown on it; the process is about to exit.
+      void this._workerPromise?.catch(() => undefined);
     }
   }
 
   private _workerRunning = false;
+  private _shuttingDown = false;
   private _workerDelayMs = 2000;
+  private _shutdownGraceMs = 15_000;
+  private _restartTimer?: ReturnType<typeof setTimeout>;
+  private _heartbeatTimer?: ReturnType<typeof setInterval>;
+  private _recoveryTimer?: ReturnType<typeof setInterval>;
+  private _inFlightItem: string | null = null;
+  private _inFlightDone: Promise<void> = Promise.resolve();
+  private _markInFlightDone: (() => void) | null = null;
+  private readonly _workerId = randomUUID();
   private readonly _QUEUE_KEY = 'rag:index:queue';
-  private readonly _PROCESSING_KEY = 'rag:index:processing';
+  private readonly _LEGACY_PROCESSING_KEY = 'rag:index:processing';
+  private readonly _PROCESSING_PREFIX = 'rag:index:processing:worker:';
+  private readonly _PROCESSING_KEY = `${this._PROCESSING_PREFIX}${this._workerId}`;
+  private readonly _WORKER_KEY_PREFIX = 'rag:index:worker:';
+  private readonly _WORKER_KEY = `${this._WORKER_KEY_PREFIX}${this._workerId}`;
+  private readonly _WORKER_KEY_TTL_SEC = 30;
+  private readonly _HEARTBEAT_INTERVAL_MS = 10_000;
+  private readonly _RECOVERY_INTERVAL_MS = 60_000;
+  private readonly _RECOVERY_LOCK_KEY = 'rag:index:processing:recovery';
+  private readonly _RECOVERY_LOCK_TTL_SEC = 30;
   private readonly _workerRedis = ioRedis.duplicate();
   private _workerPromise?: Promise<void>;
+  private _recoveryPromise?: Promise<void>;
+
+  // Every worker owns a private processing list and a short-lived liveness
+  // key. A crashed or stopped worker's key expires, which lets a peer tell its
+  // leftover list apart from a live worker's in-flight job. Recovery requeues
+  // only lists whose liveness key is gone, so a rolling deploy or scale-out
+  // never requeues work another replica is still running.
+  private _startHeartbeat(): void {
+    const renew = () => {
+      ioRedis
+        .set(this._WORKER_KEY, '1', 'EX', this._WORKER_KEY_TTL_SEC)
+        .catch((err) => {
+          this._logger.warn(`RAG worker heartbeat failed: ${(err as Error).message}`);
+        });
+    };
+    renew();
+    this._heartbeatTimer = setInterval(renew, this._HEARTBEAT_INTERVAL_MS);
+    this._heartbeatTimer.unref?.();
+  }
+
+  private _startRecoveryTimer(): void {
+    if (this._recoveryTimer || this._shuttingDown) return;
+    this._recoveryTimer = setInterval(() => {
+      // A worker that crashed moments before a fast restart still had a live
+      // liveness key at boot, so boot recovery skipped its list. Keep sweeping:
+      // a crashed replica never runs boot recovery itself.
+      this._recoverOrphanedJobs(false).catch((err) => {
+        this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+      });
+    }, this._RECOVERY_INTERVAL_MS);
+    this._recoveryTimer.unref?.();
+  }
+
+  private async _orphanedProcessingKeys(): Promise<string[]> {
+    const orphaned: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, keys] = await ioRedis.scan(
+        cursor,
+        'MATCH',
+        `${this._PROCESSING_PREFIX}*`,
+        'COUNT',
+        100,
+      );
+      cursor = next;
+      for (const key of keys) {
+        if (key === this._PROCESSING_KEY) continue;
+        const workerId = key.slice(this._PROCESSING_PREFIX.length);
+        if (!workerId) continue;
+        if (await ioRedis.exists(`${this._WORKER_KEY_PREFIX}${workerId}`)) continue;
+        orphaned.push(key);
+      }
+    } while (cursor !== '0');
+    return orphaned;
+  }
+
+  // Recovery runs on the shared client: the periodic sweep overlaps the worker's
+  // BRPOPLPUSH, and a command sent on the blocked worker connection waits for
+  // the pop to time out. SCAN, EXISTS and RPOPLPUSH never block, so the shared
+  // client is safe.
+  //
+  // Move orphaned processing items back to the queue. The short distributed
+  // lock keeps the sweep single-flight, so concurrent recoverers do not drain
+  // the same processing list. Requeued jobs are idempotent: versioned index
+  // writes no-op when a newer submission won, and versioned deletes only touch
+  // points at or below their captured version.
+  private async _recoverOrphanedJobs(includeLegacy = false): Promise<void> {
+    let owner: string | null;
+    try {
+      owner = await acquireLockWithOwner(this._RECOVERY_LOCK_KEY, this._RECOVERY_LOCK_TTL_SEC);
+    } catch (err) {
+      this._logger.warn(`RAG worker recovery lock failed: ${(err as Error).message}`);
+      return;
+    }
+    if (!owner) {
+      this._logger.debug('RAG worker recovery skipped: another replica holds the lock');
+      return;
+    }
+
+    try {
+      const orphaned = await this._orphanedProcessingKeys();
+      const keys = includeLegacy
+        ? [this._LEGACY_PROCESSING_KEY, ...orphaned]
+        : orphaned;
+      let requeued = 0;
+      for (const key of keys) {
+        for (;;) {
+          const item = await ioRedis.rpoplpush(key, this._QUEUE_KEY);
+          if (!item) break;
+          requeued += 1;
+        }
+      }
+      if (requeued > 0) {
+        this._logger.warn(
+          `Requeued ${requeued} RAG index job(s) left in an orphaned processing list by a previous run`,
+        );
+      }
+    } catch (err) {
+      this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+    } finally {
+      try {
+        await releaseLock(this._RECOVERY_LOCK_KEY, owner);
+      } catch {
+        // The lock TTL will reclaim it.
+      }
+    }
+  }
 
   private async _startWorker(): Promise<void> {
-    if (this._workerRunning) return;
+    if (this._workerRunning || this._shuttingDown) return;
     this._workerRunning = true;
 
     // Drain the queue on a dedicated duplicate Redis client using a blocking
@@ -936,8 +1113,56 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     this._workerPromise = this._runWorker().catch((err) => {
       this._logger.error(`RAG worker crashed: ${err.message}`);
       this._workerRunning = false;
-      setTimeout(() => this._startWorker(), 10_000);
+      if (this._shuttingDown) return;
+      this._restartTimer = setTimeout(() => {
+        this._restartTimer = undefined;
+        this._startWorker();
+      }, 10_000);
+      this._restartTimer.unref?.();
     });
+  }
+
+  private _beginInFlight(item: string): void {
+    this._inFlightItem = item;
+    this._inFlightDone = new Promise<void>((resolve) => {
+      this._markInFlightDone = resolve;
+    });
+  }
+
+  private _endInFlight(): void {
+    this._inFlightItem = null;
+    const resolve = this._markInFlightDone;
+    this._markInFlightDone = null;
+    resolve?.();
+  }
+
+  private async _waitForInFlight(timeoutMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this._inFlightDone.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async _requeue(item: string): Promise<void> {
+    await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+    await this._workerRedis.lpush(this._QUEUE_KEY, item);
+  }
+
+  private _sourceLabel(item: string): string {
+    try {
+      const job = JSON.parse(item);
+      return `${job.sourceType}:${job.sourceId}`;
+    } catch {
+      return 'unknown item';
+    }
   }
 
   private async _runWorker(): Promise<void> {
@@ -963,54 +1188,65 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      const job = JSON.parse(item);
+      if (this._shuttingDown) {
+        // Shutdown began while we were blocked in BRPOPLPUSH. Do not start the
+        // popped job: it stays in this worker's processing list, and recovery
+        // requeues it once this worker's liveness key expires.
+        return;
+      }
+
+      this._beginInFlight(item);
       try {
-        if (job.kind === 'delete-source') {
-          // Removal jobs are idempotent and retried until the external store
-          // accepts the delete (or the deployment no longer uses one). Jobs
-          // queued before versioning existed have no indexVersion and keep the
-          // unfiltered delete; newer jobs only remove points at or below the
-          // version allocated by deleteItem.
-          const deleteVersion =
-            job.indexVersion !== undefined && job.indexVersion !== null
-              ? BigInt(job.indexVersion)
-              : undefined;
-          await this._removeSourceVectors(
-            job.organizationId,
-            job.sourceType,
-            job.sourceId,
-            deleteVersion,
+        const job = JSON.parse(item);
+        try {
+          if (job.kind === 'delete-source') {
+            // Removal jobs are idempotent and retried until the external store
+            // accepts the delete (or the deployment no longer uses one). Jobs
+            // queued before versioning existed have no indexVersion and keep the
+            // unfiltered delete; newer jobs only remove points at or below the
+            // version allocated by deleteItem.
+            const deleteVersion =
+              job.indexVersion !== undefined && job.indexVersion !== null
+                ? BigInt(job.indexVersion)
+                : undefined;
+            await this._removeSourceVectors(
+              job.organizationId,
+              job.sourceType,
+              job.sourceId,
+              deleteVersion,
+            );
+          } else {
+            // Jobs queued before this fix have no captured version. Treat them as
+            // the oldest possible submission (version 0) instead of allocating a
+            // fresh version while processing: a pre-deploy job must never outrank a
+            // submission made after the upgrade. With no version row it still
+            // applies (as it did before this fix); once any version row exists, it
+            // came from a post-upgrade submission and wins.
+            const indexVersion =
+              job.indexVersion !== undefined && job.indexVersion !== null
+                ? BigInt(job.indexVersion)
+                : BigInt(0);
+            await this._doIndex(
+              job.organizationId,
+              job.sourceType,
+              job.sourceId,
+              job.chunks,
+              job.contentHash,
+              indexVersion,
+              'utility',
+              undefined,
+              job.brandProfileId,
+            );
+          }
+          await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+        } catch (err) {
+          this._logger.error(
+            `RAG worker failed for ${job.sourceType}:${job.sourceId}: ${(err as Error).message}`,
           );
-        } else {
-          // Jobs queued before this fix have no captured version. Treat them as
-          // the oldest possible submission (version 0) instead of allocating a
-          // fresh version while processing: a pre-deploy job must never outrank a
-          // submission made after the upgrade. With no version row it still
-          // applies (as it did before this fix); once any version row exists, it
-          // came from a post-upgrade submission and wins.
-          const indexVersion =
-            job.indexVersion !== undefined && job.indexVersion !== null
-              ? BigInt(job.indexVersion)
-              : BigInt(0);
-          await this._doIndex(
-            job.organizationId,
-            job.sourceType,
-            job.sourceId,
-            job.chunks,
-            job.contentHash,
-            indexVersion,
-            'utility',
-            undefined,
-            job.brandProfileId,
-          );
+          await this._requeue(item);
         }
-        await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-      } catch (err) {
-        this._logger.error(
-          `RAG worker failed for ${job.sourceType}:${job.sourceId}: ${(err as Error).message}`,
-        );
-        await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-        await this._workerRedis.lpush(this._QUEUE_KEY, item);
+      } finally {
+        this._endInFlight();
       }
     }
   }

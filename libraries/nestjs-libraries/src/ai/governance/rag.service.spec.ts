@@ -4,22 +4,94 @@ import { EventEmitter } from 'events';
 
 const redisEmitter = new EventEmitter();
 let redisList: string[] = [];
+let processingList: string[] = [];
+const processingLists = new Map<string, string[]>();
+const livenessKeys = new Set<string>();
+const QUEUE_KEY = 'rag:index:queue';
+const LEGACY_PROCESSING_KEY = 'rag:index:processing';
+const PROCESSING_PREFIX = 'rag:index:processing:worker:';
+const WORKER_KEY_PREFIX = 'rag:index:worker:';
+
+const lockState = vi.hoisted(() => ({ held: new Set<string>() }));
+
+function redisListFor(key: string, create = false): string[] | null {
+  if (key === QUEUE_KEY) return redisList;
+  if (key === LEGACY_PROCESSING_KEY) return processingList;
+  if (key.startsWith(PROCESSING_PREFIX)) {
+    let list = processingLists.get(key);
+    if (!list && create) {
+      list = [];
+      processingLists.set(key, list);
+    }
+    return list ?? null;
+  }
+  return null;
+}
+
+function resetRedisState(): void {
+  redisList = [];
+  processingList = [];
+  processingLists.clear();
+  livenessKeys.clear();
+}
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: vi.fn(async (key: string) => {
+    if (lockState.held.has(key)) return null;
+    lockState.held.add(key);
+    return key;
+  }),
+  releaseLock: vi.fn(async (key: string) => {
+    lockState.held.delete(key);
+  }),
+}));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
   const mock: any = {
     lpush: vi.fn(async (key: string, value: string) => {
-      redisList.unshift(value);
-      redisEmitter.emit('push');
-      return redisList.length;
+      const list = redisListFor(key, true) ?? redisList;
+      list.unshift(value);
+      if (key === QUEUE_KEY) redisEmitter.emit('push');
+      return list.length;
     }),
-    rpoplpush: vi.fn(async (_src: string, _dst: string) => {
-      return redisList.length > 0 ? redisList.pop()! : null;
+    rpoplpush: vi.fn(async (src: string, dst: string) => {
+      const from = redisListFor(src);
+      const to = redisListFor(dst, true);
+      if (!from || !to || from.length === 0) return null;
+      const value = from.pop()!;
+      to.unshift(value);
+      return value;
     }),
-    brpoplpush: vi.fn(async (_src: string, _dst: string, _timeout: number) => {
-      return redisList.length > 0 ? redisList.pop()! : null;
+    brpoplpush: vi.fn(async (src: string, dst: string, _timeout: number) => {
+      const from = redisListFor(src);
+      const to = redisListFor(dst, true);
+      if (!from || !to || from.length === 0) return null;
+      const value = from.pop()!;
+      to.unshift(value);
+      return value;
     }),
-    lrem: vi.fn(async (_key: string, _count: number, _value: string) => {
-      return 1;
+    lrem: vi.fn(async (key: string, count: number, value: string) => {
+      const list = redisListFor(key);
+      if (!list) return 0;
+      const limit = count === 0 ? Number.POSITIVE_INFINITY : Math.abs(count);
+      let removed = 0;
+      for (let i = list.length - 1; i >= 0 && removed < limit; i--) {
+        if (list[i] === value) {
+          list.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
+    }),
+    set: vi.fn(async (key: string, _value: string, ..._args: any[]) => {
+      livenessKeys.add(key);
+      return 'OK';
+    }),
+    exists: vi.fn(async (key: string) => (livenessKeys.has(key) ? 1 : 0)),
+    scan: vi.fn(async (_cursor: string, _match: string, pattern: string) => {
+      const prefix = pattern.endsWith('*') ? pattern.slice(0, -1) : pattern;
+      const keys = [...processingLists.keys()].filter((key) => key.startsWith(prefix));
+      return ['0', keys];
     }),
     quit: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
@@ -156,7 +228,8 @@ function enableRag(overrides: Record<string, any> = {}) {
 describe('RagService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    redisList = [];
+    resetRedisState();
+    lockState.held.clear();
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
@@ -900,6 +973,307 @@ describe('RagService', () => {
       const service = createService();
       (service as any)._workerRunning = true;
       await expect((service as any)._startWorker()).resolves.toBeUndefined();
+    });
+
+    it('requeues a leftover legacy processing job on start and processes it once', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'recovered',
+        chunks: ['recovered chunk.'],
+        contentHash: 'recovered-hash',
+        indexVersion: '3',
+      });
+      processingList.push(job);
+
+      // Let recovery move legacy processing -> queue, then stop the loop after
+      // the first pop so the test does not spin on an empty queue.
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async (_src: string, dst: string) => {
+        (service as any)._workerRunning = false;
+        const value = redisList.pop() ?? null;
+        if (value) (redisListFor(dst, true) ?? []).unshift(value);
+        return value;
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => {
+        expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+        expect(redisListFor(processingKey) ?? []).toEqual([]);
+        expect(redisList).toEqual([]);
+      });
+
+      expect(ioRedis.rpoplpush).toHaveBeenCalledWith(LEGACY_PROCESSING_KEY, QUEUE_KEY);
+      expect(ioRedis.lrem).toHaveBeenCalledWith(processingKey, 1, job);
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceId: 'recovered', indexVersion: BigInt(3) }),
+      );
+    });
+
+    it('requeues a dead worker list but leaves a live worker list alone', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'orphan',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      const deadKey = `${PROCESSING_PREFIX}dead`;
+      const liveKey = `${PROCESSING_PREFIX}live`;
+      (redisListFor(deadKey, true) ?? []).push(job);
+      (redisListFor(liveKey, true) ?? []).push(job);
+      livenessKeys.add(`${WORKER_KEY_PREFIX}live`);
+
+      await (service as any)._recoverOrphanedJobs(false);
+
+      expect(redisListFor(deadKey)).toEqual([]);
+      expect(redisListFor(liveKey)).toEqual([job]);
+      expect(redisList).toEqual([job]);
+    });
+
+    it('runs the periodic sweep off the worker connection that is blocked in BRPOPLPUSH', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'dead-worker',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      const deadKey = `${PROCESSING_PREFIX}dead`;
+      (redisListFor(deadKey, true) ?? []).push(job);
+
+      // The worker connection is parked in BRPOPLPUSH, so any command sent on it
+      // waits for the pop. The sweep must use the shared client instead.
+      const never = () => new Promise<never>(() => undefined);
+      (service as any)._workerRedis = { scan: never, exists: never, rpoplpush: never };
+
+      await (service as any)._recoverOrphanedJobs(false);
+
+      expect(redisListFor(deadKey)).toEqual([]);
+      expect(redisList).toEqual([job]);
+    });
+
+    it('drains the legacy processing list only when includeLegacy is set', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'legacy',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      processingList.push(job);
+
+      await (service as any)._recoverOrphanedJobs(false);
+      expect(processingList).toEqual([job]);
+      expect(redisList).toEqual([]);
+
+      await (service as any)._recoverOrphanedJobs(true);
+      expect(processingList).toEqual([]);
+      expect(redisList).toEqual([job]);
+    });
+
+    it('does not requeue leftovers when another replica holds the recovery lock', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      processingList.push(job);
+      lockState.held.add((service as any)._RECOVERY_LOCK_KEY);
+
+      await (service as any)._recoverOrphanedJobs(true);
+
+      expect(processingList).toEqual([job]);
+      expect(redisList).toEqual([]);
+    });
+
+    it('does not requeue a job another live replica is still running', async () => {
+      enableRag();
+      const replicaA = createService();
+      const replicaB = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'two-replicas',
+        chunks: ['two replica chunk.'],
+        contentHash: 'two-replica-hash',
+        indexVersion: '6',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await replicaA.onModuleInit();
+      await (replicaA as any)._recoveryPromise;
+      await vi.waitFor(() => expect((replicaA as any)._inFlightItem).toBe(job));
+
+      // B boots while A is still running the job. Its pop must not spin, and its
+      // recovery must not steal A's in-flight item.
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (replicaB as any)._workerRunning = false;
+        return null;
+      });
+      const processingKeyA = (replicaA as any)._PROCESSING_KEY;
+      const processingKeyB = (replicaB as any)._PROCESSING_KEY;
+
+      await replicaB.onModuleInit();
+      await (replicaB as any)._recoveryPromise;
+
+      expect(redisListFor(processingKeyA)).toEqual([job]);
+      expect(redisListFor(processingKeyB) ?? []).toEqual([]);
+      expect(redisList).toEqual([]);
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+
+      release();
+      await replicaA.onModuleDestroy();
+      await replicaB.onModuleDestroy();
+
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the in-flight job finish before closing the worker connection', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'shutdown-finish',
+        chunks: ['finish chunk.'],
+        contentHash: 'finish-hash',
+        indexVersion: '4',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => expect((service as any)._inFlightItem).toBe(job));
+
+      const shutdown = service.onModuleDestroy();
+      await new Promise((r) => setTimeout(r, 5));
+      expect(ioRedis.quit).not.toHaveBeenCalled();
+
+      release();
+      await shutdown;
+
+      expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
+      expect(ioRedis.quit).toHaveBeenCalled();
+      expect(ioRedis.lpush).not.toHaveBeenCalledWith(QUEUE_KEY, job);
+    });
+
+    it('does not start a job popped after shutdown began', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'popped-during-shutdown',
+        chunks: ['late chunk.'],
+        contentHash: 'late-hash',
+        indexVersion: '7',
+      });
+
+      let deliver!: (value: string | null) => void;
+      const pending = new Promise<string | null>((resolve) => {
+        deliver = resolve;
+      });
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async (_src: string, dst: string) => {
+        const value = await pending;
+        if (value) (redisListFor(dst, true) ?? []).unshift(value);
+        return value;
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+
+      const shutdown = service.onModuleDestroy();
+      deliver(job);
+      await shutdown;
+
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+      expect(redisListFor(processingKey)).toEqual([job]);
+      expect(redisList).toEqual([]);
+    });
+
+    it('requeues the in-flight job when the shutdown grace expires', async () => {
+      enableRag();
+      const service = createService();
+      (service as any)._shutdownGraceMs = 1;
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'shutdown-requeue',
+        chunks: ['requeue chunk.'],
+        contentHash: 'requeue-hash',
+        indexVersion: '5',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => expect((service as any)._inFlightItem).toBe(job));
+
+      await service.onModuleDestroy();
+
+      expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
+      expect(ioRedis.lpush).toHaveBeenCalledWith(QUEUE_KEY, job);
+      expect(redisList).toContain(job);
+      expect(ioRedis.quit).toHaveBeenCalled();
+
+      // The detached job settles after shutdown without losing the requeued item.
+      release();
+      await new Promise((r) => setTimeout(r, 5));
     });
   });
 
