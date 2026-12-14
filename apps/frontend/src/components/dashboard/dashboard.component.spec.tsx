@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
@@ -295,7 +295,8 @@ describe('DashboardComponent shell', () => {
     render(<DashboardComponent />);
 
     expect(screen.queryByText('No trend data yet')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    const trend = document.querySelector('[data-section-id="trend"]') as HTMLElement;
+    fireEvent.click(within(trend).getByRole('button', { name: 'Try again' }));
     expect(mutate).toHaveBeenCalledTimes(1);
   });
 
