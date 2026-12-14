@@ -422,3 +422,103 @@ describe('BackfillService — fal Kling default models', () => {
     }
   });
 });
+
+describe('BackfillService — agent design preview visibility', () => {
+  type Row = {
+    id: string;
+    name: string;
+    originalName: string;
+    metadata: unknown;
+  };
+
+  const makeFileTx = (rows: Row[]) => ({
+    file: {
+      findMany: vi.fn().mockResolvedValue(rows),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+  });
+
+  const runStep = (tx: ReturnType<typeof makeFileTx>) => {
+    const service = new BackfillService({} as never);
+    return (service as any).backfillAgentDesignPreviews(tx);
+  };
+
+  it('queries only image rows named like the agent output that lack the marker', async () => {
+    const tx = makeFileTx([]);
+
+    await runStep(tx);
+
+    expect(tx.file.findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        type: 'image',
+        metadata: { path: ['internal'], equals: expect.anything() },
+        name: { startsWith: 'design-preview-' },
+      },
+      select: { id: true, name: true, originalName: true, metadata: true },
+    });
+  });
+
+  it('stamps agent preview rows through updateMany without dropping metadata', async () => {
+    const tx = makeFileTx([
+      {
+        id: 'file-1',
+        name: 'design-preview-1.png',
+        originalName: 'design-preview-1.png',
+        metadata: { mimeType: 'image/png', fileSize: 42 },
+      },
+      {
+        id: 'file-2',
+        name: 'design-preview-2.png',
+        originalName: 'design-preview-2.png',
+        metadata: null,
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'file-1', deletedAt: null },
+      data: {
+        metadata: { mimeType: 'image/png', fileSize: 42, internal: 'design-preview' },
+      },
+    });
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'file-2', deletedAt: null },
+      data: { metadata: { internal: 'design-preview' } },
+    });
+  });
+
+  it('leaves rows that are not the agent tool output visible', async () => {
+    const tx = makeFileTx([
+      {
+        // A user upload can share the prefix; the agent always wrote .png with
+        // a numeric timestamp.
+        id: 'file-1',
+        name: 'design-preview-hero.png',
+        originalName: 'design-preview-hero.png',
+        metadata: null,
+      },
+      {
+        // A /files/save-media row: the client chose a name in the agent's
+        // format, but originalName differs, so the agent did not write it.
+        id: 'file-2',
+        name: 'design-preview-1733000000003.png',
+        originalName: 'my-photo.png',
+        metadata: null,
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when there are no legacy rows', async () => {
+    const tx = makeFileTx([]);
+
+    await expect(runStep(tx)).resolves.toBeUndefined();
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+  });
+});
