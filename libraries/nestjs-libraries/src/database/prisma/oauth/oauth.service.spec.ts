@@ -75,6 +75,11 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       codeChallenge: s256Challenge('verifier-1'),
       codeChallengeMethod: 'S256',
       scope: null,
+      user: {
+        id: 'user-1',
+        activated: true,
+        organizations: [{ organizationId: 'org-1', disabled: false }],
+      },
     };
 
     beforeEach(() => {
@@ -154,5 +159,36 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
         })
       );
     });
+
+    it.each([
+      [
+        'a disabled membership',
+        { organizations: [{ organizationId: 'org-1', disabled: true }] },
+      ],
+      ['a removed membership', { organizations: [] }],
+      [
+        'an enabled membership only in another org',
+        { organizations: [{ organizationId: 'org-2', disabled: false }] },
+      ],
+      ['a deactivated user', { activated: false }],
+    ])(
+      'rejects a code whose granting user has %s (400) and issues nothing',
+      async (_name, userOverride) => {
+        repository.findByCode.mockResolvedValue({
+          ...storedAuth,
+          user: { ...storedAuth.user, ...userOverride },
+        });
+
+        await expect(
+          service.exchangeCodeForToken('the-code', 'client-1', 'pcs_secret', {
+            codeVerifier: 'verifier-1',
+          })
+        ).rejects.toMatchObject({
+          status: 400,
+          response: { error: 'invalid_grant' },
+        });
+        expect(repository.exchangeCodeForToken).not.toHaveBeenCalled();
+      }
+    );
   });
 });

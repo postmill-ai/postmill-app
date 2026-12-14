@@ -19,6 +19,29 @@ export class OAuthService {
     return stored === this.lookupHash(plain);
   }
 
+  /**
+   * A code may only be exchanged for an activated user with an enabled
+   * membership in the authorization's own organization. Same rule as
+   * `OAuthRepository.hasEnabledMembership`, re-checked at the token-issue
+   * boundary so a disabled/removed member never gets a `pos_` token pair.
+   */
+  private hasEnabledMembership(auth: {
+    organizationId: string;
+    user: {
+      activated: boolean;
+      organizations: Array<{ organizationId: string; disabled: boolean }>;
+    };
+  }) {
+    return (
+      auth.user.activated &&
+      auth.user.organizations.some(
+        (membership) =>
+          membership.organizationId === auth.organizationId &&
+          !membership.disabled
+      )
+    );
+  }
+
   async getApp(orgId: string) {
     const app = await this._oauthRepository.getAppByOrgId(orgId);
     if (!app) return false;
@@ -168,7 +191,14 @@ export class OAuthService {
 
     const encryptedCode = this.lookupHash(code);
     const auth = await this._oauthRepository.findByCode(encryptedCode);
-    if (!auth || auth.oauthAppId !== app.id) {
+    // A code issued before the granting user was deactivated or their
+    // membership disabled/removed must not mint tokens. The repository already
+    // filters these out; re-check at the issue boundary (fail closed).
+    if (
+      !auth ||
+      auth.oauthAppId !== app.id ||
+      !this.hasEnabledMembership(auth)
+    ) {
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST

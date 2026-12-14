@@ -84,14 +84,17 @@ export class FederationRepository {
     } as const;
   }
 
-  findByCode(hashedCode: string) {
-    return this._federationGrant.model.federationGrant.findFirst({
+  async findByCode(hashedCode: string) {
+    const grant = await this._federationGrant.model.federationGrant.findFirst({
       where: {
         authorizationCode: hashedCode,
         revokedAt: null,
+        user: { is: { activated: true } },
       },
       include: this.identityIncludes(),
     });
+
+    return grant && this.hasEnabledMembership(grant) ? grant : null;
   }
 
   markCodeExchanged(
@@ -122,17 +125,34 @@ export class FederationRepository {
       include: this.identityIncludes(),
     });
 
-    if (
-      !grant?.user.activated ||
-      !grant.user.organizations.some(
-        (membership) =>
-          membership.organizationId === grant.organizationId && !membership.disabled
-      )
-    ) {
+    if (!grant || !this.hasEnabledMembership(grant)) {
       return null;
     }
 
     return grant;
+  }
+
+  /**
+   * A grant may only act for an activated user with an enabled membership in
+   * the grant's own organization. Checked on every federation read (access
+   * token and authorization code) so disabling or removing a member takes
+   * effect immediately — another org's enabled membership does not count.
+   */
+  private hasEnabledMembership(grant: {
+    organizationId: string;
+    user: {
+      activated: boolean;
+      organizations: Array<{ organizationId: string; disabled: boolean }>;
+    };
+  }) {
+    return (
+      grant.user.activated &&
+      grant.user.organizations.some(
+        (membership) =>
+          membership.organizationId === grant.organizationId &&
+          !membership.disabled
+      )
+    );
   }
 
   getGrantsForUser(userId: string) {

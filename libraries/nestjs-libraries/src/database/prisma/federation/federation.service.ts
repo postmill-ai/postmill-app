@@ -326,6 +326,29 @@ export class FederationService {
     return claims;
   }
 
+  /**
+   * Mirrors `FederationRepository.hasEnabledMembership`: an activated user with
+   * an enabled membership in the grant's own organization. Re-checked here at
+   * the token-signing boundary so a disabled/removed member can never receive
+   * an id_token, regardless of how the grant was loaded.
+   */
+  private hasEnabledMembership(grant: {
+    organizationId: string;
+    user: {
+      activated: boolean;
+      organizations: Array<{ organizationId: string; disabled: boolean }>;
+    };
+  }) {
+    return (
+      grant.user.activated &&
+      grant.user.organizations.some(
+        (membership) =>
+          membership.organizationId === grant.organizationId &&
+          !membership.disabled
+      )
+    );
+  }
+
   async exchangeCode(
     code: string,
     redirectUri: string,
@@ -334,7 +357,12 @@ export class FederationService {
     const grant = await this._federationRepository.findByCode(
       this.lookupHash(code)
     );
-    if (!grant) {
+    // Fail closed on the granting member's status: a code issued before the
+    // user was deactivated or their membership disabled/removed must not be
+    // exchanged — the id_token below is a sign-in for the store. The
+    // repository already filters these out; the explicit check keeps the
+    // invariant at the signing boundary and signs nothing.
+    if (!grant || !this.hasEnabledMembership(grant)) {
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST
