@@ -60,6 +60,8 @@ vi.mock('@uppy/core', () => {
 
     clear() {}
 
+    cancelAll() {}
+
     emit(event: string, ...args: any[]) {
       return Promise.all(
         (this.handlers[event] || []).map((callback) => callback(...args))

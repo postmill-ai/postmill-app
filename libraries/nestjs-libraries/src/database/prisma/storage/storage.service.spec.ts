@@ -1857,7 +1857,6 @@ describe('StorageService — operator-selected S3 base', () => {
       ),
     ).resolves.toBeNull();
   });
-  });
 
   it('reports only tenant-scoped platform usage for the base card', async () => {
     adapterMock.getUsageBytes.mockResolvedValue(BigInt(42));
