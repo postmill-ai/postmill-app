@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockCreateNotification = vi.fn().mockResolvedValue({ id: 'notif-1' });
 const mockCreateReadRecords = vi.fn().mockResolvedValue(undefined);
 const mockGetTeam = vi.fn().mockResolvedValue({ users: [] });
+const mockGetCommentDigestLastNotifiedAt = vi.fn().mockResolvedValue(null);
+const mockSetCommentDigestLastNotifiedAt = vi.fn().mockResolvedValue(undefined);
 const defaultPreferenceData = {
   masters: { email: true, push: true, inApp: true },
   categories: {
@@ -41,6 +43,8 @@ vi.mock(
   () => ({
     OrganizationRepository: class {
       getTeam = mockGetTeam;
+      getCommentDigestLastNotifiedAt = mockGetCommentDigestLastNotifiedAt;
+      setCommentDigestLastNotifiedAt = mockSetCommentDigestLastNotifiedAt;
     },
   })
 );
@@ -441,6 +445,34 @@ describe('NotificationService', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('&lt;b&gt;Evil Platform&lt;/b&gt;');
     expect(html).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('records the comment digest high-water mark only after dispatch', async () => {
+    const notifiedAt = new Date('2026-01-01T00:00:00.000Z');
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+    await service.notifyCommentDigest('org-1', 6, [{
+      id: 'post-1',
+      socialComments: Array.from({ length: 5 }, (_, index) => ({ id: `comment-${index}` })),
+      _count: { socialComments: 6 },
+    }], notifiedAt);
+
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+    expect(notifySpy.mock.calls[0][0].html).toContain('6 new comments');
+    expect(mockSetCommentDigestLastNotifiedAt).toHaveBeenCalledWith('org-1', notifiedAt);
+
+    mockSetCommentDigestLastNotifiedAt.mockClear();
+    await service.notifyCommentDigest('org-1', 5, [], notifiedAt);
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+    expect(mockSetCommentDigestLastNotifiedAt).not.toHaveBeenCalled();
+  });
+
+  it('does not advance the high-water mark when notification delivery fails', async () => {
+    const notifiedAt = new Date('2026-01-01T00:00:00.000Z');
+    vi.spyOn(service, 'notify').mockRejectedValue(new Error('delivery failed'));
+
+    await expect(service.notifyCommentDigest('org-1', 6, [], notifiedAt)).rejects.toThrow('delivery failed');
+    expect(mockSetCommentDigestLastNotifiedAt).not.toHaveBeenCalled();
   });
 
   it('NOTIF-06: skips inactive users and disabled org memberships', async () => {

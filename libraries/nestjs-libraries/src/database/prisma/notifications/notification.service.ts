@@ -52,6 +52,10 @@ export class NotificationService {
     private _commsDelivery: CommsDeliveryService
   ) {}
 
+  getCommentDigestLastNotifiedAt(orgId: string) {
+    return this._organizationRepository.getCommentDigestLastNotifiedAt(orgId);
+  }
+
   getMainPageCount(organizationId: string, userId: string) {
     return this._notificationRepository.getUnreadCount(organizationId, userId);
   }
@@ -679,12 +683,14 @@ export class NotificationService {
   async notifyCommentDigest(
     orgId: string,
     totalNewComments: number,
-    posts: { id: string; content?: string | null; integration?: { name?: string | null } | null; socialComments: any[] }[]
+    posts: { id: string; content?: string | null; integration?: { name?: string | null } | null; socialComments: any[]; _count?: { socialComments: number } }[],
+    notifiedAt?: Date
   ) {
     if (totalNewComments <= 5) return;
 
     const htmlParts: string[] = [];
     for (const post of posts) {
+      const commentCount = post._count?.socialComments ?? post.socialComments.length;
       const platform = this._escapeHtml(post.integration?.name ?? 'Unknown');
       const postTitle = this._escapeHtml(
         post.content
@@ -695,7 +701,7 @@ export class NotificationService {
         `<div style="margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #e5e7eb;">
           <strong style="color:#1f2937;">${platform}</strong>
           <p style="margin:4px 0;color:#374151;">${postTitle}</p>
-          <span style="font-size:13px;color:#6b7280;">${post.socialComments.length} new comment${post.socialComments.length === 1 ? '' : 's'}</span>
+          <span style="font-size:13px;color:#6b7280;">${commentCount} new comment${commentCount === 1 ? '' : 's'}</span>
         </div>`
       );
     }
@@ -719,6 +725,9 @@ export class NotificationService {
       digest: true,
       html,
     });
+    if (notifiedAt) {
+      await this._organizationRepository.setCommentDigestLastNotifiedAt(orgId, notifiedAt);
+    }
   }
 
   async notifyStreakReminder(orgId: string) {
