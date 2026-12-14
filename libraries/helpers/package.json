@@ -6,6 +6,7 @@
     "@sentry/core": "10.76.2",
     "bcrypt": "^6.0.0",
     "dotenv": "^16.5.0",
+    "entities": "^4.5.0",
     "evp_bytestokey": "^1.0.3",
     "isomorphic-dompurify": "^3.15.0",
     "tldts": "^6.1.47",

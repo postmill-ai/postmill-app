@@ -130,6 +130,8 @@ export class CommsWebhooksController {
           identifier,
           externalUserId: m.externalUserId!,
           externalChannelId: m.externalChannelId,
+          isDirectMessage: m.isDirectMessage,
+          replyToMessageId: m.replyToMessageId,
           text: m.text!,
           messageId: m.messageId,
         },

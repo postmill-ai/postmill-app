@@ -104,11 +104,14 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    - Track-level `muted` (audio tracks) is honored by both the preview engine and the
      FFmpeg mixer — a muted track's clips contribute nothing, not even to the ducking
      sidechain. Track-level `locked`/`hidden` (both optional-additive on doc v7):
-     `locked` refuses clip drag/trim/split/delete and every Clip Inspector write
-     (gesture guards in the timeline, store guards in
+     `locked` refuses clip drag/trim/split/delete, keyframe-lane retimes and
+     curve edits, paint strokes into clip masks, smart-filter bakes, and every
+     Clip Inspector write (gesture guards in the timeline, the shared
+     `canWriteClip`/`resolveClipWriteTarget` store guard, and store guards in
      `updateClipSilent`/`removeClips`/`rippleDeleteClip(s)`/`splitClip`; the
      Inspector stays readable but its write wrappers and history commits no-op;
-     linked content propagation skips locked tracks on other formats); `hidden`
+     refused writes never leave an empty undo entry; linked content propagation
+     skips locked tracks on other formats); `hidden`
      excludes the track from EVERY renderer — `composeClipsAtPlayhead` in both the
      preview and the injected frame script, and the FFmpeg mixer treats a hidden
      track exactly like a muted one (it also feeds no ducking sidechain).
@@ -310,7 +313,12 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      survive the render — the `render-frame` route serves it to headless Chromium —
      so it is only `DEL`eted (with the claim key) in `finally` after the encode
      concludes, and only by the claim winner. Merge payloads have no route reader and
-     still claim via Redis `GETDEL`.
+     still claim via Redis `GETDEL`, but first take a short-lived
+     `video-render:merge-claim:<jobId>` `SET NX` marker (60 s). The marker makes a
+     duplicate that loses `GETDEL` skip without touching the job, while a genuinely
+     missing payload on a pending job fails with "No pending merge payload found".
+     `processing` is written only after both the marker and the payload are won; the
+     marker expires on its own so a crashed winner cannot strand the job.
    - Podman path (`isPodmanRenderEnabled()`): writes the spec into
      `renderWorkDir(jobId)` = `os.tmpdir()/postmill-render-work/<jobId>`, then
      `PodmanRenderService.run(workDir, spec, renderTimeoutMs)`.

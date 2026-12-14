@@ -84,14 +84,28 @@ describe('authenticated app document', () => {
   const renderDocument = async () =>
     renderToStaticMarkup(await AppLayout({ children: <div>content</div> }));
 
+  const htmlTag = (html: string) => html.match(/<html\b[^>]*>/)?.[0] ?? '';
+
   it('uses the selected language cookie for the document language', async () => {
     cookieGet.mockImplementation((name: string) =>
       name === cookieName ? { value: 'fr' } : undefined
     );
 
-    const html = await renderDocument();
+    const tag = htmlTag(await renderDocument());
 
-    expect(html).toContain('<html lang="fr">');
+    expect(tag).toContain('lang="fr"');
+    expect(tag).toContain('dir="ltr"');
+  });
+
+  it('renders right-to-left direction for Arabic', async () => {
+    cookieGet.mockImplementation((name: string) =>
+      name === cookieName ? { value: 'ar' } : undefined
+    );
+
+    const tag = htmlTag(await renderDocument());
+
+    expect(tag).toContain('lang="ar"');
+    expect(tag).toContain('dir="rtl"');
   });
 
   it('normalizes a regional cookie value to the supported base language', async () => {
@@ -99,20 +113,25 @@ describe('authenticated app document', () => {
       name === cookieName ? { value: 'fr-CA' } : undefined
     );
 
-    const html = await renderDocument();
+    const tag = htmlTag(await renderDocument());
 
-    expect(html).toContain('<html lang="fr">');
+    expect(tag).toContain('lang="fr"');
+    expect(tag).toContain('dir="ltr"');
   });
 
   it('falls back to English when the cookie is missing or unsupported', async () => {
     cookieGet.mockReturnValue(undefined);
 
-    expect(await renderDocument()).toContain('<html lang="en">');
+    let tag = htmlTag(await renderDocument());
+    expect(tag).toContain('lang="en"');
+    expect(tag).toContain('dir="ltr"');
 
     cookieGet.mockImplementation((name: string) =>
       name === cookieName ? { value: 'he' } : undefined
     );
 
-    expect(await renderDocument()).toContain('<html lang="en">');
+    tag = htmlTag(await renderDocument());
+    expect(tag).toContain('lang="en"');
+    expect(tag).toContain('dir="ltr"');
   });
 });

@@ -86,6 +86,65 @@ describe('ProviderFormModal — required config fields (CLOUDFLARE_R2, POSTMILL-
     expect(screen.getByText(/Last updated/)).toBeTruthy();
   });
 
+  it('tests the edited secret instead of only the saved config', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    render(
+      <ProviderFormModal
+        onClose={() => {}}
+        onSaved={() => {}}
+        editProvider={{
+          id: 'sp-1',
+          type: 'CLOUDFLARE_R2',
+          name: 'My R2',
+          bucket: 'media',
+          endpoint: 'https://acct.r2.cloudflarestorage.com',
+          region: 'auto',
+          publicUrl: 'https://cdn.example.com',
+        }}
+      />
+    );
+
+    fill('••••••••', 'wrong-secret');
+    fireEvent.click(screen.getByText('Test Connection'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, { body: string }];
+    expect(url).toBe('/settings/storage/sp-1/test');
+    const body = JSON.parse(init.body);
+    expect(body.credentials).toEqual({ secretAccessKey: 'wrong-secret' });
+    expect(body.bucket).toBe('media');
+    expect(body.endpoint).toBe('https://acct.r2.cloudflarestorage.com');
+    // Test sends exactly the config Save would persist, CDN URL included.
+    expect(body.publicUrl).toBe('https://cdn.example.com');
+  });
+
+  it('omits credentials when the edit form was left untouched so the saved ones are used', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    render(
+      <ProviderFormModal
+        onClose={() => {}}
+        onSaved={() => {}}
+        editProvider={{
+          id: 'sp-1',
+          type: 'CLOUDFLARE_R2',
+          name: 'My R2',
+          bucket: 'media',
+          endpoint: 'https://acct.r2.cloudflarestorage.com',
+          region: 'auto',
+        }}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Test Connection'));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    const [, init] = mockFetch.mock.calls[0] as unknown as [string, { body: string }];
+    const body = JSON.parse(init.body);
+    expect(body).not.toHaveProperty('credentials');
+    expect(body.bucket).toBe('media');
+    expect(body.endpoint).toBe('https://acct.r2.cloudflarestorage.com');
+  });
+
   it('hides the Configured status for a new provider', () => {
     render(
       <ProviderFormModal onClose={() => {}} onSaved={() => {}} presetType="CLOUDFLARE_R2" />

@@ -684,7 +684,7 @@ describe('FileService — design metadata backfill', () => {
     expect(repository.updateFileMetadata).not.toHaveBeenCalled();
   });
 
-  it('stops after the bounded number of batches', async () => {
+  it('stops after 100 successful backfills', async () => {
     const rows = Array.from({ length: 25 }, (_, index) => ({
       id: `file-${index}`,
       path: `${index}.pdesign`,
@@ -707,6 +707,141 @@ describe('FileService — design metadata backfill', () => {
     expect(result.scanned).toBe(100);
     expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(4);
     expect(repository.updateFileMetadata).toHaveBeenCalledTimes(100);
+  });
+
+  it('updates every file across 25-file batch boundaries', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => ({
+      id: `file-${String(index).padStart(3, '0')}`,
+      path: `${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    let remaining = rows;
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn().mockImplementation(
+        (_org: string, limit: number, cursor?: string) =>
+          Promise.resolve(
+            remaining
+              .filter((row) => !cursor || row.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateFileMetadata: vi.fn().mockImplementation((_org: string, id: string) => {
+        remaining = remaining.filter((row) => row.id !== id);
+        return Promise.resolve({ count: 1 });
+      }),
+    };
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+    };
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 60,
+      updated: 60,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(remaining).toHaveLength(0);
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not loop forever when a file cannot be backfilled', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => ({
+      id: `file-${String(index).padStart(3, '0')}`,
+      path: `${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    let remaining = rows;
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn().mockImplementation(
+        (_org: string, limit: number, cursor?: string) =>
+          Promise.resolve(
+            remaining
+              .filter((row) => !cursor || row.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateFileMetadata: vi.fn().mockImplementation((_org: string, id: string) => {
+        remaining = remaining.filter((row) => row.id !== id);
+        return Promise.resolve({ count: 1 });
+      }),
+    };
+    const readFile = vi.fn().mockImplementation((path: string) =>
+      path === '0.pdesign'
+        ? Promise.reject(new Error('missing object'))
+        : Promise.resolve(Buffer.from(buildPostmillFile(imageDoc, 'Image')))
+    );
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 60,
+      updated: 59,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(remaining.map((row) => row.id)).toEqual(['file-000']);
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(3);
+  });
+
+  it('pages past unprocessable files to backfill a later file', async () => {
+    const failing = Array.from({ length: 100 }, (_, index) => ({
+      id: `fail-${String(index).padStart(3, '0')}`,
+      path: `fail-${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    const good = {
+      id: 'good',
+      path: 'good.pdesign',
+      folderId: null,
+      metadata: null,
+    };
+    const all = [...failing, good];
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn(
+        (_org: string, limit: number, cursor?: string) => {
+          const start = cursor
+            ? all.findIndex((row) => row.id === cursor) + 1
+            : 0;
+          return Promise.resolve(all.slice(start, start + limit));
+        }
+      ),
+      updateFileMetadata: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const readFile = vi.fn((filePath: string) =>
+      filePath === 'good.pdesign'
+        ? Promise.resolve(Buffer.from(buildPostmillFile(imageDoc, 'Image')))
+        : Promise.reject(new Error('missing object'))
+    );
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 101,
+      updated: 1,
+      skipped: 0,
+      failed: 100,
+    });
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(5);
+    expect(repository.updateFileMetadata).toHaveBeenCalledOnce();
+    expect(repository.updateFileMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'good',
+      expect.objectContaining({ mode: 'image' })
+    );
   });
 });
 

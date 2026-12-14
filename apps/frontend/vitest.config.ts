@@ -35,6 +35,7 @@ export default defineConfig({
     },
     include: [
       'src/components/analytics/**/*.spec.{ts,tsx}',
+      'src/components/api-keys/**/*.spec.{ts,tsx}',
       'src/components/approved-apps/**/*.spec.{ts,tsx}',
       'src/components/files/**/*.spec.{ts,tsx}',
       'src/components/errors/**/*.spec.{ts,tsx}',
@@ -167,6 +168,7 @@ export default defineConfig({
       'src/components/agents/**/*.spec.{ts,tsx}',
       'src/components/comments/**/*.spec.{ts,tsx}',
       'src/redirects.config.spec.ts',
+      'next.config.spec.ts',
       'src/test/**/*.spec.{ts,tsx}',
       'src/proxy.spec.ts',
       'src/lib/**/*.spec.{ts,tsx}',

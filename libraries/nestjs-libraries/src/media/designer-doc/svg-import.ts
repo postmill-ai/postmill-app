@@ -13,10 +13,13 @@
  * Shape and ancestor-group `transform` attributes are folded into the nodes;
  * a transform the parser cannot represent is disclosed as skipped too.
  *
- * Parsing is done with regular expressions rather than a DOM: this module is
- * imported by the browser and by the server, and the server has no DOMParser.
- * The input is a file the user chose, and nothing here executes or fetches
- * anything — every match is read as geometry.
+ * Parsing is done with a single-pass tokenizer rather than a DOM: this module
+ * is imported by the browser and by the server, and the server has no
+ * DOMParser. Comments are discarded and the children of non-rendered
+ * containers (`defs`, `clipPath`, `mask`, `symbol`, …) are skipped, so a
+ * commented-out or merely defined shape never becomes artwork. The input is a
+ * file the user chose, and nothing here executes or fetches anything — every
+ * token is read as geometry.
  */
 
 import { parseSvgPathData } from './svg-path-parse';
@@ -38,17 +41,212 @@ export interface ImportedShape {
 
 export interface SvgImportResult {
   shapes: ImportedShape[];
-  /** The source viewBox, or the width/height attributes, or null. */
-  viewBox: { width: number; height: number } | null;
+  /** The source viewBox (including its origin), or the width/height attributes, or null. */
+  viewBox: { minX: number; minY: number; width: number; height: number } | null;
   /** Tags whose visible content cannot be expressed, or `transform` when one could not be applied. */
   skipped: string[];
 }
 
-/** Elements that draw something we deliberately do not translate. */
-const UNSUPPORTED = ['text', 'image', 'use', 'foreignObject', 'symbol'];
+/**
+ * Elements that draw something we deliberately do not translate.
+ * Lower-case, matching the tokenised tag names they are compared with.
+ */
+const UNSUPPORTED = ['text', 'image', 'use', 'foreignobject', 'symbol'];
+
+/**
+ * Containers whose children are definitions (or otherwise never painted)
+ * rather than visible artwork. Their whole subtree is skipped; the tags
+ * themselves are not reported, because skipping them loses nothing visible.
+ */
+const NON_RENDERED = new Set([
+  'defs',
+  'clippath',
+  'mask',
+  'symbol',
+  'pattern',
+  'marker',
+  'filter',
+  'lineargradient',
+  'radialgradient',
+  'title',
+  'desc',
+  'metadata',
+  'style',
+  'script',
+]);
 
 /** Tags whose geometry `tagPathData` understands. */
 const SHAPE_TAGS = ['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon'];
+
+interface SvgTagToken {
+  /** Lower-case element name. */
+  name: string;
+  /** Raw source of the tag, used for attribute reads. */
+  raw: string;
+  closing: boolean;
+  selfClosing: boolean;
+}
+
+/**
+ * The element head of a tag: `<name` or `</name`, anchored at the current
+ * position with the sticky flag. A `<` that does not match this cannot start a
+ * tag and is prose.
+ */
+const TAG_HEAD = /<(\/?)([A-Za-z_][A-Za-z0-9:._-]*)/y;
+
+/**
+ * Yield start and end tags in one pass over the document.
+ *
+ * Comments, CDATA sections, processing instructions and declarations are
+ * consumed whole, so markup inside them is never seen as an element. A scan
+ * that reaches EOF without a `>` ends tokenizing rather than retrying from the
+ * next `<`: that is what keeps an unterminated tag linear instead of quadratic.
+ */
+function* svgTags(svg: string): Generator<SvgTagToken> {
+  const length = svg.length;
+  let index = 0;
+
+  while (index < length) {
+    const start = svg.indexOf('<', index);
+    if (start === -1) return;
+
+    if (svg.startsWith('<!--', start)) {
+      const end = svg.indexOf('-->', start + 4);
+      if (end === -1) return;
+      index = end + 3;
+      continue;
+    }
+    if (svg.startsWith('<![CDATA[', start)) {
+      const end = svg.indexOf(']]>', start + 9);
+      if (end === -1) return;
+      index = end + 3;
+      continue;
+    }
+    if (svg.startsWith('<?', start)) {
+      const end = svg.indexOf('?>', start + 2);
+      if (end === -1) return;
+      index = end + 2;
+      continue;
+    }
+    if (svg.startsWith('<!', start)) {
+      // DOCTYPE / declaration. Track brackets so a `>` in an internal subset
+      // does not end it early.
+      let cursor = start + 2;
+      let quote: string | null = null;
+      let brackets = 0;
+      for (; cursor < length; cursor++) {
+        const char = svg[cursor];
+        if (quote) {
+          if (char === quote) quote = null;
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '[') {
+          brackets += 1;
+        } else if (char === ']') {
+          brackets = Math.max(0, brackets - 1);
+        } else if (char === '>' && brackets === 0) {
+          break;
+        }
+      }
+      if (cursor >= length) return;
+      index = cursor + 1;
+      continue;
+    }
+
+    // A start or end tag. A `<` not immediately followed by a name (or
+    // `/name`) cannot begin a tag, so it is stray text: skip it and look for the
+    // next `<`. Without this, `<desc>2 < 3</desc>` would scan from the stray
+    // `<` and swallow the container's closing tag.
+    TAG_HEAD.lastIndex = start;
+    const head = TAG_HEAD.exec(svg);
+    if (!head) {
+      index = start + 1;
+      continue;
+    }
+
+    // Scan to the first `>` outside a quoted attribute value, so a `>` inside
+    // `name="a > b"` cannot truncate the tag. A quote only opens a value after
+    // a genuine attribute assignment (`=` with an attribute-name token before
+    // it); elsewhere it is prose, and treating a text quote as a quote would run
+    // the scan to EOF and silently drop every later sibling
+    // (`<desc>2 < 3 it's fine`). A raw `<` outside a quoted value cannot occur
+    // in a well-formed tag, so it means this `<` was stray text: resume at the
+    // inner `<`. Inside a quoted value, a `</` cannot occur in valid XML either,
+    // so it likewise means the `<` was prose (`<desc>a <b c = "d</desc>`): the
+    // value is abandoned and the scan resumes at the inner `<`. Every character
+    // is still visited at most twice, so the scan stays linear.
+    let cursor = start + head[0].length;
+    let quote: string | null = null;
+    let inner = -1;
+    let expectingValue = false;
+    let token = '';
+    let lastToken = '';
+    let tokens = 0;
+    for (; cursor < length; cursor++) {
+      const char = svg[cursor];
+      if (quote) {
+        if (char === quote) {
+          quote = null;
+        } else if (char === '<' && svg.startsWith('</', cursor)) {
+          inner = cursor;
+          break;
+        }
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        if (expectingValue) {
+          quote = char;
+          expectingValue = false;
+        }
+        continue;
+      }
+      if (char === '>') break;
+      if (char === '<') {
+        inner = cursor;
+        break;
+      }
+      if (char === '=') {
+        // `token` is the attribute name immediately before `=`; when only
+        // whitespace separates them, fall back to the last completed token.
+        // With no token at all (`<b =`), the `=` is prose, not an assignment.
+        const attribute = token || (tokens > 0 ? lastToken : '');
+        if (token) {
+          lastToken = token;
+          token = '';
+          tokens += 1;
+        }
+        expectingValue = attribute !== '';
+        continue;
+      }
+      if (!char.trim()) {
+        if (token) {
+          lastToken = token;
+          token = '';
+          tokens += 1;
+        }
+        continue;
+      }
+      expectingValue = false;
+      token += char;
+    }
+    if (cursor >= length) return; // unterminated tag: no later `<` is markup
+    if (inner !== -1) {
+      // Resume at the inner `<` rather than after the swallowed `>`. Each
+      // character is still visited at most twice, so the scan stays linear.
+      index = inner;
+      continue;
+    }
+
+    const raw = svg.slice(start, cursor + 1);
+    index = cursor + 1;
+    yield {
+      name: head[2].toLowerCase(),
+      raw,
+      closing: head[1] === '/',
+      selfClosing: /\/\s*>$/.test(raw),
+    };
+  }
+}
 
 const attr = (tag: string, name: string): string | undefined => {
   const match = new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`).exec(tag);
@@ -302,83 +500,122 @@ const tagPathData = (name: string, tag: string): string => {
 export const parseSvgDocument = (svg: string): SvgImportResult => {
   const shapes: ImportedShape[] = [];
   const skipped: string[] = [];
+  const tokens = Array.from(svgTags(svg));
 
-  const root = /<svg\b[^>]*>/i.exec(svg)?.[0] || '';
+  const root = tokens.find((token) => !token.closing && token.name === 'svg')?.raw ?? '';
   const viewBoxRaw = attr(root, 'viewBox');
   let viewBox: SvgImportResult['viewBox'] = null;
   if (viewBoxRaw) {
     const parts = viewBoxRaw.trim().split(/[\s,]+/).map(parseFloat);
-    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-      viewBox = { width: parts[2], height: parts[3] };
+    // Reject a malformed origin too: otherwise a non-numeric min-x/min-y would
+    // flow into the translation as NaN and make every imported element vanish.
+    if (
+      parts.length === 4 &&
+      parts.every(Number.isFinite) &&
+      parts[2] > 0 &&
+      parts[3] > 0
+    ) {
+      viewBox = { minX: parts[0], minY: parts[1], width: parts[2], height: parts[3] };
     }
   }
   if (!viewBox) {
     const w = numAttr(root, 'width');
     const h = numAttr(root, 'height');
-    if (w > 0 && h > 0) viewBox = { width: w, height: h };
+    if (w > 0 && h > 0) viewBox = { minX: 0, minY: 0, width: w, height: h };
   }
 
-  const tagRe = /<(\/?)\s*([a-zA-Z][a-zA-Z0-9:_-]*)\b([^>]*)>/g;
-  const groups: { name: string; matrix: SvgMatrix }[] = [];
+  const groups: { name: string; matrix: SvgMatrix; hidden: boolean }[] = [];
+  // Open frame indices per element name, so a closing tag finds its nearest
+  // matching ancestor without rescanning the whole stack. Valid documents nest
+  // deeply, and an O(depth) lookup per close makes the parse quadratic.
+  const openByName = new Map<string, number[]>();
+  let hiddenDepth = 0;
   const currentMatrix = (): SvgMatrix =>
     groups.length ? groups[groups.length - 1].matrix : IDENTITY;
 
-  let match: RegExpExecArray | null;
-  while ((match = tagRe.exec(svg)) !== null) {
-    const closing = match[1] === '/';
-    const name = match[2].toLowerCase();
-    const tag = match[0];
+  for (const token of tokens) {
+    const { name, raw: tag, closing, selfClosing } = token;
 
     if (closing) {
+      // The top frame is the common case (well-formed nesting). A mismatched
+      // close falls back to the name index, which still finds the nearest
+      // matching ancestor. Either way every frame is pushed and removed once,
+      // so the scan stays linear instead of rebuilding the name list per close.
+      let index = groups.length - 1;
+      if (index < 0 || groups[index].name !== name) {
+        const indices = openByName.get(name);
+        index = indices?.length ? indices[indices.length - 1] : -1;
+      }
       // Drop the matching frame (and any malformed unclosed children with it).
-      const index = groups.map((group) => group.name).lastIndexOf(name);
-      if (index !== -1) groups.length = index;
+      if (index !== -1) {
+        for (let i = groups.length - 1; i >= index; i--) {
+          if (groups[i].hidden) hiddenDepth -= 1;
+          const indices = openByName.get(groups[i].name);
+          if (indices) {
+            indices.pop();
+            if (!indices.length) openByName.delete(groups[i].name);
+          }
+        }
+        groups.length = index;
+      }
       continue;
     }
 
-    if (UNSUPPORTED.includes(name)) {
-      if (!skipped.includes(name)) skipped.push(name);
-      continue;
+    const hidden = hiddenDepth > 0;
+    const unsupported = UNSUPPORTED.includes(name);
+    // Unsupported containers are not rendered as shape geometry either, so
+    // their children must not leak into the import (for example HTML inside
+    // `<foreignObject>`, or a `<rect>` inside a `<text>` fallback).
+    const subtreeHidden = hidden || NON_RENDERED.has(name) || unsupported;
+    if (!hidden && unsupported && !skipped.includes(name)) {
+      // Disclose a visible element the importer cannot express. A defined
+      // `symbol` is still reported in case a later `<use>` refers to it.
+      skipped.push(name);
     }
 
-    const parsedTransform = parseTransform(attr(tag, 'transform'));
-    if (parsedTransform === null && !skipped.includes('transform')) {
-      // Never import an untransformed shape as an unqualified success.
-      skipped.push('transform');
-    }
-    const localMatrix = parsedTransform ?? IDENTITY;
-    const matrix = multiply(currentMatrix(), localMatrix);
-
-    const d = tagPathData(name, tag);
-    if (d) {
-      const strokeWidthRaw = attr(tag, 'stroke-width');
-      const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
-      if (
-        paint(tag, 'stroke') !== undefined &&
-        !isConformal(matrix) &&
-        !skipped.includes('transform')
-      ) {
-        // One stroke width cannot represent a non-uniform scale or a skew.
+    let matrix = currentMatrix();
+    if (!subtreeHidden) {
+      const parsedTransform = parseTransform(attr(tag, 'transform'));
+      if (parsedTransform === null && !skipped.includes('transform')) {
+        // Never import an untransformed shape as an unqualified success.
         skipped.push('transform');
       }
-      for (const sub of parseSvgPathData(d)) {
-        shapes.push({
-          nodes: transformPathNodes(sub.nodes, matrix),
-          closed: sub.closed,
-          // SVG's initial fill is black; only an explicit `none` means unfilled.
-          fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
-          stroke: paint(tag, 'stroke'),
-          strokeWidth:
-            strokeWidth === undefined ? undefined : strokeWidth * matrixScale(matrix),
-        });
+      matrix = multiply(currentMatrix(), parsedTransform ?? IDENTITY);
+
+      const d = tagPathData(name, tag);
+      if (d) {
+        const strokeWidthRaw = attr(tag, 'stroke-width');
+        const strokeWidth = strokeWidthRaw ? numAttr(tag, 'stroke-width') : undefined;
+        if (
+          paint(tag, 'stroke') !== undefined &&
+          !isConformal(matrix) &&
+          !skipped.includes('transform')
+        ) {
+          // One stroke width cannot represent a non-uniform scale or a skew.
+          skipped.push('transform');
+        }
+        for (const sub of parseSvgPathData(d)) {
+          shapes.push({
+            nodes: transformPathNodes(sub.nodes, matrix),
+            closed: sub.closed,
+            // SVG's initial fill is black; only an explicit `none` means unfilled.
+            fill: attr(tag, 'fill') === undefined ? '#000000' : paint(tag, 'fill'),
+            stroke: paint(tag, 'stroke'),
+            strokeWidth:
+              strokeWidth === undefined ? undefined : strokeWidth * matrixScale(matrix),
+          });
+        }
       }
     }
 
     // Only containers contribute a transform to their children. A sloppy,
     // never-closed shape tag must not leak its transform onto later siblings.
-    const selfClosing = /\/\s*>$/.test(tag);
     if (!SHAPE_TAGS.includes(name) && !selfClosing) {
-      groups.push({ name, matrix });
+      groups.push({ name, matrix: subtreeHidden ? currentMatrix() : matrix, hidden: subtreeHidden });
+      const indices = openByName.get(name);
+      if (indices) indices.push(groups.length - 1);
+      else openByName.set(name, [groups.length - 1]);
+      if (subtreeHidden) hiddenDepth += 1;
     }
   }
 
@@ -412,12 +649,13 @@ export const svgToPathElements = (
   const { shapes, viewBox, skipped } = parseSvgDocument(svg);
   if (!shapes.length) return { elements: [], skipped };
 
-  // Source extent: the viewBox when there is one, otherwise the union of the
-  // shapes — a hand-written SVG often has neither viewBox nor dimensions.
+  // Source extent: the viewBox (including a nonzero origin) when there is one,
+  // otherwise the union of the shapes — a hand-written SVG often has neither
+  // viewBox nor dimensions.
   let sourceWidth = viewBox?.width ?? 0;
   let sourceHeight = viewBox?.height ?? 0;
-  let originX = 0;
-  let originY = 0;
+  let originX = viewBox?.minX ?? 0;
+  let originY = viewBox?.minY ?? 0;
   if (!sourceWidth || !sourceHeight) {
     let minX = Infinity;
     let minY = Infinity;

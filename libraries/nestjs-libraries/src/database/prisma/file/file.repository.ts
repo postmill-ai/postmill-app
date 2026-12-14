@@ -364,10 +364,13 @@ export class FileRepository {
             ],
           },
         ],
+        // Page by id, not cursor+skip: a successful update writes the metadata
+        // this filter is looking for, so the row leaves the result set. A
+        // cursor anchor that is gone would make skip: 1 drop the next row.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       orderBy: { id: 'asc' },
       take: limit,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       select: {
         id: true,
         path: true,
@@ -827,18 +830,35 @@ export class FileRepository {
    * Video files with no stored thumbnail yet (org-scoped, non-deleted, oldest
    * first) — the backfill set for video thumbnail generation. Bounded by
    * `limit`; matches both `File.type` vocabularies (see typeFilterClause).
+   * Pages by the composite `(createdAt, id)` key because rows that gain a
+   * thumbnail leave this filter: a plain `cursor`/`skip` would drop the row
+   * after the last processed one.
    */
-  findVideosWithoutThumbnail(org: string, limit: number) {
+  findVideosWithoutThumbnail(
+    org: string,
+    limit: number,
+    cursor?: { createdAt: Date; id: string }
+  ) {
     return this._file.model.file.findMany({
       where: {
         organizationId: org,
         deletedAt: null as null,
         thumbnail: null,
-        AND: libraryVisibilityClauses(),
+        AND: [
+          ...libraryVisibilityClauses(),
+          ...(cursor
+            ? [{
+                OR: [
+                  { createdAt: { gt: cursor.createdAt } },
+                  { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+                ],
+              }]
+            : []),
+        ],
         ...typeFilterClause('video'),
       },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: limit,
     });
   }

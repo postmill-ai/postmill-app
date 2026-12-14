@@ -513,12 +513,17 @@ describe('FileRepository — design metadata backfill', () => {
     await repo.findDesignFilesForMetadataBackfill('org-1', 25, 'file-1');
 
     expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ organizationId: 'org-1', deletedAt: null }),
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        id: { gt: 'file-1' },
+      }),
       take: 25,
-      cursor: { id: 'file-1' },
-      skip: 1,
       orderBy: { id: 'asc' },
     }));
+    const call = model.file.findMany.mock.calls[0][0];
+    expect(call).not.toHaveProperty('cursor');
+    expect(call).not.toHaveProperty('skip');
   });
 
   it('updates metadata only for an active row in the same org', async () => {
@@ -544,6 +549,35 @@ describe('FileRepository — design metadata backfill', () => {
       where: { id: 'file-1', organizationId: 'org-1', deletedAt: null },
       data: { type: 'image', metadata },
     });
+  });
+});
+
+describe('FileRepository — video thumbnail backfill', () => {
+  it('pages by the composite createdAt/id key so processed rows cannot skip the next one', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+    const cursor = { createdAt: new Date('2026-01-01T00:00:00.000Z'), id: 'file-1' };
+
+    await repo.findVideosWithoutThumbnail('org-1', 25, cursor);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        thumbnail: null,
+        AND: expect.arrayContaining([
+          {
+            OR: [
+              { createdAt: { gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ],
+          },
+        ]),
+      }),
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 25,
+    }));
   });
 });
 

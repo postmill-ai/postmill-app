@@ -90,6 +90,35 @@ vendor docs rather than a real API key, mark it at the top of the spec with a
 - Never disable `react-hooks/rules-of-hooks` to make a test pass; each SWR call must be its
   own hook.
 
+### Timezone-dependent specs
+
+**Don't rely on `process.env.TZ` in `apps/backend` or `libraries/nestjs-libraries`
+specs.** Those packages run Vitest with `pool: 'threads'`, and assigning `TZ` in a worker
+thread does not move its time zone, so the test passes in every zone and guards nothing.
+Packages on Vitest's default `forks` pool, `apps/frontend` among them, can switch
+`process.env.TZ` inside a test; restore it in `afterEach`. Simulate the host zone instead
+with `createHostDate(timeZone)` from `libraries/helpers/src/testing/host-timezone.ts`:
+
+```ts
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
+
+beforeEach(() => {
+  vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+```
+
+The stub keeps real instants and UTC methods, but makes the multi-argument `Date`
+constructor, zone-less string parsing (including `Date.parse`) and local getters/setters
+behave as if the host ran in that zone. `toString()`, `toLocaleString()` without a
+`timeZone`, and `Intl`'s default zone still report the real zone. Only use it where
+host-zone behaviour is the thing under test; otherwise compare explicit UTC instants
+numerically. A conversion should fail when the production code is made deliberately
+TZ-naive and run under `TZ=UTC`.
+
 ## E2E (`e2e/`)
 
 Playwright (`@playwright/test 1.58.2`, separate `e2e/package.json` outside the pnpm
@@ -366,13 +395,14 @@ explicit authorization and no automatic retries.
 
 ### Generated-artifact drift gates
 
-Three artifacts are generated but **committed**, so CI re-runs each generator with `--check` and
+Four artifacts are generated but **committed**, so CI re-runs each generator with `--check` and
 fails if the committed copy disagrees with the code. Re-run the generator and commit its output —
 never hand-edit the artifact.
 
 | Gate | Workflow | Refresh with |
 |---|---|---|
 | Studio descriptor metadata + generated default-settings fields | `test.yml` — "Studio descriptor metadata drift gate" | `node tools/codegen/generate-studio-descriptor-registry.mjs` |
+| Replicate catalog metadata | `test.yml` — "Replicate catalog metadata drift gate" | `node tools/codegen/snapshot-replicate-catalog.mjs --offline` (tokenless/offline: preserves committed fields; a live run needs `REPLICATE_API_TOKEN`) |
 | Destructive schema diff | `test.yml` — "Destructive schema guard (vs origin/main)" | n/a — fix the migration, or set `ALLOW_DESTRUCTIVE_SCHEMA` |
 | `openapi.yml` | `boot-guard.yml` — "OpenAPI drift gate" | `pnpm run build:backend && pnpm run openapi:generate` |
 

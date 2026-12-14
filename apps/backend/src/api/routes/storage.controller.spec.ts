@@ -216,6 +216,34 @@ describe('StorageController', () => {
       const result = await controller.testConnection(org, 's3-1');
 
       expect(result.ok).toBe(true);
+      expect(serviceMock.testConnection).toHaveBeenCalledWith('s3-1', 'org-1', {
+        credentials: undefined,
+        region: undefined,
+        bucket: undefined,
+        endpoint: undefined,
+        publicUrl: undefined,
+      });
+    });
+
+    it('forwards edit-mode form values for an org-scoped preflight test', async () => {
+      serviceMock.testConnection.mockResolvedValue({ ok: false, error: 'Access Denied' });
+      const controller = makeController();
+
+      const result = await controller.testConnection(org, 's3-1', {
+        credentials: { secretAccessKey: 'wrong-secret' },
+        region: 'eu-west-1',
+        bucket: 'new-bucket',
+        endpoint: 'https://s3.example.com',
+      });
+
+      expect(result).toEqual({ ok: false, error: 'Access Denied' });
+      expect(serviceMock.testConnection).toHaveBeenCalledWith('s3-1', 'org-1', {
+        credentials: { secretAccessKey: 'wrong-secret' },
+        region: 'eu-west-1',
+        bucket: 'new-bucket',
+        endpoint: 'https://s3.example.com',
+        publicUrl: undefined,
+      });
     });
   });
 

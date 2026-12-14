@@ -49,7 +49,10 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
     return (results || [])
       .filter((r: any) => r?.metadata?.organizationId === organizationId)
       .map((r: any) => ({
-        text: String(r?.content ?? r?.metadata?.text ?? ''),
+        // The client maps `content` to `payload.content ?? ""`; Postmill writes the chunk
+        // to `payload.text`, so content is always defined (and usually empty). Prefer the
+        // stored text and only fall back to content, never `??` on the always-defined field.
+        text: String(r?.metadata?.text || r?.text || r?.content || ''),
         sourceType: String(r?.metadata?.sourceType ?? ''),
         sourceId: String(r?.metadata?.sourceId ?? ''),
         score: typeof r?.score === 'number' ? r.score : 0,

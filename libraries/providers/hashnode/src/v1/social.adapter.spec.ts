@@ -101,4 +101,51 @@ describe('HashnodeProvider.fetchComments', () => {
       provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
+
+  it('selects dateAdded and reply totals, and maps them onto the DTO', async () => {
+    const provider = new HashnodeProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          post: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: 'comment-1',
+                    content: { html: '<p>Hi</p>', markdown: 'Hi' },
+                    author: {
+                      id: 'author-1',
+                      name: 'Author',
+                      username: 'author',
+                      profilePicture: 'https://example.com/a.png',
+                    },
+                    dateAdded: '2026-12-12T09:00:00.000Z',
+                    totalReactions: 3,
+                    replies: { totalDocuments: 2 },
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.fetchComments('id', 'token', 'post-id', undefined, {} as any);
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as any).body);
+    expect(body.query).toContain('dateAdded');
+    expect(body.query).toContain('totalDocuments');
+    expect(body.query).not.toMatch(/\bcreatedAt\b/);
+    expect(body.query).not.toMatch(/\breplyCount\b/);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: 'comment-1',
+      createdAt: '2026-12-12T09:00:00.000Z',
+      likeCount: 3,
+      replyCount: 2,
+    });
+  });
 });
