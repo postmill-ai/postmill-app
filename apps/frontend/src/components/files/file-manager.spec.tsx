@@ -66,6 +66,22 @@ const FOLDERS = [
   },
 ];
 
+// Folder creation does not enforce sibling-name uniqueness, so two folders can
+// share a name. A name-only path always resolves to the first of them.
+const SAME_NAMED_SIBLINGS = [
+  {
+    id: 'dup-parent',
+    name: 'Campaigns',
+    color: null,
+    parentId: null,
+    children: [
+      { id: 'dup-a', name: 'Launch', color: null, parentId: 'dup-parent', children: [], _count: { files: 1, children: 0 } },
+      { id: 'dup-b', name: 'Launch', color: null, parentId: 'dup-parent', children: [], _count: { files: 2, children: 0 } },
+    ],
+    _count: { files: 0, children: 2 },
+  },
+];
+
 const FILES = [
   {
     id: 'f1',
@@ -403,6 +419,31 @@ describe('FileManager URL sync', () => {
     await waitFor(() =>
       expect(mockPushState).toHaveBeenCalledWith(null, '', '/files/Brand%20assets')
     );
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('pushes an id segment when a sibling name is ambiguous', async () => {
+    respondWith({ folders: SAME_NAMED_SIBLINGS });
+    navigation.pathname = '/files/Campaigns';
+    renderManager({ urlSync: true });
+
+    const tiles = await screen.findAllByLabelText('Open folder Launch');
+    fireEvent.click(tiles[1]);
+
+    await waitFor(() =>
+      expect(mockPushState).toHaveBeenCalledWith(null, '', '/files/Campaigns/dup-b')
+    );
+  });
+
+  it('opens the second of two same-named siblings from its path', async () => {
+    respondWith({ folders: SAME_NAMED_SIBLINGS });
+    navigation.pathname = '/files/Campaigns/dup-b';
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=dup-b'));
+    const trail = await screen.findByLabelText('Folder path');
+    expect(trail.textContent).toContain('Campaigns');
+    expect(trail.textContent).toContain('Launch');
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
