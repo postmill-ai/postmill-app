@@ -62,4 +62,17 @@ describe('hourDate', () => {
     expect(skipped.start.toISOString()).toBe(next.start.toISOString());
     expect(next.start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
   });
+
+  it('keys cached row boundaries by day and zone', () => {
+    // Cached boundaries must not leak between columns or zones.
+    expect(startOfRow('2026-10-25', 1, 'Antarctica/Troll')).toBe(
+      '2026-10-24T23:00:00.000Z'
+    );
+    expect(startOfRow('2026-10-25', 1, 'America/Los_Angeles')).toBe(
+      '2026-10-25T08:00:00.000Z'
+    );
+    expect(startOfRow('2026-10-26', 1, 'Antarctica/Troll')).toBe(
+      '2026-10-26T01:00:00.000Z'
+    );
+  });
 });

@@ -95,6 +95,58 @@ const firstWallOccurrence = (
   return earliest === null ? resolved : newDayjs(earliest, timezone);
 };
 
+// A week column asks for the same 25 boundaries (hour 0..24) from 48 call sites,
+// and the grid re-renders on the minute ticker, so building them per row repeats
+// the zoned work on every render. Cache one day column's boundaries, keyed by
+// wall day and zone so a date or timezone change cannot reuse stale rows.
+const MAX_CACHED_DAYS = 256;
+const dayStarts = new Map<string, dayjs.Dayjs[]>();
+
+const buildDayStarts = (wallDay: string, timezone: string) => {
+  const midnight = Date.parse(`${wallDay}T00:00:00Z`);
+
+  // Sample the zone's offsets across the surrounding day and a half. When they
+  // all agree, no transition touches this column and each row is one arithmetic
+  // step from midnight. Only transition columns need per-row resolution.
+  const sampled = OFFSET_SAMPLE_HOURS.map(
+    (hours) => zonedParts(midnight + hours * 60 * 60 * 1000, timezone).offset
+  );
+  const stableOffset = sampled.every((offset) => offset === sampled[0])
+    ? sampled[0]
+    : null;
+
+  return Array.from({ length: 25 }, (_, hour) => {
+    const wallInstant = midnight + hour * 60 * 60 * 1000;
+    if (stableOffset !== null) {
+      return newDayjs(wallInstant - stableOffset, timezone);
+    }
+    const wallTime = new Date(wallInstant).toISOString().slice(0, 16);
+    return firstWallOccurrence(
+      dayjs.tz(wallTime, timezone),
+      wallTime,
+      timezone
+    );
+  });
+};
+
+const dayStartsFor = (wallDay: string, timezone: string) => {
+  const key = `${timezone}|${wallDay}`;
+  const cached = dayStarts.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  const starts = buildDayStarts(wallDay, timezone);
+  dayStarts.set(key, starts);
+  if (dayStarts.size > MAX_CACHED_DAYS) {
+    const oldest = dayStarts.keys().next().value;
+    if (oldest !== undefined) {
+      dayStarts.delete(oldest);
+    }
+  }
+  return starts;
+};
+
 // Build the instant for an hour row in the calendar's zone. Adding hours to
 // midnight is instant arithmetic and keeps midnight's offset, so after a DST
 // change every later hour is an hour off. Rebuilding the wall time also lets
@@ -106,18 +158,7 @@ export const hourDate = (
 ) => {
   const dayOffset = Math.floor(hour / 24);
   const hourOfDay = ((hour % 24) + 24) % 24;
-  const wallTime = `${wallDate(date, dayOffset)}T${String(
-    hourOfDay
-  ).padStart(2, '0')}:00`;
-
-  // A found occurrence is rebuilt from its instant. A wall time the zone skips
-  // keeps `dayjs.tz`'s forward resolution, which equals the next row's start, so
-  // the skipped row stays empty.
-  return firstWallOccurrence(
-    dayjs.tz(wallTime, timezone),
-    wallTime,
-    timezone
-  );
+  return dayStartsFor(wallDate(date, dayOffset), timezone)[hourOfDay];
 };
 
 // Half-open [start, end) range covered by one hour row. On a fall-back day the
