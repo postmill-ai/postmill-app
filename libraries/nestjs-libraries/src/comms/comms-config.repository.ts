@@ -95,9 +95,9 @@ export class CommsConfigRepository {
     });
   }
 
-  updateSyncCursor(configId: string, syncCursor: string) {
+  updateSyncCursor(configId: string, syncCursor: string, orgId?: string) {
     return this._prisma.commsProviderConfig.updateMany({
-      where: { id: configId },
+      where: { id: configId, ...(orgId ? { organizationId: orgId } : {}) },
       data: { syncCursor },
     });
   }
