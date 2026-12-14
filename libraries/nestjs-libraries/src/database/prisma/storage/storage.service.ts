@@ -547,10 +547,12 @@ export class StorageService {
   async deleteConfig(id: string, orgId: string, userId?: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
     if (config.type === StorageProviderType.LOCAL) {
-      throw new Error('Cannot delete the local storage provider.');
+      throw new BadRequestException('Cannot delete the local storage provider.');
     }
     if (config.mounted) {
-      throw new Error('Cannot delete a mounted storage provider. Unmount first.');
+      throw new BadRequestException(
+        'Cannot delete a mounted storage provider. Unmount first.'
+      );
     }
     const deleted = await this._storageRepository.delete(orgId, id);
     this.#audit('delete', orgId, config, userId);
@@ -934,7 +936,7 @@ export class StorageService {
   async unmount(id: string, orgId: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
     if (config.type === StorageProviderType.LOCAL) {
-      throw new Error('Cannot unmount the local storage provider.');
+      throw new BadRequestException('Cannot unmount the local storage provider.');
     }
 
     // Delete the auto-created root folder when empty, else detach it (#55).
