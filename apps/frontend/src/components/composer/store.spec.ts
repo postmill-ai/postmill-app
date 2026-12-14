@@ -331,3 +331,44 @@ describe('useLaunchStore Designer assignments', () => {
     expect(useLaunchStore.getState().channelPostTypes).toEqual({});
   });
 });
+
+describe('composer lock ownership', () => {
+  it('stays locked until every acquiring owner releases', () => {
+    const store = useLaunchStore;
+
+    store.getState().acquireLock('uploader:a');
+    store.getState().acquireLock('uploader:b');
+    expect(store.getState().locked).toBe(true);
+    expect(store.getState().lockedBy).toEqual(['uploader:a', 'uploader:b']);
+
+    store.getState().releaseLock('uploader:a');
+    expect(store.getState().locked).toBe(true);
+    expect(store.getState().lockedBy).toEqual(['uploader:b']);
+
+    store.getState().releaseLock('uploader:b');
+    expect(store.getState().locked).toBe(false);
+    expect(store.getState().lockedBy).toEqual([]);
+  });
+
+  it('ignores a release from an owner that does not hold the lock', () => {
+    const store = useLaunchStore;
+
+    store.getState().acquireLock('uploader:a');
+    store.getState().releaseLock('uploader:b');
+
+    expect(store.getState().locked).toBe(true);
+    expect(store.getState().lockedBy).toEqual(['uploader:a']);
+  });
+
+  it('does not double-count a repeated acquisition by the same owner', () => {
+    const store = useLaunchStore;
+
+    store.getState().acquireLock('uploader:a');
+    store.getState().acquireLock('uploader:a');
+
+    expect(store.getState().lockedBy).toEqual(['uploader:a']);
+
+    store.getState().releaseLock('uploader:a');
+    expect(store.getState().locked).toBe(false);
+  });
+});

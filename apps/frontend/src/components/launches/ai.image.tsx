@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useState } from 'react';
+import { FC, useCallback, useId, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -34,7 +34,9 @@ const AiImageModal: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const setLocked = useLaunchStore((p) => p.setLocked);
+  const acquireLock = useLaunchStore((p) => p.acquireLock);
+  const releaseLock = useLaunchStore((p) => p.releaseLock);
+  const lockOwner = `ai-image:${useId()}`;
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(list[0]);
 
@@ -49,7 +51,7 @@ const AiImageModal: FC<{
 
     setLoading(true);
     close();
-    setLocked(true);
+    acquireLock(lockOwner);
     try {
       const res = await fetch('/media/generate-image-with-prompt', {
         method: 'POST',
@@ -89,10 +91,10 @@ ${style}
     } catch (e) {
       toaster.show(t('failed_to_generate_image', 'Failed to generate image'), 'warning');
     } finally {
-      setLocked(false);
+      releaseLock(lockOwner);
       setLoading(false);
     }
-  }, [prompt, style, onChange, fetch, close, setLoading, setLocked, toaster, t]);
+  }, [prompt, style, onChange, fetch, close, setLoading, acquireLock, releaseLock, lockOwner, toaster, t]);
 
   return (
     <div className="flex flex-col gap-[16px]">

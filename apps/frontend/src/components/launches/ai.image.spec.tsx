@@ -19,10 +19,15 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const setLocked = vi.fn();
+const acquireLock = vi.fn();
+const releaseLock = vi.fn();
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: typeof setLocked }) => unknown) =>
-    selector({ setLocked }),
+  useLaunchStore: (
+    selector: (state: {
+      acquireLock: typeof acquireLock;
+      releaseLock: typeof releaseLock;
+    }) => unknown
+  ) => selector({ acquireLock, releaseLock }),
 }));
 
 const openModal = vi.fn();
@@ -57,7 +62,8 @@ beforeEach(() => {
   toastShow.mockClear();
   fetchMock.mockReset();
   openModal.mockClear();
-  setLocked.mockClear();
+  acquireLock.mockClear();
+  releaseLock.mockClear();
 });
 
 afterEach(cleanup);
@@ -75,7 +81,7 @@ describe('AiImage generation failures', () => {
       )
     );
     // The composer lock is released either way.
-    expect(setLocked).toHaveBeenLastCalledWith(false);
+    expect(releaseLock).toHaveBeenLastCalledWith(expect.stringMatching(/^ai-image:/));
   });
 
   it('keeps the generic failure message for any other error status', async () => {
