@@ -791,6 +791,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const failed: string[] = [];
     for (const chargeId of chargeIds) {
       try {
+        const charge = await this.stripe.charges.retrieve(chargeId);
+        const chargeCustomer =
+          typeof charge.customer === 'string' ? charge.customer : charge.customer?.id;
+        if (chargeCustomer !== customerRef) {
+          failed.push(chargeId);
+          continue;
+        }
         await this.stripe.refunds.create({ charge: chargeId });
         refunded.push(chargeId);
       } catch {

@@ -500,10 +500,20 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       }));
   }
 
-  async refund(_customerRef: string, chargeIds: string[]) {
+  async refund(customerRef: string, chargeIds: string[]) {
     const refunded: string[] = [];
     const failed: string[] = [];
+    let ownedIds: Set<string>;
+    try {
+      ownedIds = new Set((await this.listCharges(customerRef)).map((charge) => charge.id));
+    } catch {
+      return { refunded, failed: [...chargeIds] };
+    }
     for (const id of chargeIds) {
+      if (!ownedIds.has(id)) {
+        failed.push(id);
+        continue;
+      }
       try {
         // Subscription payments surface as v1 sales; newer accounts return v2 captures.
         try {
