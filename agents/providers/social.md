@@ -196,7 +196,7 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 `parentPlatformCommentId` identifies the platform comment a reply answers. **Leave it unset for a direct reply to the post** — the post has no comment row, so setting the post id there hides the reply from the thread view. Set it only when the parent is another comment returned by `fetchComments` (a reply to a reply). The thread view also tolerates legacy rows whose parent equals the post's release id and renders them at top level.
 
-The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
+The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES` — the matrix flag advertises the comments inbox and is only valid when `commentsCapabilities.read` is `true`; a provider that posts replies but cannot read comments keeps `comments: false`.
 
 **Instagram comment likes are disabled.** Instagram's Comment object has no `likes` edge (Facebook Page comments do), so `commentsCapabilities.like` is `false` and no `likeComment` method is exposed. Re-enable only if Meta documents a supported comment-like endpoint.
 

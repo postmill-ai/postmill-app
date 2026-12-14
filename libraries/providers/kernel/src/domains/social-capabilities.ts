@@ -517,7 +517,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   },
   'medium': {
     analytics: false,
-    comments: true,
+    comments: false,
     firstComment: false,
     poll: false,
     video: false,
