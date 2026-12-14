@@ -1527,17 +1527,26 @@ describe('AuthService (backend)', () => {
         organizationId: 'org-1',
       });
 
-      expect(
-        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+      const result = await service.checkExists(
+        'GITHUB',
+        'code',
+        undefined,
+        undefined,
+        {
           id: 'invite-1',
           orgId: 'org-1',
           role: 'USER',
-        })
-      ).toEqual({
+        }
+      );
+      expect(result).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
         addedOrg: { organizationId: 'org-1' },
       });
+      expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ sid: 'session-1' })
+      );
       expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
         'user-1',
         'invite-1',
@@ -1555,13 +1564,18 @@ describe('AuthService (backend)', () => {
         new BadRequestException('Role not found in organization')
       );
 
-      expect(
-        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+      const result = await service.checkExists(
+        'GITHUB',
+        'code',
+        undefined,
+        undefined,
+        {
           id: 'invite-1',
           orgId: 'org-1',
           role: 'USER',
-        })
-      ).toEqual({
+        }
+      );
+      expect(result).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
         addedOrg: false,
