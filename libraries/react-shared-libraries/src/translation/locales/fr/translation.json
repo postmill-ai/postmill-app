@@ -3186,6 +3186,7 @@
   "try_different_keyword": "Essayez un autre mot-clé ou l'une de ces recherches populaires.",
   "upload_target_removed": "La publication à laquelle appartenait ce téléversement a été supprimée ; la pièce jointe n'a donc pas été ajoutée à une autre publication.",
   "upload_failed": "Échec du téléversement",
+  "upload_finished_after_view_closed": "Le téléversement s'est terminé après que vous avez quitté la page. Enregistré dans Fichiers : {{files}}",
   "upload_finished_after_composer_closed": "Le téléversement s'est terminé après la fermeture de l'éditeur. Vos médias ont été enregistrés dans Fichiers : {{files}}",
   "uploaded_n_files": "Téléversé : {{count}} fichier",
   "uploading_ellipsis": "Téléversement…",

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 type ToasterEvent = {
   text: string;
@@ -26,14 +27,12 @@ class ToasterEmitter extends EventTarget {
 
 const toaster = new ToasterEmitter();
 export const Toaster = () => {
-  const [showToaster, setShowToaster] = useState(false);
-  const [toasterText, setToasterText] = useState('');
-  const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
-    ''
-  );
-  const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
-  const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
-  const [toasterSticky, setToasterSticky] = useState(false);
+  const t = useT();
+  const [notice, setNotice] = useState<ToasterEvent | null>(null);
+  // Sticky notices are queued separately from whatever is on screen so a later
+  // transient toast can temporarily take the slot without destroying them, and
+  // a second late batch queues behind the first instead of replacing it.
+  const stickyNotices = useRef<ToasterEvent[]>([]);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHideTimer = useCallback(() => {
     if (hideTimer.current) {
@@ -44,21 +43,26 @@ export const Toaster = () => {
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel, sticky } = params;
-      setToasterText(text);
-      setToasterType(type || 'success');
-      setToasterHref(href);
-      setToasterHrefLabel(hrefLabel);
-      setToasterSticky(!!sticky);
-      setShowToaster(true);
-      // A newer toast must also cancel the previous auto-hide timer, otherwise
-      // an older timer can dismiss a sticky notice early.
+      const next: ToasterEvent = {
+        text: params.text,
+        type: params.type || 'success',
+        href: params.href,
+        hrefLabel: params.hrefLabel,
+        sticky: !!params.sticky,
+      };
       clearHideTimer();
-      if (!sticky) {
-        hideTimer.current = setTimeout(() => {
-          setShowToaster(false);
-        }, 4200);
+      if (next.sticky) {
+        stickyNotices.current.push(next);
+        setNotice(stickyNotices.current[0]);
+        return;
       }
+      setNotice(next);
+      // A transient toast may take the slot, but the sticky notice is still
+      // pending: bring it back as soon as the transient toast auto-hides.
+      hideTimer.current = setTimeout(() => {
+        hideTimer.current = null;
+        setNotice(stickyNotices.current[0] ?? null);
+      }, 4200);
     };
     toaster.addEventListener('show', onShow);
     return () => {
@@ -68,11 +72,17 @@ export const Toaster = () => {
   }, [clearHideTimer]);
   const dismiss = useCallback(() => {
     clearHideTimer();
-    setShowToaster(false);
+    stickyNotices.current.shift();
+    setNotice(stickyNotices.current[0] ?? null);
   }, [clearHideTimer]);
-  if (!showToaster) {
+  if (!notice) {
     return <></>;
   }
+  const toasterText = notice.text;
+  const toasterType = notice.type || 'success';
+  const toasterHref = notice.href;
+  const toasterHrefLabel = notice.hrefLabel;
+  const toasterSticky = !!notice.sticky;
   // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
   // fixed toast loses the stacking battle against the settings nav and the
   // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
@@ -127,7 +137,7 @@ export const Toaster = () => {
         <button
           type="button"
           onClick={dismiss}
-          aria-label="Dismiss"
+          aria-label={t('dismiss', 'Dismiss')}
           className="shrink-0 rounded p-[2px] text-textColor/70 hover:text-textColor focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
         >
           <svg

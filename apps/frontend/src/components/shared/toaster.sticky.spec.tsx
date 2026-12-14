@@ -1,6 +1,13 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+const h = vi.hoisted(() => ({ dismiss: 'Dismiss' }));
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string) =>
+    key === 'dismiss' ? h.dismiss : fallback ?? key,
+}));
+
 import { Toaster, useToaster } from '@postmill-ai/react/toaster/toaster';
 
 const Harness = () => {
@@ -24,6 +31,20 @@ const Harness = () => {
       <button type="button" onClick={() => toaster.show('Saved', 'success')}>
         show transient
       </button>
+      <button
+        type="button"
+        onClick={() =>
+          toaster.show(
+            'Saved to Files: b.png',
+            'success',
+            '/files',
+            'Open in Files',
+            true
+          )
+        }
+      >
+        show second sticky
+      </button>
       <Toaster />
     </>
   );
@@ -32,6 +53,7 @@ const Harness = () => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  h.dismiss = 'Dismiss';
 });
 
 describe('Toaster sticky notices', () => {
@@ -63,6 +85,51 @@ describe('Toaster sticky notices', () => {
       vi.advanceTimersByTime(4200);
     });
     expect(screen.queryByText('Saved')).toBeNull();
+  });
+
+  it('keeps the sticky notice behind a transient toast and restores it when that hides', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show sticky'));
+    fireEvent.click(screen.getByText('show transient'));
+
+    // The transient toast owns the single visible slot briefly…
+    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
+    expect(screen.getByText('Saved')).toBeTruthy();
+
+    // …but it must not destroy the notice naming the saved media.
+    act(() => {
+      vi.advanceTimersByTime(4200);
+    });
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+    expect(screen.getByText('Open in Files')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+  });
+
+  it('queues a second sticky notice instead of replacing the first', () => {
+    render(<Harness />);
+
+    fireEvent.click(screen.getByText('show sticky'));
+    fireEvent.click(screen.getByText('show second sticky'));
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+    expect(screen.queryByText('Saved to Files: b.png')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
+    expect(screen.getByText('Saved to Files: b.png')).toBeTruthy();
+  });
+
+  it('localizes the dismiss control for screen readers', () => {
+    h.dismiss = 'Verwerfen';
+    render(<Harness />);
+
+    fireEvent.click(screen.getByText('show sticky'));
+    expect(screen.getByRole('button', { name: 'Verwerfen' })).toBeTruthy();
   });
 
   it('does not let an older auto-hide timer dismiss a newer sticky notice', () => {

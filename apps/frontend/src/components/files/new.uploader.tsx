@@ -197,6 +197,12 @@ export function useUppyUploader(props: {
   folderId?: string | null;
   preserveFilesOnError?: boolean;
   validateBeforeAdd?: boolean;
+  /**
+   * Copy for the notice shown when a batch is saved after its host unmounts.
+   * Hosts opt in to their own wording; the default is host-neutral because the
+   * same hook also backs the Files page uploader and the media picker.
+   */
+  lateSaveNotice?: { key: string; fallback: string };
 }) {
   const {
     onUploadSuccess,
@@ -208,6 +214,7 @@ export function useUppyUploader(props: {
     onEnd,
     preserveFilesOnError = false,
     validateBeforeAdd = false,
+    lateSaveNotice,
   } = props;
   useUppyDashboardA11y();
   const setLocked = useLaunchStore((state) => state.setLocked);
@@ -239,6 +246,7 @@ export function useUppyUploader(props: {
   const toastRef = useRef(toast);
   const setLockedRef = useRef(setLocked);
   const tRef = useRef(t);
+  const lateSaveNoticeRef = useRef(lateSaveNotice);
   // A batch can still be uploading/saving when its host (the composer editor)
   // unmounts. The Uppy instance deliberately outlives the component so the
   // already-uploaded artifacts can still be persisted, but a callback owned by
@@ -264,6 +272,7 @@ export function useUppyUploader(props: {
   toastRef.current = toast;
   setLockedRef.current = setLocked;
   tRef.current = t;
+  lateSaveNoticeRef.current = lateSaveNotice;
 
   const uppyRef = useRef<Uppy | null>(null);
   // Set while the owning component is unmounted (thread item deleted, channel
@@ -291,8 +300,8 @@ export function useUppyUploader(props: {
 
   // Saved media whose host is gone must not vanish into the Files list without
   // a trace. Name the files (first few, then a count) in a sticky notice that
-  // survives until dismissed and links straight to the Files page.
-  const notifySavedOutsideComposer = (savedMedia: any[]) => {
+  // survives until dismissed and links straight to the batch folder in Files.
+  const notifySavedMediaWithoutHost = (savedMedia: any[]) => {
     const names = savedMedia
       .map((file) => file?.originalName || file?.name)
       .filter(
@@ -311,12 +320,14 @@ export function useUppyUploader(props: {
       ? `/files?folderId=${encodeURIComponent(folderId)}`
       : '/files';
 
+    const notice = lateSaveNoticeRef.current ?? {
+      key: 'upload_finished_after_view_closed',
+      fallback:
+        'The upload finished after you left the page. Saved to Files: {{files}}',
+    };
+
     toastRef.current.show(
-      tRef.current(
-        'upload_finished_after_composer_closed',
-        'The upload finished after the composer closed. Saved to Files: {{files}}',
-        { files: namedFiles }
-      ),
+      tRef.current(notice.key, notice.fallback, { files: namedFiles }),
       'success',
       href,
       tRef.current('open_in_files', 'Open in Files'),
@@ -334,7 +345,7 @@ export function useUppyUploader(props: {
   ) => {
     if (!hostMountedRef.current) {
       if (savedMedia.length > 0) {
-        notifySavedOutsideComposer(savedMedia);
+        notifySavedMediaWithoutHost(savedMedia);
       }
       return;
     }
@@ -350,7 +361,7 @@ export function useUppyUploader(props: {
       // The host is mounted but could not accept the batch. The media rows are
       // already persisted, so fall back to the same sticky Files notice.
       if (savedMedia.length > 0) {
-        notifySavedOutsideComposer(savedMedia);
+        notifySavedMediaWithoutHost(savedMedia);
       }
     }
   };

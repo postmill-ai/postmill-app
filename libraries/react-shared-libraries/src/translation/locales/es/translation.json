@@ -3186,6 +3186,7 @@
   "try_different_keyword": "Prueba con otra palabra clave o con una de estas búsquedas populares.",
   "upload_target_removed": "La publicación a la que pertenecía esta carga se eliminó, por lo que el archivo adjunto no se añadió a otra publicación.",
   "upload_failed": "Error al subir",
+  "upload_finished_after_view_closed": "La carga terminó después de que salieras de la página. Guardado en Archivos: {{files}}",
   "upload_finished_after_composer_closed": "La carga terminó después de cerrar el editor. Tus archivos multimedia se guardaron en Archivos: {{files}}",
   "uploaded_n_files": "Se subieron {{count}} archivo",
   "uploading_ellipsis": "Subiendo…",

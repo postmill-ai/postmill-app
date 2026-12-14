@@ -18,7 +18,7 @@ import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { childrenOf, findFolder, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -275,13 +275,22 @@ export const FileManager: FC<{
     [urlSync, pathname]
   );
 
+  // A notice can deep-link with the folder *id* (`/files?folderId=…`) because
+  // the id is all the uploader knows; a normal folder click still writes the
+  // human-readable `/files/<name>/<name>` path and wins when both are present.
+  const queryFolderId = urlSync ? searchParams.get('folderId') : null;
+
   // With `urlSync` the open folder is read straight out of the address bar,
   // which makes deep links and browser Back/Forward work with no state to keep
   // in step. Only the tree can map a path of folder *names* to an id, so until
   // it has loaded the answer is the root.
   const selectedFolderId = urlSync
     ? foldersData
-      ? resolveFolderPath(foldersData, urlSegments)
+      ? urlSegments.length
+        ? resolveFolderPath(foldersData, urlSegments)
+        : queryFolderId
+          ? findFolder(foldersData, queryFolderId)?.id ?? null
+          : null
       : null
     : manualFolderId;
 
@@ -300,14 +309,21 @@ export const FileManager: FC<{
     onFolderChange?.(selectedFolderId);
   }, [selectedFolderId, onFolderChange]);
 
-  // A path that no longer resolves — the folder was renamed or deleted — shows
-  // the root, so don't leave the dead path in the address bar.
+  // A path or query that no longer resolves — the folder was renamed or
+  // deleted — shows the root, so don't leave the dead location in the address
+  // bar.
   useEffect(() => {
-    if (!urlSync || !foldersData || !urlSegments.length) return;
-    if (resolveFolderPath(foldersData, urlSegments) === null) {
+    if (!urlSync || !foldersData) return;
+    if (urlSegments.length) {
+      if (resolveFolderPath(foldersData, urlSegments) === null) {
+        router.replace(FILES_ROUTE, { scroll: false });
+      }
+      return;
+    }
+    if (queryFolderId && !findFolder(foldersData, queryFolderId)) {
       router.replace(FILES_ROUTE, { scroll: false });
     }
-  }, [urlSync, foldersData, urlSegments, router]);
+  }, [urlSync, foldersData, urlSegments, queryFolderId, router]);
 
   const params = new URLSearchParams({ page: String(page + 1) });
   if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());

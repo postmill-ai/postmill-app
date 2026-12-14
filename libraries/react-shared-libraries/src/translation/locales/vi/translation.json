@@ -3183,6 +3183,7 @@
   "try_different_keyword": "Hãy thử một từ khóa khác hoặc một trong các tìm kiếm phổ biến sau.",
   "upload_target_removed": "Bài đăng mà tệp tải lên này thuộc về đã bị xóa, vì vậy tệp đính kèm không được thêm vào bài đăng khác.",
   "upload_failed": "Tải lên thất bại",
+  "upload_finished_after_view_closed": "Tải lên đã hoàn tất sau khi bạn rời khỏi trang. Đã lưu vào Tệp: {{files}}",
   "upload_finished_after_composer_closed": "Tải lên đã hoàn tất sau khi trình soạn thảo đóng. Phương tiện của bạn đã được lưu vào Tệp: {{files}}",
   "uploaded_n_files": "Đã tải lên {{count}} tệp",
   "uploading_ellipsis": "Đang tải lên…",

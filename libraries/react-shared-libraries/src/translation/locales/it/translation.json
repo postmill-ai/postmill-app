@@ -3186,6 +3186,7 @@
   "try_different_keyword": "Prova una parola chiave diversa o una di queste ricerche popolari.",
   "upload_target_removed": "Il post a cui apparteneva questo caricamento è stato rimosso, quindi l'allegato non è stato aggiunto a un altro post.",
   "upload_failed": "Caricamento non riuscito",
+  "upload_finished_after_view_closed": "Il caricamento è terminato dopo che hai lasciato la pagina. Salvato in File: {{files}}",
   "upload_finished_after_composer_closed": "Il caricamento è terminato dopo la chiusura dell'editor. I tuoi contenuti sono stati salvati in File: {{files}}",
   "uploaded_n_files": "Caricati {{count}} file",
   "uploading_ellipsis": "Caricamento in corso…",

@@ -3183,6 +3183,7 @@
   "try_different_keyword": "다른 키워드를 시도하거나 아래 인기 검색어 중 하나를 선택해 보세요.",
   "upload_target_removed": "이 업로드가 속했던 게시물이 삭제되어 첨부 파일이 다른 게시물에 추가되지 않았습니다.",
   "upload_failed": "업로드 실패",
+  "upload_finished_after_view_closed": "페이지를 떠난 후 업로드가 완료되었습니다. 파일에 저장됨: {{files}}",
   "upload_finished_after_composer_closed": "편집기를 닫은 후 업로드가 완료되었습니다. 파일에 저장되었습니다: {{files}}",
   "uploaded_n_files": "{{count}}개 파일 업로드됨",
   "uploading_ellipsis": "업로드 중…",

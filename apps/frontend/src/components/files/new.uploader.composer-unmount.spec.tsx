@@ -128,6 +128,13 @@ import { useUppyUploader } from './new.uploader';
 
 const NOTICE_PREFIX =
   'The upload finished after the composer closed. Saved to Files: ';
+const NEUTRAL_NOTICE_PREFIX =
+  'The upload finished after you left the page. Saved to Files: ';
+const COMPOSER_NOTICE = {
+  key: 'upload_finished_after_composer_closed',
+  fallback:
+    'The upload finished after the composer closed. Saved to Files: {{files}}',
+};
 
 const file = (name: string) => ({ name, size: 10, type: 'image/png' });
 
@@ -167,7 +174,9 @@ const multiTransloaditComplete = (
   ],
 });
 
-const rendered = () => {
+const rendered = (
+  lateSaveNotice: { key: string; fallback: string } | null = COMPOSER_NOTICE
+) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onFileUploadError = vi.fn();
@@ -182,6 +191,7 @@ const rendered = () => {
       onEnd,
       allowedFileTypes: 'image/*',
       folderId: h.folderId,
+      lateSaveNotice: lateSaveNotice ?? undefined,
     })
   );
   return {
@@ -326,6 +336,29 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
         expect.any(String),
         'success',
         '/files?folderId=folder%201',
+        'Open in Files',
+        true,
+      ],
+    ]);
+  });
+
+  it('uses host-neutral copy for a host that did not opt in to composer wording', async () => {
+    h.transloadit = ['transloadit-key'];
+    const { uppy, unmount } = rendered(null);
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(h.toasts).toEqual([
+      [
+        `${NEUTRAL_NOTICE_PREFIX}a.png`,
+        'success',
+        '/files',
         'Open in Files',
         true,
       ],
