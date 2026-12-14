@@ -241,8 +241,8 @@ describe('ShortioAdapter', () => {
   describe('listLinks', () => {
     it('returns paginated links from API', async () => {
       const responseBody = [
-        { domain: 'myshort.io', idString: 'a', originalURL: 'https://example.com/1', clicks: 10 },
-        { domain: 'myshort.io', idString: 'b', originalURL: 'https://example.com/2', clicks: 20 },
+        { idString: 'lnk_a', path: 'a', shortURL: 'https://myshort.io/a', originalURL: 'https://example.com/1', clicks: 10 },
+        { idString: 'lnk_b', path: 'b', secureShortURL: 'https://myshort.io/b', originalURL: 'https://example.com/2', clicks: 20 },
       ];
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, responseBody));
 
@@ -250,6 +250,20 @@ describe('ShortioAdapter', () => {
       expect(result).toEqual([
         { short: 'https://myshort.io/a', original: 'https://example.com/1', clicks: '10' },
         { short: 'https://myshort.io/b', original: 'https://example.com/2', clicks: '20' },
+      ]);
+
+      fetchSpy.mockRestore();
+    });
+
+    it('falls back to the configured domain plus the link path', async () => {
+      const responseBody = [
+        { idString: 'lnk_a', path: 'a', originalURL: 'https://example.com/1' },
+      ];
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, responseBody));
+
+      const result = await adapter.listLinks(mockContext, 1);
+      expect(result).toEqual([
+        { short: 'https://myshort.io/a', original: 'https://example.com/1', clicks: '0' },
       ]);
 
       fetchSpy.mockRestore();
