@@ -187,7 +187,7 @@ Rule: prefer the descriptor path; go bespoke only for non-artifact outputs, stru
 ## 7. Database
 
 `libraries/nestjs-libraries/src/database/prisma/schema.prisma`:
-- `MediaProviderConfig` (schema.prisma:1406) — per-org config: `identifier`, `version` (default `"v1"`), `enabled`, `isActive` (one Primary per org), encrypted `credentials`, `storageProviderId`/`storageRootFolderId` (artifact landing target), `@@unique([organizationId, identifier, version])`.
+- `MediaProviderConfig` (schema.prisma:1406) — per-org config: `identifier`, `version` (default `"v1"`), `enabled`, `isActive` (one Primary per org), encrypted `credentials`, `storageProviderId`/`storageRootFolderId` (artifact landing target), `@@unique([organizationId, identifier, version])`. `storageProviderId = null` means LOCAL; the `__virtual_local__` id is a selection sentinel only — `setStorage` translates it to `null` and job completion lands through the platform base adapter. Never persist the sentinel into the foreign-key column.
 - `AIMediaJob` (schema.prisma:1531) — generation job ledger: `provider`, `operation`, `status`, `artifactUrl`, `model`, `version` pin, `costUsd`, `inputJson`, `error` (redacted — §1).
 
 No schema change is needed to add a provider. Access goes through `OrgMediaProviderSettingsRepository` / `OrgMediaProviderSettingsService`; never call Prisma from a controller (see `agents/backend.md`, `agents/database.md`).
