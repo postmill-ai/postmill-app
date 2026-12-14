@@ -12,7 +12,7 @@ const {
   mockSearchGet: vi.fn(),
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
-  mockState: { cancelAt: null as Date | null },
+  mockState: { cancelAt: null as Date | null, provider: 'stripe' as string, addons: false },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -36,6 +36,7 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
     data: {
       id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
       totalChannels: 10, isLifetime: false, cancelAt: mockState.cancelAt,
+      provider: mockState.provider,
     },
     isLoading: false,
   }),
@@ -48,7 +49,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
     data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, planChange: false, addons: false,
+      periodEndCancel: true, planChange: false, addons: mockState.addons,
     } } },
   }),
 }));
@@ -61,9 +62,29 @@ const response = (cancelAt?: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mockState.cancelAt = null;
+  mockState.provider = 'stripe';
+  mockState.addons = false;
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
+});
+
+describe('SubscriptionPanel add-ons', () => {
+  it('offers add-ons for an existing Stripe subscription', () => {
+    mockState.addons = true;
+    render(<SubscriptionPanel />);
+
+    expect(screen.getAllByRole('button', { name: 'Buy / Update' }).length).toBeGreaterThan(0);
+  });
+
+  it('hides add-ons for a manual grant', () => {
+    mockState.addons = true;
+    mockState.provider = 'manual';
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Buy / Update' })).toBeNull();
+    expect(screen.queryByText('Add-ons')).toBeNull();
+  });
 });
 
 describe('SubscriptionPanel cancellation actions', () => {
