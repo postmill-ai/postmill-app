@@ -476,6 +476,43 @@ describe('AiSettingsRepository', () => {
     });
   });
 
+  describe('createMediaJobIdempotently', () => {
+    it('returns the existing org-scoped job after a unique-key race', async () => {
+      const data = {
+        organizationId: 'org1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        creditType: 'video_export',
+        idempotencyKey: 'attempt-1',
+      };
+      const existing = { id: 'job-1', ...data };
+      mockMediaJob.create.mockRejectedValue({ code: 'P2002' });
+      mockMediaJob.findUnique.mockResolvedValue(existing);
+
+      await expect(repository.createMediaJobIdempotently(data)).resolves.toEqual(existing);
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+    });
+
+    it('does not hide unrelated database failures behind a replay', async () => {
+      mockMediaJob.create.mockRejectedValue(new Error('database unavailable'));
+
+      await expect(repository.createMediaJobIdempotently({
+        organizationId: 'org1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        idempotencyKey: 'attempt-1',
+      })).rejects.toThrow('database unavailable');
+      expect(mockMediaJob.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
   describe('updateMediaJob', () => {
     it('updates a media job scoped by org', async () => {
       const updated = { id: 'mj1', status: 'completed', artifactUrl: 'https://cdn.example.com/img.png' };

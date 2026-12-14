@@ -12,6 +12,7 @@ import {
   TEMPLATE_PREVIEW_SCALE,
 } from './video-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 
 vi.mock('@sentry/nestjs', () => ({
   captureException: vi.fn(),
@@ -181,6 +182,59 @@ describe('VideoRenderService', () => {
     expect(JSON.parse(payloadCall![1] as string)).toMatchObject({
       sourceDesignName: 'Summer Launch',
     });
+  });
+
+  it('returns the same metered job when two requests use the same idempotency key', async () => {
+    const jobsByKey = new Map<string, any>();
+    let nextJob = 0;
+    const createMediaJob = vi.fn(async (data: any) => {
+      const job = {
+        id: `job-${++nextJob}`,
+        organizationId: data.organizationId,
+        provider: data.provider,
+        operation: data.operation,
+        creditType: data.creditType,
+        status: data.status,
+      };
+      if (data.idempotencyKey) jobsByKey.set(data.idempotencyKey, job);
+      return job;
+    });
+    const idempotentSettings = {
+      ...aiSettings,
+      createMediaJob,
+      createMediaJobIdempotently: vi.fn(async (data: any) =>
+        jobsByKey.get(data.idempotencyKey) ?? createMediaJob(data)
+      ),
+    };
+    const realLifecycle = new MediaJobLifecycleService(
+      idempotentSettings as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+    );
+    service = new VideoRenderService(
+      realLifecycle,
+      aiSettings,
+      encoder,
+      undefined as any,
+      fileService as any,
+      designService as any,
+    );
+    const request = { composition: videoOutput(5000), idempotencyKey: 'output-attempt-1' };
+
+    const first = await service.enqueueRender(orgId, request);
+    const repeated = await service.enqueueRender(orgId, request);
+
+    expect(repeated.id).toBe(first.id);
+    expect(createMediaJob).toHaveBeenCalledTimes(1);
+    expect(createMediaJob).toHaveBeenCalledWith(expect.objectContaining({
+      idempotencyKey: 'output-attempt-1',
+      creditType: 'video_export',
+    }));
   });
 
   it('validates an org-owned image poster and stores it with the selected frame', async () => {

@@ -54,6 +54,9 @@ export class PoliciesGuard implements CanActivate {
     const { org }: { org: Organization } = request;
 
     const refreshChannelId = typeof request.query?.refresh === 'string' ? request.query.refresh : undefined;
+    const videoRenderIdempotencyKey = typeof request.body?.idempotencyKey === 'string'
+      ? request.body.idempotencyKey
+      : undefined;
 
     // The v3.8.10 RBAC migration replaced UserOrganization.role with roleId → AppRole.
     // Resolve the member's role key from the loaded roleRef (preferred) or the legacy
@@ -64,7 +67,14 @@ export class PoliciesGuard implements CanActivate {
       membership?.users?.role ??
       membership?.role ??
       'member';
-    const ability = await this._authorizationService.check(org.id, org.createdAt, roleKey, policyHandlers, refreshChannelId);
+    const ability = await this._authorizationService.check(
+      org.id,
+      org.createdAt,
+      roleKey,
+      policyHandlers,
+      refreshChannelId,
+      videoRenderIdempotencyKey
+    );
 
     const item = policyHandlers.find(
       (handler) => !this.execPolicyHandler(handler, ability)

@@ -10,6 +10,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
 } from 'class-validator';
 
 export class RenderVideoDesignDto {
@@ -76,6 +77,12 @@ export class RenderVideoDesignDto {
   @IsString()
   @MaxLength(200)
   sourceDesignName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  idempotencyKey?: string;
 }
 
 export class RenderVideoStatusDto {

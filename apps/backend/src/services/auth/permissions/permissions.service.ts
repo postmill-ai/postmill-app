@@ -143,7 +143,8 @@ export class PermissionsService {
     created_at: Date,
     permission: 'USER' | 'ADMIN' | 'SUPERADMIN',
     requestedPermission: Array<[AuthorizationActions, Sections]>,
-    refreshChannelId?: string
+    refreshChannelId?: string,
+    videoRenderIdempotencyKey?: string
   ) {
     const { can, build } = new AbilityBuilder<
       Ability<[AuthorizationActions, Sections]>
@@ -286,6 +287,20 @@ export class PermissionsService {
       }
 
       if (section === Sections.VIDEO_EXPORTS) {
+        if (action === AuthorizationActions.Create && videoRenderIdempotencyKey) {
+          const existing = await this._aiSettingsRepository.getMediaJobByIdempotencyKey(
+            orgId,
+            videoRenderIdempotencyKey
+          );
+          if (
+            existing?.provider === 'chromium-ffmpeg' &&
+            existing.operation === 'video' &&
+            existing.creditType === 'video_export'
+          ) {
+            can(action, section);
+            continue;
+          }
+        }
         const { available } = await this.calculateVideoExportAllowance(
           orgId,
           created_at,
