@@ -250,6 +250,8 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       setSearchResults(null);
       await refreshKnowledge();
       toaster.show(t('knowledge_enabled', 'Knowledge enabled for this organization'), 'success');
+    } catch {
+      toaster.show(t('failed_to_enable_knowledge', 'Failed to enable Knowledge'), 'warning');
     } finally {
       setEnabling(false);
     }
