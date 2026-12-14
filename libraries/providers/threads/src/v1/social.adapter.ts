@@ -706,7 +706,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
     return Promise.all(posts.map(async (post: any) => {
       let mediaItems = [post];
-      if (post.media_type === 'CAROUSEL') {
+      if (post.media_type === 'CAROUSEL_ALBUM') {
         const children = await (
           await this.fetch(
             `https://graph.threads.net/v1.0/${encodeURIComponent(post.id)}/children?fields=id,media_type,media_url,thumbnail_url&limit=50&access_token=${encodeURIComponent(accessToken)}`

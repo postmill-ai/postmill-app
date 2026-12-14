@@ -109,7 +109,7 @@ describe('ThreadsProvider.listPublishedPosts', () => {
               {
                 id: 'thread-1',
                 text: 'carousel',
-                media_type: 'CAROUSEL',
+                media_type: 'CAROUSEL_ALBUM',
                 permalink: 'https://threads.net/@user/post/thread-1',
                 timestamp: '2026-02-15T12:00:00.000Z',
               },
