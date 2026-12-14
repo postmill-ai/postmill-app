@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'stream';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
 
 const mockSafeFetch = vi.fn();
@@ -10,6 +13,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 import { FileService } from './file.service';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
+import { LocalStorage } from '../../../../../providers/local/src/v1/storage.adapter';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -1110,5 +1114,75 @@ describe('FileService — discarding a refused save-media export', () => {
     await expect(service.discardUntrackedStorageObject('org-1', filePath)).resolves.toBe(
       false,
     );
+  });
+
+  describe('with the real local storage adapter', () => {
+    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+
+    async function withLocalStorage(
+      run: (adapter: LocalStorage, root: string) => Promise<void>,
+    ) {
+      const previousFrontendUrl = process.env.FRONTEND_URL;
+      process.env.FRONTEND_URL = 'http://localhost:4200';
+      const root = mkdtempSync(path.join(tmpdir(), 'discard-refused-export-'));
+      try {
+        await run(new LocalStorage(logger, root, 'org-a'), root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        if (previousFrontendUrl === undefined) {
+          delete process.env.FRONTEND_URL;
+        } else {
+          process.env.FRONTEND_URL = previousFrontendUrl;
+        }
+      }
+    }
+
+    function writeStoredObject(root: string, orgId: string, bytes: Buffer) {
+      const dir = path.join(root, orgId, '2026', '01', '15');
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, 'export.png');
+      writeFileSync(file, bytes);
+      return {
+        file,
+        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/export.png`,
+      };
+    }
+
+    function makeRealAdapterService(adapter: LocalStorage) {
+      const repository = { findAnyByPath: vi.fn().mockResolvedValue(null) };
+      const storage = {
+        // A permissive prefix list simulates the pre-fix shared upload root;
+        // the adapter's tenant confinement must still refuse the foreign key.
+        getOrgStoragePublicPrefixes: vi
+          .fn()
+          .mockResolvedValue(['http://localhost:4200/uploads/']),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      };
+      return new FileService(repository as any, storage as any);
+    }
+
+    it("keeps another organization's stored object and returns false", async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const foreign = writeStoredObject(root, 'org-b', Buffer.from('org-b bytes'));
+        const service = makeRealAdapterService(adapter);
+
+        await expect(
+          service.discardUntrackedStorageObject('org-a', foreign.url),
+        ).resolves.toBe(false);
+        expect(existsSync(foreign.file)).toBe(true);
+      });
+    });
+
+    it('removes a same-organization stored object and returns true', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter);
+
+        await expect(
+          service.discardUntrackedStorageObject('org-a', own.url),
+        ).resolves.toBe(true);
+        expect(existsSync(own.file)).toBe(false);
+      });
+    });
   });
 });
