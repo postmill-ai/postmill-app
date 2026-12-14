@@ -116,8 +116,13 @@ export const createAutosaveSubscription = (
     }
   });
   return () => {
+    const hasPendingSave = timer !== null;
     unsubscribe();
     clearTimer();
+    const state = store.getState();
+    if (hasPendingSave && state.isDirty && state.gestureDepth === 0) {
+      designAutosave.save(state.doc);
+    }
   };
 };
 
