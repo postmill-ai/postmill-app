@@ -89,27 +89,33 @@ export const RangeView = () => {
               </div>
             </div>
           ))}
-          {hours.map((hour) => (
-            <Fragment key={hour}>
-              <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
-                <TimeAxisLabel
-                  dates={localizedDays.map((day) => day.date)}
-                  minutes={hour * 60}
-                />
-              </div>
-              {localizedDays.map((day) => (
-                <div
-                  key={`${day.key}-${hour}`}
-                  className="relative"
-                >
-                  <CalendarColumn
-                    getDate={hourDate(day.date, hour, timezone)}
-                    getEndDate={hourDate(day.date, hour + 1, timezone)}
+          {hours.map((hour) => {
+            const rowStarts = localizedDays.map((day) =>
+              hourDate(day.date, hour, timezone)
+            );
+            return (
+              <Fragment key={hour}>
+                <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
+                  <TimeAxisLabel
+                    dates={localizedDays.map((day) => day.date)}
+                    minutes={hour * 60}
+                    instants={rowStarts}
                   />
                 </div>
-              ))}
-            </Fragment>
-          ))}
+                {localizedDays.map((day, indexDay) => (
+                  <div
+                    key={`${day.key}-${hour}`}
+                    className="relative"
+                  >
+                    <CalendarColumn
+                      getDate={rowStarts[indexDay]}
+                      getEndDate={hourDate(day.date, hour + 1, timezone)}
+                    />
+                  </div>
+                ))}
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     </div>
