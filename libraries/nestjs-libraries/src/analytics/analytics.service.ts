@@ -1183,7 +1183,20 @@ export class AnalyticsService {
                 dayjs(pp.row.date).isSame(dayjs(evaluated.date), 'day')
             );
             if (existing) {
+              // The single ledger row for this key must describe what its
+              // baseline IS: a rule row's baseline is the rule threshold
+              // (gte/lte) or the prior 7-day sum (change_pct), never the
+              // detector's trailing mean. Overwrite the detector evaluation so
+              // the persisted row agrees with the rule comparator the card and
+              // notification use — otherwise a 500 threshold is rendered as
+              // `vs 100 avg` off the detector's baseline. Keep the detector's
+              // root-cause hint (topPostId); it is still the dominant post for
+              // the same integration/metric/day.
               existing.row.ruleId = rule.id;
+              existing.row.value = evaluated.value;
+              existing.row.baseline = evaluated.baseline;
+              existing.row.deviation = evaluated.deviation;
+              existing.row.direction = evaluated.direction;
               existing.canNotify = true;
               existing.rule = notificationRule;
               continue;

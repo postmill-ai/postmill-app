@@ -191,8 +191,32 @@ describe('AlertsSection', () => {
     expect(screen.queryByText('vs 700 avg')).toBeNull();
   });
 
+  it('labels the rule evaluation stored on a merged detector row by its source', () => {
+    // A rule that fired on the same key as a detector anomaly persists the
+    // rule's evaluation (900 vs the 500 threshold), not the detector mean.
+    // The card must use the STORED baseline — the rule may have been edited
+    // since it fired (here its current threshold is 1.0K).
+    stub(
+      {
+        data: [
+          row({ ruleId: 'rule-1', value: 900, baseline: 500, deviation: 0.8 }),
+        ],
+      },
+      [rule({ id: 'rule-1', comparator: 'gte', threshold: 1000 })]
+    );
+    render(<AlertsSection />);
+    expect(screen.getByText('vs 500 threshold')).toBeTruthy();
+    expect(screen.queryByText('vs 500 avg')).toBeNull();
+  });
+
   it('keeps the average label for detector alerts', () => {
     stub({ data: [row({ baseline: 5000 })] });
+    render(<AlertsSection />);
+    expect(screen.getByText('vs 5.0K avg')).toBeTruthy();
+  });
+
+  it('falls back to the average label when the fired rule no longer exists', () => {
+    stub({ data: [row({ ruleId: 'deleted-rule', baseline: 5000 })] });
     render(<AlertsSection />);
     expect(screen.getByText('vs 5.0K avg')).toBeTruthy();
   });
