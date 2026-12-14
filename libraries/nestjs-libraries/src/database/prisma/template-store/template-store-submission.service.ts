@@ -61,8 +61,29 @@ const STOCK_SOURCES = new Set([
   'adobe-stock', 'vecteezy', 'envato', 'magnific',
 ]);
 
+const instanceOrigin = () => {
+  const frontendUrl = process.env.FRONTEND_URL;
+  if (!frontendUrl) return null;
+  try {
+    return new URL(frontendUrl).origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Only this instance's own upload URLs are local. Path shape alone is not
+ * enough: an external origin can serve `/uploads/...` too, and treating that
+ * as local would hide it from the seller's rights review.
+ */
+const isInstanceUploadUrl = (url: URL, origin: string | null) =>
+  !!origin &&
+  url.origin === origin &&
+  /^\/(?:api\/)?uploads\//.test(url.pathname);
+
 const externalHosts = (doc: unknown) => {
   const hosts = new Set<string>();
+  const origin = instanceOrigin();
   const walk = (value: unknown) => {
     if (Array.isArray(value)) {
       for (const item of value) walk(item);
@@ -73,7 +94,7 @@ const externalHosts = (doc: unknown) => {
       if (typeof entry === 'string' && /^https?:\/\//i.test(entry)) {
         try {
           const url = new URL(entry);
-          if (!/^\/(?:api\/)?uploads\//.test(url.pathname)) hosts.add(url.host);
+          if (!isInstanceUploadUrl(url, origin)) hosts.add(url.host);
         } catch {
           continue;
         }
