@@ -5,7 +5,7 @@ import {
   RawBodyRequest,
   Req,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { EmailAdapterRegistry } from '@postmill-ai/nestjs-libraries/emails/email-adapter.registry';
@@ -18,8 +18,12 @@ export class EmailWebhooksController {
     private _registry: EmailAdapterRegistry,
   ) {}
 
+  // Providers post one event per request from shared egress IPs, so any finite
+  // per-IP cap produces 429s and a retry backlog under normal delivery volume
+  // (Mailgun retries for ~8 hours). Signature verification is the access gate,
+  // so this route is exempt from the per-IP throttle.
   @Post('/')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @SkipThrottle()
   async handle(@Req() req: RawBodyRequest<Request>) {
     const adapter = this._registry.getActiveAdapter();
     if (!adapter.capabilities.webhooks || !adapter.verifyWebhook || !adapter.parseWebhook) {
