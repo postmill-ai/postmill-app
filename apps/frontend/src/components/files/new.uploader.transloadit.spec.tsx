@@ -259,6 +259,59 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     ]);
   });
 
+  it('keeps a root upload at the library root when another folder is open at completion', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'a.png'));
+    });
+    // The user opens a folder while the assembly is still running. The file
+    // was added at the root, so the empty root marker must win over the
+    // completion-time folder.
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([{ name: 'a.png', order: 0, folderId: '' }])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('keeps a root-origin derived result at the root when its metadata omits folderId', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'a.png'));
+    });
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([{ name: 'a.png', order: 0 }])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
   it('falls back to the completion-time folder when a result omits folder metadata', async () => {
     renderUploader('folder-1');
     await act(async () => {});

@@ -298,6 +298,10 @@ export function useUppyUploader(props: {
   if (!uppyRef.current) {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
+    // Remember the folder each file was added to, keyed by add order. The
+    // completion-time folder can change while an assembly runs, and an empty
+    // entry means the file was added at the library root.
+    const folderByAddedOrder = new Map<number, string>();
     const retryingFileIds = new Set<string>();
 
     const uppy = new Uppy({
@@ -385,8 +389,10 @@ export function useUppyUploader(props: {
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
       setLockedRef.current(true);
+      const addedOrder = fileOrderIndex++;
+      folderByAddedOrder.set(addedOrder, folderIdRef.current ?? '');
       uppy.setFileMeta(file.id, {
-        addedOrder: fileOrderIndex++, // Track original order for sorting after upload
+        addedOrder, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
         // `undefined` would be sent as the literal string "undefined".
         folderId: folderIdRef.current ?? '',
@@ -398,6 +404,7 @@ export function useUppyUploader(props: {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
         fileOrderIndex = 0;
+        folderByAddedOrder.clear();
       }
       callbacksRef.current.onEnd();
     });
@@ -455,6 +462,7 @@ export function useUppyUploader(props: {
         if (!allRes) {
           setLockedRef.current(false);
           fileOrderIndex = 0;
+          folderByAddedOrder.clear();
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
             'warning'
@@ -470,22 +478,33 @@ export function useUppyUploader(props: {
         }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
+            return p.flatMap((item) => {
               // Transloadit documents `user_meta` as optional: a derived
               // result may omit it or send an empty object. Read it
               // defensively so one unannotated result cannot reject the whole
               // completion before the other rows are saved.
-              order: +(item.user_meta?.addedOrder ?? 0),
+              const order = +(item.user_meta?.addedOrder ?? 0);
               // Transloadit echoes the uploader's per-file metadata on each
               // result, so the folder stamped when the file was added travels
-              // with it. Derived results may omit the folder; fall back to the
-              // folder open at completion, then to the library root.
-              folderId:
-                item.user_meta?.folderId || folderIdRef.current || undefined,
-            }));
+              // with it. An empty string is the root marker and must not fall
+              // through to the folder open at completion. Derived results may
+              // omit the folder entirely; fall back to the add-time record,
+              // then to the folder open at completion, then to the root.
+              const stampedFolderId = item.user_meta?.folderId;
+              const folderId =
+                typeof stampedFolderId === 'string'
+                  ? stampedFolderId
+                  : (folderByAddedOrder.get(order) ??
+                    folderIdRef.current ??
+                    '');
+              return {
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                order,
+                folderId,
+              };
+            });
           }),
           (item) => item.name
         );
@@ -538,6 +557,7 @@ export function useUppyUploader(props: {
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
+        folderByAddedOrder.clear();
 
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
@@ -581,6 +601,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
+      folderByAddedOrder.clear();
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
