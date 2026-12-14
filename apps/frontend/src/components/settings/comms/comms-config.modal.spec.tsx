@@ -278,7 +278,7 @@ describe('CommsConfigForm platform vs flat mode', () => {
     expect(advanced.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Bot Token')).toBeDefined();
     expect(screen.getByText('Webhook URL')).toBeDefined();
-    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe('true');
   });
 
   it('flat mode (matrix): steps, credentials and webhook are the primary content', async () => {

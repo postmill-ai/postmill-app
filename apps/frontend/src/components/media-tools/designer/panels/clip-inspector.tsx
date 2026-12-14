@@ -1384,6 +1384,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             type="button"
             role="switch"
             aria-checked={ramped}
+            aria-label={translate('designer_label_speed_ramp', 'Speed ramp')}
             onClick={toggleRamp}
             className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
               ramped ? 'bg-designerAccent' : 'bg-studioBorder'
@@ -1580,6 +1581,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             type="button"
             role="switch"
             aria-checked={hasFilter('grayscale')}
+            aria-label={translate('designer_label_grayscale', 'Grayscale')}
             onClick={() => toggleFilter('grayscale', !hasFilter('grayscale'))}
             className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
               hasFilter('grayscale') ? 'bg-designerAccent' : 'bg-studioBorder'
@@ -1599,6 +1601,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             type="button"
             role="switch"
             aria-checked={hasFilter('sepia')}
+            aria-label={translate('designer_label_sepia', 'Sepia')}
             onClick={() => toggleFilter('sepia', !hasFilter('sepia'))}
             className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
               hasFilter('sepia') ? 'bg-designerAccent' : 'bg-studioBorder'
