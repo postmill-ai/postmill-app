@@ -328,6 +328,44 @@ describe('UsageWidget', () => {
     expect(screen.queryByTestId('empty-state')).toBeNull();
   });
 
+  it('replaces the initial AI-loading skeleton with AI spend when the request settles', () => {
+    mockedUseUsage.mockReturnValue({
+      data: { billingEnabled: false },
+      isLoading: false,
+      error: undefined,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+    });
+
+    const { rerender } = render(<UsageWidget />);
+
+    expect(screen.getByTestId('tab-skeleton')).toBeTruthy();
+
+    mockedUseAiUsage.mockReturnValue({
+      data: {
+        byScope: [],
+        byProvider: [],
+        totalSpendUsd: 42,
+        monthlySpendUsd: 42,
+        dailySpendUsd: 7,
+        budget: null,
+      },
+      isLoading: false,
+      error: undefined,
+    });
+
+    rerender(<UsageWidget />);
+
+    expect(screen.queryByTestId('tab-skeleton')).toBeNull();
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    expect(screen.getByText('AI spend')).toBeTruthy();
+    expect(screen.getByText('$42.00')).toBeTruthy();
+    expect(screen.getByText('$7.00')).toBeTruthy();
+  });
+
   it('keeps the plan usage visible while the initial AI request is still loading', () => {
     mockedUseUsage.mockReturnValue({
       data: {
