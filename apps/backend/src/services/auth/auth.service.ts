@@ -563,7 +563,7 @@ export class AuthService {
     const newRefreshToken = this.generateRefreshToken();
     const newTokenHash = this.hashToken(newRefreshToken);
 
-    await this._userService.rotateSessionToken(
+    const rotation = await this._userService.rotateSessionToken(
       session.userId,
       session.id,
       newTokenHash,
@@ -571,6 +571,9 @@ export class AuthService {
       ip,
       userAgent
     );
+    if (!rotation.count) {
+      throw new Error('Invalid refresh token');
+    }
 
     // Issue new JWT
     const user = await this._userService.getUserById(session.userId);
