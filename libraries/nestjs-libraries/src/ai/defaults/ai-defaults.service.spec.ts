@@ -242,12 +242,36 @@ describe('AiDefaultsService', () => {
       });
     });
 
+    it('textToImage forwards the requester for abandoned-result notices', async () => {
+      vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
+      await service.textToImage('org-1', 'a cat', { userId: 'user-1' });
+      expect(mockMediaService.generateImage).toHaveBeenCalledWith('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
+    });
+
     it('imageToImage passes sourceUrl', async () => {
       vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
       await service.imageToImage('org-1', 'prompt', 'https://img');
       expect(mockMediaService.generateImage).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://img',
+      });
+    });
+
+    it('imageToImage forwards the signal and requester', async () => {
+      vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
+      const controller = new AbortController();
+      await service.imageToImage('org-1', 'prompt', 'https://img', {
+        signal: controller.signal,
+        userId: 'user-1',
+      });
+      expect(mockMediaService.generateImage).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://img',
+        signal: controller.signal,
+        userId: 'user-1',
       });
     });
 

@@ -94,16 +94,70 @@ describe('AiDesignerAssetService', () => {
     expect(aiDefaults.textToImage).not.toHaveBeenCalled();
   });
 
-  it('threads the dispatch signal into textToImage', async () => {
+  it('threads the dispatch signal into textToImage through a per-attempt signal', async () => {
     const { service, aiDefaults } = makeService();
     const controller = new AbortController();
+    let captured: AbortSignal | undefined;
+    aiDefaults.textToImage.mockImplementation((_org: string, _prompt: string, opts: any) => {
+      captured = opts.signal;
+      return new Promise((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(new Error('Cancelled')));
+      });
+    });
 
-    await (service as any)._handler({
+    const pending = (service as any)._handler({
       ...makeContext(),
       metadata: { orgId: ORG_ID, signal: controller.signal },
     });
+    await vi.waitFor(() => expect(captured).toBeDefined());
+    expect(captured!.aborted).toBe(false);
 
-    expect(aiDefaults.textToImage.mock.calls[0][2].signal).toBe(controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toThrow('Cancelled');
+    expect(captured!.aborted).toBe(true);
+  });
+
+  it('aborts the per-attempt signal (not the dispatch) when the asset timeout fires', async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, aiDefaults } = makeService();
+      let captured: AbortSignal | undefined;
+      aiDefaults.textToImage.mockImplementation((_org: string, _prompt: string, opts: any) => {
+        captured = opts.signal;
+        return new Promise(() => {});
+      });
+      const dispatch = new AbortController();
+
+      const pending = (service as any)._generateImageWithTimeout(
+        ORG_ID,
+        { slotId: 's1', brief: 'a blue gradient', prefer: 'generate', aspect: 'square' },
+        false,
+        dispatch.signal,
+        'user-1'
+      );
+      const rejection = expect(pending).rejects.toThrow('timed out after');
+      await vi.advanceTimersByTimeAsync(90_001);
+      await rejection;
+
+      // A timed-out attempt is marked abandoned for the media layer's
+      // "paid artifact finished" notice; sibling assets keep running.
+      expect(captured!.aborted).toBe(true);
+      expect(dispatch.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('threads the requesting user into textToImage so an abandoned result can be announced', async () => {
+    const { service, aiDefaults } = makeService();
+
+    await (service as any)._handler({
+      ...makeContext(),
+      metadata: { orgId: ORG_ID, userId: 'user-1' },
+    });
+
+    expect(aiDefaults.textToImage.mock.calls[0][2].userId).toBe('user-1');
   });
 
   it('returns an error envelope when metadata orgId is missing', async () => {
@@ -499,12 +553,12 @@ describe('AiDesignerAssetService per-aspect generation (Phase 3)', () => {
     expect(aiDefaults.textToImage).toHaveBeenCalledWith(
       ORG_ID,
       expect.any(String),
-      { aspect: 'square' }
+      expect.objectContaining({ aspect: 'square' })
     );
     expect(aiDefaults.textToImage).toHaveBeenCalledWith(
       ORG_ID,
       expect.any(String),
-      { aspect: 'wide' }
+      expect.objectContaining({ aspect: 'wide' })
     );
   });
 
@@ -1326,7 +1380,8 @@ describe('AiDesignerAssetService image-to-image conditioning (PR D)', () => {
     expect(aiDefaults.imageToImage).toHaveBeenCalledWith(
       ORG_ID,
       expect.any(String),
-      'https://cdn.example/ref.png'
+      'https://cdn.example/ref.png',
+      expect.objectContaining({ signal: expect.any(AbortSignal), userId: undefined })
     );
     expect(aiDefaults.textToImage).not.toHaveBeenCalled();
     expect(fileService.importFromUrl).toHaveBeenCalledWith(
@@ -1354,7 +1409,8 @@ describe('AiDesignerAssetService image-to-image conditioning (PR D)', () => {
     expect(aiDefaults.imageToImage).toHaveBeenCalledWith(
       ORG_ID,
       expect.any(String),
-      expect.stringMatching(/^data:image\/jpeg;base64,/)
+      expect.stringMatching(/^data:image\/jpeg;base64,/),
+      expect.objectContaining({ signal: expect.any(AbortSignal), userId: undefined })
     );
     expect(aiDefaults.textToImage).not.toHaveBeenCalled();
   });

@@ -11,6 +11,7 @@ import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/d
 import { OrgAiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.repository';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { BudgetService } from './budget.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -1274,7 +1275,12 @@ export class AiMediaService {
     artifactUrl?: string;
     status?: string;
     error?: string;
-  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number }> {
+    // The caller's cancellation/timeout signal. When it is already aborted at
+    // persistence time, the artifact was paid for but the caller has discarded
+    // (or is about to discard) the result — announce it instead of leaving only
+    // a passive media-queue row.
+    signal?: AbortSignal;
+  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number; jobId?: string }> {
     const model = params.model || params.provider;
     const costUsd = await this._chargeCost(params.operation, params.provider, model, params.orgId);
     const provenance = await this._signProvenance(
@@ -1284,8 +1290,9 @@ export class AiMediaService {
       params.artifactUrl,
     );
 
+    let jobId: string | undefined;
     if (params.orgId) {
-      await this._aiSettings.createMediaJob({
+      const job = await this._aiSettings.createMediaJob({
         organizationId: params.orgId,
         userId: params.userId,
         provider: params.provider,
@@ -1297,9 +1304,60 @@ export class AiMediaService {
         creditType: OPERATION_CREDIT_TYPE[params.operation],
         error: params.error,
       });
+      jobId = job?.id;
+      if (params.signal?.aborted) {
+        await this._notifyAbandonedGeneration({
+          jobId,
+          orgId: params.orgId,
+          userId: params.userId,
+          operation: params.operation,
+          artifactUrl: params.artifactUrl,
+        });
+      }
     }
 
-    return { artifactUrl: params.artifactUrl, provenance, costUsd };
+    return { artifactUrl: params.artifactUrl, provenance, costUsd, jobId };
+  }
+
+  /**
+   * The provider call cannot be interrupted (media adapters take no
+   * AbortSignal), so a cancelled Designer run or its per-asset timeout can
+   * finish AFTER the caller stopped listening — the cost ledger was charged
+   * and an AIMediaJob row was written, but the caller discards the URL. Record
+   * a requester-targeted notice that points at the completed job so the paid
+   * artifact is not undisclosed. Best-effort: a notification failure must never
+   * turn a completed generation into an error.
+   */
+  private async _notifyAbandonedGeneration(params: {
+    jobId?: string;
+    orgId: string;
+    userId?: string;
+    operation: MediaOperation;
+    artifactUrl?: string;
+  }): Promise<void> {
+    if (!this._notificationService || !params.userId) return;
+    try {
+      const noun = params.operation === 'image' ? 'image' : params.operation;
+      await this._notificationService.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: `AI ${noun} ready`,
+        message: `Your AI ${noun} finished after the request was cancelled or timed out. The generated result is available in the media queue.`,
+        link: params.jobId ? `/media/queue?job=${params.jobId}` : '/media/queue',
+        metadata: {
+          mediaJobId: params.jobId,
+          operation: params.operation,
+          artifactUrl: params.artifactUrl,
+          reason: 'abandoned',
+        },
+        targetUserIds: [params.userId],
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Abandoned media notification failed: ${(err as Error)?.message}`,
+      );
+    }
   }
 
   // The job-history row is internal bookkeeping. Once a provider has produced output,
@@ -1381,8 +1439,10 @@ export class AiMediaService {
       await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
       try {
         // MediaGenerateOptions carries no AbortSignal, so a cancel cannot
-        // interrupt an in-flight adapter HTTP call here — callers check the
-        // signal around this await. Only the facade fallback below aborts.
+        // interrupt an in-flight adapter HTTP call here. Callers check the
+        // signal around this await; `_persistJob` announces the artifact when
+        // the caller has already abandoned it. The facade fallback below can
+        // abort its own call.
         const result = await candidate.adapter.generateImage(prompt, {
           credentials: candidate.credentials,
           model: candidate.model,
@@ -1403,6 +1463,7 @@ export class AiMediaService {
           orgId: options?.orgId,
           userId: options?.userId,
           artifactUrl: first,
+          signal: options?.signal,
         });
         return {
           multi: !!result.multi && (result.images?.length || 0) > 1,
@@ -1444,6 +1505,7 @@ export class AiMediaService {
       orgId: options?.orgId,
       userId: options?.userId,
       artifactUrl: generated.image,
+      signal: options?.signal,
     });
 
     return { multi: false, image: generated.image, images: [generated.image] };

@@ -397,9 +397,22 @@ export class AiDefaultsService {
   // The success path (a default IS configured) is unchanged — `AiMediaService` still
   // re-resolves internally for the actual provider/model.
 
-  async textToImage(orgId: string, prompt: string, opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal }) {
+  async textToImage(
+    orgId: string,
+    prompt: string,
+    opts?: {
+      aspect?: 'square' | 'wide' | 'tall';
+      signal?: AbortSignal;
+      userId?: string;
+    },
+  ) {
     await this._requireMedia(orgId, 'text-to-image');
-    return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
+    return this._aiMediaService.generateImage(prompt, {
+      orgId,
+      aspect: opts?.aspect,
+      signal: opts?.signal,
+      userId: opts?.userId,
+    });
   }
 
   async textToVideoResult(
@@ -455,9 +468,19 @@ export class AiDefaultsService {
 
   // ── Media utilities (pending new pipelines) ─────────────────────────────────
 
-  async imageToImage(orgId: string, prompt: string, imageUrl: string) {
+  async imageToImage(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { signal?: AbortSignal; userId?: string },
+  ) {
     await this._requireMedia(orgId, 'image-to-image');
-    return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
+    return this._aiMediaService.generateImage(prompt, {
+      orgId,
+      sourceUrl: imageUrl,
+      signal: opts?.signal,
+      userId: opts?.userId,
+    });
   }
 
   async imageToVideoResult(
