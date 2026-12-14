@@ -164,8 +164,9 @@ export class OrganizationService {
 
     const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;
     const userRole = findOrgToDelete.users?.[0]?.roleId;
-    const ownerRole = await this._organizationRepository.getOwnerRoleId();
-    const isOwner = (id: string | null | undefined) => id === ownerRole;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
     const myLevel = isOwner(myRole) ? 2 : myRole ? 1 : 0;
     const userLevel = isOwner(userRole) ? 2 : userRole ? 1 : 0;
 
@@ -203,8 +204,9 @@ export class OrganizationService {
 
     const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;
     const userRole = findOrg.users?.[0]?.roleId;
-    const ownerRole = await this._organizationRepository.getOwnerRoleId();
-    const isOwner = (id: string | null | undefined) => id === ownerRole;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
 
     if (roleId) {
       // F1: an explicit roleId goes through the permission-subset ceiling —
@@ -230,7 +232,7 @@ export class OrganizationService {
     }
 
     // F1: demoting the last enabled owner strands the org — unconditional.
-    const newRoleIsOwner = roleId ? roleId === ownerRole : false;
+    const newRoleIsOwner = roleId ? isOwner(roleId) : false;
     if (isOwner(userRole) && !newRoleIsOwner) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
