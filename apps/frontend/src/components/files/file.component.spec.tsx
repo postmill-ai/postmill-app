@@ -587,4 +587,59 @@ describe('MultiFileComponent carousel media', () => {
     await waitFor(() => expect(mocks.latestValue.at(-1).id).toBe('imported'));
     expect(screen.queryByTitle('Importing…')).toBeNull();
   });
+
+  it('keeps library and every stock attachment when imports finish out of order', async () => {
+    const resolvers: ((response: unknown) => void)[] = [];
+    mocks.fetch.mockImplementation(
+      () => new Promise((resolve) => { resolvers.push(resolve); })
+    );
+    renderComponent(true, [{ id: 'photo-1', path: '/uploads/photo-1.png' }]);
+    const options = mocks.pickerOptions.findLast((option) => option.multiple);
+    let confirmation!: Promise<void>;
+    act(() => {
+      confirmation = options.onConfirm([
+        {
+          source: 'file',
+          fileId: 'library',
+          url: '/uploads/library.png',
+        },
+        {
+          source: 'stock',
+          url: 'https://stock.example/first.png',
+          name: 'First stock photo',
+          type: 'photo',
+          stockSource: 'unsplash',
+        },
+        {
+          source: 'stock',
+          url: 'https://stock.example/second.png',
+          name: 'Second stock photo',
+          type: 'photo',
+          stockSource: 'unsplash',
+        },
+      ]);
+    });
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    await act(async () => {
+      resolvers[1]({
+        ok: true,
+        json: async () => ({ id: 'stock-2', path: '/uploads/stock-2.png' }),
+      });
+    });
+    await act(async () => {
+      resolvers[0]({
+        ok: true,
+        json: async () => ({ id: 'stock-1', path: '/uploads/stock-1.png' }),
+      });
+      await confirmation;
+    });
+
+    expect(mocks.latestValue.map((item) => item.id)).toEqual([
+      'photo-1',
+      'library',
+      'stock-2',
+      'stock-1',
+    ]);
+  });
 });
