@@ -20,6 +20,8 @@ Postmill ships a pluggable, multi-provider AI layer. Every AI surface resolves i
 
 There is **no env-key fallback**. When resolution fails, `resolveConfigForScope` returns `null`, the caller surfaces "AI not configured," and the frontend routes the user to **Settings → AI**.
 
+Permanent resolution failures — no active provider, an unregistered adapter, or missing required credentials — raise `AiConfigurationError` and are **not retried**; only transient resolution failures (for example a database read blip) go through the short retry/backoff loop.
+
 Category defaults are unconditional — there is no kill switch.
 
 ---
