@@ -418,6 +418,18 @@ describe('S3StorageBase', () => {
     });
   });
 
+  describe('resolveStorageObjectKey', () => {
+    it('resolves flat keys verbatim, preserving literal URL characters', () => {
+      const adapter = make();
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir1/a+b@c.png'),
+      ).toBe('a+b@c.png');
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir2/a+b@c.png'),
+      ).toBe('a+b@c.png');
+    });
+  });
+
   describe('platform tenant scope', () => {
     const makeTenant = () =>
       new PlatformS3StorageBase(

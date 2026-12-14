@@ -135,11 +135,24 @@ export class LocalStorage implements StorageCapability {
     );
   }
 
-  // Resolve `relative` against the upload directory and assert the result stays
-  // within it — defends deleteFile/removeFile against `../` path traversal.
+  // Resolve `relative` inside the tenant's upload directory and assert the
+  // result stays within it. The public root is shared by every organization, so
+  // confinement to `uploadDirectory/<tenantId>` — not just to the upload root —
+  // is what stops a known object URL from another tenant being read or removed.
   private _safeJoin(relative: string): string {
-    const root = path.resolve(this.uploadDirectory);
-    const resolved = path.resolve(root, relative);
+    const root = this.tenantId
+      ? path.resolve(this.uploadDirectory, this.tenantId)
+      : path.resolve(this.uploadDirectory);
+    let normalized = relative.replace(/^\/+/, '');
+    if (this.tenantId) {
+      const tenantPrefix = `${this.tenantId}/`;
+      if (normalized === this.tenantId) {
+        normalized = '';
+      } else if (normalized.startsWith(tenantPrefix)) {
+        normalized = normalized.slice(tenantPrefix.length);
+      }
+    }
+    const resolved = path.resolve(root, normalized);
     if (resolved !== root && !resolved.startsWith(root + path.sep)) {
       throw new Error('Invalid storage key: path traversal detected');
     }
@@ -284,16 +297,48 @@ export class LocalStorage implements StorageCapability {
 
   private _localKey(pathOrKey: string): string {
     let targetPath = pathOrKey;
-    const frontendUrl = process.env.FRONTEND_URL || '';
+    if (/^[\s\u0000-\u0020]*https?:\/\//i.test(pathOrKey)) {
+      try {
+        // Mirror platform-S3/WHATWG URL parsing: trims surrounding C0/space,
+        // treats backslashes as separators, and collapses dot segments.
+        const parsed = new URL(pathOrKey);
+        targetPath = `${parsed.origin}${parsed.pathname}`;
+      } catch {
+        // Malformed URL: keep the original path for the checks below.
+      }
+    }
+    let isPublicPath = false;
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     const platformPublicUrl = (process.env.S3_PUBLIC_URL || '').replace(/\/+$/, '');
     if (platformPublicUrl && targetPath.startsWith(platformPublicUrl + '/')) {
       targetPath = targetPath.slice((platformPublicUrl + '/').length);
-    } else if (targetPath.startsWith(frontendUrl + '/uploads/')) {
+      isPublicPath = true;
+    } else if (frontendUrl && targetPath.startsWith(frontendUrl + '/uploads/')) {
       targetPath = targetPath.slice((frontendUrl + '/uploads/').length);
+      isPublicPath = true;
     } else if (targetPath.startsWith('/uploads/')) {
       targetPath = targetPath.slice('/uploads/'.length);
+      isPublicPath = true;
     }
-    return decodeURIComponent(targetPath.split('?')[0].split('#')[0]);
+    const key = decodeURIComponent(targetPath.split('?')[0].split('#')[0]);
+    // A public object URL always carries its owning tenant's directory. Treat
+    // any other tenant's key as foreign instead of silently mapping it into the
+    // caller's own directory (and then reporting a confusing ENOENT).
+    if (isPublicPath && this.tenantId) {
+      const clean = key.replace(/^\/+/, '');
+      if (clean !== this.tenantId && !clean.startsWith(`${this.tenantId}/`)) {
+        throw new Error('Storage object does not belong to this organization');
+      }
+    }
+    return key;
+  }
+
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    try {
+      return this._safeJoin(this._localKey(pathOrKey));
+    } catch {
+      return undefined;
+    }
   }
 
   async removeFile(filePath: string): Promise<void> {
@@ -406,6 +451,9 @@ class LocalStorageCapability implements StorageCapability {
   }
   readFileStream(pathOrKey: string) {
     return this.a.readFileStream(pathOrKey);
+  }
+  resolveStorageObjectKey(pathOrKey: string) {
+    return this.a.resolveStorageObjectKey(pathOrKey);
   }
 }
 

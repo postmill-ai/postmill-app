@@ -1026,11 +1026,11 @@ describe('StorageService — operator-selected S3 base', () => {
     );
   });
 
-  it('accepts both legacy upload URLs and the platform public URL', async () => {
+  it('scopes platform upload URLs and the platform public URL to the org', async () => {
     const service = makeStorageService(makeRepo());
     await expect(service.getOrgStoragePublicPrefixes('org-1')).resolves.toEqual([
-      'https://app.postmill.ai/uploads/',
-      'https://postmill.fsn1.your-objectstorage.com/',
+      'https://app.postmill.ai/uploads/org-1/',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
   });
 
@@ -1038,9 +1038,20 @@ describe('StorageService — operator-selected S3 base', () => {
     process.env.STORAGE_PROVIDER = 'local';
     const service = makeStorageService(makeRepo());
     await expect(service.getOrgStoragePublicPrefixes('org-1')).resolves.toEqual([
-      'https://app.postmill.ai/uploads/',
-      'https://postmill.fsn1.your-objectstorage.com/',
+      'https://app.postmill.ai/uploads/org-1/',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
+  });
+
+  it("does not treat another org's directory as an org-owned prefix", async () => {
+    const service = makeStorageService(makeRepo());
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(
+      prefixes.some((prefix) =>
+        'https://app.postmill.ai/uploads/org-2/2026/01/15/secret.png'.startsWith(prefix),
+      ),
+    ).toBe(false);
   });
 
   it('reports only tenant-scoped platform usage for the base card', async () => {

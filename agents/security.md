@@ -372,6 +372,37 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   mask them to per-field booleans; connect codes are returned only from link
   create/regenerate responses. Never log tokens, secrets, codes, or raw webhook bodies.
 
+## Client-supplied storage paths — tenant ownership, never prefix-only
+
+- A path accepted from the client (`/files/save-media`, `/files/bulk/save`) must resolve to an
+  object the caller's organization owns. The platform upload root and platform bucket are shared by
+  every tenant, so "starts with the public URL" is **not** ownership.
+- Platform storage is tenant-partitioned: `StorageService.getOrgStoragePublicPrefixes` returns
+  `<publicUrl>/<orgId>/` for the platform base. Org-owned provider configs keep their configured
+  public URL (already org-scoped). Never re-broaden a platform prefix to the shared root.
+- Local and platform-S3 adapters enforce the same boundary at read/remove time. `LocalStorage`
+  resolves every key inside `UPLOAD_DIRECTORY/<tenantId>` and rejects a public URL whose leading
+  key segment is another tenant; `PlatformS3StorageBase.objectKey` rejects keys outside
+  `<tenantId>/`. Adapter confinement is the backstop when a caller passes a permissive prefix list.
+- Delete paths come from the caller's `File` row (`getFileById(org, id)`), so adoption is the only
+  way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
+- Client-supplied storage paths are canonicalized to the adapter-resolved spelling (trim
+  whitespace/C0 controls as platform-S3 does, strip query/fragment, decode percent escapes, parse
+  http(s) URLs with WHATWG URL semantics for backslash and dot segments, collapse repeated segments)
+  before reading and before `File.path` is persisted, so an alias cannot create a row whose stored
+  spelling diverges from the object's storage identity. Only URL delimiters (percent, query,
+  fragment, whitespace/control/non-ASCII) are re-encoded; literal path characters such as `+` and
+  `@` stay literal because org-mounted S3-family adapters read the URL pathname verbatim as the
+  object key. Legacy rows saved under a non-canonical alias are still recognized at cleanup time.
+- Refusal cleanup checks that the canonical spelling resolves inside the caller's platform tenant
+  namespace, resolves the owning adapter, and compares the adapter-resolved object identity (for
+  example a flat org-mounted S3/R2/MediaLocker key extracted from the last path segment, a platform
+  S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
+  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
+  `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
+  flat-key alias under another directory. Removal always passes the canonical spelling so a raw C0,
+  whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
+
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 
 - `/org-portability/*` management routes are in `authenticatedController` (session + CSRF). Export

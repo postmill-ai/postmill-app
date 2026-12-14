@@ -824,19 +824,25 @@ export class StorageService {
    * Return the set of public URL prefixes that storage objects for this org may
    * have. Used by /files/save-media and /files/bulk/save to validate that a
    * client-supplied path actually belongs to the org's storage.
+   *
+   * Platform storage is tenant-partitioned (`<publicUrl>/<orgId>/...`), so the
+   * shared platform base must be scoped to this org's directory here — a bare
+   * `/uploads/` prefix would accept every other tenant's object URLs. Org-owned
+   * provider configs stay as configured; their public URL is already scoped to
+   * the org.
    */
   async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
     const prefixes: string[] = [];
-    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
-      prefixes.push(`${frontendUrl}/uploads/`);
+      prefixes.push(`${frontendUrl}/uploads/${orgId}/`);
     }
 
     const platform = getPlatformStorageConfig();
     if (platform.provider === 's3') {
-      prefixes.push(`${platform.publicUrl}/`);
+      prefixes.push(`${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`);
     } else if (process.env.S3_PUBLIC_URL) {
-      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/`);
+      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`);
     }
 
     const configs = await this._storageRepository.findByOrg(orgId);
