@@ -38,6 +38,44 @@ function makeService(overrides: any = {}) {
   return { service, notes, campaigns, org, notifications };
 }
 
+const noteMutations = [
+  {
+    name: 'create',
+    run: (service: CampaignNoteService) =>
+      service.create({
+        campaignId: 'c1',
+        organizationId: 'org1',
+        userId: 'u1',
+        content: '<p>new note</p>',
+      }),
+  },
+  {
+    name: 'edit',
+    run: (service: CampaignNoteService) =>
+      service.edit('n1', 'c1', 'org1', 'u1', false, '<p>edited</p>'),
+  },
+  {
+    name: 'remove',
+    run: (service: CampaignNoteService) =>
+      service.remove('n1', 'c1', 'org1', 'u1', false),
+  },
+  {
+    name: 'setPinned',
+    run: (service: CampaignNoteService) =>
+      service.setPinned('n1', 'c1', 'org1', true),
+  },
+  {
+    name: 'setResolved',
+    run: (service: CampaignNoteService) =>
+      service.setResolved('n1', 'c1', 'org1', 'u1', true),
+  },
+  {
+    name: 'react',
+    run: (service: CampaignNoteService) =>
+      service.react('n1', 'c1', 'org1', 'u1', '👍'),
+  },
+];
+
 describe('CampaignNoteService', () => {
   it('sanitizes note HTML on create (strips <script>, keeps formatting/media)', async () => {
     const { service, notes } = makeService();
@@ -162,5 +200,39 @@ describe('CampaignNoteService', () => {
         content: '<p>hi</p>',
       })
     ).rejects.toThrow(/not found/i);
+  });
+
+  describe.each(['soft-deleted', 'foreign'])('%s campaign', () => {
+    it.each(noteMutations)(
+      'rejects $name with not found and changes nothing',
+      async ({ run }) => {
+        const { service, notes, campaigns, notifications } = makeService({
+          campaigns: { get: vi.fn().mockResolvedValue(null) },
+          notes: {
+            findById: vi.fn().mockResolvedValue({
+              id: 'n1',
+              campaignId: 'c1',
+              createdById: 'u1',
+            }),
+          },
+        });
+
+        await expect(run(service)).rejects.toEqual(
+          expect.objectContaining({
+            message: 'Campaign not found',
+            status: 404,
+          })
+        );
+        expect(campaigns.get).toHaveBeenCalledWith('c1', 'org1');
+        expect(notes.findById).not.toHaveBeenCalled();
+        expect(notes.create).not.toHaveBeenCalled();
+        expect(notes.updateContent).not.toHaveBeenCalled();
+        expect(notes.softDelete).not.toHaveBeenCalled();
+        expect(notes.setPinned).not.toHaveBeenCalled();
+        expect(notes.setResolved).not.toHaveBeenCalled();
+        expect(notes.toggleReaction).not.toHaveBeenCalled();
+        expect(notifications.notify).not.toHaveBeenCalled();
+      }
+    );
   });
 });
