@@ -30,6 +30,22 @@ export interface CreateMediaJobData {
   idempotencyKey?: string;
 }
 
+// Columns a status write may set alongside the status itself. Shared by
+// `updateMediaJob` and `claimMediaJobStatus` so a terminal claim can record
+// why the job failed in the same write.
+export type MediaJobUpdate = {
+  status?: string;
+  artifactUrl?: string | null;
+  provenance?: string;
+  costUsd?: number;
+  error?: string | null;
+  folderId?: string | null;
+  model?: string | null;
+  version?: string | null;
+  inputJson?: string | null;
+  creditType?: string | null;
+};
+
 @Injectable()
 export class AiSettingsRepository {
   constructor(
@@ -256,18 +272,7 @@ export class AiSettingsRepository {
   updateMediaJob(
     organizationId: string,
     id: string,
-    data: {
-      status?: string;
-      artifactUrl?: string | null;
-      provenance?: string;
-      costUsd?: number;
-      error?: string | null;
-      folderId?: string | null;
-      model?: string | null;
-      version?: string | null;
-      inputJson?: string | null;
-      creditType?: string | null;
-    },
+    data: MediaJobUpdate,
   ) {
     return this._aiMediaJob.model.aIMediaJob.update({
       where: { id, organizationId },
@@ -407,15 +412,18 @@ export class AiSettingsRepository {
   // drive-on-read listJobs, HeyGenService.getJob); a plain `update` lets two callers
   // both complete one job (double download/File row/notification). Callers proceed
   // only when this returns 1 — the row was still in one of `from` when we flipped it.
+  // `data` is written in the same update so a terminal claim can record its reason
+  // without a second, unguarded write.
   async claimMediaJobStatus(
     organizationId: string,
     id: string,
     from: string[],
     to: string,
+    data: Omit<MediaJobUpdate, 'status'> = {},
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: to },
+      data: { status: to, ...data },
     });
     return res.count;
   }

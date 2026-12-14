@@ -553,6 +553,20 @@ describe('AiSettingsRepository', () => {
       mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
       expect(await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'processing')).toBe(0);
     });
+
+    it('records the claim reason in the same scoped update', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'failed', {
+        error: 'Queue unavailable',
+      });
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['pending'] } },
+        data: { status: 'failed', error: 'Queue unavailable' },
+      });
+      expect(count).toBe(1);
+    });
   });
 
   describe('reclaimStaleLandingJobs (§3.1 crash-recovery)', () => {

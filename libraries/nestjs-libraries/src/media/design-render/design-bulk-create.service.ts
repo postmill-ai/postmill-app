@@ -324,7 +324,18 @@ export class DesignBulkCreateService extends DesignBulkService {
     } catch (error) {
       if (batchId) await this._designService.deleteBatch(orgId, batchId).catch(() => undefined);
       if (!input.folderId && folderId) await this._fileService.deleteFolder(orgId, folderId).catch(() => undefined);
-      await ioRedis.del(payloadKey(job.id));
+      await ioRedis.del(payloadKey(job.id)).catch(() => undefined);
+      // The request never started a runner, so nothing owns this row: leaving it
+      // `pending` lets the media-jobs sweep re-dispatch it into a misleading
+      // "payload expired" failure. Record the real enqueue reason instead, and
+      // never mask the error the caller is about to receive.
+      const enqueueError =
+        (error instanceof Error ? error.message : String(error)) || 'Bulk Create could not be started';
+      await this._aiSettings
+        .claimMediaJobStatus(orgId, job.id, ['pending'], 'failed', {
+          error: enqueueError.slice(0, 1000),
+        })
+        .catch(() => undefined);
       throw error;
     }
   }

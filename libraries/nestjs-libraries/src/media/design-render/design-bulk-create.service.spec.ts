@@ -32,6 +32,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 import { BadRequestException } from '@nestjs/common';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { DesignerDocService } from '../designer-doc/designer-doc.service';
 import { DesignExportService } from '../design-export/design-export.service';
 import { parsePostmillFile } from '../designer-doc/postmill-file';
@@ -87,6 +88,20 @@ const makeService = () => {
   const aiSettings = {
     getMediaJobById: vi.fn(async () => job.organizationId === 'org-1' ? job : null),
     getMediaJobByIdUnscoped: vi.fn(async () => ({ ...job, status })),
+    claimMediaJobStatus: vi.fn(
+      async (
+        _org: string,
+        _id: string,
+        from: string[],
+        to: string,
+        patch?: Record<string, unknown>
+      ) => {
+        if (!from.includes(status)) return 0;
+        status = to;
+        Object.assign(job, patch ?? {}, { status });
+        return 1;
+      }
+    ),
     updateMediaJob: vi.fn(async (_org: string, _id: string, update: any) => {
       status = update.status ?? status;
       Object.assign(job, update);
@@ -512,7 +527,7 @@ describe('DesignBulkCreateService enqueue and status', () => {
   });
 
   it('rolls back batch metadata and its owned folder when starting the job fails', async () => {
-    const { service, designService, fileService } = makeService();
+    const { service, designService, fileService, aiSettings } = makeService();
     vi.mocked(inngest.send).mockRejectedValueOnce(new Error('Queue unavailable'));
 
     await expect(service.enqueueBulkCreate('org-1', 'user-1', {
@@ -522,6 +537,35 @@ describe('DesignBulkCreateService enqueue and status', () => {
     expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
     expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
     expect(redis.has('design-bulk:payload:job-1')).toBe(false);
+    // The request never started a runner, so the job row must not stay `pending`
+    // for the sweep to re-dispatch into a misleading "payload expired" failure.
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed',
+      expect.objectContaining({ error: 'Queue unavailable' })
+    );
+  });
+
+  it('still fails the job when the payload cleanup itself cannot reach Redis', async () => {
+    const { service, aiSettings } = makeService();
+    vi.mocked(inngest.send).mockRejectedValueOnce(new Error('Queue unavailable'));
+    vi.mocked(ioRedis.del).mockRejectedValueOnce(new Error('Redis unavailable'));
+
+    await expect(service.enqueueBulkCreate('org-1', 'user-1', {
+      doc: makeDoc(), rows: [{ name: 'Ada' }], nameBase: 'Launch',
+    })).rejects.toThrow('Queue unavailable');
+
+    // Payload cleanup is best-effort: a Redis outage must not leave the row
+    // pending for the sweep to re-dispatch.
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed',
+      expect.objectContaining({ error: 'Queue unavailable' })
+    );
   });
 
   it('returns only the matching operation and org, and tolerates malformed result state', async () => {

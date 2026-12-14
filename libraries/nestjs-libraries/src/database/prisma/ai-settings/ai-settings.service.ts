@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AiSettingsRepository, CreateMediaJobData } from './ai-settings.repository';
+import { AiSettingsRepository, CreateMediaJobData, type MediaJobUpdate } from './ai-settings.repository';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { AIProviderAdapter } from '@postmill-ai/nestjs-libraries/ai/ai-provider.interface';
@@ -672,8 +672,15 @@ export class AiSettingsService {
   }
 
   // §3.1: atomic status-transition claim — see AiSettingsRepository.claimMediaJobStatus.
-  claimMediaJobStatus(organizationId: string, id: string, from: string[], to: string) {
-    return this._repository.claimMediaJobStatus(organizationId, id, from, to);
+  // `data` rides along in the same update so a terminal claim can record its reason.
+  claimMediaJobStatus(
+    organizationId: string,
+    id: string,
+    from: string[],
+    to: string,
+    data?: Omit<MediaJobUpdate, 'status'>,
+  ) {
+    return this._repository.claimMediaJobStatus(organizationId, id, from, to, data);
   }
 
   getPendingMediaJobs(limit = 100) {
