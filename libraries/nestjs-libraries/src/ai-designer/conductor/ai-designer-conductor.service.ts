@@ -1905,8 +1905,11 @@ export class AiDesignerConductorService {
       type: 'asset-request',
       assetNeeds: assetNeeds.needs,
     });
-    const { assets, wellFormed: assetsWellFormed } =
-      this._parseAssets(assetResponse);
+    const {
+      assets,
+      wellFormed: assetsWellFormed,
+      storageFull: assetsStorageFull,
+    } = this._parseAssets(assetResponse);
     await this._attachDirectLogo(ctx.orgId, config, plans, assets);
     emitter.progress('asset', 'Assets ready');
 
@@ -1914,7 +1917,14 @@ export class AiDesignerConductorService {
     // stock-instead-of-generated and gradient placeholders are degradations
     // the user should hear about. One note per slot — needs are keyed by the
     // variant-scoped slotId, so each plan×slot reports once.
-    if (!assetsWellFormed && assetNeeds.needs.length > 0) {
+    if (assetsStorageFull) {
+      // The asset agent skipped the paid generation/import because no hosted
+      // storage headroom remains. Say so by name: the per-slot "no imagery"
+      // notes would hide the one action that fixes it.
+      notes.push(
+        'the workspace storage is full, so no imagery could be generated — free up space or add more storage, then run the design again'
+      );
+    } else if (!assetsWellFormed && assetNeeds.needs.length > 0) {
       // The asset agent errored out entirely (non-assets payload) — every need
       // is missing, so one umbrella note instead of one per slot.
       notes.push(
@@ -6125,18 +6135,25 @@ export class AiDesignerConductorService {
   private _parseAssets(response: AgentResponse): {
     assets: Record<string, AssetResult>;
     wellFormed: boolean;
+    /** The asset agent skipped every storage-writing need because the hosted
+     *  meter is full — the reason to disclose instead of per-slot misses. */
+    storageFull: boolean;
   } {
     const parsed = this._safeJson(response.content) as any;
     if (parsed?.type !== 'assets') {
       this._logger.warn(
         `Asset agent returned non-asset response (type=${parsed?.type ?? 'unparseable'}); composing without imagery.`
       );
-      return { assets: {}, wellFormed: false };
+      return { assets: {}, wellFormed: false, storageFull: false };
     }
     if (!parsed.assets || Object.keys(parsed.assets).length === 0) {
       this._logger.warn('Asset agent returned zero assets; composing without imagery.');
     }
-    return { assets: parsed.assets ?? {}, wellFormed: true };
+    return {
+      assets: parsed.assets ?? {},
+      wellFormed: true,
+      storageFull: parsed.storageFull === true,
+    };
   }
 
   private _parseCopy(response: AgentResponse): SlotTextMap {

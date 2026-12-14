@@ -750,6 +750,34 @@ export class StorageService {
     });
   }
 
+  /**
+   * Non-throwing sibling of `assertWithinQuota` for callers deciding whether
+   * billable work is worth starting: a generated image whose import can only
+   * be refused wastes the provider spend.
+   *
+   * Probes with one byte, not zero: `used + 0 > cap` is false at the exact
+   * cap, so a zero-size probe would admit a generation whose artifact can
+   * never be kept. Save-time enforcement still checks the real artifact size.
+   * Self-host and BYO-entitled mounts have no hosted meter and always report
+   * headroom. An unexpected meter failure fails open — quota enforcement is
+   * still authoritative at save time, and a pre-flight must not become a new
+   * availability dependency.
+   */
+  async hasHostedStorageHeadroom(orgId: string): Promise<boolean> {
+    try {
+      await this.assertWithinQuota(orgId, 1);
+      return true;
+    } catch (err) {
+      if (err instanceof HttpException && err.getStatus() === 402) {
+        return false;
+      }
+      this._logger.warn(
+        `Storage headroom check failed for org ${orgId}; continuing without a pre-flight refusal (${err instanceof Error ? err.message : String(err)}).`
+      );
+      return true;
+    }
+  }
+
   // Platform-hosted storage has no config id and keeps the hosted quota in both
   // local and S3 modes. BYO providers use their own optional quota instead.
   async assertWithinProviderQuota(
