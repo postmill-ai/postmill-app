@@ -135,6 +135,8 @@ function setup(
   defaultsResolution?: { resolve: ReturnType<typeof vi.fn> },
   budget = new (BudgetService as never)(),
   storage?: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> },
+  fileService?: { saveFile: ReturnType<typeof vi.fn> },
+  notification?: { notify: ReturnType<typeof vi.fn> },
 ): TestSetup & { service: AiMediaService; budget: BudgetService } {
   const map = new Map(adapters.map((a) => [a.identifier, a]));
   const enabled = (enabledIdentifiers ?? adapters.map((a) => a.identifier)).map((identifier) => ({
@@ -177,6 +179,9 @@ function setup(
     undefined as never,
     budget,
     storage as never,
+    fileService as never,
+    undefined as never,
+    notification as never,
   );
 
   return { service, resolution, orgSettings, lifecycle, budget };
@@ -616,6 +621,86 @@ describe('AiMediaService', () => {
       await expect(service.textToSpeech('hello', { orgId: 'org-1' })).rejects.not.toThrow(
         CapabilityNotAvailable,
       );
+    });
+  });
+
+  describe('textToSpeechAndSave', () => {
+    const storage = () => ({
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+        writeBuffer: vi.fn().mockResolvedValue('/uploads/voiceover.mp3'),
+      }),
+    });
+    const fileService = () => ({
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      }),
+    });
+
+    it('records a persistent in-app notification pointing at Files after saving the audio', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1' });
+
+      expect(result).toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+      expect(notification.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'Voiceover ready',
+          message: 'Your generated voiceover is ready in Files.',
+          link: '/files',
+          metadata: {
+            fileId: 'file-1',
+            path: '/uploads/voiceover.mp3',
+            operation: 'tts',
+          },
+          channels: { email: false, push: false, inApp: true },
+        }),
+      );
+    });
+
+    it('still returns the saved file when the notification fails', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = {
+        notify: vi.fn().mockRejectedValue(new Error('notification store down')),
+      };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
     });
   });
 

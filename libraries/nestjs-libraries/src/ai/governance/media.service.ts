@@ -15,6 +15,7 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { BudgetService } from './budget.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
@@ -251,6 +252,7 @@ export class AiMediaService {
     @Optional() private _storageService?: StorageService,
     @Optional() private _fileService?: FileService,
     @Optional() private _brandsService?: BrandsService,
+    @Optional() private _notificationService?: NotificationService,
   ) {}
 
   async getJob(id: string, orgId: string) {
@@ -844,6 +846,24 @@ export class AiMediaService {
       'audio/mpeg',
     );
     const saved = await this._fileService.saveFile(options.orgId, fileName, path, fileName);
+    // TTS is synchronous: the artifact is saved before this response returns, so
+    // unlike an async media job there is no later lifecycle completion to notify
+    // the user. The Designer can be unmounted (or switched away) by then, which
+    // suppresses its toast, so record a persistent in-app notice here — the one
+    // point where the file is known to be in Files.
+    try {
+      await this._notificationService?.notify({
+        orgId: options.orgId,
+        category: 'media',
+        title: 'Voiceover ready',
+        message: 'Your generated voiceover is ready in Files.',
+        link: '/files',
+        metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+    }
     return { id: saved.id, path: saved.path, name: saved.name };
   }
 
