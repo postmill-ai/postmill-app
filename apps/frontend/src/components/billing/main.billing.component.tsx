@@ -250,14 +250,28 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
 
   const apply = useCallback(async () => {
     setLoading(true);
-    await fetch('/billing/apply-discount', {
-      method: 'POST',
-    });
+    try {
+      const res = await fetch('/billing/apply-discount', {
+        method: 'POST',
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        toaster.show(
+          body?.message || t('error_occurred', 'An error occurred. Please try again.'),
+          'warning'
+        );
+        return;
+      }
 
-    resolve(true);
-    toaster.show(
-      t('billing_50_discount_applied_successfully', '50% discount applied successfully')
-    );
+      resolve(true);
+      toaster.show(
+        t('billing_50_discount_applied_successfully', '50% discount applied successfully')
+      );
+    } catch {
+      toaster.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+    } finally {
+      setLoading(false);
+    }
   }, [fetch, resolve, toaster, t]);
 
   return (
@@ -331,14 +345,12 @@ export const MainBillingComponent: FC<{
     // Sync local UI state when the subscription prop changes (e.g. after a
     // reactivation). Calling setState here is intentional and bounded by the
     // id check below, so it cannot loop.
-    /* eslint-disable react-hooks/set-state-in-effect */
     if (sub?.id !== subscription?.id) {
       setSubscription(sub);
       const subPeriod = normalizePeriod(sub?.period);
       setPeriod(subPeriod);
       setMonthlyOrYearly(subPeriod === 'MONTHLY' ? 'off' : 'on');
     }
-    /* eslint-enable react-hooks/set-state-in-effect */
   }, [sub, subscription?.id]);
 
   const updatePayment = useCallback(async () => {
@@ -364,23 +376,35 @@ export const MainBillingComponent: FC<{
     (reactivate = false) => async () => {
       if (reactivate) {
         setLoading(true);
-        const { cancel_at } = await (
-          await fetch('/billing/resume', {
+        try {
+          const res = await fetch('/billing/resume', {
             method: 'POST',
-          })
-        ).json();
-        setSubscription((subs) => ({
-          ...subs!,
-          cancelAt: cancel_at,
-        }));
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body) {
+            toast.show(
+              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              'warning'
+            );
+            return;
+          }
+          const { cancel_at } = body;
+          setSubscription((subs) => ({
+            ...subs!,
+            cancelAt: cancel_at,
+          }));
 
-        toast.show(
-          t(
-            'billing_subscription_reactivated_successfully',
-            'Subscription reactivated successfully'
-          )
-        );
-        setLoading(false);
+          toast.show(
+            t(
+              'billing_subscription_reactivated_successfully',
+              'Subscription reactivated successfully'
+            )
+          );
+        } catch {
+          toast.show(t('cancel_failed', 'Failed to update cancellation'), 'warning');
+        } finally {
+          setLoading(false);
+        }
         return;
       }
 
@@ -421,29 +445,41 @@ export const MainBillingComponent: FC<{
         const feedback = await openCancellationFeedback('cancel');
         if (feedback === null) return;
 
-        events('cancel_subscription');
         setLoading(true);
-        const { cancel_at } = await (
-          await fetch('/billing/cancel', {
+        try {
+          const res = await fetch('/billing/cancel', {
             method: 'POST',
             body: JSON.stringify(feedback),
             headers: {
               'Content-Type': 'application/json',
             },
-          })
-        ).json();
-        setSubscription((subs) => ({
-          ...subs!,
-          cancelAt: cancel_at,
-        }));
-        if (cancel_at)
-          toast.show(
-            t(
-              'billing_subscription_set_to_canceled_successfully',
-              'Subscription set to canceled successfully'
-            )
-          );
-        setLoading(false);
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body) {
+            toast.show(
+              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              'warning'
+            );
+            return;
+          }
+          const { cancel_at } = body;
+          events('cancel_subscription');
+          setSubscription((subs) => ({
+            ...subs!,
+            cancelAt: cancel_at,
+          }));
+          if (cancel_at)
+            toast.show(
+              t(
+                'billing_subscription_set_to_canceled_successfully',
+                'Subscription set to canceled successfully'
+              )
+            );
+        } catch {
+          toast.show(t('cancel_failed', 'Failed to update cancellation'), 'warning');
+        } finally {
+          setLoading(false);
+        }
       }
     },
     [fetch, modal, subscription, t, toast, capabilities, events, openCancellationFeedback]

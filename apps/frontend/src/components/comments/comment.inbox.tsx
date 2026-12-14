@@ -20,6 +20,7 @@ import {
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { groupCommentsByPost } from './comment.grouping';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 interface InboxResponse {
   comments: InboxComment[];
@@ -68,7 +69,9 @@ export const CommentInbox: FC = () => {
   const t = useT();
   const fetch = useFetch();
   const permissions = usePermissions();
-  const canSync = !permissions.isResolved || permissions.hasPermission('comments', 'update');
+  const canCreate = !permissions.isResolved || permissions.hasPermission('comments', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('comments', 'update');
+  const canSync = canUpdate;
   const searchParams = useSearchParams();
   const highlightCommentId = searchParams.get('comment');
   // Initial state only — after mount the filter bar owns the filters, so
@@ -163,8 +166,8 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
-  const { data: campaignData } = useSWR('/campaigns', (url: string) =>
-    fetch(url).then((r) => r.json())
+  const { data: campaignData } = useSWR('/campaigns', () =>
+    loadCampaignCatalog(fetch, (r) => r.json())
   );
   const campaigns = useMemo(
     () =>
@@ -506,10 +509,11 @@ export const CommentInbox: FC = () => {
                 key={comment.id}
                 comment={comment}
                 onChanged={mutate}
-                enableReply
-                enableLike
-                enableStatusCycle
-                teamMembers={teamMembers}
+                enableReply={canCreate}
+                enableLike={canUpdate}
+                enableStatusCycle={canUpdate}
+                enableMarkHandled={canUpdate}
+                teamMembers={canUpdate ? teamMembers : undefined}
                 highlighted={comment.id === highlightCommentId}
                 enableAiSuggestions={data?.aiSuggestionsEnabled !== false}
                 enableSavedReplies

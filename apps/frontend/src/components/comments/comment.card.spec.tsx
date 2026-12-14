@@ -61,6 +61,18 @@ describe('CommentCard', () => {
     expect(screen.getByTestId('comment-composer').getAttribute('data-parent-comment')).toBe('Great post!');
   });
 
+  it('hides Mark handled when update actions are disabled', () => {
+    render(
+      <CommentCard
+        comment={baseComment}
+        onChanged={vi.fn()}
+        enableMarkHandled={false}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: 'Mark handled' })).toBeNull();
+  });
+
   it('renders sentiment and priority badges when present', () => {
     const comment: InboxComment = {
       ...baseComment,

@@ -9962,6 +9962,18 @@ paths:
         - api-key: []
       tags:
         - Public API
+  /public/v1/find-slot:
+    get:
+      operationId: PublicIntegrationsController_findSlot
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      security:
+        - bearer: []
+        - api-key: []
+      tags:
+        - Public API
   /public/v1/find-slot/{id}:
     get:
       operationId: PublicIntegrationsController_findSlotIntegration
@@ -11487,6 +11499,8 @@ components:
           type: string
         code:
           type: string
+        refresh_token:
+          type: string
         client_id:
           type: string
         client_secret:
@@ -11500,7 +11514,6 @@ components:
           type: string
       required:
         - grant_type
-        - code
         - client_id
         - client_secret
     TokenFederationDto:

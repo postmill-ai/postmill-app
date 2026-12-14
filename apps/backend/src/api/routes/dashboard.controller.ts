@@ -53,7 +53,29 @@ export class DashboardController {
       throw new UnauthorizedException();
     }
 
-    return this._dashboardService.getSummary(org, user);
+    const [summary, effective] = await Promise.all([
+      this._dashboardService.getSummary(org, user),
+      this._rolesService.getEffectivePermissions(org.id, user.id),
+    ]);
+    const permissions = new Set(effective?.permissions ?? []);
+    const canRead = (resource: string) =>
+      !!user?.isSuperAdmin ||
+      permissions.has(`${resource}:read`) ||
+      permissions.has(`${resource}:manage`);
+
+    return {
+      ...summary,
+      ...(canRead('posts')
+        ? {}
+        : {
+            totalPosts: 0,
+            scheduledPosts: 0,
+            publishedNext7: 0,
+            drafts: 0,
+            upcomingPosts: [],
+          }),
+      ...(canRead('comments') ? {} : { commentUnreadCount: 0 }),
+    };
   }
 
   @Get('/schedule')

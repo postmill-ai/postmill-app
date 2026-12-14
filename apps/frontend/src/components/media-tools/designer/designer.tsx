@@ -627,15 +627,6 @@ const DesignerContent: FC<
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [isDirty]);
 
-  // Reset the store ONLY on real unmount (store is stable from useMemo, so this
-  // cleanup runs once when the Designer closes — never on edits).
-  useEffect(() => {
-    return () => {
-      store.getState().reset();
-      clearImageCache();
-    };
-  }, [store]);
-
   useEffect(() => {
     if (!designId || store.getState().designId === designId) return;
     let cancelled = false;
@@ -706,6 +697,14 @@ const DesignerContent: FC<
     () => createAutosaveSubscription(store, designAutosave),
     [store, designAutosave]
   );
+
+  // Declared after autosave so its pending-write flush runs before this reset.
+  useEffect(() => {
+    return () => {
+      store.getState().reset();
+      clearImageCache();
+    };
+  }, [store]);
 
   const openExportDialog = useCallback(
     (initialAction?: 'save' | 'create-post') => {

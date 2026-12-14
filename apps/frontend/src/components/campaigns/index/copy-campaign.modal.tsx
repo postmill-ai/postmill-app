@@ -24,34 +24,41 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
   const [resetSchedule, setResetSchedule] = useState(false);
   const [loading, setLoading] = useState(false);
   const copyNameInputRef = useRef<HTMLInputElement>(null);
+  const copyingRef = useRef(false);
 
   useEffect(() => {
     copyNameInputRef.current?.focus();
   }, []);
 
   const copy = useCallback(async () => {
+    if (copyingRef.current) return;
+    copyingRef.current = true;
     setLoading(true);
-    const res = await fetch(`/campaigns/${campaignId}/copy`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: copyName.trim() || undefined,
-        shiftDates,
-        resetSchedule,
-      }),
-    });
-    setLoading(false);
+    try {
+      const res = await fetch(`/campaigns/${campaignId}/copy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: copyName.trim() || undefined,
+          shiftDates,
+          resetSchedule,
+        }),
+      });
 
-    if (!res.ok) {
-      toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
-      return;
+      if (!res.ok) {
+        toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
+        return;
+      }
+
+      const data = await res.json();
+      toast.show(t('campaign_copied', 'Campaign copied'), 'success');
+      onDone();
+      modals.closeAll();
+      router.push(`/campaigns/${data.id}`);
+    } finally {
+      copyingRef.current = false;
+      setLoading(false);
     }
-
-    const data = await res.json();
-    toast.show(t('campaign_copied', 'Campaign copied'), 'success');
-    onDone();
-    modals.closeAll();
-    router.push(`/campaigns/${data.id}`);
   }, [campaignId, copyName, fetch, modals, onDone, resetSchedule, router, shiftDates, t, toast]);
 
   return (
@@ -98,7 +105,7 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
           type="button"
           onClick={copy}
           loading={loading}
-          disabled={!copyName.trim()}
+          disabled={!copyName.trim() || loading}
         >
           {t('copy_campaign', 'Copy Campaign')}
         </Button>

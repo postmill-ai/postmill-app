@@ -255,17 +255,23 @@ export const MultiFileComponent: FC<{
   const photoOnly =
     !!value?.length &&
     value.every((media) => composerMediaType(media.path) === 'image');
+  const currentValue = useRef(value);
+  useEffect(() => {
+    currentValue.current = value;
+  }, [value]);
   const changeMedia = useCallback(
     (m: ComposerMedia | ComposerMedia[]) => {
       const mediaArray = Array.isArray(m) ? m : [m];
+      const nextValue = [...(currentValue.current || []), ...mediaArray];
+      currentValue.current = nextValue;
       onChange({
         target: {
           name,
-          value: [...(value || []), ...mediaArray],
+          value: nextValue,
         },
       });
     },
-    [name, onChange, value]
+    [name, onChange]
   );
 
   const importStock = useCallback(
@@ -395,10 +401,6 @@ export const MultiFileComponent: FC<{
     onConfirm: handleConfirm,
   });
 
-  const currentValue = useRef(value);
-  useEffect(() => {
-    currentValue.current = value;
-  }, [value]);
   const viewerOpener = useRef<{ element: HTMLElement; index: number } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null);

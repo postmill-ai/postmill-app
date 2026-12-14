@@ -118,7 +118,7 @@ export class DashboardBriefService {
       }
 
       const tz = timezone;
-      const from = dayjs().tz(tz).subtract(7, 'day').format('YYYY-MM-DD');
+      const from = dayjs().tz(tz).subtract(6, 'day').format('YYYY-MM-DD');
       const to = dayjs().tz(tz).format('YYYY-MM-DD');
       const since7d = dayjs.utc().subtract(7, 'days').toDate();
 

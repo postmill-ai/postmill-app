@@ -194,7 +194,9 @@ store and black-holes every later send (reschedules silently never fire). Real p
   - Per-integration analytics: `` `analytics:channel:${organizationId}:${integration.id}:${today}` ``.
   - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``.
     The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across
-    retries of that occurrence while preventing different occurrences from deduping each other.
+    retries of that occurrence while preventing different occurrences from deduping each other. Repeat
+    events also carry `repeatGeneration`; each occurrence must win the atomic `claimForRepeat` guard,
+    which rejects duplicate occurrences and generations superseded by an imperative restart.
   - Resume-dispatched future repeats: `` `post_${post.id}_resume_${uuidv4()}` `` with `scheduledAt`
     for the next strictly future occurrence. Missed repeat occurrences are never emitted.
 - **Step ids** (`step.run('<id>', ...)`) must be unique within a function and stable across

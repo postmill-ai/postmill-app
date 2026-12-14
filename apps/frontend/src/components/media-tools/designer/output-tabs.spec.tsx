@@ -599,7 +599,7 @@ describe('OutputTabs safe format actions', () => {
 
     await waitFor(() => expect(store.getState().doc.outputs[1].name).toBe('Landscape campaign'));
     expect(promptOpen).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Rename format', label: 'Format name', initialValue: 'Custom size',
+      title: 'Rename format', label: 'Format name', initialValue: 'Custom size', maxLength: 200,
     }));
     expect(store.getState().historyLabels.at(-1)).toBe('rename_format');
   });

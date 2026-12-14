@@ -97,7 +97,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const {
     integrations,
+    brandId,
+    campaignId,
+    date,
+    tags,
     reset,
+    setAllIntegrations,
+    setBrandId,
+    setCampaignId,
+    setDate,
+    setTags,
     setGlobalValue,
     setGlobalValueText,
     addGlobalValueMedia,
@@ -106,7 +115,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
+      brandId: state.brandId,
+      campaignId: state.campaignId,
+      date: state.date,
+      tags: state.tags,
       reset: state.reset,
+      setAllIntegrations: state.setAllIntegrations,
+      setBrandId: state.setBrandId,
+      setCampaignId: state.setCampaignId,
+      setDate: state.setDate,
+      setTags: state.setTags,
       setGlobalValue: state.setGlobalValue,
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
@@ -208,6 +226,11 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
 
       reset();
+      setAllIntegrations(integrations);
+      setBrandId(brandId);
+      setCampaignId(campaignId);
+      setDate(date);
+      setTags(tags);
       for (const post of posts) {
         const integration = integrations.find(
           (i) => i.id === post?.integration?.id
@@ -240,7 +263,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     },
     [
       integrations,
+      brandId,
+      campaignId,
+      date,
+      tags,
       reset,
+      setAllIntegrations,
+      setBrandId,
+      setCampaignId,
+      setDate,
+      setTags,
       addOrRemoveSelectedIntegration,
       setGlobalValue,
       setCurrent,

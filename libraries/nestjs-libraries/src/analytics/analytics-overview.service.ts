@@ -806,7 +806,10 @@ export class AnalyticsOverviewService {
     const snapshotFromDate = dayjs.utc(from).startOf('day').toDate();
     const snapshotToDate = dayjs.utc(to).endOf('day').toDate();
 
-    const dbIntegrations = await this.getIntegrations(org.id, integrationIds);
+    const dbIntegrations =
+      scoped && !integrationIds.length
+        ? []
+        : await this.getIntegrations(org.id, integrationIds);
     const ids = dbIntegrations.map((i) => i.id);
     // Under campaign scope the post list/metrics/count come from the
     // campaign-scoped repo reads (Post.campaignId); an explicit integration

@@ -125,6 +125,7 @@ const rootPost = (over: any = {}) => ({
   createdAt: new Date('2026-07-01T00:00:00.000Z'),
   settings: JSON.stringify({}),
   intervalInDays: null,
+  repeatGeneration: 0,
   integration: {
     id: 'int-1',
     organizationId: 'org-1',
@@ -142,6 +143,7 @@ const makeActivity = (over: any = {}) => {
     getPostsList: vi.fn(async () => [post]),
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
+    claimForRepeat: vi.fn(async () => 1),
     isOrganizationPaused: vi.fn(async () => false),
     postSocial: vi.fn(async () => [
       { postId: 'PLATFORM123', releaseURL: 'http://x/1' },
@@ -223,8 +225,48 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
   });
 
-  it('0.7 — repeat events skip the claim entirely', async () => {
+  it('atomically claims a repeat occurrence before publishing', async () => {
     const activity = makeActivity();
+    const handler = getHandler(activity);
+    const occurrenceDate = '2026-07-08T00:00:00.000Z';
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate,
+        repeatGeneration: 4,
+      }),
+    });
+
+    expect(activity.claimForRepeat).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      4,
+      new Date(occurrenceDate)
+    );
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish when another run already claimed the repeat occurrence', async () => {
+    const activity = makeActivity({ claimForRepeat: vi.fn(async () => 0) });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postNow: true, repeat: true, repeatGeneration: 4 }),
+    });
+
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.getPostsList).not.toHaveBeenCalled();
+  });
+
+  it('uses the persisted generation for a legacy repeat event', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => rootPost({ repeatGeneration: 7 })),
+    });
     const handler = getHandler(activity);
 
     await handler({
@@ -232,8 +274,12 @@ describe('runPostPublish handler', () => {
       event: runEvent({ postNow: true, repeat: true }),
     });
 
-    expect(activity.claimForPublish).not.toHaveBeenCalled();
-    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.claimForRepeat).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      7,
+      expect.any(Date)
+    );
   });
 
   it('deleted-after-claim — an empty postSocial result ends the run quietly (no ERROR, no notify)', async () => {
@@ -469,6 +515,7 @@ describe('runPostPublish handler', () => {
     expect(payload.data.repeat).toBe(true);
     expect(payload.data.postNow).toBe(true);
     expect(payload.data.occurrenceDate).toBe(nextOccurrence.toISOString());
+    expect(payload.data.repeatGeneration).toBe(0);
   });
 
   it('KAN-163 — repeat-post works on the slimmed getPostsList shape, not a raw row', async () => {

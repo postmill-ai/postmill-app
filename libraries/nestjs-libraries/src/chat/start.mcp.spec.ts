@@ -165,6 +165,7 @@ describe('startMcp feature-flag scoping', () => {
 
   const makeApp = (isDisabled: (flag: string) => boolean) => {
     const mounts: string[] = [];
+    const handlers = new Map<string, (req: any, res: any) => Promise<void>>();
     const mastraFn = vi.fn(async () => ({
       getAgent: () => ({ __getStaticAgents: () => ({}) }),
     }));
@@ -177,11 +178,14 @@ describe('startMcp feature-flag scoping', () => {
         if (token === IdempotencyFactory) return { getMiddleware: () => null };
         return {};
       },
-      use: (path: string | string[]) => {
+      use: (path: string | string[], handler?: (req: any, res: any) => Promise<void>) => {
         mounts.push(...(Array.isArray(path) ? path : [path]));
+        if (!Array.isArray(path) && handler) {
+          handlers.set(path, handler);
+        }
       },
     } as any;
-    return { app, mounts, mastraFn };
+    return { app, mounts, handlers, mastraFn };
   };
 
   it('keeps the MCP surface mounted when only the agent is disabled', async () => {
@@ -205,6 +209,25 @@ describe('startMcp feature-flag scoping', () => {
     expect(config.tools).toEqual({ toolA: {} });
     expect(config.agents).toEqual({});
     expect(mastraFn).not.toHaveBeenCalled();
+  });
+
+  it('advertises authorization-code and refresh-token grants', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeApp(() => false);
+    await startMcp(app);
+    const json = vi.fn();
+    const res = { setHeader: vi.fn(), json };
+
+    await handlers.get('/.well-known/oauth-authorization-server')!(
+      { method: 'GET' },
+      res
+    );
+
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+      })
+    );
   });
 
   it('advertises the Mastra agents when the agent is enabled', async () => {

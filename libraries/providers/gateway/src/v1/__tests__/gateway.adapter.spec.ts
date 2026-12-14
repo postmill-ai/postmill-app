@@ -19,6 +19,7 @@ vi.mock('@langchain/openai', () => ({
 }));
 
 import { ChatOpenAI } from '@langchain/openai';
+import { createGateway } from '@ai-sdk/gateway';
 import { GatewayAdapter } from '../ai.adapter';
 
 describe('GatewayAdapter', () => {
@@ -27,6 +28,7 @@ describe('GatewayAdapter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     adapter = new GatewayAdapter();
+    adapter.setSafeFetch(vi.fn());
   });
 
   describe('metadata', () => {
@@ -165,9 +167,51 @@ describe('GatewayAdapter', () => {
       );
       expect(ChatOpenAI).toHaveBeenCalledWith(
         expect.objectContaining({
-          configuration: { baseURL: 'https://gateway.ai.cloudflare.com/v1/test' },
+          configuration: expect.objectContaining({ baseURL: 'https://gateway.ai.cloudflare.com/v1/test' }),
         }),
       );
+    });
+  });
+
+  describe('custom endpoint transport', () => {
+    const creds = { apiKey: 'gw_test', baseURL: 'https://gateway.example.com/v1' };
+
+    it('uses safe fetch for every AI-SDK factory and credential validation', async () => {
+      const safeFetch = vi.fn().mockResolvedValue({ ok: true });
+      adapter.setSafeFetch(safeFetch);
+
+      adapter.createLanguageModel(creds, 'openai/gpt-4o');
+      adapter.createImageModel(creds, 'openai/dall-e-3');
+      adapter.createEmbeddingModel(creds, 'openai/text-embedding-3-small');
+      await adapter.validateCredentials(creds);
+
+      expect(createGateway).toHaveBeenCalledTimes(2);
+      for (const [options] of vi.mocked(createGateway).mock.calls) {
+        expect(options).toEqual(expect.objectContaining({ fetch: expect.any(Function) }));
+      }
+    });
+
+    it('uses safe fetch with the inference timeout for LangChain', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}'));
+      adapter.setSafeFetch(safeFetch);
+      adapter.createLangchainModel(creds, 'openai/gpt-4o');
+
+      const options = vi.mocked(ChatOpenAI).mock.calls[0][0];
+      const fetch = options?.configuration?.fetch as typeof globalThis.fetch;
+      expect(fetch).toEqual(expect.any(Function));
+      await fetch('https://gateway.example.com/v1/chat/completions');
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://gateway.example.com/v1/chat/completions',
+        expect.objectContaining({ timeoutMs: 300_000 }),
+      );
+    });
+
+    it('fails closed for custom endpoints without safe fetch', () => {
+      const unsafeAdapter = new GatewayAdapter();
+      expect(() => unsafeAdapter.createLanguageModel(creds, 'openai/gpt-4o'))
+        .toThrow('Gateway custom base URL requires safe fetch');
+      expect(() => unsafeAdapter.createLangchainModel(creds, 'openai/gpt-4o'))
+        .toThrow('Gateway custom base URL requires safe fetch');
     });
   });
 

@@ -64,6 +64,7 @@ const runPostPublish = (postActivity: PostActivity) =>
       repeat = false,
       scheduledAt,
       occurrenceDate,
+      repeatGeneration,
     } = event.data;
     const startTime = new Date();
     const isPaused = (checkpoint: string) =>
@@ -144,17 +145,22 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
-    // 0.7 — atomic publish claim. Repeat-posts re-enter the postNow path on an
-    // already-PUBLISHED post, so they skip the QUEUE-requiring claim.
     const currentOccurrenceDate =
       occurrenceDate || (firstPost as any).publishDate;
-    if (!repeat) {
-      const claimed = await step.run('claim-publish', () =>
-        postActivity.claimForPublish(postId, organizationId)
-      );
-      if (!claimed) {
-        return;
-      }
+    const currentRepeatGeneration =
+      repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
+    const claimed = await step.run('claim-publish', () =>
+      repeat
+        ? postActivity.claimForRepeat(
+            postId,
+            organizationId,
+            currentRepeatGeneration,
+            new Date(currentOccurrenceDate)
+          )
+        : postActivity.claimForPublish(postId, organizationId)
+    );
+    if (!claimed) {
+      return;
     }
 
     const postsListBefore = await step.run('get-posts-list', () =>
@@ -585,9 +591,9 @@ const runPostPublish = (postActivity: PostActivity) =>
             organizationId,
             maxConcurrentJob,
             postNow: true,
-            // 0.7 — the post is already PUBLISHED here; skip the QUEUE-requiring claim.
             repeat: true,
             occurrenceDate: nextOccurrenceDate,
+            repeatGeneration: currentRepeatGeneration,
           },
           // Stable for this occurrence across executor retries, but distinct from
           // every earlier and later occurrence of the same recurring post.

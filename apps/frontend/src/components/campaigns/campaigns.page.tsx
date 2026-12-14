@@ -22,6 +22,7 @@ import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campai
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import { FilterIcon, TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const PAGE_SIZE = 25;
@@ -44,11 +45,10 @@ export const CampaignsPage: FC = () => {
 
   const { data: campaigns, error, isLoading } = useSWR<Campaign[]>(
     '/campaigns',
-    async (url: string) => {
-      const r = await fetch(url);
-      if (!r.ok) throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-      return r.json();
-    },
+    () =>
+      loadCampaignCatalog(fetch, () => {
+        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
+      }),
   );
 
   // Full filtered + sorted result set (pagination is applied after).
@@ -155,24 +155,34 @@ export const CampaignsPage: FC = () => {
   const remove = useCallback(async (id: string) => {
     if (!canDelete) return;
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
-      await fetch(`/campaigns/${id}`, { method: 'DELETE' });
-      toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
-      swrMutate('/campaigns');
+      try {
+        const res = await fetch(`/campaigns/${id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to delete campaign');
+        toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
+        swrMutate('/campaigns');
+      } catch {
+        toast.show(t('action_failed', 'Action failed'), 'warning');
+      }
     }
   }, [fetch, toast, t, canDelete]);
 
   const archiveCampaign = useCallback(async (campaign: Campaign) => {
     if (!canUpdate) return;
-    await fetch(`/campaigns/${campaign.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archived: !campaign.archived }),
-    });
-    toast.show(
-      campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
-      'success',
-    );
-    swrMutate('/campaigns');
+    try {
+      const res = await fetch(`/campaigns/${campaign.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: !campaign.archived }),
+      });
+      if (!res.ok) throw new Error('Failed to update campaign');
+      toast.show(
+        campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
+        'success',
+      );
+      swrMutate('/campaigns');
+    } catch {
+      toast.show(t('action_failed', 'Action failed'), 'warning');
+    }
   }, [fetch, toast, t, canUpdate]);
 
   return (

@@ -15,7 +15,7 @@ import {
 } from './raster-layers';
 import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
-import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { DESIGNER_DOC_VERSION, MAX_DIMENSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import {
   pageChildren,
@@ -25,6 +25,7 @@ import {
   removePageAt,
   duplicatePageAt,
   movePage,
+  cloneElementsForDuplication,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -63,7 +64,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, groupBounds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -411,6 +412,7 @@ export interface DesignerActions {
     preset: { formatId: string; name: string; width: number; height: number },
     opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
+  addOutputFromGroup: (groupId: string) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
   resizeOutput: (index: number, width: number, height: number, formatId?: string, name?: string) => void;
@@ -628,10 +630,10 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 const uniqueOutputName = (
   outputs: DesignerDoc['outputs'],
-  requestedName: string,
+  requestedName: string | undefined,
   excludeIndex = -1
 ) => {
-  const base = requestedName.trim().slice(0, 200);
+  const base = (requestedName ?? '').trim().slice(0, 200);
   if (!base) return '';
   const taken = new Set(
     outputs.filter((_, index) => index !== excludeIndex).map((output) => output.name)
@@ -1892,7 +1894,7 @@ export const createDesignerStore = (
         // Page 1's name slot is the output's own name — it already has a
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
-        const trimmed = name.trim();
+        const trimmed = name.trim().slice(0, 200);
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,
@@ -2018,15 +2020,60 @@ export const createDesignerStore = (
         return true;
       },
 
+      addOutputFromGroup: (groupId) => {
+        const { doc, currentOutput, currentPage } = get();
+        if (doc.outputs.length >= MAX_OUTPUTS || isVideoMode()) return false;
+        const source = doc.outputs[currentOutput] as DesignerOutput | undefined;
+        if (!source || !('children' in source)) return false;
+        const sourceChildren = pageChildren(source, currentPage);
+        const group = sourceChildren.find((element) => element.id === groupId && element.type === 'group');
+        const bounds = group ? groupBounds(sourceChildren, groupId) : null;
+        if (!group || !bounds || bounds.width > MAX_DIMENSION || bounds.height > MAX_DIMENSION) return false;
+        const ids = new Set([groupId, ...descendantIds(sourceChildren, groupId)]);
+        const children = cloneElementsForDuplication(
+          sourceChildren.filter((element) => ids.has(element.id)).map((element) => ({
+            ...element,
+            x: element.x - bounds.x,
+            y: element.y - bounds.y,
+          })),
+          'remove'
+        );
+        const preset = {
+          formatId: 'custom',
+          name: uniqueOutputName(doc.outputs, 'Artboard'),
+          width: bounds.width,
+          height: bounds.height,
+        };
+        const output: DesignerOutput = {
+          id: genId(),
+          ...preset,
+          background: source.background,
+          bg: reflowBackground(source.bg, preset),
+          contentLinkGroup: genId(),
+          typeBudget: source.typeBudget,
+          children,
+        };
+        const accepted = mutate({
+          doc: { ...doc, outputs: [...doc.outputs, output] },
+          currentOutput: doc.outputs.length,
+          currentPage: 0,
+          selectedIds: [],
+          isDirty: true,
+        });
+        if (!accepted) return false;
+        get().pushHistory('add_format');
+        return true;
+      },
+
       duplicateOutput: (index, opts) => {
         const { doc } = get();
         const source = doc.outputs[index];
         if (!source || doc.outputs.length >= MAX_OUTPUTS) return false;
         const linkContent = opts?.linkContent ?? true;
-        let name = source.name;
-        for (let suffix = 2; doc.outputs.some((out) => out.name === name); suffix++) {
-          name = `${source.name} ${suffix}`;
-        }
+        // Legacy documents may omit an output name; fall back to the preset
+        // label so the copy still gets a non-empty, unique name.
+        const requestedName = source.name?.trim() || matchPreset(source.width, source.height).name;
+        const name = uniqueOutputName(doc.outputs, requestedName);
         if ('tracks' in source) {
           const cloned = duplicateVideoOutput(source, name, linkContent);
           if (!cloned) return false;
