@@ -640,10 +640,10 @@ describe('DesignExportService.processExport', () => {
     expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', expect.any(Number));
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
     expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error: expect.stringContaining('storage limit'),
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+      { error: expect.stringContaining('storage limit') }
+    );
   });
 
   it('skips the thumbnail copy when the hosted meter refuses it', async () => {
@@ -667,10 +667,9 @@ describe('DesignExportService.processExport', () => {
     expect(localAdapter.writeBuffer).toHaveBeenCalledTimes(1);
     expect(localAdapter.removeFile).not.toHaveBeenCalled();
     expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' }),
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed',
+      { artifactUrl: 'https://host.test/uploads/org-1/artifact.zip', error: null }
     );
   });
 
@@ -695,13 +694,9 @@ describe('DesignExportService.processExport', () => {
     expect(localAdapter.removeFile).toHaveBeenCalledWith(
       'https://host.test/uploads/org-1/artifact.zip',
     );
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({
-        status: 'failed',
-        error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
-      }),
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+      { error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.' }
     );
   });
 
@@ -729,10 +724,9 @@ describe('DesignExportService.processExport', () => {
       'https://host.test/uploads/org-1/thumb.png',
     );
     // The thumbnail is best-effort: the export itself still completes.
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' }),
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed',
+      { artifactUrl: 'https://host.test/uploads/org-1/artifact.zip', error: null }
     );
   });
 
