@@ -72,7 +72,7 @@ function CollapsibleSection({
       <Button
         id={buttonId}
         aria-expanded={open}
-        aria-controls={contentId}
+        aria-controls={open ? contentId : undefined}
         onClick={onToggle}
         className="w-full bg-transparent! text-textColor! hover:bg-boxHover border-0 rounded-[12px] px-[16px] py-[14px]"
         innerClassName="w-full justify-between gap-[16px]"

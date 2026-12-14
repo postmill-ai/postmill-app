@@ -40,11 +40,17 @@ describe('StepExtras', () => {
 
     const mediaToggle = screen.getByRole('button', { name: /AI images & video/ });
     expect(mediaToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(mediaToggle.getAttribute('aria-controls')).toBeNull();
     fireEvent.click(mediaToggle);
     expect(screen.getByTestId('media-providers')).toBeDefined();
     expect(mediaToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(mediaToggle.getAttribute('aria-controls')).toBe(
+      'setup-extra-ai-media',
+    );
+    expect(document.getElementById('setup-extra-ai-media')).not.toBeNull();
     fireEvent.click(mediaToggle);
     expect(screen.queryByTestId('media-providers')).toBeNull();
+    expect(mediaToggle.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Content packs/ }));
     expect(screen.getByTestId('content-packs')).toBeDefined();
