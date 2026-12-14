@@ -162,6 +162,36 @@ describe('Autopost save — a handled refusal is not reported as success', () =>
     expect(mocks.closeAll).not.toHaveBeenCalled();
   });
 
+  it('does not duplicate the shared rate-limit notice on a throttled save', async () => {
+    mockBackend(() =>
+      Promise.resolve(
+        response(429, {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: 'ThrottlerException: Too Many Requests',
+        })
+      )
+    );
+
+    await openEditForm();
+    save();
+
+    await waitFor(() =>
+      expect(mocks.fetchFn).toHaveBeenCalledWith(
+        `/autopost/${rule.id}`,
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    // Let the save callback settle before asserting that it stayed silent.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mocks.toasterShow).not.toHaveBeenCalled();
+    expect(mocks.closeAll).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Company blog')).toBeTruthy();
+    expect(listRequests).toBe(1);
+  });
+
   it('closes the modal and reloads the list on a successful save', async () => {
     mockBackend(() => Promise.resolve(response(200, { id: rule.id })));
 

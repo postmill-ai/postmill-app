@@ -103,11 +103,14 @@ export const BulkToolbar: FC<{
       method: 'POST',
       body: JSON.stringify({ ids: selectedFiles.map(f => f.id) }),
     });
-    // `useFetch` resolves handled refusals (402/403/406) with the raw Response
-    // instead of throwing. Keep the selection on failure so the user can retry,
-    // and surface the server's reason instead of reporting the files as deleted.
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the selection on failure so the
+    // user can retry, and surface the server's reason instead of reporting the
+    // files as deleted. A 429 already gets the shared localized notice.
     if (!res.ok) {
-      toaster.show(await readErrorMessage(res, t('failed_to_delete_files', 'Failed to delete files')), 'warning');
+      if (res.status !== 429) {
+        toaster.show(await readErrorMessage(res, t('failed_to_delete_files', 'Failed to delete files')), 'warning');
+      }
       return;
     }
     onClearSelection();
@@ -125,9 +128,12 @@ export const BulkToolbar: FC<{
       }),
     });
     // Leave the dialog and selection open on a refusal so the user can pick
-    // another destination or retry after resolving the server message.
+    // another destination or retry after resolving the server message. A 429
+    // already gets the shared localized rate-limit notice.
     if (!res.ok) {
-      toaster.show(await readErrorMessage(res, t('failed_to_move_files', 'Failed to move files')), 'warning');
+      if (res.status !== 429) {
+        toaster.show(await readErrorMessage(res, t('failed_to_move_files', 'Failed to move files')), 'warning');
+      }
       return;
     }
     setShowMoveDialog(false);

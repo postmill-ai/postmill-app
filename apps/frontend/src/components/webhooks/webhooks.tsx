@@ -90,14 +90,17 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
         ...values,
       }),
     });
-    // `useFetch` resolves handled refusals (402/403/406) with the raw Response
-    // instead of throwing. Keep the form open and surface the failure instead of
-    // confirming a webhook the server refused.
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the form open and surface the
+    // failure instead of confirming a webhook the server refused. A 429 already
+    // gets the shared localized notice from LayoutContext.afterRequest.
     if (!res.ok) {
-      toast.show(
-        await readErrorMessage(res, t('webhook_save_failed', 'Could not save the webhook')),
-        'warning'
-      );
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('webhook_save_failed', 'Could not save the webhook')),
+          'warning'
+        );
+      }
       return;
     }
     toast.show(

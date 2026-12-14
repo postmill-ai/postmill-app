@@ -92,6 +92,49 @@ describe('BulkToolbar — refused bulk mutations', () => {
     expect(screen.getByText('Root (no folder)')).toBeTruthy();
   });
 
+  it('does not duplicate the shared rate-limit notice when bulk delete is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    const { onClearSelection, onRefresh } = renderToolbar();
+
+    fireEvent.click(screen.getByText('Delete'));
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/bulk/delete', expect.anything())
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // The shared request handler already showed the localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('does not duplicate the shared rate-limit notice when a bulk move is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    const { onClearSelection, onRefresh } = renderToolbar();
+
+    fireEvent.click(screen.getByText('Move to Folder'));
+    fireEvent.click(screen.getByText('Move'));
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/bulk/move', expect.anything())
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onClearSelection).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(screen.getByText('Root (no folder)')).toBeTruthy();
+  });
+
   it('clears the selection and reports success only after the server accepts the delete', async () => {
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
     const { onClearSelection, onRefresh } = renderToolbar();

@@ -105,14 +105,17 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
         ...(!syncLast ? { lastUrl } : { lastUrl: '' }),
       }),
     });
-    // `useFetch` resolves handled refusals (402/403/406) with the raw Response
-    // instead of throwing. Keep the form open and surface the failure instead of
-    // confirming a rule the server refused.
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the form open and surface the
+    // failure instead of confirming a rule the server refused. A 429 already
+    // gets the shared localized notice from LayoutContext.afterRequest.
     if (!res.ok) {
-      toast.show(
-        await readErrorMessage(res, t('autopost_save_failed', 'Could not save the autopost rule')),
-        'warning'
-      );
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('autopost_save_failed', 'Could not save the autopost rule')),
+          'warning'
+        );
+      }
       return;
     }
     toast.show(

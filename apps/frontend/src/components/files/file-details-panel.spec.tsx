@@ -296,6 +296,21 @@ describe('FileDetailsPanel — mutation failures', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
+  it('reports the description as saved once the server accepts the write', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    const description = screen.getByLabelText('Description');
+    fireEvent.change(description, { target: { value: 'New copy' } });
+    fireEvent.blur(description);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('Description saved', 'success')
+    );
+    expect(onRefresh).toHaveBeenCalled();
+  });
+
   it('restores tags after failed add and remove requests', async () => {
     mockFetch.mockResolvedValue({ ok: false, json: async () => ({ message: 'Tags are read-only' }) });
     const onRefresh = vi.fn();
