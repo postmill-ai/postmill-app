@@ -495,6 +495,57 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it.each([
+    ['trailing C0 control', (url: string) => `${url}\u0001`],
+    ['backslash dot segment', (url: string) =>
+      url.replace('/2026/01/15/own.png', '/foo/..\\2026/01/15/own.png')],
+  ])('removes an untracked local object addressed through a %s alias on a refused batch', async (_label, mutate) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
+    const writeLocal = async (orgId: string, name: string) => {
+      const dir = path.join(tmpDir, orgId, '2026', '01', '15');
+      await fs.mkdir(dir, { recursive: true });
+      const fullPath = path.join(dir, name);
+      await fs.writeFile(fullPath, `${orgId}-${name}`);
+      return {
+        fullPath,
+        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/${name}`,
+      };
+    };
+    const own = await writeLocal('org-1', 'own.png');
+    const foreign = await writeLocal('org-2', 'foreign.png');
+
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
+
+    const adapter = new LocalStorage(
+      { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      tmpDir,
+      'org-1',
+    );
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['http://localhost:4200/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const ctrl = makeController(fileRepo, storageService);
+
+    await expect(
+      ctrl.bulkSaveFiles(org, {
+        items: [
+          { name: 'own.png', path: mutate(own.url) },
+          { name: 'foreign.png', path: foreign.url },
+        ],
+      } as any),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+    await expect(fs.access(own.fullPath)).rejects.toThrow();
+    await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
+
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
   it('removes an untracked object passed with a query string on a refused batch', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
     const writeLocal = async (orgId: string, name: string) => {

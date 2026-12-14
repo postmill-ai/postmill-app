@@ -297,6 +297,16 @@ export class LocalStorage implements StorageCapability {
 
   private _localKey(pathOrKey: string): string {
     let targetPath = pathOrKey;
+    if (/^[\s\u0000-\u0020]*https?:\/\//i.test(pathOrKey)) {
+      try {
+        // Mirror platform-S3/WHATWG URL parsing: trims surrounding C0/space,
+        // treats backslashes as separators, and collapses dot segments.
+        const parsed = new URL(pathOrKey);
+        targetPath = `${parsed.origin}${parsed.pathname}`;
+      } catch {
+        // Malformed URL: keep the original path for the checks below.
+      }
+    }
     let isPublicPath = false;
     const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     const platformPublicUrl = (process.env.S3_PUBLIC_URL || '').replace(/\/+$/, '');
@@ -321,6 +331,14 @@ export class LocalStorage implements StorageCapability {
       }
     }
     return key;
+  }
+
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    try {
+      return this._safeJoin(this._localKey(pathOrKey));
+    } catch {
+      return undefined;
+    }
   }
 
   async removeFile(filePath: string): Promise<void> {
@@ -433,6 +451,9 @@ class LocalStorageCapability implements StorageCapability {
   }
   readFileStream(pathOrKey: string) {
     return this.a.readFileStream(pathOrKey);
+  }
+  resolveStorageObjectKey(pathOrKey: string) {
+    return this.a.resolveStorageObjectKey(pathOrKey);
   }
 }
 

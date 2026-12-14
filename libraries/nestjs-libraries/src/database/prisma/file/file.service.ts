@@ -61,10 +61,26 @@ function normalizeStoragePath(filePath: string): string {
   return `${origin}${normalizedPath}`;
 }
 
+// RFC 3986 path pchar, plus brackets (WHATWG URLs leave them literal in paths).
+// Literal characters such as `+` and `@` must stay literal: org-mounted
+// S3-family adapters read the URL pathname verbatim as the object key, so
+// escaping them with encodeURIComponent would change the key.
+const STORAGE_PATH_SAFE_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:@[\]]$/;
+
 function encodeStoragePathSegments(pathname: string): string {
   return pathname
     .split('/')
-    .map((segment) => encodeURIComponent(segment))
+    .map((segment) =>
+      Array.from(segment)
+        .map((char) => {
+          // `%` is the escape marker itself; `?`/`#` would change the URL's
+          // query/fragment boundary; whitespace/control/non-ASCII get encoded.
+          if (char === '%') return '%25';
+          if (STORAGE_PATH_SAFE_CHAR.test(char)) return char;
+          return encodeURIComponent(char);
+        })
+        .join('')
+    )
     .join('/');
 }
 
@@ -72,9 +88,10 @@ function encodeStoragePathSegments(pathname: string): string {
  * Canonical adapter-resolved spelling of a storage path. This is the value a
  * File row should persist: trim surrounding whitespace/C0 controls (WHATWG URL
  * parsing does this for http(s)), strip query/fragment, decode percent escapes,
- * collapse dot/repeated segments, and re-encode path segments. Keeping stored
- * rows canonical means later refusal cleanup can match them by object identity
- * instead of by the exact spelling a client happened to submit.
+ * collapse dot/repeated segments, and re-encode URL delimiters only (keeping
+ * literal `+`/`@`/etc. that org-mounted S3-family adapters resolve verbatim).
+ * Keeping stored rows canonical means later refusal cleanup can match them by
+ * object identity instead of by the exact spelling a client happened to submit.
  */
 export function canonicalStoragePath(filePath: string): string {
   if (!filePath) {
@@ -151,6 +168,48 @@ export function storagePathVariants(filePath: string): string[] {
     }
   }
   return [...variants];
+}
+
+/**
+ * Flat-bucket key extraction used by org-mounted S3/R2/MediaLocker adapters:
+ * the last pathname segment (query/fragment stripped, but NOT percent-decoded).
+ * Kept as the fallback when an adapter does not expose its own key resolver.
+ */
+function flatStorageObjectKey(value: string): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  let pathname: string;
+  try {
+    pathname = new URL(value).pathname;
+  } catch {
+    pathname = value.split(/[?#]/, 1)[0];
+  }
+  const key = pathname.includes('/') ? pathname.split('/').pop() : pathname;
+  return key || undefined;
+}
+
+type StorageObjectKeyResolver = {
+  resolveStorageObjectKey?: (pathOrKey: string) => string | undefined;
+};
+
+/**
+ * The adapter-resolved object identity for a storage path. Comparing this
+ * identity catches aliases that map to the same object key despite different
+ * URL spellings (for example org-mounted S3 flat keys where `/dir1/a.png` and
+ * `/dir2/a.png` both resolve to key `a.png`).
+ */
+function adapterStorageObjectKey(adapter: unknown, value: string): string | undefined {
+  const resolver = (adapter as StorageObjectKeyResolver | null | undefined)
+    ?.resolveStorageObjectKey;
+  if (typeof resolver === 'function') {
+    try {
+      return resolver.call(adapter, value) || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return flatStorageObjectKey(value);
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -952,37 +1011,28 @@ export class FileService {
     folderId?: string | null,
   ): Promise<boolean> {
     try {
-      const variants = storagePathVariants(filePath);
-      // Ignore whitespace-padded raw spellings when checking ownership: platform
-      // S3 trims them before resolving the key, and local storage would not
-      // resolve the padded path to an owned object at all.
-      const ownershipVariants = variants.filter(
-        (variant) => variant === variant.trim(),
-      );
-      const prefixes =
-        await this._storageService.getOrgStoragePublicPrefixes(orgId);
-      const owned =
-        ownershipVariants.length > 0 &&
-        ownershipVariants.every((variant) =>
-          prefixes.some((prefix) => variant.startsWith(prefix)),
-        );
-      if (!owned) {
+      const canonicalPath = canonicalStoragePath(filePath);
+      if (!canonicalPath) {
         return false;
       }
-
-      if (
-        !ownershipVariants.every((variant) =>
-          this._isInPlatformTenantNamespace(orgId, variant),
-        )
-      ) {
+      const prefixes =
+        await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      // Ownership and tenant confinement are judged on the adapter-resolved
+      // canonical spelling (WHATWG URL parsing trims C0/whitespace, collapses
+      // backslash/dot segments, and decodes/strips query+fragment), so an alias
+      // can neither claim a foreign object nor dodge the tenant namespace.
+      const owned = prefixes.some((prefix) => canonicalPath.startsWith(prefix));
+      if (!owned || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
         return false;
       }
 
       // The same object is addressable through every public base the org owns
       // (for example the legacy /uploads URL and the platform S3 public URL),
       // so check persisted references under each equivalent owned spelling too.
+      const variants = storagePathVariants(filePath);
       const trackingVariants = new Set(variants);
-      for (const variant of variants) {
+      trackingVariants.add(canonicalPath);
+      for (const variant of [...trackingVariants]) {
         for (const prefix of prefixes) {
           if (!variant.startsWith(prefix)) {
             continue;
@@ -997,10 +1047,20 @@ export class FileService {
       let tracked = await this._fileRepository.findAnyByStorageReference(
         [...trackingVariants]
       );
+      let adapter: IStorageAdapter | null = null;
+      let targetKey: string | undefined;
+      if (!tracked) {
+        adapter = await this._storageService.resolveAdapterForFolder(
+          folderId,
+          orgId
+        );
+        targetKey = adapterStorageObjectKey(adapter, canonicalPath);
+      }
       if (!tracked) {
         // Existing rows may still persist a non-canonical alias spelling saved
-        // before paths were canonicalized on write. Compare those rows by the
-        // same object-identity variants instead of exact string equality.
+        // before paths were canonicalized on write, or address the same
+        // flat-key object through a different URL directory. Compare those
+        // rows by object-identity variants and the adapter-resolved key.
         const referencedRows =
           await this._fileRepository.findStorageReferencesByPrefixes(prefixes);
         tracked =
@@ -1015,22 +1075,33 @@ export class FileService {
             if (typeof metadata?.generatedPosterUrl === 'string') {
               references.push(metadata.generatedPosterUrl);
             }
-            return references.some((reference) =>
-              storagePathVariants(reference).some((variant) =>
-                trackingVariants.has(variant)
-              )
-            );
+            return references.some((reference) => {
+              if (
+                storagePathVariants(reference).some((variant) =>
+                  trackingVariants.has(variant)
+                )
+              ) {
+                return true;
+              }
+              return (
+                !!targetKey &&
+                adapterStorageObjectKey(adapter, reference) === targetKey
+              );
+            });
           }) ?? null;
       }
       if (tracked) {
         return false;
       }
 
-      const adapter = await this._storageService.resolveAdapterForFolder(
+      adapter ??= await this._storageService.resolveAdapterForFolder(
         folderId,
         orgId
       );
-      await adapter.removeFile(filePath);
+      // Use the canonical spelling so adapters that expect WHATWG-normalized
+      // paths (local storage trims C0 and collapses backslash/dot segments)
+      // unlink the object importFromPath accepted, not a raw alias that fails.
+      await adapter.removeFile(canonicalPath);
       return true;
     } catch (err) {
       this._logger.warn(

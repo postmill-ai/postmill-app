@@ -880,7 +880,87 @@ describe('FileService — discarding a refused import', () => {
       trackedUrl,
       'https://app.example.com/uploads/org-1/export.png',
     ]);
-    expect(adapter.removeFile).toHaveBeenCalledWith(trackedUrl);
+    expect(adapter.removeFile).toHaveBeenCalledWith(
+      'https://app.example.com/uploads/org-1/export.png',
+    );
+  });
+
+  it('keeps an org-mounted S3 object tracked through a same-basename directory alias', async () => {
+    const adapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      resolveStorageObjectKey: vi.fn((pathOrKey: string) => {
+        const pathname = new URL(pathOrKey).pathname;
+        return pathname.split('/').pop();
+      }),
+    };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([
+        {
+          id: 'file-flat-key',
+          path: 'https://cdn.example.com/dir1/victim.png',
+          thumbnail: null,
+          metadata: null,
+        },
+      ]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://cdn.example.com/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://cdn.example.com/dir2/victim.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(adapter.resolveStorageObjectKey).toHaveBeenCalledWith(
+      'https://cdn.example.com/dir1/victim.png',
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes the canonical local object when cleanup receives a C0 or backslash alias', async () => {
+    const adapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      resolveStorageObjectKey: vi.fn(),
+    };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png\u0001',
+      ),
+    ).resolves.toBe(true);
+    expect(adapter.removeFile).toHaveBeenLastCalledWith(
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+    );
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/foo/..\\2026/01/15/other.png',
+      ),
+    ).resolves.toBe(true);
+    expect(adapter.removeFile).toHaveBeenLastCalledWith(
+      'https://app.example.com/uploads/org-1/2026/01/15/other.png',
+    );
   });
 
   it.each([
@@ -1121,6 +1201,28 @@ describe('FileService — importFromPath canonicalization', () => {
     });
 
     expect(readFile).toHaveBeenCalledWith(canonical);
+  });
+
+  it('preserves literal +, @ and other URL path characters for org-mounted S3 adapters', async () => {
+    const input = 'https://cdn.example.com/a+b@c:d$e&f=g,h;i.png';
+    const readFile = vi.fn().mockResolvedValue(Buffer.from('bytes'));
+    const adapter = { readFile, removeFile: vi.fn() };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://cdn.example.com/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(service.importFromPath('org-1', input)).resolves.toEqual({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: input,
+    });
+
+    expect(readFile).toHaveBeenCalledWith(input);
   });
 
   it('rejects an alias whose canonical spelling escapes the caller tenant', async () => {

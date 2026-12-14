@@ -390,13 +390,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   whitespace/C0 controls as platform-S3 does, strip query/fragment, decode percent escapes, parse
   http(s) URLs with WHATWG URL semantics for backslash and dot segments, collapse repeated segments)
   before reading and before `File.path` is persisted, so an alias cannot create a row whose stored
-  spelling diverges from the object's storage identity. Legacy rows saved under a non-canonical alias
-  are still recognized at cleanup time.
-- Refusal cleanup additionally checks that every candidate spelling resolves inside the caller's
-  platform tenant namespace, normalizes paths to the same object identity adapters use, and keeps
-  the object when any organization's `File` row (live or trashed) references it via `path`,
-  `thumbnail`, or `metadata.generatedPosterUrl` under any equivalent owned public base. It compares
-  legacy persisted reference spellings by the same canonical variants instead of exact equality.
+  spelling diverges from the object's storage identity. Only URL delimiters (percent, query,
+  fragment, whitespace/control/non-ASCII) are re-encoded; literal path characters such as `+` and
+  `@` stay literal because org-mounted S3-family adapters read the URL pathname verbatim as the
+  object key. Legacy rows saved under a non-canonical alias are still recognized at cleanup time.
+- Refusal cleanup checks that the canonical spelling resolves inside the caller's platform tenant
+  namespace, resolves the owning adapter, and compares the adapter-resolved object identity (for
+  example a flat org-mounted S3/R2/MediaLocker key extracted from the last path segment, a platform
+  S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
+  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
+  `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
+  flat-key alias under another directory. Removal always passes the canonical spelling so a raw C0,
+  whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 
