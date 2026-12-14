@@ -409,6 +409,7 @@ export class DesignExportService {
           fileSize: bytes.length,
           metadata: {
             source: 'design-export',
+            mediaJobId: jobId,
             mime: 'application/zip',
             kind: payload.kind,
             [`${payload.kind}Id`]: payload.sourceId,
@@ -467,7 +468,44 @@ export class DesignExportService {
     } catch (err) {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+      // The artifact may already have been written when a later step (thumbnail
+      // copy, completion write) throws. Discard it by its job stamp so a failed
+      // export never leaves a completed-looking File row + blob behind. The
+      // status re-read in discardArtifact also covers a failure write that
+      // committed and then threw, and leaves a completed outcome's artifact
+      // alone.
+      try {
+        await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+      } finally {
+        await this.discardArtifact(orgId, jobId);
+      }
+    }
+  }
+
+  /**
+   * Remove the `.pdesign` File row + blobs a failed or crashed export left.
+   * Safe to call when nothing was written or the job completed meanwhile. Never
+   * throws: a cleanup problem is logged, and the job row stays the source of truth.
+   */
+  async discardArtifact(orgId: string, jobId: string): Promise<void> {
+    try {
+      const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
+      if (!job || job.status !== 'failed') {
+        this._logger.log(
+          `Design export ${jobId}: job is not failed; keeping any recorded artifact`
+        );
+        return;
+      }
+      const removed = await this._fileService.discardDesignExportArtifacts(orgId, jobId);
+      if (removed) {
+        this._logger.warn(
+          `Design export ${jobId}: discarded ${removed} artifact file(s) from the failed export`
+        );
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Design export ${jobId}: discarding the failed artifact failed: ${(err as Error)?.message}`
+      );
     }
   }
 

@@ -52,30 +52,34 @@ function makeRepo(model = makeModel()) {
   return { fileRepo, model };
 }
 
-function makeService(fileRepo: FileRepository) {
+function makeServiceWithStorage(fileRepo: FileRepository) {
+  const filesAdapter = {
+    getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
+    writeBuffer: vi.fn().mockResolvedValue('path'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  };
   const storageService = {
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
-    resolveAdapterForFolder: vi.fn().mockResolvedValue({
-      getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-      readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-      writeBuffer: vi.fn().mockResolvedValue('path'),
-      removeFile: vi.fn().mockResolvedValue(undefined),
-    }),
+    resolveAdapterForFolder: vi.fn().mockResolvedValue(filesAdapter),
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
-      adapter: {
-        getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-        readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-        writeBuffer: vi.fn().mockResolvedValue('path'),
-        removeFile: vi.fn().mockResolvedValue(undefined),
-      },
+      adapter: filesAdapter,
       configId: null,
     }),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
   };
-  return new FileService(fileRepo, storageService as any);
+  return {
+    service: new FileService(fileRepo, storageService as any),
+    storageService,
+    filesAdapter,
+  };
+}
+
+function makeService(fileRepo: FileRepository) {
+  return makeServiceWithStorage(fileRepo).service;
 }
 
 beforeEach(() => {
@@ -117,6 +121,72 @@ describe('FileService — trashed file lifecycle', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-1', organizationId: 'org-1' },
     });
+  });
+});
+
+describe('FileService — failed design export cleanup', () => {
+  it('removes the artifact, its copied thumbnail, and the File rows', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: '/uploads/org-1/thumb.png',
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: '/uploads/org-1/thumb.png',
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const { service, filesAdapter } = makeServiceWithStorage(fileRepo);
+
+    await expect(service.discardDesignExportArtifacts('org-1', 'job-1')).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org-1',
+          deletedAt: null,
+          AND: expect.arrayContaining([
+            { metadata: { path: ['source'], equals: 'design-export' } },
+            { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          ]),
+        }),
+      })
+    );
+    expect(filesAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/thumb.png');
+    expect(filesAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.zip');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'artifact-file-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('still removes the row when the thumbnail object is already gone', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: '/uploads/org-1/gone.png',
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: '/uploads/org-1/gone.png',
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const { service, filesAdapter } = makeServiceWithStorage(fileRepo);
+    filesAdapter.removeFile.mockRejectedValueOnce(new Error('not found'));
+
+    await expect(service.discardDesignExportArtifacts('org-1', 'job-1')).resolves.toBe(1);
+    expect(model.file.delete).toHaveBeenCalled();
   });
 });
 

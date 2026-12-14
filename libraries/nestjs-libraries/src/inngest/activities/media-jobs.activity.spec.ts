@@ -53,6 +53,7 @@ function makeActivity(opts: {
     processExport: vi.fn(async (id: string) => {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
+    discardArtifact: vi.fn(async () => undefined),
   };
   const activity = new MediaJobsActivity(
     lifecycle as any,
@@ -227,8 +228,8 @@ describe('MediaJobsActivity', () => {
     expect(result.processed).toBe(1);
   });
 
-  it('fails a design-export job stuck in processing past the export budget', async () => {
-    const { activity, aiSettings } = makeActivity({
+  it('fails a design-export job stuck in processing past the export budget and discards its artifact', async () => {
+    const { activity, aiSettings, designExport } = makeActivity({
       pending: [
         {
           id: 'x1',
@@ -247,7 +248,32 @@ describe('MediaJobsActivity', () => {
       status: 'failed',
       error: 'Export exceeded its wall-clock budget with no live runner',
     });
+    expect(designExport.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
     expect(result.failed).toBe(1);
+  });
+
+  it('still offers cleanup when the failure write throws after it may have committed', async () => {
+    const { activity, aiSettings, designExport } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+    aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+    const result = await activity.processPendingMediaJobs();
+
+    // discardArtifact re-reads the row: a failure that did not commit leaves it
+    // processing (no deletion, next sweep retries), while a committed-then-threw
+    // failure is cleaned in this pass.
+    expect(designExport.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
+    expect(result.failed).toBe(0);
   });
 
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});

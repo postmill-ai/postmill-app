@@ -258,6 +258,12 @@ export class MediaJobsActivity {
         } catch (err) {
           this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
         }
+        // A runner that died after writing the artifact never reached its catch,
+        // so the sweep must remove the job-stamped File row + blobs before
+        // leaving the member with a failed job plus a passive library artifact
+        // (and paid bytes) they did not ask to keep. discardArtifact re-reads the
+        // row, so a completed job or a failure that did not commit keeps its file.
+        await this._designExportService.discardArtifact(job.organizationId, job.id);
       }
 
       // Still-pending exports: re-enqueue via their own event (idempotent — the

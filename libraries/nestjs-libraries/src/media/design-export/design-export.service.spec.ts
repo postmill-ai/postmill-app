@@ -106,6 +106,7 @@ const makeService = (over: {
     getFileById: vi.fn(async (_org: string, id: string) => over.files?.[id] ?? null),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: 'artifact-file-1', ...data })),
     saveMediaInformation: vi.fn(async () => ({})),
+    discardDesignExportArtifacts: vi.fn(async () => 0),
   };
   const assetAdapter = { readFile: vi.fn(async () => PNG_BYTES) };
   const localAdapter = {
@@ -629,6 +630,63 @@ describe('DesignExportService.processExport', () => {
     });
   });
 
+  it('discards the saved artifact when the completion write throws', async () => {
+    const { service, aiSettings, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    aiSettings.updateMediaJob.mockImplementation(async (_org: string, _id: string, data: any) => {
+      if (data.status === 'completed') throw new Error('database connection lost');
+    });
+    aiSettings.getMediaJobByIdUnscoped
+      .mockResolvedValueOnce(pendingExportJob)
+      .mockResolvedValueOnce({ ...pendingExportJob, status: 'failed' });
+
+    await service.processExport('job-1');
+
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'database connection lost',
+    });
+    expect(fileService.discardDesignExportArtifacts).toHaveBeenCalledWith('org-1', 'job-1');
+  });
+
+  it('keeps the artifact when the job completed after the runner failed', async () => {
+    const { service, fileService, aiSettings } = makeService({ job: pendingExportJob });
+    aiSettings.getMediaJobByIdUnscoped.mockResolvedValueOnce({
+      ...pendingExportJob,
+      status: 'completed',
+    });
+
+    await service.discardArtifact('org-1', 'job-1');
+
+    expect(fileService.discardDesignExportArtifacts).not.toHaveBeenCalled();
+  });
+
+  it('leaves the artifact for the sweep when the failure itself cannot be recorded', async () => {
+    const { service, aiSettings, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    aiSettings.updateMediaJob.mockImplementation(async (_org: string, _id: string, data: any) => {
+      if (data.status === 'completed') throw new Error('completion write lost');
+      if (data.status === 'failed') throw new Error('failure write lost');
+    });
+
+    await expect(service.processExport('job-1')).rejects.toThrow('failure write lost');
+
+    // The row is still processing, so the sweep will retry the failure and
+    // discard the artifact rather than deleting it behind a possibly-completed job.
+    expect(fileService.discardDesignExportArtifacts).not.toHaveBeenCalled();
+  });
+
   it('exports a template source', async () => {
     const { service, designService, aiSettings } = makeService({
       job: pendingExportJob,
@@ -676,6 +734,7 @@ describe('DesignExportService.processExport', () => {
       expect.objectContaining({
         metadata: expect.objectContaining({
           source: 'design-export',
+          mediaJobId: 'job-1',
           kind: 'design',
           designId: 'd1',
           mode: 'video',
@@ -727,6 +786,7 @@ describe('DesignExportService.processExport', () => {
       expect.objectContaining({
         metadata: {
           source: 'design-export',
+          mediaJobId: 'job-1',
           mime: 'application/zip',
           kind: 'design',
           designId: 'd1',
