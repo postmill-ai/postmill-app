@@ -417,11 +417,18 @@ describe('SendGridAdapter', () => {
     expect(events[0].providerMessageId).toBe('simple-id');
   });
 
-  it('defaults unknown event to delivered', () => {
+  it.each([
+    ['processed'],
+    ['deferred'],
+    ['unsubscribe'],
+    ['group_unsubscribe'],
+    ['group_resubscribe'],
+    ['something-unknown'],
+  ])('does not report %s as a delivery', (eventName) => {
     const rawBody = Buffer.from(
       JSON.stringify([
         {
-          event: 'something-unknown',
+          event: eventName,
           sg_message_id: 'msg-1.filter-1',
           email: 'user@example.com',
           timestamp: 1700000000,
@@ -430,6 +437,49 @@ describe('SendGridAdapter', () => {
     );
 
     const events = adapter.parseWebhook!(rawBody, {});
-    expect(events[0].status).toBe('delivered');
+
+    expect(events).toEqual([]);
+  });
+
+  it('keeps recognized events and drops unsupported events in a mixed batch', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify([
+        {
+          event: 'processed',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000000,
+        },
+        {
+          event: 'delivered',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000100,
+        },
+        {
+          event: 'deferred',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000200,
+        },
+        {
+          event: 'unsubscribe',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000300,
+        },
+      ]),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+
+    expect(events).toEqual([
+      {
+        providerMessageId: 'msg-1',
+        recipient: 'user@example.com',
+        status: 'delivered',
+        occurredAt: new Date(1700000100 * 1000),
+      },
+    ]);
   });
 });
