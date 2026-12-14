@@ -31,7 +31,7 @@ export class CommentsActivity {
     orgId: string,
     daysBack: number,
     cursor?: string
-  ): Promise<{ nextCursor?: string; processed: number }> {
+  ): Promise<{ nextCursor?: string; processed: number; newCommentIds: string[] }> {
     await this._orgProviderConfigManager.ensureFresh(orgId);
     const since = dayjs().subtract(daysBack, 'day').startOf('day').toDate();
 
@@ -41,11 +41,13 @@ export class CommentsActivity {
       cursor
     );
 
+    const newCommentIds: string[] = [];
     for (const post of posts) {
       if (!post.releaseId || post.releaseId === 'missing') continue;
 
       try {
-        await this._socialCommentsService.syncComments(orgId, post);
+        const syncedNewIds = await this._socialCommentsService.syncComments(orgId, post);
+        newCommentIds.push(...syncedNewIds);
         // Best-effort sentiment/priority classification on the just-synced batch.
         // A failure here is logged and swallowed so sync never fails.
         try {
@@ -68,37 +70,34 @@ export class CommentsActivity {
     return {
       nextCursor: hasMore ? posts[posts.length - 1].id : undefined,
       processed: posts.length,
+      newCommentIds,
     };
   }
 
   // Non-durable all-pages wrapper. Keeps the original contract for callers and
   // tests that don't need per-page checkpointing.
-  async syncPostComments(orgId: string, daysBack: number): Promise<void> {
+  async syncPostComments(orgId: string, daysBack: number): Promise<string[]> {
+    const newCommentIds: string[] = [];
     let cursor: string | undefined;
     do {
       const result = await this.syncPostCommentsPage(orgId, daysBack, cursor);
+      newCommentIds.push(...result.newCommentIds);
       cursor = result.nextCursor;
     } while (cursor);
+    return newCommentIds;
   }
 
   getSweepIntervalMinutes(): number {
     return getCommentsSweepIntervalMinutes();
   }
 
-  async dispatchWebhookForComments(orgId: string, daysBack: number): Promise<void> {
-    const since = dayjs().subtract(daysBack, 'day').startOf('day').toDate();
-
-    const posts = await this._socialCommentsService.getPostsWithRecentComments(
-      orgId,
-      since,
-      50
-    );
-
-    if (posts.length === 0) return;
+  async dispatchWebhookForComments(orgId: string, newCommentIds: string[]): Promise<void> {
+    if (newCommentIds.length === 0) return;
 
     try {
       await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-        batchSize: posts.length,
+        batchSize: newCommentIds.length,
+        commentIds: newCommentIds,
         timeframe: 'last_sync',
       });
     } catch (err) {
