@@ -1922,17 +1922,19 @@ describe('AnalyticsActivity', () => {
       // fires on the raw spike; a change_pct rule on the SAME (integration,
       // metric, day) also fires (trailing 7 days = 10,600 vs prior 7 = 700).
       // The merged row must store the rule's 7-day sums, not a detector mean.
+      // Relative dates: the sweep only tests a fresh latest point (yesterday),
+      // so fixed historical dates would be skipped as stale.
       const rows = Array.from({ length: 14 }, (_, i) => ({
         integrationId: 'i1',
         metric: 'likes',
         value: 100,
-        date: new Date(2024, 5, i + 1),
+        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'likes',
         value: 10000,
-        date: new Date(2024, 5, 15),
+        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
       analyticsRepository.getEnabledAlertRules.mockResolvedValue([
