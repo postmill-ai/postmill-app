@@ -698,6 +698,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getCommentById: vi.fn(),
         upsertComment: vi.fn(),
         getActiveCommentIds: vi.fn().mockResolvedValue([]),
+        getKnownCommentIds: vi.fn().mockResolvedValue([]),
         softDeleteCommentsByIds: vi.fn(),
         countComments: vi.fn().mockResolvedValue(0),
       };
