@@ -20,11 +20,14 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
 
   const isPositive = (data.percentageChange ?? 0) >= 0;
 
-  const displayTotal = (() => {
-    if (data.format === 'percent') return data.total.toFixed(1) + '%';
-    if (data.format === 'currency') return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(data.total);
-    return new Intl.NumberFormat().format(Math.round(data.total));
-  })();
+  const formatValue = (value: number) => {
+    if (data.format === 'percent') return value.toFixed(1) + '%';
+    if (data.format === 'currency') return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const changeSuffix = data.format === 'percent' ? 'pp' : '%';
+  const displayTotal = formatValue(data.total);
 
   const renderMovers = (movers: MetricMover[], direction: 'up' | 'down') => (
     <div>
@@ -49,7 +52,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
             <span className="tabular-nums font-medium">
               {m.percentageChange === null
                 ? '—'
-                : `${direction === 'up' ? '+' : ''}${m.percentageChange.toFixed(1)}%`}
+                : `${direction === 'up' ? '+' : ''}${m.percentageChange.toFixed(1)}${changeSuffix}`}
             </span>
           </div>
         );
@@ -108,7 +111,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                       className="flex-1"
                     />
                     <span className="text-[14px] font-semibold tabular-nums">
-                      {new Intl.NumberFormat().format(Math.round(ch.value || 0))}
+                      {formatValue(ch.value || 0)}
                     </span>
                   </div>
                 ))}
@@ -145,7 +148,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                           size={14}
                         />
                         <span>·</span>
-                        {new Intl.NumberFormat().format(Math.round(post.value))}
+                        {formatValue(post.value)}
                       </div>
                     </div>
                   );

@@ -210,6 +210,39 @@ describe('MetricDetailPanel', () => {
     expect(screen.getByText('$1,500.00')).toBeTruthy();
   });
 
+  it('formats percent by-channel, top-post, and mover values', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      format: 'percent',
+      total: 0.8,
+      byChannel: [{ ...fullData.byChannel[0], value: 0.7 }],
+      topPosts: [{ ...fullData.topPosts[0], value: 0.9 }],
+      movers: {
+        up: [{ ...fullData.movers.up[0], percentageChange: 2.1 }],
+        down: [],
+      },
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    expect(screen.getByText('0.8%')).toBeTruthy();
+    expect(screen.getByText('0.7%')).toBeTruthy();
+    expect(screen.getByText('0.9%')).toBeTruthy();
+    expect(screen.getByText('+2.1pp')).toBeTruthy();
+  });
+
+  it('formats currency by-channel and top-post values', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      format: 'currency',
+      total: 4000,
+      byChannel: [{ ...fullData.byChannel[0], value: 1500 }],
+      topPosts: [{ ...fullData.topPosts[0], value: 2500 }],
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    expect(screen.getByText('$4,000.00')).toBeTruthy();
+    expect(screen.getByText('$1,500.00')).toBeTruthy();
+    expect(screen.getByText('$2,500.00')).toBeTruthy();
+  });
+
   it('hides percentage change when zero', () => {
     const data: MetricDetailResponse = {
       ...fullData,
