@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -100,5 +100,20 @@ describe('AnalyticsFilterBar', () => {
       (view.getByRole('button', { name: 'Clear all (1)' }) as HTMLButtonElement)
         .disabled
     ).toBe(false);
+  });
+
+  it('shows a visible focus indicator on the compare switch', () => {
+    const view = render(<AnalyticsFilterBar {...props} />);
+
+    fireEvent.click(view.getByRole('button', { name: 'Filter' }));
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Compare to previous period',
+    });
+    const track = checkbox.parentElement?.querySelector('div');
+
+    expect(track?.className).toContain('peer-focus-visible:ring-2');
+    expect(track?.className).toContain('peer-focus-visible:ring-btnPrimary');
+    expect(track?.className).not.toContain('peer-focus:outline-hidden');
   });
 });
