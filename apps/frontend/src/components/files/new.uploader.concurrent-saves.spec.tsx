@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
-  saveRequests: [] as Array<{ resolve: (value: any) => void }>,
+  saveRequests: [] as Array<{ body: any; resolve: (value: any) => void }>,
   locked: false,
   thumbnailPending: false,
 }));
@@ -63,8 +63,9 @@ vi.mock('@uppy/core', () => {
     }
     log() {}
     info() {}
+    state: Record<string, any> = {};
     setState(state: Record<string, any>) {
-      Object.assign(this, state);
+      this.state = { ...this.state, ...state };
     }
 
     getFile(id: string) {
@@ -76,7 +77,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [] };
+      return { files: this.files, info: [], ...this.state };
     }
 
     addFile(file: any) {
@@ -97,6 +98,8 @@ vi.mock('@uppy/core', () => {
     clear() {
       this.files = {};
     }
+
+    cancelAll() {}
   }
 
   return { default: FakeUppy, BasePlugin: class {} };
@@ -219,13 +222,16 @@ beforeEach(() => {
   h.saveRequests = [];
   h.locked = false;
   h.thumbnailPending = false;
-  h.fetch = vi.fn((url: string) => {
+  h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') {
       return Promise.resolve({ json: async () => ({}) });
     }
     if (url === '/files/save-media') {
       return new Promise((resolve) => {
-        h.saveRequests.push({ resolve });
+        h.saveRequests.push({
+          body: JSON.parse(init?.body ?? '{}'),
+          resolve,
+        });
       });
     }
     return Promise.resolve({ json: async () => ({}) });
@@ -254,7 +260,7 @@ describe('useUppyUploader overlapping batches', () => {
 
     // The second save resolves first; the first save still holds the lock.
     await act(async () => {
-      h.saveRequests[1].resolve({ json: async () => savedMedia('b.png') });
+      h.saveRequests[1].resolve({ ok: true, json: async () => savedMedia('b.png') });
       await secondCompletion;
     });
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
@@ -264,7 +270,7 @@ describe('useUppyUploader overlapping batches', () => {
     expect(h.locked).toBe(true);
 
     await act(async () => {
-      h.saveRequests[0].resolve({ json: async () => savedMedia('a.png') });
+      h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('a.png') });
       await firstCompletion;
     });
     expect(onUploadSuccess).toHaveBeenCalledTimes(2);
@@ -284,7 +290,7 @@ describe('useUppyUploader overlapping batches', () => {
 
     const secondId = addFile(uppy, 'b.png');
     await act(async () => {
-      h.saveRequests[0].resolve({ json: async () => savedMedia('a.png') });
+      h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('a.png') });
       await firstCompletion;
     });
 
@@ -295,7 +301,7 @@ describe('useUppyUploader overlapping batches', () => {
 
     const secondCompletion = finishTransloaditBatch(uppy, secondId, 'b.png', 1);
     await act(async () => {
-      h.saveRequests[1].resolve({ json: async () => savedMedia('b.png') });
+      h.saveRequests[1].resolve({ ok: true, json: async () => savedMedia('b.png') });
       await secondCompletion;
     });
 
@@ -320,7 +326,7 @@ describe('useUppyUploader overlapping batches', () => {
     expect(h.locked).toBe(true);
 
     await act(async () => {
-      h.saveRequests[0].resolve({ json: async () => savedMedia('a.png') });
+      h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('a.png') });
       await firstCompletion;
     });
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
@@ -514,6 +520,202 @@ describe('useUppyUploader overlapping batches', () => {
         results: {},
       });
     });
+    expect(h.locked).toBe(false);
+  });
+
+  it('persists and delivers a retried Transloadit file when its assembly completes', async () => {
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader({
+      preserveFilesOnError: true,
+    });
+    await act(async () => {});
+
+    const failedId = addFile(uppy, 'retried.png');
+    const error = new Error('assembly failed');
+    uppy.setFileState(failedId, { error, transloadit: { assembly: 'asm-old' } });
+
+    // The failing batch leaves the file retryable and releases the lock.
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [{ id: failedId, meta: { addedOrder: '0' }, error }],
+        transloadit: [{ results: {} }],
+      });
+    });
+    expect(h.locked).toBe(false);
+
+    // A per-file retry uploads the bytes into a fresh assembly.
+    uppy.setFileState(failedId, {
+      error: null,
+      transloadit: { assembly: 'asm-retry' },
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', uppy.getState().files[failedId]);
+    });
+    expect(h.locked).toBe(true);
+    await act(async () => {
+      await uppy.emit('upload-success', uppy.getState().files[failedId], {
+        body: savedMedia('retried.png'),
+      });
+    });
+    // Uploading bytes is not settlement: the assembly still has to finish.
+    expect(h.saveRequests).toHaveLength(0);
+    expect(h.locked).toBe(true);
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit('transloadit:complete', {
+        assembly_id: 'asm-retry',
+        results: {
+          ':original': [
+            {
+              url: 'https://cdn.test/retried.png',
+              name: 'retried.png',
+              user_meta: { addedOrder: '0' },
+            },
+          ],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    // The retried assembly is persisted exactly like a batch.
+    expect(h.saveRequests).toHaveLength(1);
+    expect(h.saveRequests[0].body).toEqual({
+      name: 'retried.png',
+      originalName: 'retried.png',
+      path: 'https://cdn.test/retried.png',
+    });
+    // The save-media request is still in flight, so the lock stays held.
+    expect(h.locked).toBe(true);
+
+    await act(async () => {
+      h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('retried.png') });
+      await completion;
+    });
+
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-retried.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-retried.png' }),
+    ]);
+    expect(uppy.getState().files[failedId]).toBeUndefined();
+    expect(h.locked).toBe(false);
+  });
+
+  it('does not save an ordinary Transloadit batch from its assembly completion', async () => {
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    const id = addFile(uppy, 'batch.png');
+    uppy.setFileState(id, { transloadit: { assembly: 'asm-batch' } });
+
+    await act(async () => {
+      await uppy.emit('transloadit:complete', {
+        assembly_id: 'asm-batch',
+        results: {
+          ':original': [
+            {
+              url: 'https://cdn.test/batch.png',
+              name: 'batch.png',
+              user_meta: { addedOrder: '0' },
+            },
+          ],
+        },
+      });
+    });
+
+    // The batch is saved from `complete`, not from its assembly completion.
+    expect(h.saveRequests).toHaveLength(0);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(uppy.getState().files[id]).toBeDefined();
+  });
+
+  it('saves a retried file once when a failed retry is retried with the batch', async () => {
+    const { uppy, onFileUploadSuccess } = renderUploader({
+      preserveFilesOnError: true,
+    });
+    await act(async () => {});
+
+    const id = addFile(uppy, 'retry.png');
+    uppy.setFileState(id, { error: new Error('first failure') });
+    await act(async () => {
+      await uppy.emit('upload-retry', uppy.getState().files[id]);
+    });
+
+    // The per-file retry fails again: its attempt no longer owns an assembly.
+    uppy.setFileState(id, {
+      error: new Error('second failure'),
+      transloadit: { assembly: 'asm-failed-retry' },
+    });
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        uppy.getState().files[id],
+        new Error('second failure')
+      );
+    });
+    expect(h.locked).toBe(false);
+
+    // Retrying the whole batch settles through `complete` instead.
+    uppy.setFileState(id, {
+      error: null,
+      transloadit: { assembly: 'asm-retry-all' },
+    });
+    await act(async () => {
+      await uppy.emit('retry-all', [uppy.getState().files[id]]);
+    });
+    let assemblyCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      assemblyCompletion = uppy.emit('transloadit:complete', {
+        assembly_id: 'asm-retry-all',
+        results: {
+          ':original': [
+            {
+              url: 'https://cdn.test/retry.png',
+              name: 'retry.png',
+              user_meta: { addedOrder: '0' },
+            },
+          ],
+        },
+      });
+      await Promise.resolve();
+    });
+    // The abandoned per-file retry must not claim this assembly; only the
+    // batch `complete` persists it.
+    expect(h.saveRequests).toHaveLength(0);
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit('complete', {
+        successful: [
+          { id, meta: { addedOrder: '0' }, response: { body: {} } },
+        ],
+        failed: [],
+        transloadit: [
+          {
+            results: {
+              ':original': [
+                {
+                  url: 'https://cdn.test/retry.png',
+                  name: 'retry.png',
+                  user_meta: { addedOrder: '0' },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+
+    await act(async () => {
+      h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('retry.png') });
+      await Promise.all([assemblyCompletion, completion]);
+    });
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
     expect(h.locked).toBe(false);
   });
 });

@@ -369,6 +369,106 @@ export function useUppyUploader(props: {
       uppy.once('thumbnail:all-generated' as any, remove);
     };
 
+    const notifyRefusedSaves = (
+      total: number,
+      savedCount: number,
+      refusedNames: string[]
+    ) => {
+      if (refusedNames.length === 0) return;
+      const refused = refusedNames.join(', ');
+      toastRef.current.show(
+        total > 1
+          ? tRef.current(
+              'upload_save_partial',
+              'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+              {
+                saved: savedCount,
+                total,
+                files: refused,
+                interpolation: { escapeValue: false },
+              }
+            )
+          : tRef.current(
+              'upload_save_failed',
+              'Could not save the uploaded media "{{file}}".',
+              {
+                file: refused,
+                interpolation: { escapeValue: false },
+              }
+            ),
+        'warning'
+      );
+    };
+
+    // Persist one Transloadit assembly's results. Both the normal batch path
+    // (`complete`) and the single-file retry path (`transloadit:complete`) use
+    // this so a retried upload lands in the library exactly like a batch one.
+    const saveTransloaditResults = async (
+      results: Record<string, any[]>
+    ): Promise<{ savedRows: any[]; refusedNames: string[]; total: number }> => {
+      const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        Object.values(results).flatMap((p: any[]) => {
+          return p.flatMap((item) => ({
+            name: item.url.split('/').pop(),
+            originalName: item.name || '',
+            path: item.url,
+            // Transloadit documents `user_meta` as optional: a derived
+            // result may omit it or send an empty object. Read it
+            // defensively so one unannotated result cannot reject the whole
+            // completion before the other rows are saved.
+            order: +(item.user_meta?.addedOrder ?? 0),
+          }));
+        }),
+        (item) => item.name
+      );
+
+      // Each result is saved on its own. A handled refusal (a 402 whose
+      // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
+      // NO_WORKSPACE redirect) settles with the server's JSON error
+      // envelope. Parsing that envelope and forwarding it would append a
+      // media row without `id`/`path` to the composer — previews read
+      // `path` and the post payload requires both, so the post is rejected
+      // until the user removes it. Keep only rows that actually persisted
+      // and name the refused files in a warning.
+      const saveResults = await Promise.all(
+        toSave.map(async ({ name, path, originalName, order }) => {
+          const response = await fetchRef.current('/files/save-media', {
+            method: 'POST',
+            body: JSON.stringify({
+              name,
+              originalName,
+              path,
+            }),
+          });
+
+          if (!response.ok) {
+            return { name, order, file: null };
+          }
+
+          const file = await response.json();
+          // A saved row always carries an id and a path. Anything else is
+          // not safe for the composer to render or post.
+          if (!file?.id || !file?.path) {
+            return { name, order, file: null };
+          }
+
+          return { name, order, file };
+        })
+      );
+
+      const savedRows = saveResults
+        .flatMap((result) =>
+          result.file ? [{ file: result.file, order: result.order }] : []
+        )
+        .sort((a, b) => a.order - b.order)
+        .map((row) => row.file);
+
+      const refusedNames = saveResults
+        .flatMap((result) => (result.file ? [] : [result.name]));
+
+      return { savedRows, refusedNames, total: toSave.length };
+    };
+
     uppy.addPreProcessor((fileIDs) => {
       return new Promise<void>((resolve, reject) => {
         const files = uppy.getFiles();
@@ -423,6 +523,7 @@ export function useUppyUploader(props: {
     });
     uppy.on('file-removed', (file) => {
       completedFileIds.delete(file.id);
+      retryingFileIds.delete(file.id);
     });
     uppy.on('error', () => {
       if (disposedRef.current) return;
@@ -456,16 +557,16 @@ export function useUppyUploader(props: {
     });
     // Uppy's single-file `retryUpload` emits `upload-retry` and `upload-success`
     // but never `complete`, so a retried file has no way back to the idle check
-    // on its own. The retried assembly's completion is its settlement signal:
-    // only then has encoding finished, so only then may the lock be released.
+    // (and no other save path) on its own. The retried assembly's completion is
+    // its settlement signal: only then has encoding finished, so only then are
+    // its results ready to be persisted and the lock allowed to be released.
     uppy.on('transloadit:complete', (status) => {
       const retriedFileIds = uppy
         .getFiles()
         .filter(
           (file) =>
             retryingFileIds.has(file.id) &&
-            (!(file as any).transloadit?.assembly ||
-              (file as any).transloadit.assembly === status?.assembly_id)
+            (file as any).transloadit?.assembly === status?.assembly_id
         )
         .map((file) => file.id);
       if (retriedFileIds.length === 0) return;
@@ -473,7 +574,28 @@ export function useUppyUploader(props: {
         retryingFileIds.delete(fileId);
         completedFileIds.add(fileId);
       }
-      releaseLockIfIdle();
+
+      // Persist and deliver the retried assembly before releasing the lock, so
+      // the composer/media picker receives the same rows a normal batch does.
+      pendingSaves += 1;
+      return (async () => {
+        try {
+          const { savedRows, refusedNames, total } =
+            await saveTransloaditResults(status?.results ?? {});
+          if (disposedRef.current) return;
+          notifyRefusedSaves(total, savedRows.length, refusedNames);
+          if (savedRows.length > 0) {
+            for (const savedFile of savedRows) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(savedRows);
+          }
+        } finally {
+          pendingSaves -= 1;
+          removeSuccessfulFiles(retriedFileIds);
+          releaseLockIfIdle();
+        }
+      })();
     });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
@@ -485,6 +607,9 @@ export function useUppyUploader(props: {
       const message = await readXhrErrorMessage(error, response, fallback);
       if (!uppy.getState().files[file.id]) return;
       uppy.setFileState(file.id, { error: message });
+      // This retry attempt failed to settle, so it must not be matched against a
+      // later assembly (e.g. the same file retried with the whole batch).
+      retryingFileIds.delete(file.id);
       // The failed file stays retryable; other batches may still be working.
       releaseLockIfIdle();
       const info = uppy.getState().info;
@@ -525,107 +650,26 @@ export function useUppyUploader(props: {
         // @ts-ignore
         const allRes = result.transloadit?.[0]?.results;
         if (!allRes) {
-          setLockedRef.current(false);
+          if (disposedRef.current) return;
           fileOrderIndex = 0;
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
             'warning'
           );
+          releaseLockIfIdle();
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
-          // @ts-ignore
-          Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              // Transloadit documents `user_meta` as optional: a derived
-              // result may omit it or send an empty object. Read it
-              // defensively so one unannotated result cannot reject the whole
-              // completion before the other rows are saved.
-              order: +(item.user_meta?.addedOrder ?? 0),
-            }));
-          }),
-          (item) => item.name
-        );
 
         pendingSaves += 1;
         try {
-          // Each result is saved on its own. A handled refusal (a 402 whose
-          // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
-          // NO_WORKSPACE redirect) settles with the server's JSON error
-          // envelope. Parsing that envelope and forwarding it would append a
-          // media row without `id`/`path` to the composer — previews read
-          // `path` and the post payload requires both, so the post is rejected
-          // until the user removes it. Keep only rows that actually persisted
-          // and name the refused files in a warning.
-          const saveResults = await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => {
-              const response = await fetchRef.current('/files/save-media', {
-                method: 'POST',
-                body: JSON.stringify({
-                  name,
-                  originalName,
-                  path,
-                }),
-              });
-
-              if (!response.ok) {
-                return { name, order, file: null };
-              }
-
-              const file = await response.json();
-              // A saved row always carries an id and a path. Anything else is
-              // not safe for the composer to render or post.
-              if (!file?.id || !file?.path) {
-                return { name, order, file: null };
-              }
-
-              return { name, order, file };
-            })
-          );
-
-          const savedRows = saveResults
-            .flatMap((result) =>
-              result.file ? [{ file: result.file, order: result.order }] : []
-            )
-            .sort((a, b) => a.order - b.order)
-            .map((row) => row.file);
-
-          const refusedNames = saveResults
-            .flatMap((result) => (result.file ? [] : [result.name]));
-
+          const { savedRows, refusedNames, total } =
+            await saveTransloaditResults(allRes);
           if (disposedRef.current) return;
           fileOrderIndex = 0;
 
           // Warn before invoking host callbacks so a throwing callback cannot
           // suppress the only signal that part of the batch was not saved.
-          if (refusedNames.length > 0) {
-            const refused = refusedNames.join(', ');
-            toastRef.current.show(
-              toSave.length > 1
-                ? tRef.current(
-                    'upload_save_partial',
-                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
-                    {
-                      saved: savedRows.length,
-                      total: toSave.length,
-                      files: refused,
-                      interpolation: { escapeValue: false },
-                    }
-                  )
-                : tRef.current(
-                    'upload_save_failed',
-                    'Could not save the uploaded media "{{file}}".',
-                    {
-                      file: refused,
-                      interpolation: { escapeValue: false },
-                    }
-                  ),
-              'warning'
-            );
-          }
+          notifyRefusedSaves(total, savedRows.length, refusedNames);
 
           // Never confirm an empty batch: the host treats the callbacks as proof
           // that at least one result reached Files.
