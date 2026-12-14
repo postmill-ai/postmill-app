@@ -428,7 +428,7 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, live or trashed.
+   * Any row referencing this storage path or thumbnail, live or trashed.
    *
    * Cleanup paths that delete bytes must use this (not `getFileByPath`) so an
    * object a trashed row still points at is never removed: restoring the row
@@ -438,17 +438,17 @@ export class FileRepository {
     return this._file.model.file.findFirst({
       where: {
         organizationId: org,
-        path: filePath,
+        OR: [{ path: filePath }, { thumbnail: filePath }],
       },
       select: { id: true },
     });
   }
 
   /**
-   * Page through every File row's stored path for an organization, live or
-   * trashed. Cleanup compares canonical storage-object identities rather than
-   * raw path strings because stored paths may carry query, fragment, or
-   * percent-encoded variants of the same object.
+   * Page through every File row's stored path and thumbnail for an
+   * organization, live or trashed. Cleanup compares canonical storage-object
+   * identities rather than raw path strings because stored paths may carry
+   * query, fragment, or percent-encoded variants of the same object.
    */
   findStoragePathsByOrganization(org: string, limit: number, cursor?: string) {
     return this._file.model.file.findMany({
@@ -458,7 +458,7 @@ export class FileRepository {
       },
       orderBy: { id: 'asc' },
       take: limit,
-      select: { id: true, path: true },
+      select: { id: true, path: true, thumbnail: true },
     });
   }
 

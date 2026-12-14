@@ -276,7 +276,7 @@ describe('FileRepository — metadata storage', () => {
       select: expect.objectContaining({ metadata: true }),
     }));
   });
-  it('checks path ownership across live and trashed rows', async () => {
+  it('checks path and thumbnail ownership across live and trashed rows', async () => {
     const { repo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'trashed-1' });
 
@@ -285,21 +285,35 @@ describe('FileRepository — metadata storage', () => {
     });
     // No deletedAt filter: a trashed row still owns the bytes its restore needs.
     expect(model.file.findFirst).toHaveBeenCalledWith({
-      where: { organizationId: 'org-1', path: '/uploads/clip.mp4' },
+      where: {
+        organizationId: 'org-1',
+        OR: [
+          { path: '/uploads/clip.mp4' },
+          { thumbnail: '/uploads/clip.mp4' },
+        ],
+      },
       select: { id: true },
     });
   });
 
-  it('pages every stored path for an organization, live and trashed', async () => {
+  it('pages every stored path and thumbnail for an organization, live and trashed', async () => {
     const { repo, model } = makeRepo();
     model.file.findMany.mockResolvedValue([
-      { id: 'file-1', path: '/uploads/org-1/clip.mp4?v=2' },
+      {
+        id: 'file-1',
+        path: '/uploads/org-1/clip.mp4?v=2',
+        thumbnail: '/uploads/org-1/thumb.png',
+      },
     ]);
 
     await expect(
       repo.findStoragePathsByOrganization('org-1', 500, 'file-0')
     ).resolves.toEqual([
-      { id: 'file-1', path: '/uploads/org-1/clip.mp4?v=2' },
+      {
+        id: 'file-1',
+        path: '/uploads/org-1/clip.mp4?v=2',
+        thumbnail: '/uploads/org-1/thumb.png',
+      },
     ]);
     expect(model.file.findMany).toHaveBeenCalledWith({
       where: {
@@ -308,7 +322,7 @@ describe('FileRepository — metadata storage', () => {
       },
       orderBy: { id: 'asc' },
       take: 500,
-      select: { id: true, path: true },
+      select: { id: true, path: true, thumbnail: true },
     });
   });
 

@@ -1044,7 +1044,7 @@ describe('FileService — discarding a refused save-media export', () => {
     overrides: {
       prefixes?: string[];
       trackedRow?: { id: string } | null;
-      storedPaths?: Array<{ id: string; path: string }>;
+      storedPaths?: Array<{ id: string; path: string; thumbnail?: string | null }>;
       removeFile?: (path: string) => Promise<void>;
     } = {},
   ) {
@@ -1164,6 +1164,31 @@ describe('FileService — discarding a refused save-media export', () => {
     }
   });
 
+  it('keeps an object referenced only by a stored File row thumbnail', async () => {
+    // A video row owns its poster thumbnail object even when the target is not
+    // that row's path. Match canonical thumbnail identities as well.
+    const { service, repository, adapter } = makeDiscardService({
+      storedPaths: [
+        {
+          id: 'file-1',
+          path: 'https://app.example.com/uploads/org-1/clip.mp4',
+          thumbnail: `${filePath}?v=2`,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStoragePathsByOrganization).toHaveBeenCalledWith(
+      'org-1',
+      500,
+      undefined,
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('pages through stored paths until a canonical variant match is found', async () => {
     const { service, repository, adapter } = makeDiscardService();
     const firstPage = Array.from({ length: 500 }, (_, index) => ({
@@ -1246,27 +1271,47 @@ describe('FileService — discarding a refused save-media export', () => {
       }
     }
 
-    function writeStoredObject(root: string, orgId: string, bytes: Buffer) {
+    function writeStoredObject(
+      root: string,
+      orgId: string,
+      bytes: Buffer,
+      filename = 'export.png',
+    ) {
       const dir = path.join(root, orgId, '2026', '01', '15');
       mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, 'export.png');
+      const file = path.join(dir, filename);
       writeFileSync(file, bytes);
       return {
         file,
-        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/export.png`,
+        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/${filename}`,
       };
     }
 
+    type TrackedRow = {
+      path: string;
+      thumbnail?: string | null;
+      deletedAt?: Date | null;
+    };
+
     function makeRealAdapterService(
       adapter: LocalStorage,
-      trackedPaths: string[] = [],
+      trackedRows: TrackedRow[] = [],
     ) {
       const repository = {
-        findAnyByPath: vi.fn(async (_orgId: string, path: string) =>
-          trackedPaths.includes(path) ? { id: 'file-1' } : null,
+        // The stored-path/thumbnail scan is what protects variant and
+        // thumbnail references; keep the one-shot lookup path-only here so the
+        // real-adapter cases exercise that scan.
+        findAnyByPath: vi.fn(async (_orgId: string, candidate: string) =>
+          trackedRows.some((row) => row.path === candidate)
+            ? { id: 'file-1' }
+            : null,
         ),
         findStoragePathsByOrganization: vi.fn(async () =>
-          trackedPaths.map((path, index) => ({ id: `file-${index}`, path })),
+          trackedRows.map((row, index) => ({
+            id: `file-${index}`,
+            path: row.path,
+            thumbnail: row.thumbnail ?? null,
+          })),
         ),
       };
       const storage = {
@@ -1307,7 +1352,7 @@ describe('FileService — discarding a refused save-media export', () => {
     it('keeps a tracked object for query, fragment, and percent-encoded URL variants', async () => {
       await withLocalStorage(async (adapter, root) => {
         const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
-        const service = makeRealAdapterService(adapter, [own.url]);
+        const service = makeRealAdapterService(adapter, [{ path: own.url }]);
         const variants = [
           own.url,
           `${own.url}?v=2`,
@@ -1334,7 +1379,7 @@ describe('FileService — discarding a refused save-media export', () => {
         ];
 
         for (const storedPath of storedVariants) {
-          const service = makeRealAdapterService(adapter, [storedPath]);
+          const service = makeRealAdapterService(adapter, [{ path: storedPath }]);
           await expect(
             service.discardUntrackedStorageObject('org-a', own.url),
           ).resolves.toBe(false);
@@ -1342,6 +1387,42 @@ describe('FileService — discarding a refused save-media export', () => {
         }
       });
     });
+
+    it.each([
+      ['live', null],
+      ['trashed', new Date('2026-01-02T03:04:05Z')],
+    ])(
+      'keeps an object referenced only by a %s File row thumbnail',
+      async (_state, deletedAt) => {
+        await withLocalStorage(async (adapter, root) => {
+          const video = writeStoredObject(
+            root,
+            'org-a',
+            Buffer.from('video bytes'),
+            'clip.mp4',
+          );
+          const thumbnail = writeStoredObject(
+            root,
+            'org-a',
+            Buffer.from('thumbnail bytes'),
+            'thumb.png',
+          );
+          const service = makeRealAdapterService(adapter, [
+            {
+              path: video.url,
+              thumbnail: thumbnail.url,
+              deletedAt,
+            },
+          ]);
+
+          await expect(
+            service.discardUntrackedStorageObject('org-a', thumbnail.url),
+          ).resolves.toBe(false);
+          expect(existsSync(thumbnail.file)).toBe(true);
+          expect(existsSync(video.file)).toBe(true);
+        });
+      },
+    );
 
     it('removes an untracked same-organization object reached through a variant URL', async () => {
       await withLocalStorage(async (adapter, root) => {

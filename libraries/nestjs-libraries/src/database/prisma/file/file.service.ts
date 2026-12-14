@@ -828,7 +828,8 @@ export class FileService {
    * Guards:
    * - only paths under an org storage prefix are eligible (never delete bytes
    *   from another org or an arbitrary client-supplied URL);
-   * - an object any File row still references — live *or* trashed — is kept;
+   * - an object any File row still references as its path or thumbnail — live
+   *   *or* trashed — is kept;
    * - failures are logged and swallowed: the caller must surface the original
    *   refusal, and cleanup is best-effort.
    *
@@ -873,8 +874,9 @@ export class FileService {
 
       // A stored File row can hold a query, fragment, or percent-encoded
       // variant of the same object URL because save-media persists body.path
-      // verbatim. Match every live and trashed row by canonical identity so
-      // cleanup never deletes bytes a row still owns.
+      // verbatim. A separate thumbnail object is also owned by its File row.
+      // Match path and thumbnail across every live and trashed row by canonical
+      // identity so cleanup never deletes bytes a row still owns.
       const findStoragePaths = (
         this._fileRepository as Partial<FileRepository>
       ).findStoragePathsByOrganization;
@@ -894,9 +896,12 @@ export class FileService {
             break;
           }
           if (
-            rows.some(
-              (row) =>
-                canonicalizeStorageObjectPath(row.path) === canonicalPath
+            rows.some((row) =>
+              [row.path, row.thumbnail].some(
+                (candidate) =>
+                  typeof candidate === 'string' &&
+                  canonicalizeStorageObjectPath(candidate) === canonicalPath
+              )
             )
           ) {
             return false;
