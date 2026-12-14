@@ -168,8 +168,7 @@ export class LnkifyAdapter implements ShortLinkCapability {
           clicks: String(info.hitCount ?? '0'),
         });
       } catch {
-        // Keep one entry per input (base-class contract) — don't drop the link on failure.
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;
