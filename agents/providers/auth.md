@@ -61,7 +61,7 @@ Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `librar
 3. **Env fallback** — e.g. `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`; throw `'<Provider> auth provider is not configured'` when neither source yields a full credential set.
 4. **Outbound HTTP via `ctx.fetch`** — never bare `fetch` (see `agents/security.md`).
 
-The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`libraries/providers/kernel/src/module.ts:11`) — cast it locally.
+The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`ProviderRuntimeContext` in `libraries/providers/kernel/src/module.ts`) — cast it locally.
 
 `AuthProviderManager.getProviders()` (in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`) also **advertises** providers on the login page: it lists every provider whose full env credential set passes a hardcoded env-presence check, then overlays enabled `AuthProviderConfig` rows (DB wins per provider key; env-only providers stay listed). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment; do not copy that pattern.
 
