@@ -76,6 +76,29 @@ describe('structurally shared history', () => {
     expect(parse).not.toHaveBeenCalled();
   });
 
+  it('does not record a snapshot that is value-identical to the entry at the cursor', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(rect('shape-1'));
+    const depth = store.getState().history.length;
+    const index = store.getState().historyIndex;
+
+    // A continuous control dragged away and back: each tick replaces the doc,
+    // so the final write is a new object holding the pre-drag values.
+    store.getState().updateElement('shape-1', { x: 42 });
+    store.getState().updateElement('shape-1', { x: 10 });
+    store.getState().pushHistory('Move back');
+
+    expect(store.getState().history.length).toBe(depth);
+    expect(store.getState().historyIndex).toBe(index);
+
+    // And the very next real edit still commits, then undoes.
+    store.getState().updateElement('shape-1', { x: 70 });
+    store.getState().pushHistory('Move');
+    expect(store.getState().history.length).toBe(depth + 1);
+    store.getState().undo();
+    expect(store.getState().doc.outputs[0].children[0].x).toBe(10);
+  });
+
   it('invalidates a saved index discarded by a new edit branch', () => {
     const store = createDesignerStore();
     store.getState().addElement(rect('shape-1'));

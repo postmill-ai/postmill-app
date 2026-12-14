@@ -800,7 +800,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   from an earlier snapshot. Materialized-save adoption keeps the `history` ARRAY identity for paid async
   result guards, replacing its current snapshot only when that snapshot is exactly `sentDoc`; a silent
   edit therefore keeps its pre-edit Undo snapshot. Saved indices become `-1` when branching or eviction
-  discards the saved doc.
+  discards the saved doc. `pushHistory` refuses a snapshot that is value-identical to the entry at the
+  cursor — a stop dragged away and released at its original offset, or the already-active gradient type
+  clicked again — so a no-op write never leaves an Undo that changes nothing. The comparison rides
+  structural sharing (it compares references before descending) and never serializes the document.
 
 - **Autosave adopts materialized assets.** Create/update responses carry the validated document with
   large inline rasters replaced by stored URLs. `designer-autosave.ts` adopts that document only when
