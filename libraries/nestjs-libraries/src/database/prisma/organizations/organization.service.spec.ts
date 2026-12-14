@@ -16,6 +16,7 @@ const mockOrgAiSettingsService = {
 
 const mockRolesService = {
   assertCanAssignRole: vi.fn(),
+  assertCanAssignRoleKey: vi.fn(),
   countOwners: vi.fn(),
 };
 
@@ -119,18 +120,55 @@ describe('OrganizationService', () => {
       );
     });
 
-    it('skips the subset check on the pure legacy role-string path', async () => {
+    it('routes the legacy ADMIN role through the subset check', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockRejectedValue(
+        new HttpException(
+          'Cannot assign a role with permissions beyond your own',
+          403
+        )
+      );
+
+      await expect(
+        service.createTeamUser('org-1', adminActor, 'new@example.com', 'secret123', 'ADMIN')
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'admin'
+      );
+      expect(mockRepo.createTeamUser).not.toHaveBeenCalled();
+    });
+
+    it('creates the user when the legacy ADMIN role is within the creator ceiling', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
       mockRepo.createTeamUser.mockResolvedValue({ id: 'u-1' });
 
-      await service.createTeamUser('org-1', adminActor, 'new@example.com', 'secret123', 'ADMIN');
+      await service.createTeamUser('org-1', ownerActor, 'new@example.com', 'secret123', 'ADMIN');
 
-      expect(mockRolesService.assertCanAssignRole).not.toHaveBeenCalled();
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        ownerActor,
+        'admin'
+      );
       expect(mockRepo.createTeamUser).toHaveBeenCalledWith(
         'org-1',
         'new@example.com',
         'secret123',
         'admin',
         undefined
+      );
+    });
+
+    it('checks the member role on the default legacy USER path', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
+      mockRepo.createTeamUser.mockResolvedValue({ id: 'u-1' });
+
+      await service.createTeamUser('org-1', adminActor, 'new@example.com', 'secret123', 'USER');
+
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'member'
       );
     });
   });
@@ -151,6 +189,67 @@ describe('OrganizationService', () => {
           sendEmail: false,
         } as any)
       ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+    });
+
+    it('rejects a legacy ADMIN invite beyond the inviter ceiling', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockRejectedValue(
+        new HttpException(
+          'Cannot assign a role with permissions beyond your own',
+          403
+        )
+      );
+
+      await expect(
+        service.inviteTeamMember('org-1', adminActor, {
+          email: 'x@y.z',
+          role: 'ADMIN',
+          sendEmail: false,
+        } as any)
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'admin'
+      );
+    });
+
+    it('signs a legacy ADMIN invite when the role is within the inviter ceiling', async () => {
+      vi.stubEnv('JWT_SECRET', 'test-secret');
+      vi.stubEnv('FRONTEND_URL', 'https://app.example.com');
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
+
+      const result = await service.inviteTeamMember('org-1', ownerActor, {
+        email: 'x@y.z',
+        role: 'ADMIN',
+        sendEmail: false,
+      } as any);
+
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        ownerActor,
+        'admin'
+      );
+      expect(result.url).toContain('https://app.example.com/?org=');
+      vi.unstubAllEnvs();
+    });
+
+    it('checks the member role on a legacy USER invite', async () => {
+      vi.stubEnv('JWT_SECRET', 'test-secret');
+      vi.stubEnv('FRONTEND_URL', 'https://app.example.com');
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
+
+      await service.inviteTeamMember('org-1', adminActor, {
+        email: 'x@y.z',
+        role: 'USER',
+        sendEmail: false,
+      } as any);
+
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'member'
+      );
+      vi.unstubAllEnvs();
     });
 
     it('signs the invite when the role is within the inviter ceiling', async () => {

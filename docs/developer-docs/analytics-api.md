@@ -10,13 +10,13 @@ Three credential types reach the same routes:
 
 | Credential | Presented as | Gates | Throttle |
 |------------|--------------|-------|----------|
-| API key (`pm_live_`) | `Authorization` header | No entitlement/RBAC gate — throttled read parity | 60/min per route |
-| OAuth token (`pos_`) | `Authorization` header | No entitlement/RBAC gate — throttled read parity | 60/min per route |
+| API key (`pm_live_`) | `Authorization` header | No RBAC gate; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
+| OAuth token (`pos_`) | `Authorization` header | No RBAC gate; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
 | Dashboard session cookie | Cookie | RBAC + entitlement enforced; `x-csrf-token` required on mutations | App-route limits |
 
 - **Cookie-authenticated reads** are org routes. `/narrate` additionally requires the `analytics:read` RBAC permission.
 - **Cookie-authenticated mutating routes** (`POST /public/v1/analytics/share`, `DELETE /public/v1/analytics/share`, `POST /public/v1/analytics/alert-rules`, `PUT/DELETE /public/v1/analytics/alert-rules/:id`, `POST /public/v1/analytics/anomalies/:id/dismiss`, `POST /public/v1/analytics/refresh/:integrationId`, and all `/public/v1/analytics/watchlist*` writes) require the `analytics:update` RBAC permission and the `x-csrf-token` header.
-- **API-key/OAuth callers** get throttled, ungated read parity (the pre-existing public posture). The RBAC permissions listed in the tables below apply to cookie-authenticated callers only.
+- **API-key/OAuth callers** get throttled, ungated read parity (the pre-existing public posture). The RBAC permissions listed in the tables below apply to cookie-authenticated callers only. The read parity does not waive entitlement policies on mutations (for example, `POST /public/v1/analytics/watchlist` still enforces the competitors limit).
 - **Public read route** (`/public/analytics-report/:token`) is unauthenticated and token-gated.
 
 ## Date validation

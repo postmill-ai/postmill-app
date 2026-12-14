@@ -141,7 +141,7 @@ describe('receiveWebhook', () => {
       id: 'sub_1',
       customer: 'cus_1',
       status: 'active',
-      metadata: { userId: 'user-1', ud: 'track-1' },
+      metadata: { service: 'postmill', userId: 'user-1', ud: 'track-1' },
     });
     const paid = await adapter.receiveWebhook(
       webhookInput({
@@ -252,12 +252,44 @@ describe('receiveWebhook', () => {
     ).toEqual({ eventId: 'evt_foreign', eventType: 'invoice.upcoming', events: [], skipRecord: true });
   });
 
-  it('records but does not act on one-off invoices and unknown event types', async () => {
+  it('ignores a foreign subscription invoice without emitting payment events or ledgering it', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_foreign',
+      customer: 'cus_1',
+      status: 'past_due',
+      metadata: { service: 'other-app' },
+    });
+
+    for (const [id, type] of [
+      ['evt_foreign_paid', 'invoice.payment_succeeded'],
+      ['evt_foreign_failed', 'invoice.payment_failed'],
+    ] as const) {
+      const r = await adapter.receiveWebhook(
+        webhookInput({
+          id,
+          type,
+          data: {
+            object: {
+              customer: 'cus_1',
+              amount_paid: 2900,
+              currency: 'usd',
+              parent: { subscription_details: { subscription: 'sub_foreign' } },
+            },
+          },
+        }),
+      );
+      expect(r).toEqual({ eventId: id, eventType: type, events: [], skipRecord: true });
+    }
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith('sub_foreign');
+  });
+
+  it('ignores one-off invoices with no subscription instead of acting on them', async () => {
     const r = await adapter.receiveWebhook(
       webhookInput({ id: 'evt_x', type: 'invoice.payment_succeeded', data: { object: { customer: 'cus_1', parent: {} } } }),
     );
     expect(r.events).toEqual([]);
-    expect(r.skipRecord).toBeUndefined();
+    expect(r.skipRecord).toBe(true);
+    expect(mockStripe.subscriptions.retrieve).not.toHaveBeenCalled();
   });
 
   it('produces no events for invoice.upcoming on a trialing subscription', async () => {

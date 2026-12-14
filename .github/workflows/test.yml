@@ -144,6 +144,12 @@ jobs:
           TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
         run: node --test tools/db/prisma-reset.test.mjs
 
+      - name: Provider credential guard unit tests
+        run: node --test tools/security/check-provider-credentials.test.mjs
+
+      - name: Stripe orphaned add-on selection unit tests
+        run: node --test tools/stripe/orphaned-addons.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository

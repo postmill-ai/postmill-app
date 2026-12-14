@@ -61,7 +61,7 @@ PNPM monorepo; workspaces driven by `pnpm --filter`. **pnpm only — never npm/y
 | `libraries/helpers` | Shared isomorphic utilities: `useFetch` (`src/utils/custom.fetch.tsx`), `AuthService` JWT helpers, `ConfigurationChecker`. |
 | `libraries/react-shared-libraries` | Shared React components/hooks (canonical `Button`, `Input`), i18n (`useT`). |
 | `libraries/providers` | Unified provider framework: `kernel/` + ~150 provider packages, one directory per provider id. |
-| `tools/` | Repo-owned tooling, **not a workspace**: `tools/db` (migration/backfill helpers, incl. two CI schema gates) and `tools/codegen` (generators whose output is committed and drift-gated). |
+| `tools/` | Repo-owned tooling, **not a workspace**: `tools/db` (migration/backfill helpers, incl. two CI schema gates), `tools/codegen` (generators whose output is committed and drift-gated), and `tools/stripe` (operator reconciliation tools). |
 | `docker/` | All Docker artifacts except the three pinned at the root — `Dockerfile` (the published image), `docker-compose.yaml` (its directory sets the Compose project name, hence the volume prefix), and `.dockerignore` (read from the build-context root). |
 | `e2e/` | Playwright suite, auth setup, and seed data. |
 | `agents/` | Agent-facing how-to docs (see §11). |
@@ -273,7 +273,8 @@ nulls orphaned `vpnSelection` rows (`org-vpn-config.service.ts`).
 
 ```
 Inngest cron analytics-collection (TZ=UTC 0 2 * * *; apps/backend/src/inngest/functions/analytics-collection.ts)
-  → fan-out event analytics/sync-org (concurrency 5) → analytics-sync-integration (10)
+  → fan-out event analytics/sync-org (concurrency 5) → per-channel analytics-sync-integration (10)
+    invoked in parallel and joined before dependent reads (anomalies, prune, snapshot_complete)
   → AnalyticsActivity                              (libraries/nestjs-libraries/src/inngest/activities/analytics.activity.ts;
                                                     daily snapshots, webhook analytics.snapshot_complete)
   → rollup/retention                               (RetentionActivity; ANALYTICS_POST_RETENTION_DAYS default 90)

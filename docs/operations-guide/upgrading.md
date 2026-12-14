@@ -254,6 +254,20 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   emails → Upcoming renewal events** to 7 days. PayPal, App Store and Google Play subscriptions use the
   daily `payments-renewal-reminders` job instead. If a provider also sends its own reminder emails,
   customers get both. See [Subscriptions → Renewal reminders](./subscriptions.md#renewal-reminders).
+- **Reconcile add-on subscriptions orphaned before v1.7.0.** v1.7.0 cancels an organization's add-on
+  subscriptions when its base subscription ends, but organizations whose base ended before the
+  upgrade can still have live add-ons that keep billing. After upgrading, list them with the one-off
+  operator tool — from a source checkout, or inside the running container with
+  `docker exec -w /app postmill node tools/stripe/reconcile-orphaned-addons.mjs`:
+  ```bash
+  STRIPE_SECRET_KEY=sk_live_... node tools/stripe/reconcile-orphaned-addons.mjs
+  ```
+  It selects live Postmill add-on subscriptions (`metadata.service: postmill` with `metadata.addon`)
+  whose customer has no live base subscription. A base subscription still in Stripe, including one in
+  dunning, counts as live; only a base that is absent or terminal (`canceled` / `incomplete_expired`)
+  makes its add-ons orphans. The default is a dry run; add `--cancel` to cancel them immediately
+  (and `--json` for machine-readable output). Cancelling does not refund past charges — decide
+  refunds separately in the Stripe dashboard.
 - **No new required env vars.** The new variables are optional. See [Configuration](./configuration.md):
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
@@ -285,6 +299,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - The new pause controls (`POST /posts/pause`, `POST /posts/resume`) require `posts:manage`, which
     the owner, admin and editor system roles hold. Deleting published posts from platforms
     (`DELETE /posts/:group/remote`) requires `posts:delete`.
+  - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
+    settings read but not member read lose the roster (and the teammate email/account metadata it
+    returns); `members:manage` still implies read access.
 - **Reddit asks for a new `edit` scope.** Postmill uses it to delete published posts from Reddit.
   Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
   them until they are reconnected. Posting is unaffected. See

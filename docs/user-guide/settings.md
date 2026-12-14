@@ -588,10 +588,30 @@ These live outside the Settings page, in the avatar menu:
 
 ## Who can see Settings
 
-Settings access is permission-gated: reading and changing the org-level settings tabs requires the
-`settings` permission, which the seeded **Owner** and **Admin** roles carry. The provider surfaces
-(AI, Media, Storage, Shortlinks, VPN) and brand management are likewise gated on their own
-permissions. A member whose role lacks the grant receives **HTTP 403**; an org can grant these
-permissions to a custom role. Billing management is owner-only.
+Every member can open Settings. The rail and the landing page list only the sections your role and
+plan allow, and a direct link to a section your role can't open shows **No access to settings**.
+Each section needs the permission its pages load with:
+
+| Section | Permission |
+|---|---|
+| Subscription | `billing:read` |
+| Team | `members:read` |
+| Organization export | `organization:manage` (Owner only) |
+| Broadcast | `notifications:manage` |
+| Channels | `channels:manage` |
+| Template Store | `media:read` |
+| Comms, AI, VPN | `settings:read` |
+| Shortlinks | `shortlink-config:read` |
+| Content | `media-config:read` |
+| File Storage | `storage-config:manage` |
+| Campaigns | `posts:read` |
+| Webhooks | `webhooks:read` |
+| Auto Post | `autopost:read` |
+| Developers, Approved Apps | none: they manage your own API keys and authorized apps. The Developers **Apps** sub-tab needs `oauth_apps:manage`. |
+
+Plan limits still apply on top, for example Webhooks needs a plan with webhooks and Developers a
+plan with API access. Changing anything in a section needs that resource's write permission; a
+member whose role lacks it receives **HTTP 403**. An org can grant these permissions to a custom
+role. Billing management is owner-only.
 
 > Verified against v1.7.0

@@ -55,7 +55,7 @@ be cross-checked against the live app.
 | Telegram | true | true | true | false | true | false | false | 10 | false | false | false |
 | Nostr | false | false | true | false | false | false | false | 0 | false | false | false |
 | VK | false | false | true | false | true | false | false | 10 | false | false | false |
-| Medium | false | true | false | false | false | false | false | 0 | false | false | false |
+| Medium | false | false | false | false | false | false | false | 0 | false | false | false |
 | Dev.to | false | true | false | false | false | false | false | 0 | false | false | false |
 | Hashnode | false | true | false | false | false | false | false | 0 | false | false | false |
 | WordPress | false | true | false | false | true | false | false | 10 | false | false | false |
@@ -74,7 +74,7 @@ be cross-checked against the live app.
 | Sharkey | true | true | true | false | true | false | true | 16 | false | false | false |
 | LINE | true | false | false | false | true | false | false | 4 | false | false | false |
 | Matrix | false | false | false | false | true | false | true | 10 | false | false | false |
-| Discourse | false | true | true | false | true | false | true | 10 | false | false | false |
+| Discourse | false | false | true | false | true | false | true | 10 | false | false | false |
 | Odysee | false | false | false | false | true | false | false | 1 | false | false | false |
 
 ## Summary
@@ -91,7 +91,7 @@ be cross-checked against the live app.
 
 **linkPreview** — Only X supports link preview / link-card rendering.
 
-**comments** — 25 providers support fetching and replying to platform comments.
+**comments** — 23 providers support fetching and replying to platform comments.
 
 **firstComment** — 30 providers support auto-posting a first comment after publish.
 

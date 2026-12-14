@@ -40,7 +40,7 @@ Stripe adapter.
 | Piece | Path | Notes |
 |---|---|---|
 | `@CheckPolicies(...handlers)` | `apps/backend/src/services/auth/permissions/permissions.ability.ts` | Metadata decorator; a handler is `[AuthorizationActions, Sections]` |
-| `PoliciesGuard` | `apps/backend/src/services/auth/permissions/permissions.guard.ts` | Skips paths containing `/auth`, `/integrations/social-connect`, `/integrations/provider`, `/api/inngest`; no-op when the handler has no policies; throws `SubscriptionException` on the first failing policy |
+| `PoliciesGuard` | `apps/backend/src/services/auth/permissions/permissions.guard.ts` | Skips paths containing `/auth`, `/integrations/social-connect`, `/integrations/provider`, `/api/inngest`; no-op when the handler has no policies; waives **read-only** policies for public-API API-key/OAuth callers (analytics read parity) but still enforces every mutation; throws `SubscriptionException` on the first failing policy |
 | `SubscriptionException` | `apps/backend/src/services/auth/permissions/permission.exception.class.ts` | `HttpException` with `HttpStatus.PAYMENT_REQUIRED` (**402**), body `{section, action}` |
 | `Sections` enum (14) | same file | `CHANNEL`, `POSTS_PER_MONTH`, `TEAM_MEMBERS`, `BRANDS`, `CAMPAIGNS`, `API`, `MCP`, `COMPETITORS`, `ADMIN`, `WEBHOOKS`, `MEDIA`, `VIDEO_EXPORTS`, `STORAGE`, `BYO_STORAGE` |
 | `AuthorizationActions` enum | same file | `Create` / `Read` / `Update` / `Delete` |
@@ -83,7 +83,11 @@ Per-section enforcement inside `check()`:
 
 **Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`. The
+live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
+such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
+answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
+Adapters must never translate an outage into `null`.
 
 ## Super-admin scope
 
@@ -186,7 +190,9 @@ super-admin branch to the billing path.
   `NormalizedPaymentEvent`) and `PaymentsService.applyEvent` (DB transition); keep the
   `PaymentEvent` idempotency contract (check before, record after success). The Stripe
   adapter keeps the `metadata.service === 'postmill'` filter and its metadata keys — they are a
-  wire contract with live subscriptions.
+  wire contract with live subscriptions. Invoice objects carry no metadata, so the adapter
+  resolves ownership from the retrieved subscription and ignores (`skipRecord`) any invoice whose
+  subscription is not `postmill`-tagged — another app can share the Stripe customer.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.

@@ -10,7 +10,10 @@ import {
 } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { Organization } from '@prisma/client';
 import { Request } from 'express';
-import { SubscriptionException } from './permission.exception.class';
+import {
+  AuthorizationActions,
+  SubscriptionException,
+} from './permission.exception.class';
 
 @Injectable()
 export class PoliciesGuard implements CanActivate {
@@ -40,16 +43,20 @@ export class PoliciesGuard implements CanActivate {
       return true;
     }
 
-    // Public-API integrators (API key / pos_ OAuth token) carry no entitlement
-    // gate (documented API-key parity on the public routes). Entitlement
-    // policies bind to dashboard cookie sessions. Stamped by
-    // PublicAuthMiddleware.
+    // Public-API integrators (API key / pos_ OAuth token) keep the documented
+    // analytics READ parity: entitlement policies on read-only handlers are
+    // waived. Mutations must never skip the billing gate — POST
+    // /public/v1/posts still has to enforce its API + POSTS_PER_MONTH
+    // policies. Stamped by PublicAuthMiddleware.
     const authSource = (request as any).authSource;
-    if (authSource && authSource !== 'cookie') {
+    const isIntegrator = !!authSource && authSource !== 'cookie';
+    const readOnlyPolicies = policyHandlers.every(
+      ([action]) => action === AuthorizationActions.Read
+    );
+    if (isIntegrator && readOnlyPolicies) {
       return true;
     }
 
-     
     // @ts-expect-error
     const { org }: { org: Organization } = request;
 
