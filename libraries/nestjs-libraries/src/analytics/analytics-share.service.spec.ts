@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AnalyticsShareService } from './analytics-share.service';
 
 describe('AnalyticsShareService (7.6)', () => {
@@ -15,6 +15,10 @@ describe('AnalyticsShareService (7.6)', () => {
     };
     overview = { getOverview: vi.fn() };
     service = new AnalyticsShareService(repo, overview);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('mintShare upserts an enabled 64-hex token', async () => {
@@ -52,6 +56,28 @@ describe('AnalyticsShareService (7.6)', () => {
       service.mintShare('org-1', { rangePreset: '1y' } as any),
     ).rejects.toThrow();
     expect(repo.upsertShare).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['7d', '2024-01-25'],
+    ['30d', '2024-01-02'],
+    ['90d', '2023-11-03'],
+  ])('buildPublicReport resolves %s as an exact inclusive window', async (rangePreset, expectedFrom) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2024-01-31T12:00:00Z'));
+    repo.getShareByToken.mockResolvedValue({
+      organizationId: 'org-1',
+      token: 'live',
+      enabled: true,
+      config: { integrations: ['i1'], rangePreset },
+    });
+    overview.getOverview.mockResolvedValue({ kpis: [], series: {}, byChannel: [] });
+
+    await service.buildPublicReport('live');
+
+    expect(overview.getOverview).toHaveBeenCalledWith(
+      { id: 'org-1' }, expectedFrom, '2024-01-31', ['i1'], false, {},
+    );
   });
 
   it('buildPublicReport returns null for an unknown token', async () => {

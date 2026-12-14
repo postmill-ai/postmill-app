@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ServiceUnavailableException, HttpException, HttpStatus } from '@nestjs/common';
 import { DashboardBriefService } from './dashboard-brief.service';
 
@@ -44,6 +44,10 @@ describe('DashboardBriefService', () => {
     );
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const mockOrg = { id: 'org-1', timezone: 'UTC' } as any;
   const mockUser = { id: 'user-1' } as any;
 
@@ -85,6 +89,8 @@ describe('DashboardBriefService', () => {
   });
 
   it('generates, caches, and returns a brief on success', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-31T12:00:00Z'));
     mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
     mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
     mockRedisService.get.mockResolvedValue(null);
@@ -104,6 +110,9 @@ describe('DashboardBriefService', () => {
 
     expect(result.brief).toBe('Your day looks clear.');
     expect(result.generatedAt).toBeTruthy();
+    expect(mockAnalyticsService.getOverview).toHaveBeenCalledWith(
+      mockOrg, '2026-01-25', '2026-01-31', [], false,
+    );
     expect(mockAiModelProvider.generateText).toHaveBeenCalledWith(
       'utility',
       expect.stringContaining('Daily operations context'),
