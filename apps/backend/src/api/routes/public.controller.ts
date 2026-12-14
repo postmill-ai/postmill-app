@@ -99,7 +99,7 @@ export class PublicController {
     @Req() req: Request
   ) {
     const { url } = query;
-    if (!url.endsWith('mp4')) {
+    if (!url.toLowerCase().endsWith('mp4')) {
       return res.status(400).type('text/plain').send('Invalid video URL');
     }
 

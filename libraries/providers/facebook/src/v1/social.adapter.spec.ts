@@ -1,8 +1,15 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import {
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '@postmill-ai/provider-kernel';
 import { FacebookProvider } from './social.adapter';
 
 const MAX_PAGE_DEPTH = 50;
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+}
 
 function mockResponse(body: any, status = 200): any {
   return {
@@ -15,7 +22,8 @@ function mockResponse(body: any, status = 200): any {
 }
 
 function setupPorts(
-  handler: (url: string, init: any, callIndex: number) => any
+  handler: (url: string, init: any, callIndex: number) => any,
+  overrides: Record<string, unknown> = {}
 ) {
   let callIndex = 0;
   const undiciFetch = async (input: any, init: any = {}): Promise<any> => {
@@ -28,16 +36,35 @@ function setupPorts(
     isSafePublicHttpsUrl: (async () => true) as any,
     undiciFetch: undiciFetch as any,
     RefreshTokenError: class extends Error {},
-    BadBodyError: class extends Error {},
+    BadBodyError: NonRetriableBadBodyError,
     timer: (async (): Promise<void> => undefined) as any,
     sharp: (() => ({
       metadata: async () => ({ width: 100, height: 100 }),
     })) as any,
     readOrFetch: (async () => Buffer.from('x')) as any,
     safeFetch: undiciFetch as any,
+    ...overrides,
   } as any);
   return { undiciFetch };
 }
+
+describe('FacebookProvider.handleErrors', () => {
+  it('maps any Graph code-190 OAuthException body to refresh-token', () => {
+    const provider = new FacebookProvider();
+    const body = JSON.stringify({
+      error: {
+        code: 190,
+        type: 'OAuthException',
+        message: 'Invalid OAuth access token - Cannot parse access token',
+      },
+    });
+
+    expect(provider.handleErrors(body, 400)).toEqual({
+      type: 'refresh-token',
+      value: 'Please re-authenticate your Facebook account',
+    });
+  });
+});
 
 describe('FacebookProvider.generateAuthUrl — FBfB config_id', () => {
   const FRONTEND = 'https://app.example.com';
@@ -213,5 +240,94 @@ describe('FacebookProvider pagination caps and fetch routing', () => {
     expect(insightCall!.url).toContain('/page-id/insights');
     expect(insightCall!.method).toBe('GET');
     expect(result.some((r) => r.label === 'Page Impressions')).toBe(true);
+  });
+});
+
+describe('FacebookProvider.post — multiple stories in one call', () => {
+  const storyDetails = [
+    {
+      id: 'post-1',
+      message: 'hello',
+      settings: { post_type: 'story' },
+      media: [
+        { path: 'https://cdn.example.com/one.jpg' },
+        { path: 'https://cdn.example.com/two.jpg' },
+      ],
+    },
+  ] as any;
+
+  it('does not let a throttled second story become retriable', async () => {
+    let photoCount = 0;
+    const requests: string[] = [];
+    setupPorts((url) => {
+      requests.push(url);
+      if (url.includes('/photo_stories')) {
+        if (url.includes('photo_id=PHOTO_2')) {
+          return mockResponse(
+            {
+              error: {
+                code: 4,
+                message: 'Application request limit reached',
+              },
+            },
+            400
+          );
+        }
+        return mockResponse({ post_id: 'STORY_1' });
+      }
+      if (url.includes('/photos')) {
+        photoCount += 1;
+        return mockResponse({ id: `PHOTO_${photoCount}` });
+      }
+      return mockResponse({ id: 'PHOTO_1' });
+    });
+
+    const provider = new FacebookProvider();
+    const error = await provider
+      .post('page-1', 'token', storyDetails)
+      .catch((err) => err);
+
+    const publishCalls = requests.filter((url) =>
+      url.includes('/photo_stories')
+    );
+    // Story 1 published once; story 2's four attempts are the only retries.
+    expect(
+      publishCalls.filter((url) => url.includes('PHOTO_1'))
+    ).toHaveLength(1);
+    expect(
+      publishCalls.filter((url) => url.includes('PHOTO_2'))
+    ).toHaveLength(4);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('keeps a throttle on the first story retriable', async () => {
+    const requests: string[] = [];
+    setupPorts((url, _init, callIndex) => {
+      requests.push(url);
+      if (url.includes('/photo_stories')) {
+        return mockResponse(
+          {
+            error: {
+              code: 4,
+              message: 'Application request limit reached',
+            },
+          },
+          400
+        );
+      }
+      return mockResponse({ id: `PHOTO_${callIndex}` });
+    });
+
+    const provider = new FacebookProvider();
+    const error = await provider
+      .post('page-1', 'token', storyDetails)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+    const publishCalls = requests.filter((url) =>
+      url.includes('/photo_stories')
+    );
+    expect(publishCalls).toHaveLength(4);
   });
 });

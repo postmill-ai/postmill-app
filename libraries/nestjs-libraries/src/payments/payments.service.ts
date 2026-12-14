@@ -425,10 +425,10 @@ export class PaymentsService {
     // the current tier until `payment.succeeded` applies the pending tier.
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
+    const customerRef = this._requireCustomer(binding);
     const identifier = makeId(10);
     const result = await this._require(binding, 'changePlan')({
-      customerRef: customerRef!,
+      customerRef,
       currentTier,
       plan: this._plan(tier),
       period: (current?.period as PaymentsPeriod) || 'MONTHLY',
@@ -446,13 +446,15 @@ export class PaymentsService {
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    if (!binding.capability.previewProration) {
+    const binding = await this.resolveOrgProvider(org);
+    const customerRef = binding?.customerRef;
+    // Previewing never creates a vendor customer; an org without one has no
+    // current subscription to prorate from.
+    if (!binding || !customerRef || !binding.capability.previewProration) {
       return { price: 0 };
     }
-    const customerRef = await this._ensureCustomer(org, binding);
     const { amountCents } = await binding.capability.previewProration({
-      customerRef: customerRef!,
+      customerRef,
       plan: this._plan(body.billing),
       period: body.period,
     });
@@ -473,13 +475,13 @@ export class PaymentsService {
     const id = makeId(10);
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
+    const customerRef = this._requireCustomer(binding);
     const current = await this._subscriptionService.getSubscription(organizationId);
-    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, cancel);
+    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef, cancel);
     if (result.canceledNow) {
       // The vendor already tore it down (payment had failed) — drop our row too.
       const accessEndsAt = result.cancelAt ?? new Date();
-      await this._subscriptionService.deleteSubscription(customerRef!, binding.providerId);
+      await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
       if (cancel && current && !current.cancelAt) {
         await this._notifyCancellation(organizationId, current.subscriptionTier, accessEndsAt);
       }
@@ -568,7 +570,12 @@ export class PaymentsService {
   async lifetimeDeal(organizationId: string, code: string) {
     const current = await this._subscriptionService.getSubscriptionByOrganizationId(organizationId);
     if (current && !current?.isLifetime) {
-      throw new Error('You already have a non lifetime subscription');
+      // A machine-readable code lets the lifetime page tell "already subscribed"
+      // apart from a claimed/invalid code instead of showing the wrong reason.
+      throw new BadRequestException({
+        error: 'billing_already_subscribed',
+        message: 'You already have a non lifetime subscription',
+      });
     }
     try {
       const testCode = AuthService.fixedDecryption(code);
@@ -599,10 +606,16 @@ export class PaymentsService {
 
   async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
     const org = await this._org(organizationId);
-    // Lifetime orgs have no base vendor subscription for add-on items to ride on.
+    // Add-ons are separate vendor subscriptions that ride on a base
+    // subscription. Without one (never subscribed, base torn down, or a
+    // lifetime/manual grant) there is no local row to hold the extra*
+    // capacity, so the purchase would bill for nothing and create an orphan.
     const subscription = await this._subscriptionService.getSubscription(organizationId);
-    if (subscription?.isLifetime) {
-      throw new BadRequestException('Add-ons are not available for lifetime organizations');
+    if (!subscription) {
+      throw new BadRequestException('Add-ons require an active subscription');
+    }
+    if (subscription.isLifetime || subscription.provider === MANUAL_PROVIDER) {
+      throw new BadRequestException('Add-ons are not available for this subscription');
     }
     const binding = await this._bind(org);
     const customerRef = await this._ensureCustomer(org, binding);

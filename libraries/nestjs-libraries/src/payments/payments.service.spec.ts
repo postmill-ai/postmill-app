@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Logger } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
-import { pricing, ADDONS } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { pricing, ADDONS, addonPackSize } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
 
 // ---------------------------------------------------------------------------
@@ -912,6 +912,21 @@ describe('web checkout + plan changes', () => {
     expect(capability.createCheckout).toHaveBeenCalledWith(expect.objectContaining({ mode: 'hosted', customerRef: null }));
   });
 
+  it('proration preview for an org with no customer is free and does not create one', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability({ previewProration: vi.fn() }), { paymentId: null, paymentProvider: null });
+    expect(await service.prorate('org-1', { billing: 'PRO', period: 'MONTHLY' } as any)).toEqual({ price: 0 });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.previewProration).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+  });
+
+  it('proration preview uses the existing customer without creating one', async () => {
+    const { service, capability } = build(fakeCapability({ previewProration: vi.fn().mockResolvedValue({ amountCents: 1234 }) }));
+    expect(await service.prorate('org-1', { billing: 'PRO', period: 'MONTHLY' } as any)).toEqual({ price: 12.34 });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.previewProration).toHaveBeenCalledWith(expect.objectContaining({ customerRef: 'cus_1' }));
+  });
+
   it('changePlan: same tier is a no-op, upgrade clears pendingTier and re-subscribes, downgrade sets pendingTier', async () => {
     const { service, capability, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'YEARLY', isLifetime: false });
@@ -925,6 +940,15 @@ describe('web checkout + plan changes', () => {
     capability.changePlan.mockResolvedValue({ kind: 'pending', tier: 'STARTER' });
     expect(await service.changePlan('org-1', 'user-1', 'STARTER')).toEqual({ pendingTier: 'STARTER' });
     expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'STARTER');
+  });
+
+  it('changePlan: a downgrade for an org with no customer is refused without creating one', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'MONTHLY', isLifetime: false, provider: 'manual' });
+    await expect(service.changePlan('org-1', 'user-1', 'PRO')).rejects.toThrow('No payment customer found for this organization');
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.changePlan).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
   });
 
   it('unsupported operations surface as PaymentsUnsupportedOperationError', async () => {
@@ -971,6 +995,42 @@ describe('native-only deployment fallback', () => {
   });
 });
 
+describe('add-on purchases', () => {
+  it('rejects an add-on with no base subscription before touching the vendor', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    subscriptionService.getSubscription.mockResolvedValue(null);
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toBeInstanceOf(BadRequestException);
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.upsertAddon).not.toHaveBeenCalled();
+    expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
+
+  it('rejects lifetime and manual subscriptions', async () => {
+    for (const row of [
+      { isLifetime: true, provider: 'manual' },
+      { isLifetime: false, provider: 'manual' },
+    ]) {
+      const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+      subscriptionService.getSubscription.mockResolvedValue(row);
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toBeInstanceOf(BadRequestException);
+      expect(capability.ensureCustomer).not.toHaveBeenCalled();
+      expect(capability.upsertAddon).not.toHaveBeenCalled();
+    }
+  });
+
+  it('buys add-ons for an existing Stripe subscription and writes the capacity through', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ isLifetime: false, provider: 'stripe' });
+    capability.listAddonQuantities.mockResolvedValue({ storage: 2 });
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 2)).resolves.toEqual({ ok: true });
+    expect(capability.upsertAddon).toHaveBeenCalledWith('cus_1', expect.objectContaining({ type: 'storage' }), 2);
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ [ADDONS.storage.column]: addonPackSize('storage') * 2 }),
+    );
+  });
+});
+
 describe('cancel + expiry', () => {
   it('explicit cancel passes the vendor cancelAt through; an immediate teardown drops the row', async () => {
     const { service, capability, subscriptionService, notificationService } = build();
@@ -993,6 +1053,15 @@ describe('cancel + expiry', () => {
     await service.resumeSubscription('org-1');
     expect(capability.setCancelAtPeriodEnd).toHaveBeenCalledWith('cus_1', false);
     expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+  });
+
+  it('cancel/resume for an org with no customer is refused: no create, no provider call', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
+    await expect(service.cancelAtPeriodEnd('org-1')).rejects.toThrow('No payment customer found for this organization');
+    await expect(service.resumeSubscription('org-1')).rejects.toThrow('No payment customer found for this organization');
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.setCancelAtPeriodEnd).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
   });
 
   it('a provider without period-end cancel keeps the row with cancelAt for the expiry cron', async () => {
@@ -1110,5 +1179,18 @@ describe('checkSubscription + native verify', () => {
 
     capability.verifyPurchase.mockRejectedValue(new PaymentsWebhookVerificationError('bad receipt'));
     await expect(service.verifyNativePurchase(org as any, 'apple', { jws: 'x' })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('lifetimeDeal', () => {
+  it('answers 400 with a distinguishable code when the org already has a non-lifetime subscription', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({ isLifetime: false });
+    await expect(service.lifetimeDeal('org-1', 'code')).rejects.toMatchObject({
+      status: 400,
+      response: { error: 'billing_already_subscribed' },
+    });
+    expect(subscriptionService.getCode).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
   });
 });

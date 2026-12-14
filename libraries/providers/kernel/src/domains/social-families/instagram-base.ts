@@ -19,6 +19,7 @@ import { Integration } from '@prisma/client';
 import { Rules } from '../social-rules-decorator';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
+import { isMetaGraphTokenError } from '../meta-graph-errors';
 
 /** Maximum number of status checks while waiting for a single media upload to finish. */
 export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
@@ -96,7 +97,7 @@ export class InstagramProvider
         return 'Trial Reels can only have one video';
       }
       const hasVideo = firstPost?.some(
-        (f) => (f?.path?.indexOf?.('mp4') ?? -1) > -1
+        (f) => hasExtension(f?.path, 'mp4')
       );
       if (!hasVideo) {
         return 'Trial Reels must be a video';
@@ -126,6 +127,17 @@ export class InstagramProvider
         value: string;
       }
     | undefined {
+    // Any Graph OAuthException with code 190 means the token is dead (expired,
+    // revoked, or unparsable) — the channel must reconnect. Graph varies the
+    // message, so match the code instead of a specific string.
+    if (isMetaGraphTokenError(body)) {
+      return {
+        type: 'refresh-token' as const,
+        value:
+          'Your Instagram access token is invalid or has expired, please re-authenticate',
+      };
+    }
+
     if (body.indexOf('An unknown error occurred') > -1) {
       return {
         type: 'retry' as const,
@@ -379,14 +391,6 @@ export class InstagramProvider
       return {
         type: 'bad-body' as const,
         value: 'Aspect ratio not supported, must be between 4:5 to 1.91:1',
-      };
-    }
-
-    if (body.indexOf('190,') > -1) {
-      return {
-        type: 'bad-body' as const,
-        value:
-          'The account is missing some permissions to perform this action, please re-add the account and allow all permissions',
       };
     }
 
@@ -774,25 +778,40 @@ export class InstagramProvider
       // Stories don't support carousels - publish each media as a separate story
       let lastMediaId = '';
       let lastPermalink = '';
+      let published = false;
       for (const mediaCreationId of medias) {
-        const { id: mediaId } = await (
-          await this.fetch(
-            `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
-            {
-              method: 'POST',
-            }
-          )
-        ).json();
+        const publishStory = async () => {
+          const { id: mediaId } = await (
+            await this.fetch(
+              `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
+              {
+                method: 'POST',
+              }
+            )
+          ).json();
+          return mediaId;
+        };
+        // Only the first story may surface a retriable throttle: once a story
+        // is live, a later retriable error would make Inngest replay the loop
+        // and publish the earlier stories again.
+        const mediaId = published
+          ? await this.fetchAfterWrite(publishStory)
+          : await publishStory();
+        published = true;
         lastMediaId = mediaId;
 
-        const { permalink } = await (
-          await this.fetch(
-            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-              userToken || accessToken
-            }`
-          )
-        ).json();
-        lastPermalink = permalink;
+        // The story is already published. Any lookup failure here must stay
+        // non-retriable so Inngest cannot replay media_publish.
+        lastPermalink = await this.fetchAfterWrite(async () => {
+          const { permalink } = await (
+            await this.fetch(
+              `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+                userToken || accessToken
+              }`
+            )
+          ).json();
+          return permalink;
+        });
       }
 
       return [
@@ -813,13 +832,16 @@ export class InstagramProvider
         )
       ).json();
 
-      const { permalink } = await (
-        await this.fetch(
-          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-            userToken || accessToken
-          }`
-        )
-      ).json();
+      const permalink = await this.fetchAfterWrite(async () => {
+        const { permalink } = await (
+          await this.fetch(
+            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+              userToken || accessToken
+            }`
+          )
+        ).json();
+        return permalink;
+      });
 
       return [
         {
@@ -881,13 +903,16 @@ export class InstagramProvider
         )
       ).json();
 
-      const { permalink } = await (
-        await this.fetch(
-          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-            userToken || accessToken
-          }`
-        )
-      ).json();
+      const permalink = await this.fetchAfterWrite(async () => {
+        const { permalink } = await (
+          await this.fetch(
+            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+              userToken || accessToken
+            }`
+          )
+        ).json();
+        return permalink;
+      });
 
       return [
         {
@@ -913,9 +938,15 @@ export class InstagramProvider
     const [accessToken, userToken] = token.split('___');
     const [commentPost] = postDetails;
 
+    // A thread follow-up replies to the previous comment; the first one
+    // comments on the post itself.
+    const endpoint = lastCommentId
+      ? `https://${type}/v20.0/${lastCommentId}/replies`
+      : `https://${type}/v20.0/${postId}/comments`;
+
     const { id: commentId } = await (
       await this.fetch(
-        `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
+        `${endpoint}?message=${encodeURIComponent(
           commentPost.message
         )}&access_token=${accessToken}`,
         {
@@ -924,14 +955,18 @@ export class InstagramProvider
       )
     ).json();
 
-    // Get the permalink from the parent post
-    const { permalink } = await (
-      await this.fetch(
-        `https://${type}/v20.0/${postId}?fields=permalink&access_token=${
-          userToken || accessToken
-        }`
-      )
-    ).json();
+    // Get the permalink from the parent post. The comment is already public, so
+    // a lookup failure must stay non-retriable to avoid duplicating it.
+    const permalink = await this.fetchAfterWrite(async () => {
+      const { permalink } = await (
+        await this.fetch(
+          `https://${type}/v20.0/${postId}?fields=permalink&access_token=${
+            userToken || accessToken
+          }`
+        )
+      ).json();
+      return permalink;
+    });
 
     return [
       {

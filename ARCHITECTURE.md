@@ -106,7 +106,10 @@ Deep tour of the libraries: `agents/libraries.md`.
    (`apps/backend/src/cors.config.ts`); keep the list there, not inline in `main.ts`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
    5 seconds → force remaining HTTP connections → `app.close()` (then Redis/Prisma).
-7. Socket.IO `IoAdapter` on the same HTTP server (`/collaboration`, `/ai-designer` namespaces).
+7. Socket.IO `IoAdapter` on the same HTTP server (`/ai-designer` namespace; its Engine.IO
+   handshake is at `/socket.io/`, or `<backend path>/socket.io/` behind a path-prefixed proxy).
+   Collaboration is a separate plain `ws` server on that HTTP server at the `/collaboration`
+   HTTP path — not a Socket.IO namespace.
 8. `await startMcp(app)` — MCP server (`@postmill-ai/nestjs-libraries/chat/start.mcp`).
 9. Global `ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })`
    — unknown DTO fields are rejected; declare new optional fields on the DTO.
@@ -122,8 +125,8 @@ Deep tour of the libraries: `agents/libraries.md`.
 13. Global filters, in registration order: `SubscriptionExceptionFilter` →
     `PostValidationExceptionFilter` → `HttpExceptionFilter`
     (`@postmill-ai/nestjs-libraries/services/exception.filter`). Additional `APP_FILTER`s from
-    `AppModule`: Sentry `FILTER`, `PROVIDER_NOT_CONFIGURED_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
-    `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
+    `AppModule`: Sentry `FILTER`, `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`,
+    `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
     runs **before** listen; fatal-missing secrets exit non-zero in production or under

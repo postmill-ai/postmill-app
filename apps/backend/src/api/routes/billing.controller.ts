@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { PaymentsService } from '@postmill-ai/nestjs-libraries/payments/payments.service';
@@ -24,6 +24,7 @@ import { Request } from 'express';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-admin.guard';
 
 @ApiTags('Billing')
 @Controller('/billing')
@@ -34,6 +35,16 @@ export class BillingController {
     private _payments: PaymentsService,
     private _cancellation: BillingCancellationService
   ) {}
+
+  // Plan grants and refunds move money / open paid capacity, so they are platform-operator
+  // operations, not tenant self-service. `@RequirePermission('billing', 'manage')` only proves
+  // the caller owns the org; it does not make them an operator. SuperAdminGuard is the
+  // structural gate; this explicit check is the in-handler defense in depth.
+  private _assertSuperAdmin(user: User) {
+    if (!user?.isSuperAdmin) {
+      throw new ForbiddenException('Super admin access required');
+    }
+  }
 
   /** Deployment + org payment configuration the billing UI branches on (no secrets). */
   @Get('/config')
@@ -184,10 +195,13 @@ export class BillingController {
 
   @Post('/refund-charges')
   @RequirePermission('billing', 'manage')
+  @UseGuards(SuperAdminGuard)
   async refundCharges(
+    @GetUserFromRequest() user: User,
     @GetOrgFromRequest() org: Organization,
     @Body() body: RefundChargesDto
   ) {
+    this._assertSuperAdmin(user);
     return this._payments.refundCharges(org.id, body.chargeIds);
   }
 
@@ -201,11 +215,13 @@ export class BillingController {
 
   @Post('/add-subscription')
   @RequirePermission('billing', 'manage')
+  @UseGuards(SuperAdminGuard)
   async addSubscription(
     @Body() body: AddSubscriptionDto,
     @GetUserFromRequest() user: User,
     @GetOrgFromRequest() org: Organization
   ) {
+    this._assertSuperAdmin(user);
     await this._subscriptionService.addSubscription(
       org.id,
       user.id,

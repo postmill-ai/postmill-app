@@ -124,6 +124,13 @@ super-admin branch to the billing path.
   org's provider cannot do answer **400 `{ code: 'PAYMENTS_UNSUPPORTED', provider, operation }`**
   (`PaymentsUnsupportedOperationFilter`). See `billing.controller.plan-change.spec.ts` for the
   deferred-downgrade (`pendingTier`) contract.
+- **Operator-only billing actions:** `POST /billing/add-subscription` (manual plan grant) and
+  `POST /billing/refund-charges` are **not tenant self-service**. Both carry `SuperAdminGuard`
+  plus an explicit `isSuperAdmin` check in the handler, on top of `billing:manage` RBAC.
+  `billing:manage` only proves the caller owns the org; plan grants and refunds require
+  `User.isSuperAdmin` (the separate admin app authenticates with the super-admin JWT in the
+  custom `auth` header). Never re-open these by removing the guard or relying on RBAC alone.
+  Regression: `billing.controller.operator-only.spec.ts`.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by
   `apps/frontend/src/components/settings/subscription/use-subscription.ts`
   (`USAGE_KEY = '/dashboard/usage'`; subscription from `GET /billing/`).
@@ -173,8 +180,7 @@ super-admin branch to the billing path.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
-- **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
-  no base vendor subscription for add-on items to ride on.
+- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
@@ -184,6 +190,10 @@ super-admin branch to the billing path.
   batch instead of blocking newer expired rows.
   A null-to-set `cancelAt` transition sends one localized transactional email to each active owner;
   duplicate snapshots and resume do not renotify. Delivery is non-fatal and billing-off sends nothing.
+- **Cancel, resume, downgrade and proration preview never create a vendor customer.** They use the
+  org's existing customer ref. Without one, cancel, resume and downgrade return 400 (`No payment
+  customer found for this organization`) and proration preview returns `{ price: 0 }`. None of them
+  calls the provider's `ensureCustomer`.
 - **Price-env changes grandfather:** a new `ADDON_*_PRICE_CENTS` value creates a new Stripe
   Price for new purchases only; existing add-on subscriptions keep the old price (migrating
   them is a manual Stripe operation). The same env value must feed both the Stripe price

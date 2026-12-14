@@ -1,6 +1,17 @@
 import { describe, it, expect } from 'vitest';
+import type { ValidationArguments } from 'class-validator';
 import { checkUploadLimit, UPLOAD_ALLOWED_MIME_TYPES } from './upload-limits';
-import { uploadMaxBytesFor } from '@postmill-ai/helpers/upload-limits.client';
+import {
+  POSTABLE_MEDIA_EXTENSIONS,
+  POSTABLE_MEDIA_MIME_TYPES,
+  UPLOAD_MIME_EXTENSIONS,
+  hasPostableMediaExtension,
+  uploadMaxBytesFor,
+} from '@postmill-ai/helpers/upload-limits.client';
+import { ValidUrlExtension } from '@postmill-ai/helpers/utils/valid.url.path';
+
+const validatePostMediaPath = (path: string) =>
+  new ValidUrlExtension().validate(path, {} as ValidationArguments);
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -110,5 +121,46 @@ describe('UPLOAD_ALLOWED_MIME_TYPES', () => {
     for (const mimetype of ['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'application/json']) {
       expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype)).toBe(true);
     }
+  });
+});
+
+describe('shared upload/post media allowlist', () => {
+  it('derives the upload allowlist from the shared extension table', () => {
+    expect([...UPLOAD_ALLOWED_MIME_TYPES].sort()).toEqual(
+      Object.keys(UPLOAD_MIME_EXTENSIONS).sort(),
+    );
+  });
+
+  it('only accepts postable extensions that uploads also allow', () => {
+    for (const mimetype of POSTABLE_MEDIA_MIME_TYPES) {
+      expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
+
+    const uploadedPostable = new Set(
+      [...POSTABLE_MEDIA_MIME_TYPES].flatMap(
+        (mime) => UPLOAD_MIME_EXTENSIONS[mime],
+      ),
+    );
+
+    expect(new Set(POSTABLE_MEDIA_EXTENSIONS)).toEqual(uploadedPostable);
+
+    for (const extension of POSTABLE_MEDIA_EXTENSIONS) {
+      expect(
+        validatePostMediaPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
+    }
+
+    // Formats the providers cannot classify (AVIF/BMP/TIFF are image-only
+    // paths, WebM/MOV never match the `.mp4` video check) stay upload-only.
+    for (const extension of ['avif', 'bmp', 'tif', 'tiff', 'webm', 'mov']) {
+      expect(
+        hasPostableMediaExtension(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
+    }
+
+    expect(validatePostMediaPath('https://example.com/file.exe')).toBe(false);
+    expect(validatePostMediaPath('https://example.com/file.pdf')).toBe(false);
   });
 });

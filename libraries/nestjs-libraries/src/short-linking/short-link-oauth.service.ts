@@ -3,6 +3,7 @@ import { randomBytes, createHash } from 'crypto';
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
+import { shortLinkAccountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 
 interface OAuthState {
   codeVerifier: string;
@@ -119,22 +120,24 @@ export class ShortLinkOAuthService {
 
     // 0.3: an OAuth re-connect of an existing config is a rotation — update the
     // (active-preferred) row in place, recomputing the fingerprint for the new
-    // tokens. `updateById` keeps the row's pinned version, so re-authing a
-    // deprecated-pinned config still works (1.4 in-place semantics); upsert stays
-    // for the first-ever connect.
-    const existingId = await this._orgShortLinkSettings.getExistingConfigId(
+    // tokens from the same inputs the manual save path uses (including the
+    // row's current custom domain). `updateById` keeps the row's pinned version,
+    // so re-authing a deprecated-pinned config still works (1.4 in-place
+    // semantics); upsert stays for the first-ever connect.
+    const existing = await this._orgShortLinkSettings.getExistingConfig(
       orgId,
       identifier,
     );
-    if (existingId) {
+    if (existing) {
       await this._orgShortLinkSettings.updateById(
         orgId,
-        existingId,
+        existing.id,
         {
           credentials,
-          accountFingerprint: this._orgShortLinkSettings.computeAccountFingerprint(
+          accountFingerprint: shortLinkAccountFingerprint(
             identifier,
             credentials,
+            existing.customDomain,
           ),
         },
         identifier,
@@ -145,6 +148,7 @@ export class ShortLinkOAuthService {
     await this._orgShortLinkSettings.upsert(orgId, identifier, {
       enabled: true,
       credentials,
+      accountFingerprint: shortLinkAccountFingerprint(identifier, credentials),
       version: pinnedVersion,
     });
 

@@ -151,12 +151,12 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     }
     if (
       (firstItems?.length ?? 0) > 1 &&
-      firstItems?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1)
+      firstItems?.some((p) => hasExtension(p?.path, 'mp4'))
     ) {
       return 'Only pictures are supported when selecting multiple items';
     } else if (
       firstItems?.length !== 1 &&
-      (firstItems?.[0]?.path?.indexOf?.('mp4') ?? -1) > -1
+      hasExtension(firstItems?.[0]?.path, 'mp4')
     ) {
       return 'You need one media';
     }
@@ -741,21 +741,28 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
+    // The publish has already been registered with TikTok. From here on a
+    // retriable failure would re-run post() and create a second publish, so the
+    // upload and status poll are wrapped in fetchAfterWrite (non-retriable).
     if (videoBuffer && upload_url) {
-      await this.fetch(upload_url, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'video/mp4',
-          'Content-Range': `bytes 0-${videoBuffer.length - 1}/${videoBuffer.length}`,
-        },
-        body: videoBuffer,
-      });
+      await this.fetchAfterWrite(() =>
+        this.fetch(upload_url, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Range': `bytes 0-${videoBuffer.length - 1}/${videoBuffer.length}`,
+          },
+          body: videoBuffer,
+        })
+      );
     }
 
-    const { url, id: videoId } = await this.uploadedVideoSuccess(
-      integration.profile!,
-      publish_id,
-      accessToken
+    const { url, id: videoId } = await this.fetchAfterWrite(() =>
+      this.uploadedVideoSuccess(
+        integration.profile!,
+        publish_id,
+        accessToken
+      )
     );
 
     return [

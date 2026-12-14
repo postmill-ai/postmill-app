@@ -54,6 +54,7 @@ describe('CommsConfigService', () => {
   let resolution: any;
   let audit: any;
   let adapter: any;
+  let orgProviderConfigs: any;
 
   beforeEach(() => {
     process.env.NEXT_PUBLIC_BACKEND_URL = 'https://backend.example';
@@ -78,6 +79,7 @@ describe('CommsConfigService', () => {
       },
       sendDirectMessage: vi.fn(),
       registerWebhook: vi.fn().mockResolvedValue(undefined),
+      unregisterWebhook: vi.fn().mockResolvedValue(undefined),
       testConnection: vi.fn().mockResolvedValue({ ok: true, extra: { botUsername: 'pm_bot' } }),
     };
     resolution = {
@@ -98,6 +100,9 @@ describe('CommsConfigService', () => {
       invalidate: vi.fn(),
     };
     audit = { record: vi.fn() };
+    orgProviderConfigs = {
+      getDecryptedConfigs: vi.fn().mockResolvedValue([]),
+    };
     const encryption = {
       encrypt: vi.fn((value: string) => `enc:${value}`),
       decrypt: vi.fn((value: string) => value.replace(/^enc:/, '')),
@@ -107,6 +112,7 @@ describe('CommsConfigService', () => {
       encryption as unknown as EncryptionService,
       resolution as ProviderResolutionService,
       audit as AuditService,
+      orgProviderConfigs,
     );
   });
 
@@ -134,6 +140,25 @@ describe('CommsConfigService', () => {
       const [item] = await service.getProviders(ORG);
       expect(item.isConfigured).toBe(false);
       expect(item.webhookUrl).toBeUndefined();
+    });
+
+    it("flags a legacy row that still points at one of the org's channel bots", async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+      repository.getByOrg.mockResolvedValue([
+        {
+          identifier: 'telegram',
+          enabled: true,
+          version: 'v1',
+          webhookToken: 'tok123',
+          credentials: `enc:${JSON.stringify({ botToken: 'channel-bot', webhookSecret: 's' })}`,
+          extraConfig: { webhookRegistered: true },
+        },
+      ]);
+      const [item] = await service.getProviders(ORG);
+      expect(item.webhookRegistered).toBe(false);
+      expect(item.webhookError).toContain('its own bot');
     });
   });
 
@@ -190,6 +215,47 @@ describe('CommsConfigService', () => {
       );
       expect(stored.webhookSecret).not.toBe('attacker');
     });
+
+    it("rejects a comms token equal to one of the org's channel bot tokens", async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'x', clientId: 'unrelated' },
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+
+      await expect(
+        service.upsert(
+          ORG,
+          'telegram',
+          { credentials: { botToken: 'channel-bot' }, enabled: true },
+          'user-1',
+        ),
+      ).rejects.toThrow(/its own bot/);
+
+      expect(repository.upsert).not.toHaveBeenCalled();
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
+    it('heals a legacy row that still stores a channel bot instead of re-registering', async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'channel-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { webhookRegistered: true },
+      });
+
+      await service.upsert(ORG, 'telegram', { enabled: false });
+
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      expect(adapter.unregisterWebhook).toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('its own bot');
+    });
   });
 
   describe('test', () => {
@@ -221,6 +287,29 @@ describe('CommsConfigService', () => {
       const extra = repository.upsert.mock.calls[0][2].extraConfig;
       expect(extra.webhookRegistered).toBe(true);
       expect(extra.webhookError).toBeUndefined();
+    });
+
+    it('heals a legacy row that still stores a channel bot instead of re-registering', async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'channel-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { webhookRegistered: false },
+      });
+
+      const result = await service.test(ORG, 'telegram');
+
+      expect(result.ok).toBe(true);
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      expect(adapter.unregisterWebhook).toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('its own bot');
     });
 
     it('returns the adapter error on failure', async () => {

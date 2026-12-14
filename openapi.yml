@@ -14809,7 +14809,6 @@ components:
           minimum: 0
         data:
           type: string
-          format: base64
           minLength: 0
           maxLength: 12582912
       required:

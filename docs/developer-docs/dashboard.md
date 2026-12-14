@@ -54,7 +54,7 @@ Dismiss anomaly uses the unified analytics endpoint: `POST /public/v1/analytics/
 
 Summary `upcomingPosts` and the `failed-posts` attention payload carry `providerName` (from `IntegrationManager.getSocialProviderName`) alongside `providerIdentifier`, so widgets label the platform rather than the raw identifier.
 
-The **Your channels** section (`widgets/channels.widget.tsx`, `channels:read`) has no `/dashboard/*` endpoint: it reads `/integrations/list` (`useIntegrationList`) and the `social` provider catalog, adds channels through the shared add-provider flow (`channels:create`), and reconnects through `GET /integrations/social/:identifier?refresh=<id>`.
+The **Your channels** section (`widgets/channels.widget.tsx`, `channels:read`) has no `/dashboard/*` endpoint: it reads `/integrations/list` (`useIntegrationList`) and the `social` provider catalog, adds channels through the shared add-provider flow (`channels:create`), and reconnects OAuth channels through `GET /integrations/social/:identifier?refresh=<id>`. Channels with a credential form (`customFields` / `isCustomFields`) have no OAuth URL, so Reconnect opens `/settings/channels` instead.
 
 ## Attention probes
 

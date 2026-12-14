@@ -21,7 +21,10 @@ import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { runSocialDelete } from '@postmill-ai/provider-kernel';
+import {
+  isMetaGraphTokenError,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
@@ -152,7 +155,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         value: string;
       }
     | undefined {
-    if (body.includes('Error validating access token')) {
+    if (isMetaGraphTokenError(body)) {
       return { type: 'refresh-token', value: 'Threads access token expired' };
     }
 
@@ -443,11 +446,16 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
-    const { permalink } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
-      )
-    ).json();
+    // The thread is already public. A failure of this lookup must not become a
+    // retriable error, or Inngest would re-run threads_publish and duplicate it.
+    const permalink = await this.fetchAfterWrite(async () => {
+      const { permalink } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
+        )
+      ).json();
+      return permalink;
+    });
 
     return { threadId, permalink };
   }

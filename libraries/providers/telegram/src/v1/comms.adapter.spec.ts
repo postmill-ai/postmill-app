@@ -117,6 +117,13 @@ describe('TelegramCommsAdapter', () => {
     });
   });
 
+  it('detaches the webhook so a legacy shared channel bot resumes polling', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, result: true }));
+    await adapter.unregisterWebhook();
+    expect(fetchMock.mock.calls[0][0]).toContain('/deleteWebhook');
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+  });
+
   it('throws on a Telegram error payload', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ ok: false, description: 'Unauthorized' }),

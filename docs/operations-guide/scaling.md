@@ -63,16 +63,26 @@ caveats:
 
 ## Collaboration and AI Designer single-instance constraint
 
-The real-time collaboration websocket (`/collaboration`) keeps a live Yjs document per room
-**in process memory** with no shared backing store. If two replicas serve clients editing
-the same document, their in-memory copies diverge and edits are silently lost. The AI Designer
-`/ai-designer` Socket.IO namespace likewise uses the in-memory adapter, and its conductor keeps
-pipeline mutexes, prompt correlation and circuit breakers in process.
+The real-time collaboration websocket keeps a live Yjs document per room **in process memory**
+with no shared backing store. If two replicas serve clients editing the same document, their
+in-memory copies diverge and edits are silently lost. It is a plain `ws` endpoint on the
+backend's HTTP server at the `/collaboration` path — not a Socket.IO namespace.
+
+The AI Designer is a Socket.IO gateway. `/ai-designer` is only the **namespace** carried in the
+handshake; the HTTP and WebSocket traffic goes to the Engine.IO path `<backend path>/socket.io/`
+(e.g. `/api/socket.io/` in the all-in-one image, whose nginx maps `/api/` to the backend, or
+`/socket.io/` when the backend is served at the origin root). A sticky-session rule written for
+`/ai-designer` never matches. The namespace likewise uses the in-memory adapter, and the
+conductor keeps pipeline mutexes, prompt correlation and circuit breakers in process.
 
 Until shared adapters/stores ship, pick one of:
 
-1. **Pin the stateful websockets to a single replica** with sticky sessions (route `/collaboration`
-   and `/ai-designer` to one dedicated backend instance), or
+1. **Pin the stateful websockets to a single replica** with sticky sessions. The public paths to
+   match at the edge are:
+   - `<backend path>/collaboration` — the plain collaboration WebSocket (e.g. `/api/collaboration`
+     in the all-in-one image, or `/collaboration` when the backend is at the origin root).
+   - `<backend path>/socket.io/` — the AI Designer's Engine.IO handshake and upgrade (e.g.
+     `/api/socket.io/`; `/socket.io/` when the backend is at the origin root).
 2. Run a single backend replica for deployments that don't need horizontal scale.
 
 ### `COLLAB_SINGLE_INSTANCE`

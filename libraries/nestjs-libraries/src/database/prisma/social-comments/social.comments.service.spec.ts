@@ -85,6 +85,85 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('getCommentReplyCapability', () => {
+    const post = {
+      releaseId: 'release-1',
+      integration: {
+        providerIdentifier: 'devto',
+        providerVersion: 'v1',
+        name: 'My Dev.to blog',
+      },
+    } as any;
+
+    it('reports unsupported when the provider advertises reply:false', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'Dev.to',
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: false, like: false },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('Dev.to');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: false,
+        channelName: 'Dev.to',
+      });
+    });
+
+    it('reports unsupported when the provider has no replyToComment method', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'Dev.to',
+        commentsCapabilities: { read: true, reply: true, like: false },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('Dev.to');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: false,
+        channelName: 'Dev.to',
+      });
+    });
+
+    it('reports supported when the provider can reply', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'X',
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: true, like: true },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('X');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: true,
+        channelName: 'X',
+      });
+    });
+  });
+
+  describe('reply dispatch capability', () => {
+    it('refuses replyToComment with a machine-readable unsupported code', async () => {
+      const provider = {
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: false, like: false },
+      };
+      repository.getCommentById = vi
+        .fn()
+        .mockResolvedValue({ postId: 'post-1', platformCommentId: 'platform-1' });
+      postsService.getPostById = vi.fn().mockResolvedValue({
+        releaseId: 'release-1',
+        integration: { providerIdentifier: 'devto', providerVersion: 'v1' },
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue(provider);
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'hi')
+      ).rejects.toMatchObject({
+        response: { code: 'comment_reply_unsupported' },
+      });
+      expect(provider.replyToComment).not.toHaveBeenCalled();
+    });
+  });
+
   describe('parseInboxFilters', () => {
     it('accepts a valid status', () => {
       const result = service.parseInboxFilters({ status: 'needs_reply' } as any);

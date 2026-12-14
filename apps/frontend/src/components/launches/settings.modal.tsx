@@ -6,6 +6,7 @@ import type { Integration } from '@prisma/client';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { Button } from '@postmill-ai/react/form/button';
 import { Slider } from '@postmill-ai/react/form/slider';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 export const Element: FC<{
@@ -35,8 +36,10 @@ export const SettingsModal: FC<{
 }> = (props) => {
   const fetch = useFetch();
   const t = useT();
+  const toaster = useToaster();
   const { onClose, integration } = props;
   const modal = useModals();
+  const [saving, setSaving] = useState(false);
   const [values, setValues] = useState(() => {
     try {
       return JSON.parse(integration?.additionalSettings || '[]');
@@ -53,15 +56,40 @@ export const SettingsModal: FC<{
     [values]
   );
   const save = useCallback(async () => {
-    await fetch(`/integrations/${integration.id}/settings`, {
-      method: 'POST',
-      body: JSON.stringify({
-        additionalSettings: JSON.stringify(values),
-      }),
-    });
+    if (saving) {
+      return;
+    }
+    setSaving(true);
+    let res: Response;
+    try {
+      res = await fetch(`/integrations/${integration.id}/settings`, {
+        method: 'POST',
+        body: JSON.stringify({
+          additionalSettings: JSON.stringify(values),
+        }),
+      });
+    } catch {
+      toaster.show(
+        t('failed_to_update_settings', 'Failed to update settings'),
+        'warning'
+      );
+      setSaving(false);
+      return;
+    }
+    if (!res.ok) {
+      // The shared fetch resolves on 4xx/5xx — surface the server message and
+      // keep the dialog (and the user's edits) intact.
+      toaster.show(
+        (await res.json().catch(() => null))?.message ||
+          t('failed_to_update_settings', 'Failed to update settings'),
+        'warning'
+      );
+      setSaving(false);
+      return;
+    }
     modal.closeAll();
     onClose();
-  }, [values, integration, fetch, modal, onClose]);
+  }, [saving, values, integration, fetch, modal, onClose, toaster, t]);
   return (
     <div>
       <div className="mt-[16px]">
@@ -75,7 +103,9 @@ export const SettingsModal: FC<{
       </div>
 
       <div className="my-[16px] flex gap-[10px]">
-        <Button onClick={save}>{t('save', 'Save')}</Button>
+        <Button onClick={save} loading={saving} disabled={saving}>
+          {t('save', 'Save')}
+        </Button>
       </div>
     </div>
   );

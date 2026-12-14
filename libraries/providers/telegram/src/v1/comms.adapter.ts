@@ -104,6 +104,13 @@ export class TelegramCommsAdapter implements CommsCapability {
     });
   }
 
+  // Self-heal a legacy row whose bot is also a posting-channel bot: remove the
+  // comms webhook so the channel's getUpdates can resume. Comms stops receiving
+  // inbound until the org reconnects with a dedicated bot.
+  async unregisterWebhook(): Promise<void> {
+    await this._api('deleteWebhook');
+  }
+
   async testConnection() {
     try {
       const me = await this._api('getMe');
