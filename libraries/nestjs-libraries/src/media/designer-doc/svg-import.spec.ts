@@ -11,15 +11,30 @@ import { pathBounds } from './path-geometry';
 const box = { x: 100, y: 100, width: 200, height: 200 };
 
 describe('parseSvgDocument', () => {
-  it('reads the viewBox, and falls back to width/height', () => {
+  it('reads the viewBox — including a nonzero origin — and falls back to width/height', () => {
     expect(parseSvgDocument('<svg viewBox="0 0 24 24"></svg>').viewBox).toEqual({
+      minX: 0,
+      minY: 0,
+      width: 24,
+      height: 24,
+    });
+    expect(parseSvgDocument('<svg viewBox="100 50 24 24"></svg>').viewBox).toEqual({
+      minX: 100,
+      minY: 50,
       width: 24,
       height: 24,
     });
     expect(parseSvgDocument('<svg width="48" height="32"></svg>').viewBox).toEqual({
+      minX: 0,
+      minY: 0,
       width: 48,
       height: 32,
     });
+    // A malformed origin must fall back to width/height instead of carrying a
+    // NaN into the import translation.
+    expect(
+      parseSvgDocument('<svg viewBox="x 0 24 24" width="48" height="32"></svg>').viewBox
+    ).toEqual({ minX: 0, minY: 0, width: 48, height: 32 });
     expect(parseSvgDocument('<svg></svg>').viewBox).toBeNull();
   });
 
@@ -70,6 +85,182 @@ describe('parseSvgDocument', () => {
       '<svg><rect width="9" height="9" fill="url(#grad)"/></svg>'
     ).shapes;
     expect(shape.fill).toBeUndefined();
+  });
+
+  it('does not import shapes inside comments', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <!-- <rect width="9" height="9"/> -->
+      <!-- commented <circle cx="5" cy="5" r="4"/> out -->
+      <rect width="5" height="5"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+  });
+
+  it('skips the whole subtree of non-rendered containers', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <defs>
+        <rect width="9" height="9"/>
+        <g><circle cx="5" cy="5" r="4"/></g>
+      </defs>
+      <clipPath id="c"><rect width="9" height="9"/></clipPath>
+      <mask id="m"><rect width="9" height="9"/></mask>
+      <symbol id="s"><rect width="9" height="9"/></symbol>
+      <rect width="5" height="5"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+    // The defined symbol is still disclosed; its children are not imported.
+    expect(result.skipped).toContain('symbol');
+  });
+
+  it('ignores markup in CDATA and processing instructions', () => {
+    const svg = `<?xml version="1.0"?>
+      <svg viewBox="0 0 10 10">
+        <![CDATA[<rect width="9" height="9"/>]]>
+        <rect width="5" height="5"/>
+      </svg>`;
+    expect(parseSvgDocument(svg).shapes).toHaveLength(1);
+  });
+
+  it('never treats script content as markup', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <script><![CDATA[ const markup = '<rect width="9" height="9"/>'; ]]></script>
+      <rect width="5" height="5"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 5,
+      maxY: 5,
+    });
+  });
+
+  it('does not end a tag at a > inside a quoted attribute value', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="9" height="9" data-label="a > b"/></svg>'
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
+  });
+
+  it('does not treat a < inside a quoted attribute value as markup', () => {
+    const [shape] = parseSvgDocument(
+      '<svg><rect width="9" height="9" data-label="a < b"/></svg>'
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
+  });
+
+  it('keeps an apostrophe inside a quoted attribute value', () => {
+    // Only a quote after `=` opens quote state, but a value that does open it
+    // must still tolerate both quote characters and `>`.
+    const [shape] = parseSvgDocument(
+      `<svg><rect width="9" height="9" data-label="it's > fine"/></svg>`
+    ).shapes;
+    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
+  });
+
+  it('keeps visible siblings when non-rendered text contains a bare <', () => {
+    // A `<` in title/desc text is not markup. The scanner used to consume the
+    // container's own closing tag, so the hidden frame never closed and every
+    // later sibling was silently dropped (with an empty `skipped` list). An
+    // apostrophe after the bare `<` used to open the scanner's quote state and
+    // run to EOF, dropping the closing tag just the same.
+    for (const text of ['2 < 3', 'use <b here', "2 < 3 it's fine"]) {
+      const svg = `<svg viewBox="0 0 10 10">
+        <rect width="5" height="5"/>
+        <desc>${text}</desc>
+        <circle cx="5" cy="5" r="4"/>
+      </svg>`;
+      const result = parseSvgDocument(svg);
+      expect(result.shapes).toHaveLength(2);
+      // Nothing visible was dropped, so there is nothing to disclose.
+      expect(result.skipped).toEqual([]);
+    }
+    const titled = parseSvgDocument(
+      '<svg viewBox="0 0 10 10"><title>a < b</title><rect width="5" height="5"/></svg>'
+    );
+    expect(titled.shapes).toHaveLength(1);
+  });
+
+  it('keeps visible siblings when non-rendered text has < = and an unmatched quote', () => {
+    // A prose `<` followed by `=` and an opening quote must stay text even when
+    // the `<` is immediately followed by a name. Treating the quote as an
+    // attribute value runs the tag scan to EOF, so the container never closes
+    // and every later sibling is dropped without a `skipped` entry.
+    for (const text of ['a < b = "c', 'a <b = "c', 'a <b c = "d']) {
+      const svg = `<svg viewBox="0 0 10 10">
+        <rect width="5" height="5"/>
+        <desc>${text}</desc>
+        <circle cx="5" cy="5" r="4"/>
+      </svg>`;
+      const result = parseSvgDocument(svg);
+      expect(result.shapes).toHaveLength(2);
+      // Nothing visible was dropped, so there is nothing to disclose.
+      expect(result.skipped).toEqual([]);
+    }
+  });
+
+  it('still hides a shape that follows a bare < in non-rendered text', () => {
+    const svg = `<svg viewBox="0 0 10 10">
+      <desc>2 <rect width="9" height="9"/></desc>
+      <circle cx="5" cy="5" r="4"/>
+    </svg>`;
+    const result = parseSvgDocument(svg);
+    // Only the visible circle imports; the rect is inside the non-rendered desc.
+    expect(result.shapes).toHaveLength(1);
+    const bounds = pathBounds(result.shapes[0].nodes);
+    expect(bounds?.minX).toBeCloseTo(1, 6);
+    expect(bounds?.minY).toBeCloseTo(1, 6);
+    expect(bounds?.maxX).toBeCloseTo(9, 6);
+    expect(bounds?.maxY).toBeCloseTo(9, 6);
+  });
+
+  it('scans a 40k-character unclosed tag in linear time', () => {
+    // There is no `>` anywhere after the opening `<svg>`; a scanner that
+    // retries from every `<` rescans the tail and takes hundreds of ms.
+    const svg = `<svg viewBox="0 0 10 10">${'<rect '.repeat(6_700)}`;
+    expect(svg.length).toBeGreaterThanOrEqual(40_000);
+    const started = performance.now();
+    expect(parseSvgDocument(svg).shapes).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it('scans bare < text in linear time', () => {
+    // Resuming at the inner `<` must not rescan the tail from the original
+    // `<`: each character is visited at most twice.
+    const svg = `<svg viewBox="0 0 10 10">${'<a <'.repeat(10_000)}`;
+    expect(svg.length).toBeGreaterThanOrEqual(40_000);
+    const started = performance.now();
+    expect(parseSvgDocument(svg).shapes).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it('scans deeply nested containers in linear time', () => {
+    // A well-formed close matches the top frame. Rebuilding the open-frame
+    // name list on every close made the parse quadratic: 22,857 nested groups
+    // (160k characters) took about 1.9 s. The name index keeps it linear.
+    const depth = 22_857;
+    const svg = `<svg viewBox="0 0 10 10">${'<g>'.repeat(depth)}<rect width="5" height="5"/>${'</g>'.repeat(depth)}</svg>`;
+    expect(svg.length).toBeGreaterThanOrEqual(160_000);
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(result.skipped).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(400);
   });
 
   it('applies a transform on the shape itself', () => {
@@ -190,6 +381,34 @@ describe('svgToPathElements', () => {
     // Scaled 2× (200px box / 100 viewBox) and anchored at the box origin.
     expect(elements[0].x).toBeCloseTo(100, 3);
     expect(elements[0].width).toBeCloseTo(20, 3);
+  });
+
+  it('anchors a shape to a nonzero viewBox origin', () => {
+    // The rectangle exactly fills a viewport that starts at (100,100), so it
+    // must fill the fitted box just like equivalent zero-origin artwork.
+    const svg =
+      '<svg viewBox="100 100 100 100"><rect x="100" y="100" width="100" height="100"/></svg>';
+    const { elements } = svgToPathElements(svg, box);
+    expect(elements).toHaveLength(1);
+    expect(elements[0].x).toBeCloseTo(100, 3);
+    expect(elements[0].y).toBeCloseTo(100, 3);
+    expect(elements[0].width).toBeCloseTo(200, 3);
+    expect(elements[0].height).toBeCloseTo(200, 3);
+  });
+
+  it('keeps shapes in the right places inside a negative-origin viewBox', () => {
+    const svg = `<svg viewBox="-50 -50 100 100">
+      <rect x="-50" y="-50" width="10" height="10"/>
+      <rect x="40" y="40" width="10" height="10"/>
+    </svg>`;
+    const { elements } = svgToPathElements(svg, box);
+    expect(elements).toHaveLength(2);
+    // Scaled 2× inside the 200px box; the top-left square sits at the box
+    // origin and the bottom-right square at its far corner.
+    expect(elements[0].x).toBeCloseTo(100, 3);
+    expect(elements[0].y).toBeCloseTo(100, 3);
+    expect(elements[1].x).toBeCloseTo(280, 3);
+    expect(elements[1].y).toBeCloseTo(280, 3);
   });
 
   it('scales uniformly, so nothing is distorted by a non-square box', () => {
