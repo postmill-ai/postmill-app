@@ -83,6 +83,7 @@ import { MAX_AI_DESIGNER_ATTACHMENTS } from '@postmill-ai/helpers/utils/ai-desig
 import {
   AiDesignerBusyError,
   AiDesignerValidationException,
+  aiDesignerFailureKind,
   aiDesignerFailureLog,
   aiDesignerFailureText,
 } from './failure-recovery';
@@ -5772,7 +5773,9 @@ export class AiDesignerConductorService {
         AiDesignerConductorService.name
       );
       notes.push(
-        "the revision's previews could not be added to your file library — the design itself is saved"
+        aiDesignerFailureKind(err) === 'storage_quota'
+          ? "the revision's previews could not be added to your file library because the workspace's hosted storage limit was reached — the design itself is saved; free up space or upgrade the plan to add it to Files"
+          : "the revision's previews could not be added to your file library — the design itself is saved"
       );
     }
     if (deliveryPreviews) render = { ...render, outputPreviews: deliveryPreviews };
