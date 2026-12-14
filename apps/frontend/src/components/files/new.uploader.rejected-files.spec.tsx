@@ -94,6 +94,8 @@ vi.mock('@uppy/core', () => {
       this.files = {};
     }
 
+    cancelAll = vi.fn();
+
     // Mirrors the parts of Uppy's upload run this hook depends on: run the
     // pre-processors for the queued files, then the uploader, then `complete`.
     // A pre-processor rejection is the whole-run error Uppy emits in `upload()`.
