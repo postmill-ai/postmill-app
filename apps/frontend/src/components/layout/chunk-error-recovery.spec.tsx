@@ -110,4 +110,18 @@ describe('ChunkErrorRecovery', () => {
 
     expect(reload).not.toHaveBeenCalled();
   });
+
+  it('does not reload when the once-per-session guard cannot be persisted', () => {
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('Site data is blocked', 'SecurityError');
+      },
+    });
+    render(<ChunkErrorRecovery />);
+
+    expect(() => window.dispatchEvent(rejectionEvent(chunkError()))).not.toThrow();
+
+    expect(reload).not.toHaveBeenCalled();
+  });
 });
