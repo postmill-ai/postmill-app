@@ -556,4 +556,101 @@ describe('useUppyUploader queued batch locking', () => {
     expect(uppy.getState().files[id]).toBeUndefined();
     expect(lastLock()).toBe(false);
   });
+
+  it('keeps onEnd pending while a second Transloadit batch is queued during a save', async () => {
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    let firstCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      firstCompletion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: firstId, name: 'a.png' }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    const secondId = addFile(uppy, 'b.png');
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('a.png')));
+      await firstCompletion;
+    });
+    expect(onEnd).not.toHaveBeenCalled();
+
+    let secondCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      secondCompletion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: secondId, name: 'b.png', order: 1 }])
+      );
+      await Promise.resolve();
+    });
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.saveRequests[1].resolve(okResponse(savedMedia('b.png')));
+      await secondCompletion;
+    });
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps onEnd pending while a second local batch is queued', async () => {
+    h.transloadit = [];
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    const secondId = addFile(uppy, 'b.png');
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete([{ id: firstId, name: 'a.png' }]));
+    });
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete([{ id: secondId, name: 'b.png' }]));
+    });
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps onEnd pending until every overlapping save has settled', async () => {
+    const { uppy, onEnd } = renderUploader();
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    let firstCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      firstCompletion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: firstId, name: 'a.png' }])
+      );
+      await Promise.resolve();
+    });
+
+    const secondId = addFile(uppy, 'b.png');
+    let secondCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      secondCompletion = uppy.emit(
+        'complete',
+        transloaditComplete([{ id: secondId, name: 'b.png', order: 1 }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(2);
+
+    await act(async () => {
+      h.saveRequests[1].resolve(okResponse(savedMedia('b.png')));
+      await secondCompletion;
+    });
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('a.png')));
+      await firstCompletion;
+    });
+    expect(onEnd).toHaveBeenCalledTimes(1);
+  });
 });

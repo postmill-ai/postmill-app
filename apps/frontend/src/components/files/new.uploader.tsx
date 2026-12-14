@@ -294,6 +294,11 @@ export function useUppyUploader(props: {
     // A completion keeps this count raised while its `/files/save-media` calls
     // and host callbacks run, so an overlapping batch cannot unlock it.
     let pendingSettlements = 0;
+    // `onEnd` is the host's "uploading finished" signal: the composer uses it to
+    // clear its loading flag. It must follow the same idle boundary as the lock,
+    // so a completion cannot end the host's loading state while a second batch
+    // is still queued or saving.
+    let awaitingEnd = false;
 
     const settleFiles = (fileIds: Iterable<string>) => {
       for (const fileId of fileIds) pendingFileIds.delete(fileId);
@@ -336,6 +341,10 @@ export function useUppyUploader(props: {
       if (pendingFileIds.size > 0) return;
 
       setLockedRef.current(false);
+      if (awaitingEnd) {
+        awaitingEnd = false;
+        callbacksRef.current.onEnd();
+      }
     };
 
     const removeSuccessfulFiles = (fileIds: string[]) => {
@@ -448,6 +457,7 @@ export function useUppyUploader(props: {
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
       pendingFileIds.add(file.id);
+      awaitingEnd = true;
       setLockedRef.current(true);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
@@ -476,7 +486,6 @@ export function useUppyUploader(props: {
           }
         }, 0);
       }
-      callbacksRef.current.onEnd();
     });
     uppy.on('upload-start', () => {
       callbacksRef.current.onStart();
@@ -487,6 +496,7 @@ export function useUppyUploader(props: {
       // The failed file stayed visible for retry and was already settled from
       // its original batch; the retry is a new transfer that holds the lock.
       pendingFileIds.add(file.id);
+      awaitingEnd = true;
       setLockedRef.current(true);
     });
     uppy.on('upload-error', async (file, error, response) => {
@@ -528,7 +538,6 @@ export function useUppyUploader(props: {
         // but its batch has settled and it no longer holds the composer lock.
         settleFiles((result.failed ?? []).map((file) => file.id));
 
-        callbacksRef.current.onEnd();
         // Sort results by original add order to maintain file sequence
         const sortedSuccessful = [...result.successful].sort((a, b) => {
           const orderA = +((a.meta as any)?.addedOrder ?? 0);
