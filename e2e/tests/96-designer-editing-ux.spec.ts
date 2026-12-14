@@ -2846,17 +2846,24 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
     .getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
   const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
+  const layersItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
   await moreMenus.click();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   // Hovering a section label inside the single mobile overflow sheet must not
   // close the sheet before the Layers click lands.
   await page.getByRole('menu').getByText('Insert', { exact: true }).hover();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
-  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  // Wait for the item explicitly rather than relying on the click's own
+  // actionability check (KAN-301).
+  await expect(layersItem).toBeVisible();
+  await layersItem.click();
   await expect(page.getByRole('region', { name: 'Layers', exact: true })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  await moreMenus.click();
+  // The overflow must be fully settled after the first open/close cycle before
+  // the second toggle.
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
+  await expect(layersItem).toBeVisible();
+  await layersItem.click();
   await expect(page.getByRole('region', { name: 'Layers', exact: true })).toHaveCount(0);
 });
 
