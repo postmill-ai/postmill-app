@@ -1,0 +1,378 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A batch can outlive the Files page or media picker. The Uppy instance still
+// saves its rows, so the completion has to name the destination even though
+// the component that started it is gone.
+const h = vi.hoisted(() => ({
+  instances: [] as any[],
+  fetch: null as any,
+  transloadit: [] as string[],
+  folderId: null as string | null,
+  folderName: null as string | null,
+  folderHref: null as string | null,
+  toasts: [] as any[][],
+}));
+
+vi.mock('@uppy/core', () => {
+  class FakeUppy {
+    handlers = new Map<string, ((...args: any[]) => any)[]>();
+    files: Record<string, any> = {};
+    counter = 0;
+
+    constructor() {
+      h.instances.push(this);
+    }
+
+    addPreProcessor() {}
+    use() {}
+    once() {}
+    setOptions() {}
+    setFileMeta() {}
+    setFileState() {}
+    log() {}
+    info() {}
+    iteratePlugins() {
+      return [];
+    }
+
+    on(event: string, handler: (...args: any[]) => any) {
+      const list = this.handlers.get(event) || [];
+      list.push(handler);
+      this.handlers.set(event, list);
+      return this;
+    }
+
+    emit(event: string, ...args: any[]) {
+      return Promise.all(
+        (this.handlers.get(event) || []).map((handler) => handler(...args))
+      );
+    }
+
+    getFiles() {
+      return Object.values(this.files);
+    }
+
+    getState() {
+      return { files: this.files, info: [] };
+    }
+
+    addFile(file: any) {
+      const id = file.id || `file-${++this.counter}`;
+      const stored = { ...file, id };
+      this.files[id] = stored;
+      this.emit('file-added', stored);
+      return id;
+    }
+
+    removeFile(id: string) {
+      delete this.files[id];
+    }
+
+    clear() {
+      this.files = {};
+    }
+
+    cancelAll() {
+      this.files = {};
+    }
+  }
+
+  return { default: FakeUppy, BasePlugin: class {} };
+});
+
+vi.mock('@uppy/compressor', () => ({
+  default: class Compressor {
+    prepareUpload() {}
+  },
+}));
+vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
+vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
+  getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
+}));
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => ({
+    backendUrl: 'http://backend.test',
+    disableImageCompression: true,
+    transloadit: h.transloadit,
+  }),
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({
+    show: (...args: any[]) => {
+      h.toasts.push(args);
+    },
+  }),
+}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+    vars
+      ? Object.entries(vars).reduce(
+          (text, [key, value]) => text.replace(`{{${key}}}`, String(value)),
+          fallback
+        )
+      : fallback,
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => h.fetch,
+}));
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: (selector: (state: any) => any) =>
+    selector({ setLocked: () => undefined }),
+}));
+
+import { useUppyUploader } from './new.uploader';
+
+const limits = {
+  maxBytes: 1024 ** 3,
+  image: { maxBytes: 50 * 1024 ** 2 },
+  video: { maxBytes: 1024 ** 3 },
+  audio: { maxBytes: 50 * 1024 ** 2 },
+  document: { maxBytes: 50 * 1024 ** 2 },
+};
+
+const response = (body: unknown) => ({
+  ok: true,
+  json: async () => body,
+});
+
+const rendered = (active = true) => {
+  const onUploadSuccess = vi.fn();
+  const onFileUploadSuccess = vi.fn();
+  const hook = renderHook(
+    ({ active: isActive }: { active: boolean }) =>
+      useUppyUploader({
+        onUploadSuccess,
+        onFileUploadSuccess,
+        onStart: vi.fn(),
+        onEnd: vi.fn(),
+        allowedFileTypes: 'image/*',
+        folderId: h.folderId,
+        folderName: h.folderName,
+        folderHref: h.folderHref,
+        active: isActive,
+      }),
+    { initialProps: { active } }
+  );
+  return {
+    ...hook,
+    uppy: h.instances[h.instances.length - 1],
+    onUploadSuccess,
+    onFileUploadSuccess,
+  };
+};
+
+const queue = (uppy: any, name: string) => {
+  let id = '';
+  act(() => {
+    id = uppy.addFile({ name, size: 10, type: 'image/png' });
+  });
+  return id;
+};
+
+const localComplete = (id: string, name: string, folderId: string | null) => ({
+  successful: [
+    {
+      id,
+      meta: { addedOrder: '0' },
+      response: {
+        body: { id: `media-${name}`, name, folderId },
+      },
+    },
+  ],
+  failed: [],
+});
+
+const transloaditComplete = (id: string, name: string) => ({
+  successful: [
+    {
+      id,
+      meta: { addedOrder: '0' },
+      response: { body: { Location: `https://cdn.test/${name}` } },
+    },
+  ],
+  failed: [],
+  transloadit: [
+    {
+      results: {
+        optimized: [
+          {
+            url: `https://cdn.test/${name}`,
+            name,
+            user_meta: { addedOrder: '0' },
+          },
+        ],
+      },
+    },
+  ],
+});
+
+beforeEach(() => {
+  h.instances = [];
+  h.transloadit = [];
+  h.folderId = null;
+  h.folderName = null;
+  h.folderHref = null;
+  h.toasts = [];
+  h.fetch = vi.fn((url: string, init?: any) => {
+    if (url === '/files/limits') return Promise.resolve(response(limits));
+    if (url === '/files/save-media') {
+      const body = JSON.parse(init?.body ?? '{}');
+      return Promise.resolve(
+        response({
+          id: `media-${body.name}`,
+          name: body.name,
+          path: `/uploads/${body.name}`,
+          folderId: h.folderId,
+        })
+      );
+    }
+    return Promise.resolve(response({}));
+  });
+});
+
+afterEach(cleanup);
+
+describe('useUppyUploader when its host unmounts mid-batch', () => {
+  it('hands a completed batch to a mounted host without a notice', async () => {
+    const { uppy, onUploadSuccess } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toasts).toHaveLength(0);
+  });
+
+  it('treats a closed picker as gone even though its component stays mounted', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const { uppy, onUploadSuccess, rerender } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    rerender({ active: false });
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”.',
+        'success',
+        '/files/Brand%20assets/Logos',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('names the folder in a sticky notice when the page is already gone', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const { uppy, onUploadSuccess, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”.',
+        'success',
+        '/files/Brand%20assets/Logos',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('names All Files when the saved row landed at the root', async () => {
+    const { uppy, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', null));
+    });
+
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “All Files”.',
+        'success',
+        '/files',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('covers the Transloadit save path without calling stale per-file callbacks', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
+    const { uppy, onUploadSuccess, onFileUploadSuccess, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(h.fetch).toHaveBeenCalledWith('/files/save-media', expect.anything());
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets”.',
+        'success',
+        '/files/Brand%20assets',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('stays quiet when every save was refused (no saved row id)', async () => {
+    const { uppy, onUploadSuccess, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [
+          {
+            id,
+            meta: { addedOrder: '0' },
+            response: { body: { error: 'Quota exceeded' } },
+          },
+        ],
+        failed: [],
+      });
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toHaveLength(0);
+  });
+});

@@ -10,6 +10,13 @@ type ToasterEvent = {
   /** Optional action link rendered after the text (e.g. "Open settings"). */
   href?: string;
   hrefLabel?: string;
+  /**
+   * Leave the toast up until the user dismisses it. Use for a result whose
+   * only record would otherwise be a passive list row (for example files saved
+   * after the Files page or media picker closed), where a 4-second toast is
+   * easy to miss.
+   */
+  sticky?: boolean;
 };
 
 class ToasterEmitter extends EventTarget {
@@ -28,31 +35,41 @@ export const Toaster = () => {
   );
   const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
   const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
+  const [toasterSticky, setToasterSticky] = useState(false);
+  const clearHideTimer = useCallback(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }, []);
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel } = params;
+      const { text, type, href, hrefLabel, sticky } = params;
       setToasterText(text);
       setToasterType(type || 'success');
       setToasterHref(href);
       setToasterHrefLabel(hrefLabel);
+      setToasterSticky(!!sticky);
       setShowToaster(true);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
+      clearHideTimer();
+      if (!sticky) {
+        timeoutRef.current = setTimeout(() => {
+          setShowToaster(false);
+          timeoutRef.current = null;
+        }, 4200);
       }
-      timeoutRef.current = setTimeout(() => {
-        setShowToaster(false);
-        timeoutRef.current = null;
-      }, 4200);
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
+      clearHideTimer();
     };
-  }, []);
+  }, [clearHideTimer]);
+  const dismiss = useCallback(() => {
+    clearHideTimer();
+    setShowToaster(false);
+  }, [clearHideTimer]);
   if (!showToaster) {
     return <></>;
   }
@@ -103,6 +120,31 @@ export const Toaster = () => {
           {toasterHrefLabel || toasterHref}
         </a>
       )}
+      {toasterSticky && (
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label="Dismiss"
+          title="Dismiss"
+          className="shrink-0 rounded p-[2px] text-textColor/70 hover:text-textColor focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 6l12 12M18 6L6 18"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      )}
       <svg
         xmlns="http://www.w3.org/2000/svg"
         width="60"
@@ -152,13 +194,23 @@ export const Toaster = () => {
 };
 export const useToaster = () => {
   return {
-    show: useCallback((text: string, type?: 'success' | 'warning', href?: string, hrefLabel?: string) => {
-      toaster.show({
-        text,
-        type,
-        href,
-        hrefLabel,
-      });
-    }, []),
+    show: useCallback(
+      (
+        text: string,
+        type?: 'success' | 'warning',
+        href?: string,
+        hrefLabel?: string,
+        sticky = false
+      ) => {
+        toaster.show({
+          text,
+          type,
+          href,
+          hrefLabel,
+          sticky,
+        });
+      },
+      []
+    ),
   };
 };

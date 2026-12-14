@@ -156,7 +156,12 @@ vi.mock('@postmill-ai/frontend/components/files/file-manager', () => ({
     return (
       <div>
         <span data-testid="my-files-refresh-key">{refreshKey}</span>
-        <button data-testid="choose-folder" onClick={() => onFolderChange('folder-1')} />
+        <button
+          data-testid="choose-folder"
+          onClick={() =>
+            onFolderChange('folder-1', 'Brand assets / Logos', '/files/Brand%20assets/Logos')
+          }
+        />
         <button
           data-testid="my-file"
           draggable={!!onFileDragStart}
@@ -542,8 +547,12 @@ describe('MediaSelectorModal uploads', () => {
   it('keeps the selected folder in the shared uploader', () => {
     render(<MediaSelectorModal open onClose={noop} />);
     expect(mockUploaderProps.current.folderId).toBeNull();
+    expect(mockUploaderProps.current.folderName).toBeNull();
+    expect(mockUploaderProps.current.folderHref).toBe('/files');
     fireEvent.click(screen.getByTestId('choose-folder'));
     expect(mockUploaderProps.current.folderId).toBe('folder-1');
+    expect(mockUploaderProps.current.folderName).toBe('Brand assets / Logos');
+    expect(mockUploaderProps.current.folderHref).toBe('/files/Brand%20assets/Logos');
   });
 
   it('shows processing immediately and replaces it after the asynchronous thumbnail arrives', async () => {

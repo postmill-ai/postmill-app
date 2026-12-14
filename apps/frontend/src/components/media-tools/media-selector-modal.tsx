@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { StockAudio } from './stock-audio';
 import { StockPhotos } from './stock-photos';
@@ -249,7 +249,17 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const [activeTab, setActiveTab] = useState<string>(tabs[0]);
   const [selection, setSelection] = useState<MediaSelectorItem[]>([]);
   const [myFilesFolderId, setMyFilesFolderId] = useState<string | null>(null);
+  const [myFilesFolderName, setMyFilesFolderName] = useState<string | null>(null);
+  const [myFilesFolderHref, setMyFilesFolderHref] = useState('/files');
   const [myFilesRefreshKey, setMyFilesRefreshKey] = useState(0);
+  const handleMyFilesFolderChange = useCallback(
+    (folderId: string | null, folderName: string | null, folderHref: string) => {
+      setMyFilesFolderId(folderId);
+      setMyFilesFolderName(folderName);
+      setMyFilesFolderHref(folderHref);
+    },
+    []
+  );
   const [processingVideos, setProcessingVideos] = useState<Record<string, FileItem>>({});
   const [isResolving, setIsResolving] = useState(false);
   const [isMediaDragging, setIsMediaDragging] = useState(false);
@@ -278,6 +288,9 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const uppy = useUppyUploader({
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     folderId: myFilesFolderId,
+    folderName: myFilesFolderName,
+    folderHref: myFilesFolderHref,
+    active: open,
     preserveFilesOnError: true,
     validateBeforeAdd: true,
     onUploadSuccess: () => {},
@@ -647,7 +660,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
                 onFileDragStart={onMediaDragStart
                   ? (file, event) => startMediaDrag(mediaItemFromFileSelection(file), event)
                   : undefined}
-                onFolderChange={setMyFilesFolderId}
+                onFolderChange={handleMyFilesFolderChange}
                 refreshKey={myFilesRefreshKey}
                 sidebarMode="drawer"
                 lockedType={lockedKind}
