@@ -51,6 +51,15 @@ const ALLOWED_DATA_URL_MIME_TYPES = new Set([
 ]);
 const MAX_DATA_URL_MEDIA_BYTES = 512 * 1024 * 1024;
 
+// Pre-flight floor for the hosted-storage meter. A generated asset (or the
+// 512×512 gradient fallback, which encodes at ~14 KB) cannot be stored in less
+// than this, so a near-cap org with only a few KB of headroom is refused BEFORE
+// the image provider is billed. It is deliberately a FLOOR, not a prediction:
+// the real artifact size is still enforced at save time. A one-byte probe read
+// "headroom" for every org below the cap, so the paid generation ran, the
+// import was refused, and the retry billed a second generation for nothing.
+const MIN_STORED_ASSET_BYTES = 16 * 1024;
+
 // Aspect class → composition framing sentence for the image model.
 const ASPECT_COMPOSITION: Record<AssetAspect, string> = {
   wide: 'Wide 16:9 composition.',
@@ -143,6 +152,16 @@ const FALLBACK_GRADIENT_SIZE: Record<AssetAspect, { width: number; height: numbe
 
 class ReferenceResolutionError extends Error {}
 
+/**
+ * Per-dispatch storage signal. A quota refusal is run-wide evidence — an
+ * identical second generation, a stock import or the gradient write hit the
+ * same meter — so it is recorded here, not per slot, and reported to the
+ * conductor as `storageFull`.
+ */
+interface AssetResolveOutcome {
+  storageRefused: boolean;
+}
+
 type AssetNeed = AssetNeedRequest;
 
 interface AssetRequestInput {
@@ -232,42 +251,53 @@ export class AiDesignerAssetService implements OnModuleInit {
       );
     }
 
+    const assets: Record<string, AssetResult> = {};
+
     // Icons inline as SVG and write no File, so they survive a full hosted
     // meter. Every other kind (generate/stock/vector/gradient) has to import
-    // or write an artifact; at the cap that import is refused after the
-    // provider has already been paid. Skip those needs entirely and report
-    // why, so the conductor can name storage in its degradation note.
-    const hasStorageWritingNeeds = assetNeeds.some(
+    // or write an artifact; near the cap that import is refused after the
+    // provider has already been paid. Probe with the smallest artifact this
+    // pipeline can plausibly store, so the whole near-cap band is skipped —
+    // not just the exact-cap case a one-byte probe catches.
+    const storageWritingNeeds = assetNeeds.filter(
       (need) => need.kind !== 'icon'
     );
     const storageFull =
-      hasStorageWritingNeeds &&
-      !(await this._storageService.hasHostedStorageHeadroom(orgId));
+      storageWritingNeeds.length > 0 &&
+      !(await this._storageService.hasHostedStorageHeadroom(
+        orgId,
+        MIN_STORED_ASSET_BYTES
+      ));
     if (storageFull) {
       this._logger.warn(
-        `Workspace storage is full; skipping generation/import for ${assetNeeds.filter((need) => need.kind !== 'icon').length} asset need(s).`
+        `Workspace storage has less than ${MIN_STORED_ASSET_BYTES} bytes of headroom; skipping generation/import for ${storageWritingNeeds.length} asset need(s).`
       );
     }
 
-    const assets: Record<string, AssetResult> = {};
+    const outcome: AssetResolveOutcome = { storageRefused: false };
 
     await Promise.all(
       assetNeeds.map(async (need) => {
         if (storageFull && need.kind !== 'icon') return;
         const result = payload.regenerate
-          ? await this.regenerateForSlot(orgId, need, signal, sessionId)
-          : await this._resolveAsset(orgId, need, false, signal, sessionId);
+          ? await this.regenerateForSlot(orgId, need, signal, sessionId, outcome)
+          : await this._resolveAsset(orgId, need, false, signal, sessionId, outcome);
         if (result) {
           assets[assetKey(need.slotId, need.aspect)] = result;
         }
       })
     );
 
+    // `storageRefused` covers a refusal discovered mid-run (the meter was
+    // already full for this artifact, or another need consumed the headroom):
+    // the conductor still has to name storage instead of a generic miss.
+    const storageUnavailable = storageFull || outcome.storageRefused;
+
     return {
       content: JSON.stringify({
         type: 'assets',
         assets,
-        ...(storageFull ? { storageFull: true } : {}),
+        ...(storageUnavailable ? { storageFull: true } : {}),
       }),
       workflow_complete: false,
     };
@@ -284,9 +314,10 @@ export class AiDesignerAssetService implements OnModuleInit {
     orgId: string,
     need: AssetNeed,
     signal?: AbortSignal,
-    sessionId?: string
+    sessionId?: string,
+    outcome?: AssetResolveOutcome
   ): Promise<AssetResult | null> {
-    return this._resolveAsset(orgId, need, true, signal, sessionId);
+    return this._resolveAsset(orgId, need, true, signal, sessionId, outcome);
   }
 
   private async _resolveAsset(
@@ -294,7 +325,8 @@ export class AiDesignerAssetService implements OnModuleInit {
     need: AssetNeed,
     regenerate = false,
     signal?: AbortSignal,
-    sessionId?: string
+    sessionId?: string,
+    outcome?: AssetResolveOutcome
   ): Promise<AssetResult | null> {
     // Icon needs never touch the image pipeline: the brief is an Iconify
     // SEARCH QUERY ("pizza slice icon"), resolved to an inline SVG body. A
@@ -308,8 +340,18 @@ export class AiDesignerAssetService implements OnModuleInit {
     // the slot still gets imagery.
     if (need.kind === 'vector') {
       throwIfAborted(signal);
-      const vector = await this._tryVector(orgId, need, sessionId);
-      if (vector) return vector;
+      try {
+        const vector = await this._tryVector(orgId, need, sessionId);
+        if (vector) return vector;
+      } catch (err) {
+        // Vectors import like photos; a quota refusal ends the chain for the
+        // same reason generation does.
+        if (this._isStorageQuotaRefusal(err)) {
+          this._noteStorageRefusal(outcome, need, err);
+          return null;
+        }
+        throw err;
+      }
     }
     // A `prefer: 'stock'` need used to skip the generate block entirely, so a
     // regeneration (which exists precisely because the critic rejected the
@@ -355,6 +397,13 @@ export class AiDesignerAssetService implements OnModuleInit {
           // A cancel is not a provider failure — don't retry it, don't fall
           // through to stock, and don't log it as a generation failure.
           throwIfAborted(signal);
+          // Storage quota is definitive AND run-wide: a second generation, the
+          // stock import and the gradient write all hit the same meter. Stop
+          // the chain here instead of paying again and failing again.
+          if (this._isStorageQuotaRefusal(err)) {
+            this._noteStorageRefusal(outcome, need, err);
+            return null;
+          }
           const retry = attempt < 2 && this._isTransientGenerationError(err);
           // Swallow provider/timeout/capability errors and try stock — but say
           // so: a silent fallthrough here renders flat backgrounds with zero
@@ -374,13 +423,70 @@ export class AiDesignerAssetService implements OnModuleInit {
       );
       return null;
     }
-    const stock = await this._tryStock(orgId, need, regenerate, sessionId);
+    const stock = await this._runOrStopOnStorageRefusal(
+      () => this._tryStock(orgId, need, regenerate, sessionId),
+      outcome,
+      need
+    );
     if (stock) return stock;
+    if (outcome?.storageRefused) return null;
 
     this._logger.warn(
       `Asset for slot ${assetKey(need.slotId, need.aspect)} fell back to gradient (generate + stock both unavailable).`
     );
-    return this._fallbackGradient(orgId, need, sessionId);
+    return this._runOrStopOnStorageRefusal(
+      () => this._fallbackGradient(orgId, need, sessionId),
+      outcome,
+      need
+    );
+  }
+
+  /**
+   * Run a storage-writing fallback and turn a quota refusal into the run-wide
+   * storage signal instead of another silent miss. Only quota refusals are
+   * absorbed here; every other error falls through to the caller's existing
+   * degradation path.
+   */
+  private async _runOrStopOnStorageRefusal<T>(
+    run: () => Promise<T | null>,
+    outcome: AssetResolveOutcome | undefined,
+    need: AssetNeed
+  ): Promise<T | null> {
+    try {
+      return await run();
+    } catch (err) {
+      if (this._isStorageQuotaRefusal(err)) {
+        this._noteStorageRefusal(outcome, need, err);
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * A refused write is not an upstream hiccup: the bytes cannot be stored, so
+   * neither a retry nor any other storage-writing fallback can succeed. 402 is
+   * the hosted meter; 413 with a quota message is the BYO provider meter.
+   * Other 413s (a file over the import cap) are definitive too, but they are
+   * not "storage full" and must not claim to be.
+   */
+  private _isStorageQuotaRefusal(err: unknown): boolean {
+    if (!(err instanceof HttpException)) return false;
+    const status = err.getStatus();
+    if (status === 402) return true;
+    if (status !== 413) return false;
+    return /storage|quota/i.test(err.message);
+  }
+
+  private _noteStorageRefusal(
+    outcome: AssetResolveOutcome | undefined,
+    need: AssetNeed,
+    err: unknown
+  ): void {
+    if (outcome) outcome.storageRefused = true;
+    this._logger.warn(
+      `Asset for slot ${assetKey(need.slotId, need.aspect)} was refused by the storage quota; skipping retry and remaining fallbacks (${aiDesignerFailureLog(err)}).`
+    );
   }
 
   private async _generateImageWithTimeout(
@@ -664,7 +770,11 @@ export class AiDesignerAssetService implements OnModuleInit {
       return await this._toResult(need, file, 'stock', {
         stockId: typeof item.id === 'string' ? item.id : undefined,
       });
-    } catch {
+    } catch (err) {
+      // Quota refusals must reach `_resolveAsset`: swallowing them here made a
+      // full meter look like "no vector found" and sent the run on to the next
+      // storage-writing fallback.
+      if (this._isStorageQuotaRefusal(err)) throw err;
       return null;
     }
   }
@@ -710,7 +820,9 @@ export class AiDesignerAssetService implements OnModuleInit {
         focalPoint: this._stockFocalPoint(item),
         stockId: typeof item.id === 'string' ? item.id : undefined,
       });
-    } catch {
+    } catch (err) {
+      // See `_tryVector`: a quota refusal is the meter, not "no stock found".
+      if (this._isStorageQuotaRefusal(err)) throw err;
       return null;
     }
   }
@@ -832,7 +944,11 @@ export class AiDesignerAssetService implements OnModuleInit {
         throw err;
       }
       return { id: file.id, path: file.path };
-    } catch {
+    } catch (err) {
+      // Data-URL imports write through `saveGeneratedMedia`, whose hosted-quota
+      // check can refuse after a write; surface it so the chain stops instead
+      // of paying for a stock/gradient attempt that meets the same meter.
+      if (this._isStorageQuotaRefusal(err)) throw err;
       return null;
     }
   }
@@ -874,6 +990,9 @@ export class AiDesignerAssetService implements OnModuleInit {
 
       return await this._toResult(need, file, 'gradient');
     } catch (err) {
+      // A refused gradient write is the same full meter: let `_resolveAsset`
+      // report it as storage, not as a broken gradient generator.
+      if (this._isStorageQuotaRefusal(err)) throw err;
       // The last-resort fallback failed: the slot gets NOTHING. This is an
       // error-level event (sharp/storage broken), not routine degradation —
       // the conductor surfaces the missing asset to the user via its

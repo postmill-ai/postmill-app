@@ -362,12 +362,56 @@ describe('StorageService — quota enforcement (#57)', () => {
     await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
   });
 
-  it('reports headroom on self-host without reading the storage meter', async () => {
-    delete process.env.STRIPE_PUBLISHABLE_KEY;
-    const repo = makeRepo();
+  // KAN-2080: the pre-flight probe must account for the artifact the caller
+  // means to store. A one-byte probe reported "headroom" for every org below
+  // the cap, so a near-cap org paid for a generation whose import was refused.
+  it('reports no headroom when the remaining bytes are below the requested artifact size', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig]),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    // One byte of headroom: a one-byte probe passes, a real artifact cannot.
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      1024 * 1024 * 1024 - 1
+    );
     const service = makeStorageService(repo);
 
     await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
+    await expect(
+      service.hasHostedStorageHeadroom('org-1', 16 * 1024)
+    ).resolves.toBe(false);
+  });
+
+  it('reports headroom when the artifact still fits below the cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig]),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      1024 * 1024 * 1024 - 32 * 1024
+    );
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.hasHostedStorageHeadroom('org-1', 16 * 1024)
+    ).resolves.toBe(true);
+  });
+
+  it('reports headroom on self-host without reading the storage meter', async () => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+    mockFileRepository.getStorageBytes.mockClear();
+    const repo = makeRepo();
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1', 16 * 1024)).resolves.toBe(true);
     expect(mockFileRepository.getStorageBytes).not.toHaveBeenCalled();
   });
 

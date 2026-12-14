@@ -71,9 +71,11 @@ Organization import also checks the archive's File + font bytes through
 background run rechecks before writing when over the effective cap.
 
 Callers that must decide **before** spending money (the AI Designer asset agent) use
-`StorageService.hasHostedStorageHeadroom` — a non-throwing one-byte probe of the same
-`used >= cap` boundary. It fails open on unexpected meter errors; save-time
-`assertWithinQuota` remains the authoritative enforcement.
+`StorageService.hasHostedStorageHeadroom(orgId, incomingBytes)` — a non-throwing probe of the same
+`used + incomingBytes > cap` boundary. Callers pass their smallest plausible artifact, never zero:
+a one-byte probe admits every org below the cap, including a near-cap org whose generated artifact
+cannot be stored, so the provider is billed for an import that is then refused. It fails open on
+unexpected meter errors; save-time `assertWithinQuota` remains the authoritative enforcement.
 
 Per-section enforcement inside `check()`:
 

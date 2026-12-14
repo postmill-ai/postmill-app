@@ -811,17 +811,27 @@ export class StorageService {
    * billable work is worth starting: a generated image whose import can only
    * be refused wastes the provider spend.
    *
-   * Probes with one byte, not zero: `used + 0 > cap` is false at the exact
-   * cap, so a zero-size probe would admit a generation whose artifact can
-   * never be kept. Save-time enforcement still checks the real artifact size.
+   * `incomingBytes` is the artifact size the caller means to store; it must be
+   * a positive estimate, never zero. A zero-byte probe (`used + 0 > cap`) is
+   * false even at the exact cap, so it would admit a generation whose artifact
+   * can never be kept. Callers that do not know the exact size pass their
+   * smallest plausible artifact; the near-cap band below that floor is refused
+   * here, before any provider is billed. Save-time `assertWithinQuota` remains
+   * authoritative for the real bytes.
+   *
    * Self-host and BYO-entitled mounts have no hosted meter and always report
    * headroom. An unexpected meter failure fails open — quota enforcement is
    * still authoritative at save time, and a pre-flight must not become a new
    * availability dependency.
    */
-  async hasHostedStorageHeadroom(orgId: string): Promise<boolean> {
+  async hasHostedStorageHeadroom(
+    orgId: string,
+    incomingBytes = 1
+  ): Promise<boolean> {
+    // One byte, not zero: the exact-cap boundary must report "no headroom".
+    const probeBytes = Math.max(1, Math.floor(incomingBytes));
     try {
-      await this.assertWithinQuota(orgId, 1);
+      await this.assertWithinQuota(orgId, probeBytes);
       return true;
     } catch (err) {
       if (err instanceof HttpException && err.getStatus() === 402) {
