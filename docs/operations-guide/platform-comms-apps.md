@@ -201,6 +201,14 @@ org's own app (Slack Event Subscriptions Request URL, Discord Interactions
 Endpoint URL, LINE Webhook URL). A per-org config always wins over the
 platform app. Matrix, having no platform app, is always configured this way.
 
+**Telegram:** chat cannot use one of the org's posting-channel bots. Channel
+connect and comment sync poll with `getUpdates`, and Telegram refuses that
+while a webhook is set, so saving a chat bot whose token matches any of the
+org's Telegram channel configs is rejected. Postmill also detaches the stale
+webhook from a bot that was connected before this guard existed, so the
+channel recovers on its next poll. Create a separate bot with @BotFather for
+chat.
+
 ## Related
 
 - [Platform Channel Apps](./platform-channel-apps.md) — the posting-channel
