@@ -11383,7 +11383,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11391,6 +11390,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -11448,7 +11448,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11456,6 +11455,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
