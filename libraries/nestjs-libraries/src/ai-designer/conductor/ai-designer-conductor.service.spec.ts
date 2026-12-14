@@ -3994,6 +3994,8 @@ describe('AiDesignerConductorService regenerateAsset fixes', () => {
     regenAssets?: Record<string, any>;
     /** Assets the INITIAL compose resolves — the stock ids a regeneration excludes. */
     initialAssets?: Record<string, any>;
+    /** The asset agent skipped the regeneration because hosted storage is full. */
+    regenStorageFull?: boolean;
     doc?: any;
     plan?: any;
     /**
@@ -4063,6 +4065,15 @@ describe('AiDesignerConductorService regenerateAsset fixes', () => {
     const dispatchAgent = vi.fn().mockImplementation((_, agentId, payload) => {
       if (agentId === 'asset') {
         if (payload?.regenerate) {
+          if (opts.regenStorageFull) {
+            return Promise.resolve({
+              content: JSON.stringify({
+                type: 'assets',
+                assets: {},
+                storageFull: true,
+              }),
+            });
+          }
           return Promise.resolve({
             content: JSON.stringify({
               type: 'assets',
@@ -4591,6 +4602,33 @@ describe('AiDesignerConductorService regenerateAsset fixes', () => {
     expect(notes[0][0].content.md).toContain(
       "couldn't regenerate the hero image — the original may contain unwanted text"
     );
+  });
+
+  it('names full workspace storage instead of a generic line when a critic regeneration is skipped', async () => {
+    const emitter = makeEmitter();
+    const { conductor, saver, headsUpNotes } = makeRegenConductor({
+      primarySkipped: true,
+      criticFindings: (call) => (call === 2 ? [REGEN_FINDING] : []),
+      // The asset agent's pre-flight found no hosted-storage headroom, so it
+      // skipped the paid regeneration and every storage-writing need.
+      regenStorageFull: true,
+    });
+
+    await conductor.handleAcceptPlan(SESSION_ID, ctx, 'reply-1', undefined, false, undefined, emitter);
+
+    // The original imagery stays — nothing was generated or imported.
+    const finalDoc = saver.updateDesign.mock.calls.at(-1)![3];
+    for (const out of finalDoc.outputs) {
+      const hero = out.children.find((el: any) => el.originId === 'hero');
+      expect(hero.fileId).toBe('f-hero');
+      expect(hero.src).toBe('https://example.com/hero.png');
+    }
+    const md = headsUpNotes()
+      .map((call) => call[0].content.md)
+      .join('\n');
+    expect(md).toContain('the workspace storage is full');
+    expect(md).toContain('free up space or add more storage');
+    expect(md).not.toContain("couldn't regenerate the hero image");
   });
 
   const STOCK_ASSET = (stockId: string, fileId: string, url: string) => ({
@@ -6922,6 +6960,8 @@ describe('AiDesignerConductorService background-imagery revise (PR C)', () => {
     assets?: Record<string, unknown>;
     plan?: unknown;
     doc?: unknown;
+    /** The asset agent skipped the rendition because hosted storage is full. */
+    storageFull?: boolean;
   } = {}) => {
     const service = {
       getSessionForUser: vi.fn().mockResolvedValue({
@@ -6973,6 +7013,15 @@ describe('AiDesignerConductorService background-imagery revise (PR C)', () => {
     };
     const dispatchAgent = vi.fn().mockImplementation((_, agentId) => {
       if (agentId === 'asset') {
+        if (opts.storageFull) {
+          return Promise.resolve({
+            content: JSON.stringify({
+              type: 'assets',
+              assets: {},
+              storageFull: true,
+            }),
+          });
+        }
         return Promise.resolve({
           content: JSON.stringify({
             type: 'assets',
@@ -7095,6 +7144,33 @@ describe('AiDesignerConductorService background-imagery revise (PR C)', () => {
     expect(result).toBeNull();
     expect(saver.saveDesign).not.toHaveBeenCalled();
     expect(texts()).toContain(
+      "I couldn't create a new background image this time"
+    );
+  });
+
+  it('names full workspace storage instead of the generic background failure', async () => {
+    const { conductor, saver, texts } = makeReviseImageryConductor({
+      storageFull: true,
+    });
+
+    const result = await (conductor as any)._reviseDesign(
+      SESSION_ID,
+      ctx,
+      'design-v1',
+      {
+        instruction: 'change the background to a beach',
+        scope: 'shared',
+        kind: 'imagery',
+      },
+      makeEmitter(),
+      []
+    );
+
+    expect(result).toBeNull();
+    expect(saver.saveDesign).not.toHaveBeenCalled();
+    expect(texts()).toContain('the workspace storage is full');
+    expect(texts()).toContain('free up space or add more storage');
+    expect(texts()).not.toContain(
       "I couldn't create a new background image this time"
     );
   });

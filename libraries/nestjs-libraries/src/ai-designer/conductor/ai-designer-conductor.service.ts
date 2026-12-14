@@ -178,6 +178,14 @@ export class AiDesignerConductorService {
   >();
   private static readonly REGENERATE_MAX_ATTEMPTS = 2;
   /**
+   * Run-level degradation note when the asset agent skipped storage-writing
+   * needs because the hosted meter is full. Shared by every dispatch site
+   * (compose, critic regeneration) so the cause and the action are named
+   * instead of a generic "no imagery" line; delivery dedupes repeats.
+   */
+  private static readonly STORAGE_FULL_NOTE =
+    'the workspace storage is full, so no imagery could be generated — free up space or add more storage, then run the design again';
+  /**
    * Hard ceiling on vision-critic critique dispatches for ONE run (accept or
    * revise). Without it the QC loops multiply LLM/vision spend: MAX_QUALITY_PASSES
    * per variant plus two passes per secondary format per variant, all on top of
@@ -1921,9 +1929,7 @@ export class AiDesignerConductorService {
       // The asset agent skipped the paid generation/import because no hosted
       // storage headroom remains. Say so by name: the per-slot "no imagery"
       // notes would hide the one action that fixes it.
-      notes.push(
-        'the workspace storage is full, so no imagery could be generated — free up space or add more storage, then run the design again'
-      );
+      notes.push(AiDesignerConductorService.STORAGE_FULL_NOTE);
     } else if (!assetsWellFormed && assetNeeds.needs.length > 0) {
       // The asset agent errored out entirely (non-assets payload) — every need
       // is missing, so one umbrella note instead of one per slot.
@@ -4117,7 +4123,14 @@ export class AiDesignerConductorService {
           assetNeeds: [need],
           regenerate: true,
         });
-        const { assets } = this._parseAssets(response);
+        const { assets, storageFull } = this._parseAssets(response);
+        if (storageFull) {
+          // The asset agent refused the paid call because no hosted storage
+          // headroom remains. Name the real cause; the generic "couldn't
+          // regenerate" line would hide the one action that fixes it.
+          notes.push(AiDesignerConductorService.STORAGE_FULL_NOTE);
+          continue;
+        }
         const asset = assets[key];
         // A gradient placeholder is not a usable replacement for a photo the
         // critic disliked — keep the original imagery instead.
@@ -5359,7 +5372,20 @@ export class AiDesignerConductorService {
         assetNeeds: [need],
         regenerate: true,
       });
-      const { assets } = this._parseAssets(response);
+      const { assets, storageFull } = this._parseAssets(response);
+      if (storageFull) {
+        // No hosted-storage headroom: the asset agent skipped the paid
+        // generation/import. Say why instead of the generic "try again"
+        // failure — retrying without freeing space just fails the same way.
+        await this._emitText(
+          sessionId,
+          ctx,
+          emitter,
+          'conversationalist',
+          "I couldn't replace the background image because the workspace storage is full — free up space or add more storage, then try again."
+        );
+        return null;
+      }
       const asset = assets[key];
       // A gradient placeholder is not a usable replacement — keep the
       // original background, as `_regenerateFlaggedAssets` does.
