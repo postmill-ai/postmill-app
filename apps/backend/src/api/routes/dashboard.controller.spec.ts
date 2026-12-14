@@ -311,7 +311,10 @@ describe('DashboardController', () => {
 
     const result = await controller.getBrief(org, user);
 
-    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user);
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user, {
+      permittedKinds: expect.arrayContaining(allAttentionKinds),
+      canReadPosts: true,
+    });
     expect(result).toEqual({ brief: 'Already cached', generatedAt: '2026-01-01T00:00:00Z' });
   });
 
@@ -321,10 +324,28 @@ describe('DashboardController', () => {
     expect(briefService.generateBrief).toHaveBeenCalledWith(
       org,
       user,
-      expect.arrayContaining(['failed-posts', 'channel-health', 'pending-approvals', 'unread-comments', 'schedule-gaps', 'budget', 'failed-media-jobs', 'anomalies']),
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
       expect.any(Object),
     );
     expect(result).toEqual({ brief: 'Brief text', generatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('uses restricted access for cached and generated briefs without post or billing permissions', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'member',
+      permissions: ['analytics:read'],
+    });
+    const access = { permittedKinds: ['anomalies'], canReadPosts: false };
+
+    await controller.getBrief(org, user);
+    await controller.generateBrief(org, user);
+
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user, access);
+    expect(briefService.generateBrief).toHaveBeenCalledWith(org, user, access, undefined);
+    expect(permissionsService.getPackageOptions).not.toHaveBeenCalled();
   });
 
   it('includes manage-only attention kinds and plan usage in an owner brief', async () => {
@@ -338,7 +359,10 @@ describe('DashboardController', () => {
     expect(briefService.generateBrief).toHaveBeenCalledWith(
       org,
       user,
-      expect.arrayContaining(allAttentionKinds),
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
       expect.any(Object),
     );
   });
@@ -352,7 +376,10 @@ describe('DashboardController', () => {
     expect(briefService.generateBrief).toHaveBeenCalledWith(
       org,
       superAdmin,
-      expect.arrayContaining(allAttentionKinds),
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
       expect.any(Object),
     );
   });
