@@ -52,10 +52,11 @@ interface CommentCardProps {
   comment: InboxComment;
   // Called after any mutation so the parent can revalidate its list.
   onChanged: () => void;
-  // Opt-in richer actions (the campaign section turns these on; the inbox leaves them off).
+  // Opt-in mutation actions; the parent maps them to the user's permissions.
   enableReply?: boolean;
   enableLike?: boolean;
   enableStatusCycle?: boolean;
+  enableMarkHandled?: boolean;
   teamMembers?: TeamMemberItem[];
   /** Ring and scroll to this card — the target of `/replies?comment=<id>`. */
   highlighted?: boolean;
@@ -102,6 +103,7 @@ export const CommentCard: FC<CommentCardProps> = ({
   enableReply,
   enableLike,
   enableStatusCycle,
+  enableMarkHandled = true,
   teamMembers,
   highlighted,
   enableAiSuggestions = true,
@@ -348,7 +350,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {t('assign', 'Assign')}
             </button>
           )}
-          {currentStatus !== 'handled' && (
+          {enableMarkHandled && currentStatus !== 'handled' && (
             <button
               type="button"
               onClick={markHandled}
