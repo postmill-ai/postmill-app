@@ -4,10 +4,22 @@ import ar from '@postmill-ai/react/translation/locales/ar/translation.json';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import pl from '@postmill-ai/react/translation/locales/pl/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
+import { copyCountLabel, pageCountLabel } from './sell-design-form';
 
 type Locale = 'ar' | 'en' | 'pl' | 'ru';
 
 const translations: Record<Locale, Record<string, string>> = { ar, en, pl, ru };
+
+const instance = async (locale: Locale) => {
+  const i18n = i18next.createInstance();
+  await i18n.init({
+    lng: locale,
+    fallbackLng: false,
+    defaultNS: 'translation',
+    resources: { [locale]: { translation: translations[locale] } },
+  });
+  return i18n;
+};
 
 const formatCases: Array<{ locale: Locale; expected: Record<number, string> }> = [
   {
@@ -18,6 +30,7 @@ const formatCases: Array<{ locale: Locale; expected: Record<number, string> }> =
       2: 'formats',
       5: 'formats',
       11: 'formats',
+      21: 'formats',
       100: 'formats',
     },
   },
@@ -29,6 +42,7 @@ const formatCases: Array<{ locale: Locale; expected: Record<number, string> }> =
       2: 'صيغتان',
       5: 'صيغ',
       11: 'صيغةً',
+      21: 'صيغةً',
       100: 'صيغة',
     },
   },
@@ -40,6 +54,7 @@ const formatCases: Array<{ locale: Locale; expected: Record<number, string> }> =
       2: 'формата',
       5: 'форматов',
       11: 'форматов',
+      21: 'формат',
       100: 'форматов',
     },
   },
@@ -51,20 +66,23 @@ const formatCases: Array<{ locale: Locale; expected: Record<number, string> }> =
       2: 'formaty',
       5: 'formatów',
       11: 'formatów',
+      21: 'formatów',
       100: 'formatów',
     },
   },
 ];
 
-const copyCases = [
+const labelCases = [
   {
     locale: 'ar' as const,
     key: 'sell_copy_count',
     expected: {
+      0: 'عدد النسخ: 0',
       1: 'نسخة واحدة',
       2: 'عدد النسخ: 2',
       5: 'عدد النسخ: 5',
       11: 'عدد النسخ: 11',
+      21: 'عدد النسخ: 21',
       100: 'عدد النسخ: 100',
     },
   },
@@ -72,10 +90,12 @@ const copyCases = [
     locale: 'ar' as const,
     key: 'sell_page_count',
     expected: {
+      0: 'عدد الصفحات: 0',
       1: 'صفحة واحدة',
       2: 'عدد الصفحات: 2',
       5: 'عدد الصفحات: 5',
       11: 'عدد الصفحات: 11',
+      21: 'عدد الصفحات: 21',
       100: 'عدد الصفحات: 100',
     },
   },
@@ -83,35 +103,78 @@ const copyCases = [
     locale: 'ru' as const,
     key: 'sell_copy_count',
     expected: {
+      0: 'Копий: 0',
       1: '1 копия',
       2: 'Копий: 2',
       5: 'Копий: 5',
+      11: 'Копий: 11',
+      21: 'Копий: 21',
       100: 'Копий: 100',
+    },
+  },
+  {
+    locale: 'ru' as const,
+    key: 'sell_page_count',
+    expected: {
+      0: 'Страниц: 0',
+      1: '1 страница',
+      2: 'Страниц: 2',
+      5: 'Страниц: 5',
+      11: 'Страниц: 11',
+      21: 'Страниц: 21',
+      100: 'Страниц: 100',
+    },
+  },
+  {
+    locale: 'pl' as const,
+    key: 'sell_copy_count',
+    expected: {
+      0: 'Liczba kopii: 0',
+      1: '1 kopia',
+      2: 'Liczba kopii: 2',
+      5: 'Liczba kopii: 5',
+      11: 'Liczba kopii: 11',
+      21: 'Liczba kopii: 21',
+      100: 'Liczba kopii: 100',
+    },
+  },
+  {
+    locale: 'pl' as const,
+    key: 'sell_page_count',
+    expected: {
+      0: 'Liczba stron: 0',
+      1: '1 strona',
+      2: 'Liczba stron: 2',
+      5: 'Liczba stron: 5',
+      11: 'Liczba stron: 11',
+      21: 'Liczba stron: 21',
+      100: 'Liczba stron: 100',
     },
   },
 ];
 
-const resolve = async (locale: Locale, key: string, count?: number) => {
-  const instance = i18next.createInstance();
-  await instance.init({
-    lng: locale,
-    fallbackLng: false,
-    defaultNS: 'translation',
-    resources: { [locale]: { translation: translations[locale] } },
-  });
-  return instance.t(key, count === undefined ? {} : { count });
+const resolveFormat = async (locale: Locale, count: number) => {
+  const i18n = await instance(locale);
+  return i18n.t('sell_format', { count });
+};
+
+// Call the production helpers directly so a regression in the singular/label
+// split or in the `replace` option fails these specs.
+const resolveLabel = async (locale: Locale, key: string, count: number) => {
+  const i18n = await instance(locale);
+  return key === 'sell_copy_count' ? copyCountLabel(count, i18n.t) : pageCountLabel(count, i18n.t);
 };
 
 describe('Designer sell count strings', () => {
   it.each(formatCases)('$locale covers every format category', async ({ locale, expected }) => {
     for (const [count, value] of Object.entries(expected)) {
-      expect(await resolve(locale, 'sell_format', Number(count)), `${locale} count ${count}`).toBe(value);
+      expect(await resolveFormat(locale, Number(count)), `${locale} count ${count}`).toBe(value);
     }
   });
 
-  it.each(copyCases)('$locale keeps $key grammatical at every count', async ({ locale, key, expected }) => {
+  it.each(labelCases)('$locale keeps $key grammatical at every count', async ({ locale, key, expected }) => {
     for (const [count, value] of Object.entries(expected)) {
-      expect(await resolve(locale, key, Number(count)), `${locale} ${key} count ${count}`).toBe(value);
+      expect(await resolveLabel(locale, key, Number(count)), `${locale} ${key} count ${count}`).toBe(value);
     }
   });
 });
