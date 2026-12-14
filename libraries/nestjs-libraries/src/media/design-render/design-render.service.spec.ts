@@ -15,6 +15,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 import { DesignRenderService } from './design-render.service';
 import { DesignerDocService } from '../designer-doc/designer-doc.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 
 class FakeFontLoaderService {
   async loadOrgFonts(_orgId?: string) {
@@ -1952,6 +1953,35 @@ describe('DesignRenderService.assertVisualAssets', () => {
       0
     )).rejects.toThrow('Required visual asset');
     expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it('stops a chunked oversized remote asset at the byte cap without buffering it', async () => {
+    const cap = UPLOAD_LIMITS.image.maxBytes;
+    const chunkSize = 1024 * 1024;
+    let produced = 0;
+    const chunk = Buffer.alloc(chunkSize, 1);
+    const body = (async function* () {
+      for (;;) {
+        produced += chunk.length;
+        yield chunk;
+        if (produced > cap + chunkSize * 2) return;
+      }
+    })();
+    const arrayBuffer = vi.fn();
+    vi.mocked(safeFetch).mockResolvedValueOnce({
+      ok: true,
+      headers: new Headers(),
+      body,
+      arrayBuffer,
+    } as unknown as Response);
+    const service = makeService();
+
+    await expect(
+      (service as any)._loadImageUncached('https://cdn.example.com/chunked.png')
+    ).resolves.toBeNull();
+
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(produced).toBeLessThanOrEqual(cap + chunkSize);
   });
 
   it('rejects an unreadable image instead of accepting a blank render', async () => {
