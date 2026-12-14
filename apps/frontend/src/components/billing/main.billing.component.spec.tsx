@@ -95,4 +95,48 @@ describe('MainBillingComponent cancellation actions', () => {
     await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalled());
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('keeps the scheduled cancellation when resume fails', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ message: 'Resume failed' }),
+    });
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reactivate subscription' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Resume failed', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith('Subscription reactivated successfully');
+    expect(
+      screen.getByRole('button', { name: 'Reactivate subscription' }).getAttribute('aria-busy'),
+    ).not.toBe('true');
+  });
+
+  it('does not record or report a failed cancellation as successful', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ message: 'Cancellation failed' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel subscription' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Cancellation failed', 'warning'));
+    expect(mockEvents).not.toHaveBeenCalledWith('cancel_subscription');
+    expect(mockToast).not.toHaveBeenCalledWith('Subscription set to canceled successfully');
+  });
+
+  it('shows an error and restores the resume action after a rejected request', async () => {
+    mockFetch.mockRejectedValue(new Error('Network unavailable'));
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reactivate subscription' }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('Failed to update cancellation', 'warning'),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Reactivate subscription' }).getAttribute('aria-busy'),
+    ).not.toBe('true');
+  });
 });
