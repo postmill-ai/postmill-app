@@ -340,6 +340,143 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
   });
 });
 
+describe('StorageService — migration destination quota (KAN-1176)', () => {
+  const source = {
+    id: 'src',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3 source',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'src-bucket',
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: null,
+  };
+  const byoTarget = {
+    id: 'tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3 target',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'tgt-bucket',
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: BigInt(10),
+  };
+  const localTarget = {
+    id: 'local-tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.LOCAL,
+    version: 'v1',
+    name: 'Local target',
+    credentials: null,
+    region: null,
+    bucket: null,
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: null,
+  };
+
+  const originalStripe = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  const page = [
+    { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+  ];
+
+  function repoFor(target: any = byoTarget) {
+    return makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'mount-folder' }),
+    });
+  }
+
+  afterEach(() => {
+    delete (adapterMock as any).type;
+    if (originalStripe === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+    else process.env.STRIPE_PUBLISHABLE_KEY = originalStripe;
+  });
+
+  it('rejects a file that would exceed the destination BYO provider quota before writing', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.getUsageBytes.mockResolvedValue(BigInt(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const repo = repoFor();
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Storage quota exceeded');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+    expect(adapterMock.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('migrates a file that fits within the destination BYO provider quota', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.getUsageBytes.mockResolvedValue(BigInt(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const repo = repoFor({ ...byoTarget, quotaBytes: BigInt(100) });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'mount-folder'
+    );
+  });
+
+  it('applies the hosted quota when the destination is Postmill Storage', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    (adapterMock as any).type = StorageProviderType.LOCAL;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      2 * 1024 * 1024 * 1024
+    );
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : localTarget)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'local-tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Hosted storage limit reached');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+  });
+});
+
 describe('StorageService — quota status (#61)', () => {
   it('returns quota status with warning when at 80%+', async () => {
     const repo = makeRepo({
