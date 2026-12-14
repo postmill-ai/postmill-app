@@ -34,8 +34,9 @@ Two artifacts version **independently** of the product release: `apps/sdk` (the 
 `@postmill-ai/postmill-sdk` npm package) and `apps/extension` (the browser extension, published to
 the Chrome Web Store). Do not "align" them to `version.txt`; bump each per its own semver when that
 artifact changes. An SDK release is an `sdk-vX.Y.Z` tag: `publish-sdk.yml` refuses a tag that does
-not match `apps/sdk/package.json`, publishes to npm (OIDC trusted publishing — no token secret) and
-GitHub Packages, and creates its own GitHub Release. Maintainer runbook: `CONTRIBUTING.md` § Releasing.
+not match `apps/sdk/package.json` and requires the remote tag to exist before any non-dry-run publish,
+then publishes to npm (OIDC trusted publishing — no token secret) and GitHub Packages, and creates its
+own GitHub Release. Maintainer runbook: `CONTRIBUTING.md` § Releasing.
 
 > **This system is in production with many users.** Before changing anything, be sure you are not
 > breaking existing users — a data/schema change may need a migration story. Prefer

@@ -136,6 +136,9 @@ jobs:
       - name: Deployment entrypoint unit tests
         run: node --test docker/entrypoint.test.mjs
 
+      - name: SDK publish tag contract unit tests
+        run: node --test tools/release/publish-sdk-tag-contract.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
