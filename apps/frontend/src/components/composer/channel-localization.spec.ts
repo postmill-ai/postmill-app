@@ -23,6 +23,7 @@ const translatedKeys = [
   'platform_details',
   'select_all',
   'using_same_text_as_all_channels',
+  'apply_channel_changes_before_saving',
 ];
 
 const pluralCases = [

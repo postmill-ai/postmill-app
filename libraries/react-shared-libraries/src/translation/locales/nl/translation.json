@@ -56,6 +56,7 @@
   "clear_channels_from_post_description_other": "Dit bericht wordt niet op de {{count}} geselecteerde kanalen geplaatst. Je accounts blijven verbonden met Postmill.",
   "select_all": "Alles selecteren",
   "using_same_text_as_all_channels": "Gebruikt dezelfde tekst als Alle kanalen",
+  "apply_channel_changes_before_saving": "Selecteer Klaar om je kanaalwijzigingen toe te passen voordat je opslaat",
   "help": "Help",
   "replay_this_pages_tour": "Rondleiding van deze pagina opnieuw afspelen",
   "guided_tour_step_count": "Stap {{current}} van {{total}}",
