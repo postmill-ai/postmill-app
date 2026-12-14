@@ -124,6 +124,46 @@ describe('SSRF IP blocking', () => {
     ).resolves.toBe(false);
   });
 
+  it('blocks 6to4 and IPv4-translated addresses that embed a blocked IPv4', async () => {
+    expect(isBlockedIp('2002:a00:1::1')).toBe(true);
+    expect(isBlockedIp('2002:a9fe:a9fe::1')).toBe(true);
+    expect(isBlockedIp('::ffff:0:a00:1')).toBe(true);
+    // Expanded and upper-case spellings must be decoded the same way.
+    expect(isBlockedIp('2002:0A00:0001:0000:0000:0000:0000:0001')).toBe(true);
+    expect(isBlockedIp('0:0:0:0:FFFF:0:A00:1')).toBe(true);
+    expect(isBlockedIp('::ffff:0:10.0.0.1')).toBe(true);
+    // Public embedded IPv4 addresses stay allowed.
+    expect(isBlockedIp('2002:808:808::1')).toBe(false);
+    expect(isBlockedIp('::ffff:0:8.8.8.8')).toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[2002:a00:1::1]/secret.mp4')
+    ).resolves.toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[::ffff:0:a00:1]/secret.mp4')
+    ).resolves.toBe(false);
+    await expect(
+      isSafePublicHttpsUrl('https://[2002:808:808::1]/secret.mp4')
+    ).resolves.toBe(true);
+  });
+
+  it('rejects DNS results that embed a blocked IPv4 via 6to4 or IPv4-translated', async () => {
+    for (const address of ['2002:a00:1::1', '::ffff:0:a00:1']) {
+      vi.mocked(dns.lookup).mockResolvedValueOnce([
+        { address, family: 6 },
+      ] as any);
+      await expect(
+        isSafePublicHttpsUrl('https://media.example/secret.mp4')
+      ).resolves.toBe(false);
+    }
+
+    vi.mocked(dns.lookup).mockResolvedValueOnce([
+      { address: '2002:808:808::1', family: 6 },
+    ] as any);
+    await expect(
+      isSafePublicHttpsUrl('https://media.example/secret.mp4')
+    ).resolves.toBe(true);
+  });
+
   it('does not allowlist anything when env is unset', () => {
     expect(isAllowedPrivateIp('10.1.2.3')).toBe(false);
   });
@@ -155,6 +195,17 @@ describe('SSRF IP blocking', () => {
     expect(isBlockedIp('fd00::1234')).toBe(false);
     // outside the range -> still blocked
     expect(isBlockedIp('fe80::1')).toBe(true);
+  });
+
+  it('keeps the CIDR allowlist authoritative for 6to4 and IPv4-translated addresses', () => {
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '2002::/16';
+    expect(isBlockedIp('2002:a00:1::1')).toBe(false);
+    // Outside the allowlisted prefix stays blocked.
+    expect(isBlockedIp('::ffff:0:a00:1')).toBe(true);
+
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = '::ffff:0:0:0/96';
+    expect(isBlockedIp('::ffff:0:a00:1')).toBe(false);
+    expect(isBlockedIp('2002:a00:1::1')).toBe(true);
   });
 
   it('allows link-local and site-local ranges only when explicitly allowlisted', () => {
