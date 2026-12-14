@@ -1,10 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureRepository } from '@postmill-ai/nestjs-libraries/database/prisma/signatures/signature.repository';
 import { SignatureDto } from '@postmill-ai/nestjs-libraries/dtos/signature/signature.dto';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 
 @Injectable()
 export class SignatureService {
-  constructor(private _signatureRepository: SignatureRepository) {}
+  constructor(
+    private _signatureRepository: SignatureRepository,
+    private _fileService: FileService,
+  ) {}
 
   getSignaturesByOrgId(orgId: string) {
     return this._signatureRepository.getSignaturesByOrgId(orgId);
@@ -22,7 +26,10 @@ export class SignatureService {
     return this._signatureRepository.incrementUsage(orgId, id);
   }
 
-  createOrUpdateSignature(orgId: string, signature: SignatureDto, id?: string) {
+  async createOrUpdateSignature(orgId: string, signature: SignatureDto, id?: string) {
+    if (signature.pictureId) {
+      await this._fileService.assertFileAvailable(orgId, signature.pictureId);
+    }
     return this._signatureRepository.createOrUpdateSignature(
       orgId,
       signature,

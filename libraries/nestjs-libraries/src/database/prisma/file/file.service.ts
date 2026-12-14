@@ -155,6 +155,13 @@ export class FileService {
     return this._fileRepository.getFileById(org, id);
   }
 
+  async assertFileAvailable(org: string, id: string) {
+    const file = await this._fileRepository.getFileById(org, id);
+    if (!file || file.deletedAt) {
+      throw new BadRequestException('File not found');
+    }
+  }
+
   getByIds(org: string, ids: string[]) {
     return this._fileRepository.getByIds(org, ids);
   }
