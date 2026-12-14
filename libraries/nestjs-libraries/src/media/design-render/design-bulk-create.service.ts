@@ -11,6 +11,7 @@ import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
@@ -149,6 +150,7 @@ export class DesignBulkCreateService extends DesignBulkService {
     private readonly _storageService: StorageService,
     private readonly _aiMediaService: AiMediaService,
     private readonly _designExport: DesignExportService,
+    private readonly _notificationService: NotificationService,
   ) {
     super(renderService);
   }
@@ -676,6 +678,9 @@ export class DesignBulkCreateService extends DesignBulkService {
         status: 'failed',
         error: 'Bulk Create payload expired — please start the batch again',
       });
+      // The dialog's poll may already be gone (closed, network drop); the
+      // initiator must still learn the batch did not run.
+      await this.notifyBulkCreateFailed(job, 'The batch payload expired before the job ran.');
       return;
     }
     const claimed = (await ioRedis.set(claimKey(jobId), '1', 'EX', PAYLOAD_TTL_SECONDS, 'NX')) !== null;
@@ -885,6 +890,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         inputJson: JSON.stringify(results),
         error: null,
       });
+      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length);
     } catch (error) {
       await this._rollbackBulkCreate(
         orgId,
@@ -906,11 +912,73 @@ export class DesignBulkCreateService extends DesignBulkService {
         error: message,
         inputJson: results.length ? JSON.stringify(results) : undefined,
       });
+      await this.notifyBulkCreateFailed(job, message, payload?.userId);
     } finally {
       await Promise.all([
         ioRedis.del(payloadKey(jobId)),
         ioRedis.del(claimKey(jobId)),
       ]);
+    }
+  }
+
+  private async notifyBulkCreateCompleted(
+    job: { id: string; organizationId: string; userId?: string | null },
+    userId: string | undefined,
+    created: number
+  ): Promise<void> {
+    await this._notifyBulkCreate({
+      orgId: job.organizationId,
+      userId: userId ?? job.userId ?? undefined,
+      jobId: job.id,
+      title: 'Bulk Create finished',
+      message: `${created} ${created === 1 ? 'design' : 'designs'} and the batch ZIP are ready in Files.`,
+      link: '/files',
+      metadata: { exportOutcome: 'completed', created },
+    });
+  }
+
+  /** Announce a failed batch. Best-effort; never changes the job outcome. */
+  async notifyBulkCreateFailed(
+    job: { id: string; organizationId: string; userId?: string | null },
+    error: string,
+    userId?: string
+  ): Promise<void> {
+    await this._notifyBulkCreate({
+      orgId: job.organizationId,
+      userId: userId ?? job.userId ?? undefined,
+      jobId: job.id,
+      title: 'Bulk Create failed',
+      message: `The Bulk Create batch could not be completed: ${error}`,
+      metadata: { exportOutcome: 'failed' },
+    });
+  }
+
+  private async _notifyBulkCreate(params: {
+    orgId: string;
+    userId?: string;
+    jobId: string;
+    title: string;
+    message: string;
+    link?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    if (!params.userId) return;
+    try {
+      await this._notificationService.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: params.title,
+        message: params.message,
+        ...(params.link ? { link: params.link } : {}),
+        metadata: { mediaJobId: params.jobId, ...params.metadata },
+        // Only the member who started the batch, not the whole org.
+        targetUserIds: [params.userId],
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${params.jobId}: notification failed: ${(err as Error)?.message}`
+      );
     }
   }
 }

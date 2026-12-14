@@ -69,7 +69,7 @@ const makeService = () => {
   let fileNumber = 0;
   let renderNumber = 0;
   const job: any = {
-    id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION,
+    id: 'job-1', organizationId: 'org-1', userId: 'user-1', operation: DESIGN_BULK_CREATE_OPERATION,
     status, inputJson: null,
   };
   const renderService = {
@@ -180,14 +180,16 @@ const makeService = () => {
     renderService as any,
     { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) } as any,
   );
+  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
   const service = new DesignBulkCreateService(
     renderService as any, lifecycle as any, aiSettings as any, designService as any,
     designerDocService as any, fileService as any, storageService as any, aiMediaService as any,
-    designExport,
+    designExport, notificationService as any,
   );
   return {
     service, renderService, lifecycle, aiSettings, designService, designerDocService,
     fileService, storageService, aiMediaService, writes, localAdapter, readFile, designExport,
+    notificationService,
   };
 };
 
@@ -1025,6 +1027,57 @@ describe('DesignBulkCreateService processing', () => {
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(false);
   });
 
+  it('notifies the initiator with the batch outcome even after the dialog poll stopped', async () => {
+    const { service, notificationService } = makeService();
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Bulk Create finished',
+        message: expect.stringContaining('2 designs'),
+        link: '/files',
+        targetUserIds: ['user-1'],
+        channels: { email: false, push: false, inApp: true },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
+      })
+    );
+  });
+
+  it('notifies the initiator when the batch fails', async () => {
+    const { service, designService, notificationService } = makeService();
+    designService.createDesign.mockRejectedValue(new Error('Invalid row'));
+    seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create failed',
+        message: expect.stringContaining('Invalid row'),
+        targetUserIds: ['user-1'],
+        metadata: expect.objectContaining({ exportOutcome: 'failed' }),
+      })
+    );
+  });
+
+  it('never fails a completed batch when the notification throws', async () => {
+    const { service, aiSettings, notificationService } = makeService();
+    notificationService.notify.mockRejectedValueOnce(new Error('notifications offline'));
+    seedPayload();
+
+    await expect(service.processBulkCreate('job-1')).resolves.toBeUndefined();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' })
+    );
+  });
+
   it('does not rerun a claimed or completed job', async () => {
     const { service, renderService } = makeService();
     seedPayload();
@@ -1037,12 +1090,20 @@ describe('DesignBulkCreateService processing', () => {
     expect(renderService.renderPage).not.toHaveBeenCalled();
   });
 
-  it('marks an expired payload failed', async () => {
-    const { service, aiSettings } = makeService();
+  it('marks an expired payload failed and notifies the initiator', async () => {
+    const { service, aiSettings, notificationService } = makeService();
     await service.processBulkCreate('job-1');
     expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', expect.objectContaining({
       status: 'failed', error: expect.stringMatching(/expired/),
     }));
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create failed',
+        message: expect.stringContaining('payload expired'),
+        targetUserIds: ['user-1'],
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+      })
+    );
   });
 });
 
