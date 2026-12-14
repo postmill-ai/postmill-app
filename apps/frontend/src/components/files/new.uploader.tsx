@@ -362,6 +362,48 @@ export function useUppyUploader(props: {
       uppy.once('thumbnail:all-generated' as any, remove);
     };
 
+    // Persist the Transloadit results for a finished assembly. Used by the
+    // batch `complete` path and by a successful per-file retry, which Uppy runs
+    // without emitting `complete`.
+    const saveTransloaditMedia = async (results: Record<string, any[]>) => {
+      const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        Object.values(results).flatMap((items) =>
+          (items || []).flatMap((item: any) => {
+            if (!item?.url) return [];
+            return [
+              {
+                name: item.url.split('/').pop() as string,
+                originalName: item.name || '',
+                path: item.url,
+                order: +(item.user_meta?.addedOrder ?? 0),
+              },
+            ];
+          })
+        ),
+        (item) => item.name
+      );
+
+      return (
+        await Promise.all(
+          toSave.map(async ({ name, path, originalName, order }) => ({
+            file: await (
+              await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              })
+            ).json(),
+            order,
+          }))
+        )
+      )
+        .sort((a, b) => a.order - b.order)
+        .map((p) => p.file);
+    };
+
     uppy.addPreProcessor((fileIDs) => {
       return new Promise<void>((resolve, reject) => {
         const files = uppy.getFiles();
@@ -415,6 +457,7 @@ export function useUppyUploader(props: {
       });
     });
     uppy.on('file-removed', (file) => {
+      retryingFileIds.delete(file.id);
       settleFiles([file.id]);
       releaseLockIfIdle();
     });
@@ -424,6 +467,7 @@ export function useUppyUploader(props: {
           // `clear()` does not emit `file-removed`, so the tracked queue has
           // to be emptied explicitly before releasing the lock.
           pendingFileIds.clear();
+          retryingFileIds.clear();
           fileOrderIndex = 0;
           try {
             uppy.clear();
@@ -494,41 +538,8 @@ export function useUppyUploader(props: {
 
         if (transloaditRef.current.length > 0) {
           // @ts-ignore
-          const allRes = result.transloadit[0].results;
-          const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
-            // @ts-ignore
-            Object.values(allRes).flatMap((p: any[]) => {
-              return p.flatMap((item) => ({
-                name: item.url.split('/').pop(),
-                originalName: item.name || '',
-                path: item.url,
-                order: +item.user_meta.addedOrder,
-              }));
-            }),
-            (item) => item.name
-          );
-
-          const loadAllMedia = (
-            await Promise.all(
-              toSave.map(async ({ name, path, originalName, order }) => ({
-                file: await (
-                  await fetchRef.current('/files/save-media', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      name,
-                      originalName,
-                      path,
-                    }),
-                  })
-                ).json(),
-                order,
-              }))
-            )
-          )
-            .sort((a, b) => {
-              return a.order - b.order;
-            })
-            .map((p) => p.file);
+          const allRes = result.transloadit?.[0]?.results ?? {};
+          const loadAllMedia = await saveTransloaditMedia(allRes);
 
           for (const savedFile of loadAllMedia) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
@@ -546,6 +557,42 @@ export function useUppyUploader(props: {
         releaseLockIfIdle();
       }
     });
+    uppy.on('postprocess-complete' as any, async (file: UploadFile | undefined) => {
+      // A Transloadit per-file retry ends without a `complete` event. Its
+      // terminal event is `postprocess-complete`, after encoding produced the
+      // results this uploader still has to save to the library.
+      if (!file || transloaditRef.current.length === 0) return;
+      if (!retryingFileIds.has(file.id)) return;
+
+      const plugin = uppy.getPlugin('Transloadit') as
+        | {
+            getAssembly?: () =>
+              | { ok?: string; results?: Record<string, any[]> }
+              | undefined;
+          }
+        | undefined;
+      // Capture the assembly synchronously: the plugin clears it once its
+      // postprocessor returns, while the save below is still in flight.
+      const assembly = plugin?.getAssembly?.();
+      if (assembly?.ok !== 'ASSEMBLY_COMPLETE') {
+        // A failed retry keeps its file for another attempt; the transfer it
+        // armed still has to settle so the composer unlocks.
+        retryingFileIds.delete(file.id);
+        settleFiles([file.id]);
+        releaseLockIfIdle();
+        return;
+      }
+
+      try {
+        const savedFiles = await saveTransloaditMedia(assembly.results ?? {});
+        for (const savedFile of savedFiles) {
+          callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
+        }
+      } finally {
+        retryingFileIds.delete(file.id);
+        removeSuccessfulFiles([file.id]);
+      }
+    });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore
       uppy.setFileState(file.id, {
@@ -559,7 +606,7 @@ export function useUppyUploader(props: {
       if (transloaditRef.current.length === 0) {
         callbacksRef.current.onFileUploadSuccess?.(response.body, file);
         // Uppy's single-file retryUpload does not emit `complete`.
-        if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
+        if (retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
         }
       }
