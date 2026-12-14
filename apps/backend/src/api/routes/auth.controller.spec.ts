@@ -327,6 +327,20 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ can: false, reason });
       expect(res.cookie).not.toHaveBeenCalled();
     });
+
+    it('retains the successful activation response', async () => {
+      const { controller } = makeController({
+        authService: { activate: vi.fn().mockResolvedValue('activation-jwt') } as any,
+      });
+      const res = mockResponse();
+
+      await controller.activate('code', 'visitor', res);
+
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'activation-jwt', expect.any(Object));
+      expect(res.header).toHaveBeenCalledWith('onboarding', 'true');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ can: true });
+    });
   });
 
   describe('GET /providers', () => {

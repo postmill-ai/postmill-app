@@ -678,6 +678,18 @@ describe('AuthService (backend)', () => {
       ).rejects.toThrow('Invalid user name or password');
     });
 
+    it('rejects a wrong password for a non-activated user without revealing activation state', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        ...existingUser,
+        activated: false,
+      });
+      authCheckerMock.comparePassword.mockReturnValue(false);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
+      ).rejects.toThrow('Invalid user name or password');
+    });
+
     it('rejects a non-activated user', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         ...existingUser,

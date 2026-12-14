@@ -81,6 +81,20 @@ describe('Login', () => {
     expect(screen.getByRole('button', { name: 'Sign in' }).getAttribute('aria-busy')).not.toBe('true');
   });
 
+  it('keeps invalid credentials generic without showing the pending-activation notice', async () => {
+    mocks.fetch.mockResolvedValue({
+      status: 400,
+      text: async () => 'Invalid credentials',
+    });
+    render(<Login />);
+
+    submitCredentials();
+
+    await screen.findByText(/Invalid credentials/);
+    expect(screen.queryByText(/Your account is not activated yet/)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Resend Activation Email' })).toBeNull();
+  });
+
   it('offers activation resend after the API confirms pending activation', async () => {
     mocks.fetch.mockResolvedValue({
       status: 400,
