@@ -275,20 +275,22 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
     }
 
     // The signed transaction proves the purchase; the subscription-status API is
-    // authoritative for the current state and carries the renewal info. No
-    // matching status item ⇒ fail closed (a stale or foreign transaction must
+    // authoritative for the current state. Use its signed transaction — not the
+    // caller-supplied one — for the entitlement fields: replaying an older valid
+    // receipt must not restore a tier/period/expiry the store has since changed.
+    // No matching status item ⇒ fail closed (a stale or foreign transaction must
     // not activate anything).
     const client = this._client(this._envOf(transaction.environment));
     const statuses = await client.getAllSubscriptionStatuses(transaction.originalTransactionId);
     let status: PaymentsSubscriptionStatus | null = null;
-    let renewal: JWSRenewalInfoDecodedPayload | undefined;
+    let currentJws: string | undefined;
+    let renewalJws: string | undefined;
     for (const group of statuses.data || []) {
       for (const item of group.lastTransactions || []) {
         if (item.originalTransactionId !== transaction.originalTransactionId) continue;
         status = this._toStatus(item.status);
-        if (item.signedRenewalInfo) {
-          renewal = await this._verifyStrict((v) => v.verifyAndDecodeRenewalInfo(item.signedRenewalInfo!));
-        }
+        currentJws = item.signedTransactionInfo;
+        renewalJws = item.signedRenewalInfo;
       }
     }
     if (status === null) {
@@ -299,7 +301,29 @@ export class ApplePaymentsAdapter implements PaymentsCapability {
     if (status === 'canceled') {
       return [{ type: 'subscription.canceled', customerRef: transaction.originalTransactionId, orgIdHint: input.orgId }];
     }
-    const state = this._toState(transaction, renewal, status);
+    if (!currentJws) {
+      throw new PaymentsWebhookVerificationError(
+        'App Store reports no current signed transaction for this subscription',
+      );
+    }
+    const currentTransaction = await this._verifyStrict((v) => v.verifyAndDecodeTransaction(currentJws!));
+    if (
+      currentTransaction.originalTransactionId !== transaction.originalTransactionId ||
+      (currentTransaction.bundleId && currentTransaction.bundleId !== this._bundleId)
+    ) {
+      throw new PaymentsWebhookVerificationError(
+        'App Store reported a current transaction for another subscription or app',
+      );
+    }
+    if (!this._sandboxAllowedFor(input.orgId, currentTransaction.environment)) {
+      throw new PaymentsWebhookVerificationError(
+        'Apple sandbox purchases are not accepted for this organization',
+      );
+    }
+    const renewal: JWSRenewalInfoDecodedPayload | undefined = renewalJws
+      ? await this._verifyStrict((v) => v.verifyAndDecodeRenewalInfo(renewalJws!))
+      : undefined;
+    const state = this._toState(currentTransaction, renewal, status);
     if (!state) {
       return [];
     }

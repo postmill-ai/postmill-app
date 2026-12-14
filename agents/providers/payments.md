@@ -142,6 +142,10 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- Native `verifyPurchase` derives entitlement state from the vendor's **current** transaction
+  (Apple's status-item `signedTransactionInfo`), never from the receipt the app submitted. A
+  replayed older receipt must not restore a tier, period, expiry, or pending schedule the store
+  has since changed.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the
