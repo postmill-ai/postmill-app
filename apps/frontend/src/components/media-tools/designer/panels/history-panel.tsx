@@ -63,7 +63,7 @@ export const HistoryPanel: FC<HistoryPanelProps> = ({ store }) => {
             </span>
           )}
           {designId && i === savedIndex && (
-            <span className="shrink-0 text-[9px] font-medium text-positive">
+            <span className="shrink-0 text-[9px] font-medium text-(--positive)">
               {t('saved_status', 'Saved')}
             </span>
           )}

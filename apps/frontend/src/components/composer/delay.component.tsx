@@ -284,7 +284,7 @@ export const DelayComponent: FC<{
           {currentDelay > 0 && (
             <p
               role="status"
-              className="mt-[10px] rounded-[6px] bg-positive/10 px-[8px] py-[6px] text-[12px] leading-[18px] text-positive"
+              className="mt-[10px] rounded-[6px] bg-(--positive)/10 px-[8px] py-[6px] text-[12px] leading-[18px] text-(--positive)"
             >
               {t(
                 'comment_estimated_post_time',

@@ -279,7 +279,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
               )}
 
               {selectedPost.clientApprovedAt && (
-                <div className="rounded-[8px] bg-positive/10 p-[12px] text-[12px] text-positive" role="status">
+                <div className="rounded-[8px] bg-(--positive)/10 p-[12px] text-[12px] text-(--positive)" role="status">
                   {t('approved_by_on', 'Approved by {{name}} on {{date}}.', {
                     name: selectedPost.clientApprovedBy || t('client', 'Client'),
                     date: formatCalendarShareDate(selectedPost.clientApprovedAt),
@@ -337,7 +337,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   </div>
                 </div>
               )}
-              {actionMessage && <p className="text-[12px] text-positive" role="status">{actionMessage}</p>}
+              {actionMessage && <p className="text-[12px] text-(--positive)" role="status">{actionMessage}</p>}
               {actionError && <p className="text-[12px] text-dangerText" role="alert">{actionError}</p>}
             </div>
           )}

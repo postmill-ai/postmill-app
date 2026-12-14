@@ -112,7 +112,7 @@ export const DesignerTitle: FC<{
                         : dayjs(lastSaved).fromNow(),
                     })
                   : t('saved_status', 'Saved'),
-                className: 'text-positive',
+                className: 'text-(--positive)',
               }
             : null;
 
