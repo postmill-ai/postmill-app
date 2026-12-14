@@ -207,6 +207,14 @@ export function useUppyUploader(props: {
    * file again (e.g. the composer's upload overlay is hidden afterwards).
    */
   notifySavedFilesOnPartialFailure?: boolean;
+  /**
+   * Drop files that failed in a completed batch. Opt in for surfaces that do
+   * not offer a retry control (the composer hides its upload overlay), because
+   * Uppy retries every errored file on the next `upload()` call: the composer
+   * would silently re-upload a file the user can no longer see, and the retry's
+   * saved row would never reach `onUploadSuccess`.
+   */
+  removeFailedFilesOnComplete?: boolean;
 }) {
   const {
     onUploadSuccess,
@@ -219,6 +227,7 @@ export function useUppyUploader(props: {
     preserveFilesOnError = false,
     validateBeforeAdd = false,
     notifySavedFilesOnPartialFailure = false,
+    removeFailedFilesOnComplete = false,
   } = props;
   useUppyDashboardA11y();
   const setLocked = useLaunchStore((state) => state.setLocked);
@@ -246,6 +255,7 @@ export function useUppyUploader(props: {
   const notifySavedFilesOnPartialFailureRef = useRef(
     notifySavedFilesOnPartialFailure
   );
+  const removeFailedFilesOnCompleteRef = useRef(removeFailedFilesOnComplete);
   const backendUrlRef = useRef(backendUrl);
   const disableImageCompressionRef = useRef(disableImageCompression);
   const transloaditRef = useRef(transloadit);
@@ -267,6 +277,7 @@ export function useUppyUploader(props: {
   validateBeforeAddRef.current = validateBeforeAdd;
   notifySavedFilesOnPartialFailureRef.current =
     notifySavedFilesOnPartialFailure;
+  removeFailedFilesOnCompleteRef.current = removeFailedFilesOnComplete;
   backendUrlRef.current = backendUrl;
   disableImageCompressionRef.current = disableImageCompression;
   transloaditRef.current = transloadit;
@@ -581,6 +592,13 @@ export function useUppyUploader(props: {
       }
 
       removeSuccessfulFiles(successfulFiles.map((file) => file.id));
+      if (removeFailedFilesOnCompleteRef.current) {
+        // Uppy retries errored files on the next upload; this surface cannot
+        // show them, so never leave them behind to be retried invisibly.
+        for (const file of failed) {
+          if (uppy.getState().files[file.id]) uppy.removeFile(file.id);
+        }
+      }
 
       callbacksRef.current.onEnd();
       try {

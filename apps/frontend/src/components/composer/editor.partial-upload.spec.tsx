@@ -150,5 +150,8 @@ describe('composer upload completion', () => {
     expect((h.uploaderOptions as any).notifySavedFilesOnPartialFailure).toBe(
       true
     );
+    // The composer hides retry/cancel, so the uploader must drop a failed file
+    // rather than let Uppy retry it silently on the next add.
+    expect((h.uploaderOptions as any).removeFailedFilesOnComplete).toBe(true);
   });
 });

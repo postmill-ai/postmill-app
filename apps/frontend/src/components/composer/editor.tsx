@@ -794,6 +794,9 @@ export const Editor: FC<{
     // The composer cannot show the failed file once its upload overlay hides,
     // so keep a persistent notice that names Files.
     notifySavedFilesOnPartialFailure: true,
+    // The composer hides upload retry/cancel controls, so do not leave a
+    // failed file in the queue for Uppy to retry silently on the next add.
+    removeFailedFilesOnComplete: true,
     onStart: () => {},
     onEnd: () => setLoading(false),
   });
