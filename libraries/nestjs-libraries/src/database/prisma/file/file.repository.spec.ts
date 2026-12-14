@@ -236,6 +236,48 @@ describe('FileRepository — metadata storage', () => {
     await expect(repo.findAnyByStorageReference([])).resolves.toBeNull();
     expect(model.file.findFirst).not.toHaveBeenCalled();
   });
+
+  it('finds persisted storage references under any owned public prefix', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findStorageReferencesByPrefixes([
+      'https://app.example.com/uploads/org-1/',
+      'https://cdn.example.com/org-1/',
+      'https://app.example.com/uploads/org-1/',
+    ]);
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { path: { startsWith: 'https://app.example.com/uploads/org-1/' } },
+          { path: { startsWith: 'https://cdn.example.com/org-1/' } },
+          { thumbnail: { startsWith: 'https://app.example.com/uploads/org-1/' } },
+          { thumbnail: { startsWith: 'https://cdn.example.com/org-1/' } },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: 'https://app.example.com/uploads/org-1/',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: 'https://cdn.example.com/org-1/',
+            },
+          },
+        ],
+      },
+      select: { id: true, path: true, thumbnail: true, metadata: true },
+    });
+  });
+
+  it('skips the prefix scan when no public prefixes are supplied', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findStorageReferencesByPrefixes([])).resolves.toEqual([]);
+    expect(model.file.findMany).not.toHaveBeenCalled();
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

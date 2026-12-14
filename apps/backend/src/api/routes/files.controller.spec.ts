@@ -364,6 +364,31 @@ describe('FilesController', () => {
       expect(result).toEqual({ id: 'file-1' });
     });
 
+    it('persists the canonical path returned by importFromPath for an alias request', async () => {
+      const controller = makeController();
+      const canonical = 'https://cdn.example.com/uploads/org-1/asset.png';
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: canonical,
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      await controller.saveMedia(org, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/org-1/./asset.png?cache=1',
+      } as any);
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        canonical,
+        undefined,
+        undefined,
+        4,
+      );
+    });
+
     it('returns false when name is missing', async () => {
       const controller = makeController();
       const result = await controller.saveMedia(org, { path: 'https://cdn.example.com/x.png' } as any);
@@ -474,6 +499,27 @@ describe('FilesController', () => {
         expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
       ]);
       expect(result).toHaveLength(2);
+    });
+
+    it('bulk saves the canonical path returned by importFromPath for an alias item', async () => {
+      const controller = makeController();
+      const canonical = 'https://cdn.example.com/uploads/org-1/a.png';
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        path: canonical,
+      });
+      mockBulkSave.mockResolvedValue([{ id: 'file-1' }]);
+
+      await controller.bulkSaveFiles(org, {
+        items: [
+          { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/./a.png?cache=1' },
+        ],
+      } as any);
+
+      expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
+        expect.objectContaining({ name: 'a.png', path: canonical, fileSize: 1 }),
+      ]);
     });
 
     describe('a refused batch leaves no untracked objects (KAN-1778)', () => {

@@ -15,6 +15,7 @@ function makePrismaModel(overrides: Record<string, any> = {}) {
     file: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       delete: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),
@@ -54,15 +55,32 @@ function makeController(fileRepo: FileRepository, storageService: any) {
   );
 }
 
-/** Minimal in-memory evaluation of FileRepository.findAnyByStorageReference. */
+/** Minimal in-memory evaluation of FileRepository storage-reference filters. */
 function matchesStorageReferenceWhere(where: any, row: any): boolean {
   return (where?.OR || []).some((clause: any) => {
     if (clause.path?.in) return clause.path.in.includes(row.path);
+    if (clause.path?.startsWith) {
+      return typeof row.path === 'string' && row.path.startsWith(clause.path.startsWith);
+    }
     if (clause.thumbnail?.in) {
       return !!row.thumbnail && clause.thumbnail.in.includes(row.thumbnail);
     }
+    if (clause.thumbnail?.startsWith) {
+      return (
+        typeof row.thumbnail === 'string' &&
+        row.thumbnail.startsWith(clause.thumbnail.startsWith)
+      );
+    }
     if (clause.metadata?.path?.[0] === 'generatedPosterUrl') {
-      return row.metadata?.generatedPosterUrl === clause.metadata.equals;
+      if (typeof clause.metadata.equals === 'string') {
+        return row.metadata?.generatedPosterUrl === clause.metadata.equals;
+      }
+      if (typeof clause.metadata.string_starts_with === 'string') {
+        return (
+          typeof row.metadata?.generatedPosterUrl === 'string' &&
+          row.metadata.generatedPosterUrl.startsWith(clause.metadata.string_starts_with)
+        );
+      }
     }
     return false;
   });
@@ -294,7 +312,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
           { name: 'victim.png', path: aliasedForeign },
         ],
       } as any),
-    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
     await expect(fs.access(own.fullPath)).rejects.toThrow();
     await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
@@ -519,6 +537,136 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
     await expect(fs.access(own.fullPath)).rejects.toThrow();
+    await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
+
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+});
+
+describe('FilesController — canonical persisted paths and legacy alias rows', () => {
+  const originalFrontendUrl = process.env.FRONTEND_URL;
+
+  beforeEach(() => {
+    process.env.FRONTEND_URL = 'http://localhost:4200';
+  });
+
+  afterEach(() => {
+    if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = originalFrontendUrl;
+  });
+
+  async function setup(tmpDir: string, rows: any[]) {
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockImplementation(async ({ where }: any) =>
+      rows.find((row) => matchesStorageReferenceWhere(where, row)) ?? null
+    );
+    model.file.findMany.mockImplementation(async ({ where }: any) =>
+      rows.filter((row) => matchesStorageReferenceWhere(where, row))
+    );
+    model.file.create.mockImplementation(async ({ data }: any) => {
+      const row = {
+        id: `file-${rows.length + 1}`,
+        name: data.name,
+        path: data.path,
+        type: data.type,
+        originalName: data.originalName,
+        thumbnail: null,
+        alt: null,
+        folderId: data.folder?.connect?.id ?? null,
+        metadata: data.metadata,
+      };
+      rows.push(row);
+      return row;
+    });
+    const adapter = new LocalStorage(
+      { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      tmpDir,
+      'org-1',
+    );
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['http://localhost:4200/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({ adapter, configId: null }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const ctrl = makeController(fileRepo, storageService);
+    return { ctrl, model, rows };
+  }
+
+  async function writeLocal(tmpDir: string, orgId: string, name: string) {
+    const dir = path.join(tmpDir, orgId, '2026', '01', '15');
+    await fs.mkdir(dir, { recursive: true });
+    const fullPath = path.join(dir, name);
+    await fs.writeFile(fullPath, `${orgId}-${name}`);
+    return {
+      fullPath,
+      url: `http://localhost:4200/uploads/${orgId}/2026/01/15/${name}`,
+    };
+  }
+
+  it('persists an alias save under its canonical path and keeps it on a later canonical refusal', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
+    const own = await writeLocal(tmpDir, 'org-1', 'export.png');
+    const foreign = await writeLocal(tmpDir, 'org-2', 'foreign.png');
+    const rows: any[] = [];
+    const { ctrl, model } = await setup(tmpDir, rows);
+    const aliased = own.url.replace('/2026/01/15/export.png', '/./2026//01/15/export.png?cache=1');
+
+    const saved = await ctrl.saveMedia(org, {
+      name: 'export.png',
+      path: aliased,
+    } as any);
+
+    expect(saved.path).toBe(own.url);
+    expect(model.file.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ path: own.url }),
+      }),
+    );
+
+    await expect(
+      ctrl.bulkSaveFiles(org, {
+        items: [
+          { name: 'export.png', path: own.url },
+          { name: 'foreign.png', path: foreign.url },
+        ],
+      } as any),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+    await expect(fs.access(own.fullPath)).resolves.toBeUndefined();
+    await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
+
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keeps a tracked object when a legacy File row persists a non-canonical alias path', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
+    const own = await writeLocal(tmpDir, 'org-1', 'export.png');
+    const foreign = await writeLocal(tmpDir, 'org-2', 'foreign.png');
+    const rows = [
+      {
+        id: 'legacy-alias-row',
+        organizationId: 'org-1',
+        path: own.url.replace('/2026/01/15/export.png', '/./2026//01/15/export.png?cache=1'),
+        thumbnail: null,
+        metadata: {},
+      },
+    ];
+    const { ctrl } = await setup(tmpDir, rows);
+
+    await expect(
+      ctrl.bulkSaveFiles(org, {
+        items: [
+          { name: 'export.png', path: own.url },
+          { name: 'foreign.png', path: foreign.url },
+        ],
+      } as any),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+    await expect(fs.access(own.fullPath)).resolves.toBeUndefined();
     await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
 
     await fs.rm(tmpDir, { recursive: true, force: true });

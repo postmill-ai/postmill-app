@@ -290,14 +290,14 @@ export class FilesController {
       return false;
     }
     try {
-      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+      const imported = await this._fileService.importFromPath(org.id, body.path, body.folderId);
       return await this._fileService.saveFile(
         org.id,
         body.name,
-        body.path,
+        imported.path ?? body.path,
         body.originalName || undefined,
         body.folderId,
-        fileSize
+        imported.fileSize
       );
     } catch (err) {
       // The export is already written to storage when this route runs: a
@@ -502,8 +502,8 @@ export class FilesController {
     try {
       const items = await Promise.all(
         body.items.map(async (item) => {
-          const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-          return { ...item, fileSize };
+          const imported = await this._fileService.importFromPath(org.id, item.path, item.folderId);
+          return { ...item, path: imported.path ?? item.path, fileSize: imported.fileSize };
         })
       );
       return await this._fileService.bulkSave(org.id, items);

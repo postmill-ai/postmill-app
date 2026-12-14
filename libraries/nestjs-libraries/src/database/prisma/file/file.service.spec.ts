@@ -736,6 +736,7 @@ describe('FileService — discarding a refused import', () => {
   function makeImportService(overrides: {
     prefixes?: string[];
     trackedRow?: { id: string } | null;
+    prefixRows?: Array<{ id: string; path: string; thumbnail: string | null; metadata: Record<string, unknown> | null }>;
     removeFile?: (path: string) => Promise<void>;
   } = {}) {
     const adapter = {
@@ -743,6 +744,7 @@ describe('FileService — discarding a refused import', () => {
     };
     const repository = {
       findAnyByStorageReference: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue(overrides.prefixRows ?? []),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
@@ -1040,6 +1042,104 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+
+  it('keeps an object when an existing row persists a non-canonical alias path', async () => {
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixRows: [
+        {
+          id: 'file-alias',
+          path: 'https://app.example.com/uploads/org-1/./2026/01/15/export.png',
+          thumbnail: null,
+          metadata: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', canonical),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReferencesByPrefixes).toHaveBeenCalledWith([
+      'https://app.example.com/uploads/org-1/',
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['thumbnail', { id: 'file-thumb', path: 'https://app.example.com/uploads/org-1/video.mp4', thumbnail: 'https://app.example.com/uploads/org-1/%2e/2026/01/15/thumb.jpg', metadata: null }],
+    ['generated poster', { id: 'file-poster', path: 'https://app.example.com/uploads/org-1/video.mp4', thumbnail: null, metadata: { generatedPosterUrl: 'https://app.example.com/uploads/org-1/2026//01//15/poster.jpg' } }],
+  ])('keeps a tracked %s referenced by an existing alias row', async (_label, row) => {
+    const canonical = _label === 'thumbnail'
+      ? 'https://app.example.com/uploads/org-1/2026/01/15/thumb.jpg'
+      : 'https://app.example.com/uploads/org-1/2026/01/15/poster.jpg';
+    const { service, adapter } = makeImportService({ prefixRows: [row] });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', canonical),
+    ).resolves.toBe(false);
+
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — importFromPath canonicalization', () => {
+  const originalFrontendUrl = process.env.FRONTEND_URL;
+
+  beforeEach(() => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+  });
+
+  afterEach(() => {
+    if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = originalFrontendUrl;
+  });
+
+  it('reads and returns the canonical spelling for a client-supplied alias path', async () => {
+    const readFile = vi.fn().mockResolvedValue(Buffer.from('bytes'));
+    const adapter = { readFile, removeFile: vi.fn() };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storage as any);
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/./2026//01/15/export.png?cache=1',
+      ),
+    ).resolves.toEqual({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: canonical,
+    });
+
+    expect(readFile).toHaveBeenCalledWith(canonical);
+  });
+
+  it('rejects an alias whose canonical spelling escapes the caller tenant', async () => {
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn(),
+      assertWithinQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/../org-2/export.png',
+      ),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
   });
 });
 

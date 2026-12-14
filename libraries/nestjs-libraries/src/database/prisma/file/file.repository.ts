@@ -407,6 +407,40 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Candidate rows whose persisted storage references live under any public
+   * prefix owned by an org. Callers canonicalize the returned spellings and
+   * compare object identities, so legacy rows saved under a non-canonical path
+   * alias (dot segment, query string, encoded segment, ...) are still treated
+   * as tracked by refusal cleanup.
+   */
+  findStorageReferencesByPrefixes(publicPrefixes: string[]) {
+    const prefixes = [...new Set(publicPrefixes.filter((p) => !!p))];
+    if (!prefixes.length) {
+      return Promise.resolve([]);
+    }
+    return this._file.model.file.findMany({
+      where: {
+        OR: [
+          ...prefixes.map((prefix) => ({ path: { startsWith: prefix } })),
+          ...prefixes.map((prefix) => ({ thumbnail: { startsWith: prefix } })),
+          ...prefixes.map((prefix) => ({
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: prefix,
+            },
+          })),
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        metadata: true,
+      },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {

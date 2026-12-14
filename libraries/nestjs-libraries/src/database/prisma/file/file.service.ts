@@ -17,6 +17,8 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Canonical adapter-resolved spelling of the client-supplied path. */
+  path: string;
 }
 
 const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
@@ -59,6 +61,56 @@ function normalizeStoragePath(filePath: string): string {
   return `${origin}${normalizedPath}`;
 }
 
+function encodeStoragePathSegments(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+/**
+ * Canonical adapter-resolved spelling of a storage path. This is the value a
+ * File row should persist: trim surrounding whitespace/C0 controls (WHATWG URL
+ * parsing does this for http(s)), strip query/fragment, decode percent escapes,
+ * collapse dot/repeated segments, and re-encode path segments. Keeping stored
+ * rows canonical means later refusal cleanup can match them by object identity
+ * instead of by the exact spelling a client happened to submit.
+ */
+export function canonicalStoragePath(filePath: string): string {
+  if (!filePath) {
+    return filePath;
+  }
+  if (/^[\s\u0000-\u0020]*https?:\/\//i.test(filePath)) {
+    try {
+      const parsed = new URL(filePath);
+      let pathname = parsed.pathname || '/';
+      try {
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        // Malformed percent-encoding: adapters reject it; keep the URL pathname.
+      }
+      pathname = pathPosix.normalize(pathname);
+      if (!pathname.startsWith('/')) {
+        pathname = `/${pathname}`;
+      }
+      return `${parsed.origin}${encodeStoragePathSegments(pathname)}`;
+    } catch {
+      // Malformed URL: fall through to the generic path normalization below.
+    }
+  }
+  const stripped = filePath.trim().split(/[?#]/, 1)[0];
+  if (!stripped) {
+    return stripped;
+  }
+  let decoded = stripped;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    // Malformed percent-encoding: adapters reject it; keep the stripped path.
+  }
+  return encodeStoragePathSegments(pathPosix.normalize(decoded));
+}
+
 /**
  * The candidate spellings a storage path may resolve to the same object key.
  * Local and platform-S3 adapters ignore query/fragment, trim surrounding
@@ -77,6 +129,7 @@ export function storagePathVariants(filePath: string): string[] {
   const addNormalized = (value: string) => {
     add(value);
     add(normalizeStoragePath(value));
+    add(canonicalStoragePath(value));
   };
 
   const bases = [filePath];
@@ -825,9 +878,10 @@ export class FileService {
     filePath: string,
     folderId?: string | null,
   ): Promise<ImportFromPathResult> {
+    const canonicalPath = canonicalStoragePath(filePath);
     const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
-    const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
-    if (!matchesPrefix) {
+    const matchesPrefix = prefixes.some((prefix) => canonicalPath.startsWith(prefix));
+    if (!matchesPrefix || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
       throw new HttpException('Invalid storage path', 400);
     }
 
@@ -836,9 +890,9 @@ export class FileService {
       orgId,
     );
     try {
-      const buffer = await adapter.readFile(filePath);
+      const buffer = await adapter.readFile(canonicalPath);
       await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      return { buffer, fileSize: buffer.length, path: canonicalPath };
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
@@ -940,9 +994,34 @@ export class FileService {
         }
       }
 
-      const tracked = await this._fileRepository.findAnyByStorageReference(
+      let tracked = await this._fileRepository.findAnyByStorageReference(
         [...trackingVariants]
       );
+      if (!tracked) {
+        // Existing rows may still persist a non-canonical alias spelling saved
+        // before paths were canonicalized on write. Compare those rows by the
+        // same object-identity variants instead of exact string equality.
+        const referencedRows =
+          await this._fileRepository.findStorageReferencesByPrefixes(prefixes);
+        tracked =
+          referencedRows.find((row) => {
+            const references: string[] = [row.path, row.thumbnail].filter(
+              (value): value is string => typeof value === 'string' && !!value
+            );
+            const metadata =
+              row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+                ? (row.metadata as Record<string, unknown>)
+                : null;
+            if (typeof metadata?.generatedPosterUrl === 'string') {
+              references.push(metadata.generatedPosterUrl);
+            }
+            return references.some((reference) =>
+              storagePathVariants(reference).some((variant) =>
+                trackingVariants.has(variant)
+              )
+            );
+          }) ?? null;
+      }
       if (tracked) {
         return false;
       }
