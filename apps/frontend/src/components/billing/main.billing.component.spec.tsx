@@ -134,33 +134,43 @@ describe('MainBillingComponent cancellation actions', () => {
   });
 
   it('keeps the scheduled cancellation when resume fails', async () => {
+    const serverMessage = 'Resume failed';
     mockFetch.mockResolvedValue({
       ok: false,
-      json: vi.fn().mockResolvedValue({ message: 'Resume failed' }),
+      json: vi.fn().mockResolvedValue({ message: serverMessage }),
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reactivate subscription' }));
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Resume failed', 'warning'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to update cancellation', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(serverMessage));
     expect(mockToast).not.toHaveBeenCalledWith('Subscription reactivated successfully');
     expect(
       screen.getByRole('button', { name: 'Reactivate subscription' }).getAttribute('aria-busy'),
     ).not.toBe('true');
+    warn.mockRestore();
   });
 
   it('does not record or report a failed cancellation as successful', async () => {
+    const serverMessage = 'Cancellation failed';
     mockFetch.mockResolvedValue({
       ok: false,
-      json: vi.fn().mockResolvedValue({ message: 'Cancellation failed' }),
+      json: vi.fn().mockResolvedValue({ message: serverMessage }),
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     render(<MainBillingComponent sub={subscription()} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel subscription' }));
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Cancellation failed', 'warning'));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to update cancellation', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(serverMessage));
     expect(mockEvents).not.toHaveBeenCalledWith('cancel_subscription');
     expect(mockToast).not.toHaveBeenCalledWith('Subscription set to canceled successfully');
+    warn.mockRestore();
   });
 
   it('shows an error and restores the resume action after a rejected request', async () => {

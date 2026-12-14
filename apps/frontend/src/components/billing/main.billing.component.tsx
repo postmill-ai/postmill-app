@@ -384,7 +384,7 @@ export const MainBillingComponent: FC<{
           const body = await res.json().catch(() => null);
           if (!res.ok || !body) {
             toast.show(
-              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
               'warning'
             );
             return;
@@ -458,7 +458,7 @@ export const MainBillingComponent: FC<{
           const body = await res.json().catch(() => null);
           if (!res.ok || !body) {
             toast.show(
-              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
               'warning'
             );
             return;
