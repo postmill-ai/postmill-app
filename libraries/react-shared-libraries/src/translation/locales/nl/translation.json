@@ -5236,7 +5236,7 @@
   "designer_version_saved": "Versie opgeslagen",
   "designer_version_save_failed": "Versie opslaan mislukt",
   "designer_save_version_first": "Sla het ontwerp eerst op om versies te bewaren",
-  "designer_no_versions": "Nog geen versies. Gebruik Bestand ▸ Versie opslaan… om een momentopname van dit ontwerp te maken.",
+  "designer_no_versions": "Nog geen versies. Sla een versie op om een benoemde momentopname te bewaren.",
   "designer_versions_failed": "Versies laden mislukt",
   "designer_version_untitled": "Versie {{date}}",
   "designer_version_auto": "Automatisch",

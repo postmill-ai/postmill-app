@@ -5236,7 +5236,7 @@
   "designer_version_saved": "Đã lưu phiên bản",
   "designer_version_save_failed": "Lưu phiên bản thất bại",
   "designer_save_version_first": "Lưu thiết kế trước để giữ các phiên bản",
-  "designer_no_versions": "Chưa có phiên bản nào. Dùng Tệp ▸ Lưu phiên bản… để tạo ảnh chụp của thiết kế này.",
+  "designer_no_versions": "Chưa có phiên bản nào. Lưu một phiên bản để giữ ảnh chụp có tên.",
   "designer_versions_failed": "Tải phiên bản thất bại",
   "designer_version_untitled": "Phiên bản {{date}}",
   "designer_version_auto": "Tự động",
