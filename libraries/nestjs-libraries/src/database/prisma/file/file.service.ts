@@ -12,6 +12,28 @@ import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/m
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
 
+export interface BulkSaveItem {
+  name: string;
+  path: string;
+  originalName?: string;
+  fileSize?: number;
+  folderId?: string | null;
+  /** User-facing notice explaining a fallback destination. */
+  notice?: string;
+  /** Remove a cross-provider copy if this item's row cannot be saved. */
+  cleanup?: () => Promise<void>;
+}
+
+export type SavedFile = Awaited<ReturnType<FileRepository['saveFile']>>;
+
+export interface BulkSaveOutcome {
+  /** Rows that committed, in input order. Row writes are independent, so a
+   * failed sibling never rolls these back. */
+  saved: Array<SavedFile & { notice?: string }>;
+  /** First row-write rejection, if any. */
+  error?: unknown;
+}
+
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
@@ -691,21 +713,17 @@ export class FileService {
     return this._fileRepository.renameFile(org, fileId, name);
   }
 
-  async bulkSave(
+  /**
+   * Save a batch of File rows. Row writes are independent (no transaction), so
+   * a failure in one item does not undo its siblings; the caller gets the rows
+   * that did commit alongside the first error. `bulkSave` keeps the all-or-
+   * nothing contract for callers that cannot use partial results.
+   */
+  async bulkSaveWithOutcomes(
     org: string,
-    items: Array<{
-      name: string;
-      path: string;
-      originalName?: string;
-      fileSize?: number;
-      folderId?: string | null;
-      /** User-facing notice explaining a fallback destination. */
-      notice?: string;
-      /** Remove a cross-provider copy if this item's row cannot be saved. */
-      cleanup?: () => Promise<void>;
-    }>
-  ) {
-    return Promise.all(
+    items: BulkSaveItem[]
+  ): Promise<BulkSaveOutcome> {
+    const settled = await Promise.allSettled(
       items.map(async (item) => {
         try {
           await this._storageService.assertWithinQuota(org, item.fileSize ?? 0);
@@ -728,6 +746,25 @@ export class FileService {
         }
       })
     );
+
+    const saved: BulkSaveOutcome['saved'] = [];
+    let error: unknown;
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        saved.push(result.value);
+      } else if (error === undefined) {
+        error = result.reason;
+      }
+    }
+    return { saved, error };
+  }
+
+  async bulkSave(org: string, items: BulkSaveItem[]) {
+    const { saved, error } = await this.bulkSaveWithOutcomes(org, items);
+    if (error) {
+      throw error;
+    }
+    return saved;
   }
 
   async softDelete(fileId: string, org: string) {

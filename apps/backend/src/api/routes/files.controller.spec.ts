@@ -6,7 +6,7 @@ import { FilesController } from './files.controller';
 
 const mockImportFromPath = vi.fn();
 const mockSaveFile = vi.fn();
-const mockBulkSave = vi.fn();
+const mockBulkSaveWithOutcomes = vi.fn();
 const mockGetByIds = vi.fn();
 const mockGetFolder = vi.fn();
 const mockGetFolderContents = vi.fn();
@@ -36,7 +36,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
   FileService: class {
     importFromPath = mockImportFromPath;
     saveFile = mockSaveFile;
-    bulkSave = mockBulkSave;
+    bulkSaveWithOutcomes = mockBulkSaveWithOutcomes;
     getByIds = mockGetByIds;
     getFolder = mockGetFolder;
     getFolderContents = mockGetFolderContents;
@@ -466,7 +466,9 @@ describe('FilesController', () => {
     it('uses FileService.importFromPath for each item and bulk saves', async () => {
       const controller = makeController();
       mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('x'), fileSize: 1 });
-      mockBulkSave.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
+      mockBulkSaveWithOutcomes.mockResolvedValue({
+        saved: [{ id: 'file-1', name: 'a.png' }, { id: 'file-2', name: 'b.png' }],
+      });
 
       const result = await controller.bulkSaveFiles(org, user, {
         items: [
@@ -488,7 +490,7 @@ describe('FilesController', () => {
         'https://cdn.example.com/b.png',
         'f-1',
       );
-      expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
+      expect(mockBulkSaveWithOutcomes).toHaveBeenCalledWith('org-1', [
         expect.objectContaining({ name: 'a.png', fileSize: 1 }),
         expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
       ]);
@@ -507,7 +509,7 @@ describe('FilesController', () => {
           cleanup,
         })
         .mockRejectedValueOnce(new Error('Invalid storage path'));
-      mockBulkSave.mockResolvedValue([]);
+      mockBulkSaveWithOutcomes.mockResolvedValue({ saved: [] });
 
       await expect(
         controller.bulkSaveFiles(org, user, {
@@ -519,7 +521,7 @@ describe('FilesController', () => {
       ).rejects.toThrow('Invalid storage path');
 
       expect(cleanup).toHaveBeenCalledTimes(1);
-      expect(mockBulkSave).not.toHaveBeenCalled();
+      expect(mockBulkSaveWithOutcomes).not.toHaveBeenCalled();
     });
 
     it('sends one durable notification for a batch filed outside the selected folder', async () => {
@@ -540,10 +542,22 @@ describe('FilesController', () => {
           folderId: 'source-mount-root',
           notice: 'Saved at its storage root instead.',
         });
-      mockBulkSave.mockResolvedValue([
-        { id: 'file-1', notice: 'Saved at its storage root instead.' },
-        { id: 'file-2', notice: 'Saved at its storage root instead.' },
-      ]);
+      mockBulkSaveWithOutcomes.mockResolvedValue({
+        saved: [
+          {
+            id: 'file-1',
+            name: 'a.png',
+            folderId: 'source-mount-root',
+            notice: 'Saved at its storage root instead.',
+          },
+          {
+            id: 'file-2',
+            name: 'b.png',
+            folderId: 'source-mount-root',
+            notice: 'Saved at its storage root instead.',
+          },
+        ],
+      });
 
       await controller.bulkSaveFiles(org, user, {
         items: [
@@ -561,6 +575,108 @@ describe('FilesController', () => {
       });
     });
 
+    it('still sends the durable notice for a fallback row when a sibling row write fails', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockReset();
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://cdn.example.com/a.png',
+          folderId: 'source-mount-root',
+          notice: 'Saved at its storage root instead.',
+        })
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('y'),
+          fileSize: 1,
+          path: 'https://cdn.example.com/b.png',
+        });
+      mockBulkSaveWithOutcomes.mockResolvedValue({
+        saved: [
+          {
+            id: 'file-1',
+            name: 'a.png',
+            folderId: 'source-mount-root',
+            notice: 'Saved at its storage root instead.',
+          },
+        ],
+        error: new Error('row write failed'),
+      });
+
+      await expect(
+        controller.bulkSaveFiles(org, user, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
+            { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
+          ],
+        } as any)
+      ).rejects.toThrow('row write failed');
+
+      expect(mockNotifyMediaSaveFallback).toHaveBeenCalledTimes(1);
+      expect(mockNotifyMediaSaveFallback).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        names: ['a.png'],
+        folderId: 'source-mount-root',
+      });
+    });
+
+    it('does not notify for a fallback item whose row did not save', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockReset();
+      mockImportFromPath.mockResolvedValueOnce({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        path: 'https://cdn.example.com/a.png',
+        folderId: 'source-mount-root',
+        notice: 'Saved at its storage root instead.',
+      });
+      mockBulkSaveWithOutcomes.mockResolvedValue({
+        saved: [],
+        error: new Error('row write failed'),
+      });
+
+      await expect(
+        controller.bulkSaveFiles(org, user, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
+          ],
+        } as any)
+      ).rejects.toThrow('row write failed');
+
+      expect(mockNotifyMediaSaveFallback).not.toHaveBeenCalled();
+    });
+
+    it('keeps the save error when the partial-batch notification also fails', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        folderId: 'source-mount-root',
+        notice: 'Saved at its storage root instead.',
+      });
+      mockBulkSaveWithOutcomes.mockResolvedValue({
+        saved: [
+          {
+            id: 'file-1',
+            name: 'a.png',
+            folderId: 'source-mount-root',
+            notice: 'Saved at its storage root instead.',
+          },
+        ],
+        error: new Error('row write failed'),
+      });
+      mockNotifyMediaSaveFallback.mockRejectedValueOnce(
+        new Error('notifications unavailable')
+      );
+
+      await expect(
+        controller.bulkSaveFiles(org, user, {
+          items: [{ name: 'a.png', path: 'https://cdn.example.com/a.png' }],
+        } as any)
+      ).rejects.toThrow('row write failed');
+    });
+
     it('keeps the saved rows when the fallback notification fails', async () => {
       const controller = makeController();
       mockImportFromPath.mockResolvedValue({
@@ -569,9 +685,16 @@ describe('FilesController', () => {
         folderId: 'source-mount-root',
         notice: 'Saved at its storage root instead.',
       });
-      mockBulkSave.mockResolvedValue([
-        { id: 'file-1', notice: 'Saved at its storage root instead.' },
-      ]);
+      mockBulkSaveWithOutcomes.mockResolvedValue({
+        saved: [
+          {
+            id: 'file-1',
+            name: 'a.png',
+            folderId: 'source-mount-root',
+            notice: 'Saved at its storage root instead.',
+          },
+        ],
+      });
       mockNotifyMediaSaveFallback.mockRejectedValueOnce(
         new Error('notifications unavailable')
       );
@@ -581,7 +704,12 @@ describe('FilesController', () => {
           items: [{ name: 'a.png', path: 'https://cdn.example.com/a.png' }],
         } as any)
       ).resolves.toEqual([
-        { id: 'file-1', notice: 'Saved at its storage root instead.' },
+        {
+          id: 'file-1',
+          name: 'a.png',
+          folderId: 'source-mount-root',
+          notice: 'Saved at its storage root instead.',
+        },
       ]);
     });
   });

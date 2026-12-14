@@ -866,6 +866,66 @@ describe('FileService — save-media path import', () => {
     ).rejects.toThrow('row write failed');
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
+
+  it('reports the rows that committed alongside the first row-write failure', async () => {
+    const savedCleanup = vi.fn().mockResolvedValue(undefined);
+    const failedCleanup = vi.fn().mockResolvedValue(undefined);
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => {
+        if (name === 'b.png') {
+          throw new Error('row write failed');
+        }
+        return { id: `file-${name}`, name, folderId: 'fallback-root' };
+      }),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    const outcome = await service.bulkSaveWithOutcomes('org-1', [
+      {
+        name: 'a.png',
+        path: 'https://byo/copied-a.png',
+        notice: 'Saved at its storage root instead.',
+        cleanup: savedCleanup,
+      },
+      { name: 'b.png', path: 'https://byo/copied-b.png', cleanup: failedCleanup },
+      { name: 'c.png', path: 'https://byo/copied-c.png' },
+    ]);
+
+    expect(outcome.saved).toEqual([
+      {
+        id: 'file-a.png',
+        name: 'a.png',
+        folderId: 'fallback-root',
+        notice: 'Saved at its storage root instead.',
+      },
+      { id: 'file-c.png', name: 'c.png', folderId: 'fallback-root' },
+    ]);
+    expect(outcome.error).toBeInstanceOf(Error);
+    expect((outcome.error as Error).message).toBe('row write failed');
+    expect(savedCleanup).not.toHaveBeenCalled();
+    expect(failedCleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves an all-success batch with no error', async () => {
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => ({ id: name, name })),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    const outcome = await service.bulkSaveWithOutcomes('org-1', [
+      { name: 'a.png', path: 'https://byo/a.png' },
+      { name: 'b.png', path: 'https://byo/b.png' },
+    ]);
+
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.saved.map((row) => row.id)).toEqual(['a.png', 'b.png']);
+  });
 });
 
 describe('FileService — media reclassification', () => {
