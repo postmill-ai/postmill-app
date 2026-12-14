@@ -1,10 +1,15 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { lockProviderActivation } from '@postmill-ai/nestjs-libraries/database/prisma/provider-activation.lock';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
 export class OrgMediaProviderSettingsRepository {
   constructor(
     private _mediaProviderConfig: PrismaRepository<'mediaProviderConfig'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getByOrg(orgId: string) {
@@ -67,13 +72,19 @@ export class OrgMediaProviderSettingsRepository {
    * (enable-many + one Primary, plan §1.4). Mirrors the AI repo pattern.
    */
   async setActive(orgId: string, identifier: string, version = 'v1') {
-    await this._mediaProviderConfig.model.mediaProviderConfig.updateMany({
-      where: { organizationId: orgId, isActive: true },
-      data: { isActive: false },
-    });
-    return this._mediaProviderConfig.model.mediaProviderConfig.update({
-      where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
-      data: { isActive: true, enabled: true },
+    return this._transaction.model.$transaction(async (tx) => {
+      // Serialize per-org activations (see lockProviderActivation) so the
+      // clear-then-set pair is atomic and concurrent activations cannot leave
+      // zero or multiple active rows.
+      await lockProviderActivation(tx, orgId);
+      await tx.mediaProviderConfig.updateMany({
+        where: { organizationId: orgId, isActive: true },
+        data: { isActive: false },
+      });
+      return tx.mediaProviderConfig.update({
+        where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
+        data: { isActive: true, enabled: true },
+      });
     });
   }
 
