@@ -38,7 +38,10 @@ import {
   MetricKind,
 } from './anomaly.detection';
 import { getRetentionDays } from './analytics-aggregation';
-import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import {
+  isChannelMetric,
+  METRIC_REGISTRY,
+} from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { isMetricGroup } from './analytics-groups';
@@ -1500,6 +1503,17 @@ export class AnalyticsService {
     }
   }
 
+  // Alert rules are evaluated against channel snapshots only. A post-only
+  // metric (e.g. Reddit's upvote_ratio) would be accepted and then never fire,
+  // so reject it here too — the DTO gate is not reachable for internal callers.
+  private assertChannelAlertMetric(metric?: string) {
+    if (metric && !isChannelMetric(metric)) {
+      throw new BadRequestException(
+        'metric must be a channel-level metric; post-only metrics are not supported by alert rules'
+      );
+    }
+  }
+
   async createAlertRule(
     orgId: string,
     data: {
@@ -1511,6 +1525,7 @@ export class AnalyticsService {
       enabled?: boolean;
     },
   ) {
+    this.assertChannelAlertMetric(data.metric);
     await this.assertIntegrationInOrg(orgId, data.integrationId);
     return this.analyticsRepository.createAlertRule({
       organizationId: orgId,
@@ -1535,6 +1550,7 @@ export class AnalyticsService {
       enabled?: boolean;
     },
   ) {
+    this.assertChannelAlertMetric(data.metric);
     await this.assertIntegrationInOrg(orgId, data.integrationId);
     const res = await this.analyticsRepository.updateAlertRule(orgId, id, data);
     // updateMany over (id, orgId) — 0 rows means the rule isn't this org's.
