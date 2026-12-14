@@ -10,21 +10,39 @@ const wallDate = (date: dayjs.Dayjs, dayOffset: number) =>
 
 // `dayjs.tz` resolves a wall time repeated by a fall-back transition to its
 // later occurrence. A row labelled 01:00 must start when 01:00 first occurs:
-// otherwise the 00:00 row stays two wall hours wide and the first occurrence's
-// posts render under the 12:00 AM label. Probe the whole- and half-hour DST
-// shifts and keep the earliest instant that still reads as the same wall time.
+// otherwise the 00:00 row stays several wall hours wide and the first
+// occurrence's posts render under the 12:00 AM label. A fall-back can shift the
+// clock by more than an hour — two hours in Antarctica/Troll, three in
+// Antarctica/Casey — so sample every offset the zone uses within a day either
+// side and keep the earliest candidate that reads back as the same wall time.
+const OFFSET_SAMPLE_HOURS = [-24, -18, -12, -6, 0, 6, 12, 18, 24];
+
 const firstWallOccurrence = (
   resolved: dayjs.Dayjs,
   wallTime: string,
   timezone: string
 ) => {
-  for (const shift of [60, 30]) {
-    const earlier = resolved.subtract(shift, 'minute').tz(timezone);
-    if (earlier.format('YYYY-MM-DDTHH:mm') === wallTime) {
-      return earlier;
+  const wall = dayjs.utc(wallTime);
+  const instant = resolved.valueOf();
+  const offsets = new Set(
+    OFFSET_SAMPLE_HOURS.map((hours) =>
+      dayjs(instant + hours * 60 * 60 * 1000)
+        .tz(timezone)
+        .utcOffset()
+    )
+  );
+
+  let earliest = resolved;
+  for (const offset of offsets) {
+    const candidate = wall.subtract(offset, 'minute').tz(timezone);
+    if (
+      candidate.format('YYYY-MM-DDTHH:mm') === wallTime &&
+      candidate.valueOf() < earliest.valueOf()
+    ) {
+      earliest = candidate;
     }
   }
-  return resolved;
+  return earliest;
 };
 
 // Build the instant for an hour row in the calendar's zone. Adding hours to
@@ -53,9 +71,9 @@ export const hourDate = (
 };
 
 // Half-open [start, end) range covered by one hour row. On a fall-back day the
-// repeated wall hour makes the row two instants wide; on a spring-forward day
-// the skipped hour makes one row empty. Either way every instant of the local
-// day falls in exactly one row — no gap and no double coverage.
+// repeated wall hours make the affected rows wider; on a spring-forward day the
+// skipped hour makes one row empty. Either way every instant of the local day
+// falls in exactly one row — no gap and no double coverage.
 export const hourRange = (
   date: dayjs.Dayjs,
   hour: number,
