@@ -87,7 +87,7 @@ export const CalendarContext = createContext({
   undatedPosts: [] as CalendarPost[],
   undatedLoading: false,
   undatedLimitReached: false,
-  reloadCalendarView: () => {
+  reloadCalendarView: async () => {
     /** empty **/
   },
   display: 'week',
@@ -101,7 +101,7 @@ export const CalendarContext = createContext({
   changeDate: (id: string, date: dayjs.Dayjs) => {
     /** empty **/
   },
-  clearDateOverride: (id: string) => {
+  clearDateOverride: (id: string, expected?: string) => {
     /** empty **/
   },
   // List view specific — the list renders the same date-range `posts` the
@@ -746,9 +746,13 @@ export const CalendarWeekProvider: FC<{
     }));
   }, []);
 
-  const clearDateOverride = useCallback((id: string) => {
+  const clearDateOverride = useCallback((id: string, expected?: string) => {
     setDateOverrides((prev) => {
       if (!(id in prev)) return prev;
+      // Only drop the override this caller set. A slower earlier drag can
+      // finish after a newer drop of the same post; without the guard it would
+      // delete the newer optimistic date and flash the older server value.
+      if (expected !== undefined && prev[id] !== expected) return prev;
       const next = { ...prev };
       delete next[id];
       return next;
@@ -811,9 +815,11 @@ export const CalendarWeekProvider: FC<{
     setUnreadOnly(false);
   }, []);
 
-  const reloadCalendarView = useCallback(() => {
-    mutateCalendar();
-    mutateUndatedDrafts();
+  const reloadCalendarView = useCallback(async () => {
+    // Settle both revalidations before resolving so callers can drop an
+    // optimistic date override only once the server-authoritative data is in
+    // the SWR cache. allSettled keeps one failed request from hiding the other.
+    await Promise.allSettled([mutateCalendar(), mutateUndatedDrafts()]);
   }, [mutateCalendar, mutateUndatedDrafts]);
 
   const reloadPauseStatus = useCallback(() => {
