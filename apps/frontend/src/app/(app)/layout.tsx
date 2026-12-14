@@ -32,6 +32,7 @@ import {
   cookieName,
   fallbackLng,
 } from '@postmill-ai/react/translation/i18n.config';
+import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
 import { HtmlComponent } from '@postmill-ai/frontend/components/layout/html.component';
 import SetTimezone from '@postmill-ai/frontend/components/layout/set.timezone';
 import Script from 'next/script';
@@ -50,7 +51,11 @@ export const metadata = {
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const cookieStore = await cookies();
-  const language = cookieStore.get(cookieName)?.value || fallbackLng;
+  // Normalize so the document language always names a supported locale (and
+  // matches what i18next actually renders), not a stale/regional cookie value.
+  const language =
+    normalizeSupportedLanguage(cookieStore.get(cookieName)?.value) ||
+    fallbackLng;
   const mode = cookieStore.get('mode')?.value || 'dark';
   // Plausible tracking has its own switch now (NEXT_PUBLIC_PLAUSIBLE_DOMAIN) —
   // it was gated on the billing switch, so analytics went dark on any
@@ -61,7 +66,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     (paymentsVars.billingEnabled ? 'postmill.ai' : '');
   const Plausible = plausibleDomain ? PlausibleProvider : Fragment;
   return (
-    <html lang="en">
+    <html lang={language}>
       <head>
         <link rel="icon" href="/favicon.ico" sizes="any" />
         {!!process.env.DATAFAST_WEBSITE_ID && (
