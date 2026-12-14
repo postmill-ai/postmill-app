@@ -473,6 +473,26 @@ describe('IntegrationManager', () => {
       expect(result.social.map((s: any) => s.identifier)).toContain('telegram');
     });
 
+    it('returns a normalized providerName for every catalog entry', async () => {
+      const result = await manager.getAllIntegrations();
+
+      // The New Channel dialog reads this catalog; the developer docs promise
+      // `providerName` on every entry (docs/developer-docs/integrations.md).
+      for (const entry of result.social as any[]) {
+        expect(entry.providerName).toBeTruthy();
+        expect(entry.providerName).toBe(entry.providerName.trim());
+        expect(entry.providerName).not.toMatch(/[\r\n]/);
+      }
+      expect(
+        result.social.find((s: any) => s.identifier === 'instagram-standalone')
+          ?.providerName
+      ).toBe('Instagram');
+      expect(
+        result.social.find((s: any) => s.identifier === 'linkedin-page')
+          ?.providerName
+      ).toBe('LinkedIn Page');
+    });
+
     it('without orgId: lists env-enabled providers and marks them platformConfigured', async () => {
       stubEnvApp('x');
       stubEnvApp('linkedin');

@@ -156,7 +156,11 @@ export class OrgPortabilityService {
 
   async listJobs(orgId: string, ownerId: string) {
     await this._assertOwner(orgId, ownerId);
-    return (await this._repository.listOwnedJobs(orgId, ownerId)).map((job) => this._publicJob(job));
+    // /org-portability/jobs backs the Organization export page. Import jobs share
+    // the same job table but have no export spool, so expose only exports here.
+    return (await this._repository.listOwnedJobs(orgId, ownerId))
+      .filter((job) => job.kind === 'export')
+      .map((job) => this._publicJob(job));
   }
 
   async getJob(orgId: string, ownerId: string, jobId: string) {

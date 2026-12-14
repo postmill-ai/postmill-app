@@ -136,10 +136,13 @@ describe('SetupWizard', () => {
     renderWizard();
     const trigger = screen.getByRole('button', { name: 'Setup guide' });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.click(trigger);
 
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe('setup-guide-panel');
+    expect(document.getElementById('setup-guide-panel')).not.toBeNull();
     expect(screen.getByRole('complementary')).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Connect your accounts' })).toBeDefined();
     expect(screen.getByText('Choose the social channel you want to connect.')).toBeDefined();

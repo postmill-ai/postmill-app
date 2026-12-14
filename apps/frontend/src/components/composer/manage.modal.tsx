@@ -83,6 +83,19 @@ const ColorPick: FC<{
 
 type SubmitType = 'draft' | 'now' | 'schedule' | 'update';
 
+/**
+ * Short desktop viewports (the 1366x768 laptop layout) start with the "Before
+ * you post" checklist folded to its one-line summary so the editor keeps room
+ * for the caption. A blocked Schedule still expands it, and the Show control
+ * reveals it at any height. Mirrors the `custom:` Tailwind variant
+ * (`max-height: 800px`) plus the `lg:` width floor.
+ */
+const SHORT_DESKTOP_QUERY = '(max-height: 800px) and (min-width: 1024px)';
+const startsPreflightFolded = () =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia(SHORT_DESKTOP_QUERY).matches;
+
 export const ManageModal: FC<AddEditModalProps> = (props) => {
   const t = useT();
   const aiActive = useAiActive();
@@ -102,7 +115,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [preflightExpanded, setPreflightExpanded] = useState(true);
+  const [preflightExpanded, setPreflightExpanded] = useState(
+    () => !startsPreflightFolded()
+  );
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
   const [submitMode, setSubmitMode] = useState<'now' | 'schedule'>('schedule');
   const { data: shortlinkPreferenceData } = useShortlinkPreference();

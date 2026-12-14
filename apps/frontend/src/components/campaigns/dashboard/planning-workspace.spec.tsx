@@ -78,8 +78,38 @@ describe('PlanningWorkspace', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Promote 2' })[0]);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       '/campaigns/c1/promote',
-      expect.objectContaining({ body: JSON.stringify({ postIds: ['p1', 'p2'] }) })
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ postIds: ['p1', 'p2'] }),
+      })
     ));
+  });
+
+  it('keeps the count unique when the second group is selected first', async () => {
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} />);
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[3]);
+    fireEvent.click(checkboxes[1]);
+
+    expect(screen.queryAllByRole('button', { name: 'Promote 3' })).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Promote 2' })[0]);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/campaigns/c1/promote',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ postIds: ['p2', 'p1'] }),
+      })
+    ));
+  });
+
+  it('keeps selections from other groups when a group selects all of its rows', () => {
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} />);
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[1]);
+    fireEvent.click(checkboxes[2]);
+
+    // g1's draft plus g2's only draft: two unique selections, never three.
+    expect(screen.getAllByRole('button', { name: 'Promote 2' }).length).toBeGreaterThan(0);
   });
 
   it('retains bulk selection and promotion', async () => {

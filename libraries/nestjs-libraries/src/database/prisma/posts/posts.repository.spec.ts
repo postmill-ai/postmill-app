@@ -601,7 +601,7 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(args.select.integration.select).not.toHaveProperty('token');
   });
 
-  it('getPendingApprovalPosts filters to pending draft approvals', async () => {
+  it('getPendingApprovalPosts includes campaign drafts with no stored approval status', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;
     (repository as any)._post = { model: { post: { findMany } } };
@@ -610,10 +610,38 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
 
     const args = findMany.mock.calls[0][0];
     expect(args.where.state).toBe('DRAFT');
-    expect(args.where.approvalStatus).toBe('pending');
+    expect(args.where.AND).toContainEqual({
+      OR: [
+        { approvalStatus: 'pending' },
+        { approvalStatus: null, campaignId: { not: null } },
+      ],
+    });
     expect(args.where.deletedAt).toBeNull();
     expect(args.orderBy).toEqual({ createdAt: 'asc' });
     expect(args.select.campaign).toBeDefined();
+  });
+
+  it('getPendingApprovalPostCount uses the same pending filter', async () => {
+    const count = vi.fn().mockResolvedValue(0);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { count } } };
+
+    await repository.getPendingApprovalPostCount('org-1');
+
+    expect(count.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        state: 'DRAFT',
+        AND: expect.arrayContaining([
+          {
+            OR: [
+              { approvalStatus: 'pending' },
+              { approvalStatus: null, campaignId: { not: null } },
+            ],
+          },
+        ]),
+      })
+    );
   });
 
   it.each([
@@ -658,17 +686,23 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
 
     await call(repository);
 
-    expect(query.mock.calls[0][0].where).toEqual(
-      expect.objectContaining({
-        organizationId: 'org-1',
-        OR: [
-          { integrationId: null },
-          {
-            integration: { deletedAt: null, organizationId: 'org-1' },
-          },
-        ],
-      })
-    );
+    const where = query.mock.calls[0][0].where;
+    const orClauses: unknown[][] = [
+      ...(Array.isArray(where.OR) ? [where.OR] : []),
+      ...(Array.isArray(where.AND)
+        ? where.AND.flatMap((clause: { OR?: unknown[] }) =>
+            Array.isArray(clause.OR) ? [clause.OR] : []
+          )
+        : []),
+    ];
+
+    expect(where).toEqual(expect.objectContaining({ organizationId: 'org-1' }));
+    expect(orClauses).toContainEqual([
+      { integrationId: null },
+      {
+        integration: { deletedAt: null, organizationId: 'org-1' },
+      },
+    ]);
   });
 
   it('getCampaignDrafts loads follow-ups by thread group, not campaignId', async () => {
@@ -748,6 +782,31 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
 
     expect(findMany.mock.calls[0][0].where.publishDate.gte).toBeInstanceOf(Date);
     expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'asc' });
+  });
+
+  it('getPostsList returns past rows in the all-states view, newest first', async () => {
+    const pastPost = {
+      id: 'past-published',
+      content: 'Published last week',
+      publishDate: dayjs.utc().subtract(7, 'day').toDate(),
+    };
+    const findMany = vi.fn().mockResolvedValue([pastPost]);
+    const count = vi.fn().mockResolvedValue(1);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    const result = await repository.getPostsList('org-1', { state: 'all' } as any);
+
+    expect(findMany.mock.calls[0][0].where.state.in).toEqual([
+      'QUEUE',
+      'DRAFT',
+      'PUBLISHED',
+      'ERROR',
+    ]);
+    expect(findMany.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(count.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'desc' });
+    expect(result.posts).toEqual([pastPost]);
   });
 
   it('getScheduledPostDates selects only publishDate in the window', async () => {

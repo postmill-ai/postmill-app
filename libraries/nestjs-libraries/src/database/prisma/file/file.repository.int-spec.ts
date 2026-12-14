@@ -176,6 +176,53 @@ describe('FileRepository stable pagination (integration)', () => {
   });
 });
 
+describe('FileRepository folder pagination (integration)', () => {
+  it('breaks createdAt ties consistently across pages and repeated requests', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `file-folder-sort-org-${suffix}`;
+    const folderId = `file-folder-sort-${suffix}`;
+    const ids = ['c', 'a', 'd', 'b'].map((id) => `file-folder-sort-${id}-${suffix}`);
+    const createdAt = new Date('2026-01-01T00:00:00.000Z');
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'Folder sort org' } });
+      await prisma.fileFolder.create({
+        data: { id: folderId, organizationId: org, name: 'Tied folder' },
+      });
+      await prisma.file.createMany({
+        data: ids.map((id) => ({
+          id,
+          organizationId: org,
+          folderId,
+          name: 'same-name.png',
+          path: `/uploads/${id}.png`,
+          type: 'image',
+          fileSize: 100,
+          createdAt,
+        })),
+      });
+
+      // Folder results sort by createdAt desc; tied rows must fall back to id desc.
+      const expected = [...ids].sort((a, b) => b.localeCompare(a));
+      const first = await repository.getFilesByFolder(org, folderId, 1, 2);
+      const second = await repository.getFilesByFolder(org, folderId, 2, 2);
+      const repeated = await repository.getFilesByFolder(org, folderId, 1, 2);
+
+      expect(first.results.map((file) => file.id)).toEqual(expected.slice(0, 2));
+      expect(second.results.map((file) => file.id)).toEqual(expected.slice(2));
+      expect(repeated.results.map((file) => file.id)).toEqual(expected.slice(0, 2));
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
 describe('FileRepository source design provenance (integration)', () => {
   it('persists and returns the export-time name only to the owning organization', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));

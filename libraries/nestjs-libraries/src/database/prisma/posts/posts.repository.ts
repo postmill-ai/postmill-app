@@ -485,9 +485,10 @@ export class PostsRepository {
             },
           };
 
-    // Published and draft lists include past rows, so show the newest first.
+    // Only the scheduled view is upcoming; draft, published and all-states
+    // lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' || stateFilter === 'draft' ? 'desc' : 'asc';
+      stateFilter === 'scheduled' ? 'asc' : 'desc';
 
     const where = {
       AND: [
@@ -500,11 +501,11 @@ export class PostsRepository {
         },
       ],
       ...stateAndDate,
-      // Drafts and published posts remain visible after their date passes;
-      // queued and combined views stay upcoming. Ordering handles the rest.
-      ...(['published', 'draft'].includes(stateFilter)
-        ? {}
-        : { publishDate: { gte: dayjs.utc().toDate() } }),
+      // Only scheduled work is upcoming. Drafts, published posts and the
+      // all-states view remain visible after their date passes.
+      ...(stateFilter === 'scheduled'
+        ? { publishDate: { gte: dayjs.utc().toDate() } }
+        : {}),
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
       intervalInDays: null as number | null,
@@ -1845,19 +1846,38 @@ export class PostsRepository {
     });
   }
 
+  /**
+   * Campaign drafts created before the approval flow — or tagged into a campaign
+   * without one — carry no stored approval status. The campaign UI and the
+   * scheduling gate already treat those as pending, so the dashboard must too;
+   * a plain (non-campaign) draft has no approval flow and stays excluded.
+   */
+  private _pendingApprovalWhere(orgId: string): Prisma.PostWhereInput {
+    return {
+      organizationId: orgId,
+      state: State.DRAFT,
+      deletedAt: null,
+      parentPostId: null,
+      AND: [
+        {
+          OR: [
+            { integrationId: null },
+            { integration: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          OR: [
+            { approvalStatus: 'pending' },
+            { approvalStatus: null, campaignId: { not: null } },
+          ],
+        },
+      ],
+    };
+  }
+
   getPendingApprovalPosts(orgId: string, limit: number) {
     return this._post.model.post.findMany({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        OR: [
-          { integrationId: null },
-          { integration: { deletedAt: null, organizationId: orgId } },
-        ],
-      },
+      where: this._pendingApprovalWhere(orgId),
       orderBy: { createdAt: 'asc' },
       take: limit,
       select: {
@@ -1885,17 +1905,7 @@ export class PostsRepository {
 
   getPendingApprovalPostCount(orgId: string) {
     return this._post.model.post.count({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        OR: [
-          { integrationId: null },
-          { integration: { deletedAt: null, organizationId: orgId } },
-        ],
-      },
+      where: this._pendingApprovalWhere(orgId),
     });
   }
 

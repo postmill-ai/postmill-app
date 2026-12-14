@@ -1308,6 +1308,33 @@ describe('AiDesignerAssetService conditional generation retry (PR D)', () => {
     expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
   });
 
+  it('does not retry the paid generation when the storage quota refuses the asset import', async () => {
+    const { service, aiDefaults, fileService } = makeRetryService();
+    aiDefaults.textToImage.mockResolvedValue('https://example.com/img.png');
+    fileService.importFromUrl.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      )
+    );
+
+    await (service as any)._handler(oneNeed);
+
+    expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a server-side 5xx import failure once', async () => {
+    const { service, aiDefaults, fileService } = makeRetryService();
+    aiDefaults.textToImage.mockResolvedValue('https://example.com/img.png');
+    fileService.importFromUrl.mockRejectedValue(
+      new HttpException('Storage unavailable', 503)
+    );
+
+    await (service as any)._handler(oneNeed);
+
+    expect(aiDefaults.textToImage).toHaveBeenCalledTimes(2);
+  });
+
   it('retries a retryable upstream error (rate limit) once', async () => {
     const { service, aiDefaults } = makeRetryService();
     aiDefaults.textToImage.mockRejectedValue(

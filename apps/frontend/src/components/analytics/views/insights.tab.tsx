@@ -76,7 +76,7 @@ export const InsightsTab: FC<InsightsTabProps> = ({
           key,
           label: labels[key],
           id: `insights-${key}-tab`,
-          panelId: `insights-${key}`,
+          panelId: key === activeSection ? `insights-${key}` : undefined,
         }))}
         activeKey={activeSection}
         onSelect={handleSelect}

@@ -21,6 +21,7 @@ import { tmpdir } from 'os';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
@@ -173,6 +174,7 @@ export class OrgImportService {
     private readonly _organizations: OrganizationService,
     private readonly _roles: RolesService,
     private readonly _audit: AuditService,
+    private readonly _notifications: NotificationService,
   ) {}
 
   private _publicJob(job: any) {
@@ -455,6 +457,10 @@ export class OrgImportService {
         resourceId: jobId,
         metadata: { counts: (job.progress as any)?.counts || {} },
       }).catch((error) => this._logger.warn(`Import audit failed for ${jobId}: ${safeError(error)}`));
+      // Completion polling lives in the setup step, which the user may have left
+      // while the background job was still running. Leave a durable in-app notice
+      // for the initiator so the finished import is never silent.
+      await this._notifyImportOutcome(jobId, job.organizationId, job.ownerId, 'completed');
       // Invitations are issued as the importing user, so an admin-run import cannot
       // grant a role beyond the admin's own assignment ceiling. The destination
       // owner remains the authorship fallback above, not the invitation actor.
@@ -486,12 +492,47 @@ export class OrgImportService {
         const message = safeError(error);
         this._logger.warn(`Organization import ${jobId} failed: ${message}`);
         await this._repository.failJob(jobId, message, { archiveSha256: job.archiveSha256 });
+        await this._notifyImportOutcome(jobId, job.organizationId, job.ownerId, 'failed', message);
       } else {
         this._logger.warn(`Organization import ${jobId} completed with a follow-up error: ${safeError(error)}`);
       }
     } finally {
       archiveKey?.fill(0);
       if (extraction) rmSync(extraction.directory, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Record the background import outcome for the member who started it. The
+   * setup step unmounts when the dialog/wizard is closed, so polling alone can
+   * miss a job that finishes later. Failures here must never change the job
+   * outcome.
+   */
+  private async _notifyImportOutcome(
+    jobId: string,
+    orgId: string,
+    initiatorId: string,
+    outcome: 'completed' | 'failed',
+    error?: string,
+  ): Promise<void> {
+    try {
+      await this._notifications.notify({
+        orgId,
+        category: 'announcements',
+        title: outcome === 'completed' ? 'Organization import finished' : 'Organization import failed',
+        message: outcome === 'completed'
+          ? 'Your organization import finished and setup is complete. Open the dashboard to review the imported workspace.'
+          : `Your organization import could not be completed: ${error || 'Unknown error'}. Retry the import from setup.`,
+        link: outcome === 'completed' ? '/dashboard' : '/setup',
+        metadata: { orgImportJobId: jobId, outcome },
+        // Only the initiator started the import; do not fan this out to the whole org.
+        targetUserIds: [initiatorId],
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (notificationError) {
+      this._logger.warn(
+        `Organization import ${jobId}: ${outcome} notification failed: ${safeError(notificationError)}`,
+      );
     }
   }
 

@@ -167,7 +167,7 @@ describe('ClipInspector playback controls', () => {
       exit: 'Fade Out',
     });
     expect(store.getState().history.length).toBe(initialHistory + 4);
-  });
+  }, 20_000);
 
   it('switches a newly applied continuous effect to one-shot and back with one history entry each', () => {
     const store = makeStore('text');

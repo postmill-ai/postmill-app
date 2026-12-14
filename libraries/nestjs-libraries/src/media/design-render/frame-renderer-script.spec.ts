@@ -164,6 +164,45 @@ describe('FRAME_RENDERER_SCRIPT', () => {
     await expect(api.renderFrame(500)).resolves.toBeUndefined();
   });
 
+  it('rotates a clip about its origin, like the Konva video canvas', async () => {
+    // The canvas never sets a Konva offset, so x/y/rotation mean top-left
+    // pivot. Rotating about the centre here moved rotated clips in the export.
+    const calls: (string | number)[][] = [];
+    const context = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (prop === 'canvas') return { width: 100, height: 100 };
+          if (prop === 'translate' || prop === 'rotate') {
+            return (...args: number[]) => {
+              calls.push([String(prop), ...args]);
+              return undefined;
+            };
+          }
+          return () => undefined;
+        },
+        set: () => true,
+      }
+    );
+    const rotated = {
+      ...output,
+      tracks: [{
+        id: 'tr',
+        type: 'shape',
+        clips: [{
+          id: 'c', startMs: 0, endMs: 1000, shape: 'rect', fill: '#ff0000',
+          x: 10, y: 20, width: 50, height: 40, rotation: 90,
+        }],
+      }],
+    };
+    const api = run(rotated, context);
+    await api.renderFrame(500);
+    expect(calls).toEqual([
+      ['translate', 10, 20],
+      ['rotate', Math.PI / 2],
+    ]);
+  });
+
   it('paints arranged same-time clips in document track order', async () => {
     const shared = {
       ...output,
@@ -1533,7 +1572,9 @@ describe('motion path frame rendering', () => {
         translations.length = 0;
         await api.renderFrame(time);
         const expected = interpolateClipWithMotionPath(clip as never, time);
-        expect(translations[0]).toEqual([expected.x + 25, expected.y + 25]);
+        // Rotation pivots on the clip origin, so the transform translates to
+        // the keyframed top-left and never re-centres the box.
+        expect(translations).toEqual([[expected.x, expected.y]]);
       }
     }
   });

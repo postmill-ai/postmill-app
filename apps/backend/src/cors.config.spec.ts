@@ -6,11 +6,16 @@ describe('CORS_EXPOSED_HEADERS', () => {
     expect(CORS_EXPOSED_HEADERS).toContain('retry-after');
   });
 
+  it('exposes Logout so cross-origin session expiry can sign the user out', () => {
+    expect(CORS_EXPOSED_HEADERS).toContain('logout');
+  });
+
   it('preserves the existing exposed headers', () => {
     expect(CORS_EXPOSED_HEADERS).toEqual([
       'reload',
       'onboarding',
       'activate',
+      'logout',
       'retry-after',
       'x-copilotkit-runtime-client-gql-version',
     ]);

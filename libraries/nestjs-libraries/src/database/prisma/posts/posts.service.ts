@@ -2590,7 +2590,7 @@ export class PostsService {
       const postIds: string[] = [];
 
       // Reject scheduling in the past — a past date publishes immediately.
-      if (row.scheduleAt && dayjs(row.scheduleAt).isBefore(dayjs())) {
+      if (row.scheduleAt && dayjs.utc(row.scheduleAt).isBefore(dayjs.utc())) {
         results.push({
           index: i,
           success: false,

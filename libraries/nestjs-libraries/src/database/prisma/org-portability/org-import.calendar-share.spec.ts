@@ -10,6 +10,7 @@ const service = new OrgImportService(
   {} as any,
   {} as any,
   {} as any,
+  {} as any,
 );
 
 describe('OrgImportService calendar shares', () => {

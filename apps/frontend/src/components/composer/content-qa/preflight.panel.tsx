@@ -334,7 +334,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
           className="h-[30px]! px-[10px]! text-[12px]!"
           onClick={onToggle}
           aria-expanded={expanded}
-          aria-controls={contentId}
+          aria-controls={expanded ? contentId : undefined}
         >
           {expanded
             ? t('before_post_hide', 'Hide')

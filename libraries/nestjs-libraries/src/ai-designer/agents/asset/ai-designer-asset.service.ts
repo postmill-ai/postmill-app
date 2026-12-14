@@ -1,5 +1,5 @@
 import '@postmill-ai/nestjs-libraries/ai-designer/agent-mesh/agent-mesh-env.shim';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { HttpException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import {
   registerInProcessAgent,
   type InProcessHandler,
@@ -416,6 +416,13 @@ export class AiDesignerAssetService implements OnModuleInit {
    */
   private _isTransientGenerationError(err: unknown): boolean {
     if (err instanceof ProviderUpstreamError) return err.retryable;
+    if (err instanceof HttpException) {
+      // A refused import/save is an admission or validation decision, not an
+      // upstream hiccup: 402 storage quota, 413 size, 415 type and 422
+      // download all fail identically on a second paid roll. Only a
+      // server-side 5xx is worth retrying.
+      return err.getStatus() >= 500;
+    }
     if (
       err instanceof DefaultNotConfiguredError ||
       err instanceof CapabilityNotAvailable ||
