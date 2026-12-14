@@ -164,8 +164,14 @@ describe('DesignExportService.enqueueExport', () => {
 
   it('creates an uncosted design-export job, stashes the payload, and dispatches a deterministic event', async () => {
     const { service, lifecycle } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    // Pin the clock so the expected minute bucket cannot roll between dispatch
+    // and the assertion (the previous flake).
+    const now = Date.UTC(2026, 0, 1, 0, 0, 30);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
 
-    const res = await service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' });
+    const res = await service
+      .enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+      .finally(() => nowSpy.mockRestore());
 
     expect(res.id).toBe('job-1');
     expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
@@ -183,11 +189,10 @@ describe('DesignExportService.enqueueExport', () => {
       'EX',
       expect.any(Number)
     );
-    const bucket = Math.floor(Date.now() / 60000);
     expect(h.send).toHaveBeenCalledWith({
       name: 'media/design-export',
       data: { jobId: 'job-1' },
-      id: `design-export-job-1-${bucket}`,
+      id: `design-export-job-1-${Math.floor(now / 60000)}`,
     });
   });
 
