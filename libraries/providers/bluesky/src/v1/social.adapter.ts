@@ -326,7 +326,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     if (
       posts?.some(
         (p) =>
-          p?.some((a) => (a?.path?.indexOf?.('mp4') ?? -1) > -1) &&
+          p?.some((a) => hasExtension(a?.path, 'mp4')) &&
           (p?.length ?? 0) > 1
       )
     ) {

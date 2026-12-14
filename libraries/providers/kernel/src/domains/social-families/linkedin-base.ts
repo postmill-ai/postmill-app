@@ -62,14 +62,14 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     if (
       vals?.post_as_images_carousel &&
       ((firstPost?.length ?? 0) < 2 ||
-        firstPost?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1))
+        firstPost?.some((p) => hasExtension(p?.path, 'mp4')))
     ) {
       return 'Carousel can only be created with 2 or more images and no videos.';
     }
 
     if (
       (firstPost?.length ?? 0) > 1 &&
-      firstPost?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1)
+      firstPost?.some((p) => hasExtension(p?.path, 'mp4'))
     ) {
       return 'Can have maximum 1 media when selecting a video.';
     }

@@ -95,11 +95,9 @@ export class PinterestProvider
   override async checkValidity(
     [firstItem]: Array<ValidityMedia[]>
   ): Promise<string | true> {
-    const isMp4 = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) > -1
-    );
+    const isMp4 = firstItem?.find((item) => hasExtension(item?.path, 'mp4'));
     const isPicture = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) === -1
+      (item) => !hasExtension(item?.path, 'mp4')
     );
     if ((firstItem?.length ?? 0) === 0) {
       return 'Requires at least one media';
@@ -116,7 +114,7 @@ export class PinterestProvider
 
     if (
       (firstItem?.length ?? 0) > 1 &&
-      firstItem?.every((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1)
+      firstItem?.every((p) => !hasExtension(p?.path, 'mp4'))
     ) {
       const loadAll = await Promise.all(
         firstItem?.map((p) => this.getImageDimensions(p?.path)) ?? []
