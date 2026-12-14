@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -18,6 +18,25 @@ vi.mock('../kit/states', () => ({
       <div data-testid="empty-desc">{description}</div>
     </div>
   ),
+  ErrorState: ({
+    title,
+    message,
+    onRetry,
+  }: {
+    title?: string;
+    message?: string;
+    onRetry?: () => void;
+  }) => (
+    <div data-testid="error-state">
+      <div data-testid="error-title">{title}</div>
+      <div data-testid="error-msg">{message}</div>
+      {onRetry && (
+        <button type="button" onClick={onRetry}>
+          Try again
+        </button>
+      )}
+    </div>
+  ),
 }));
 
 vi.mock('@postmill-ai/frontend/components/dashboard/hooks/useUsage', () => ({
@@ -30,6 +49,7 @@ vi.mock('@postmill-ai/frontend/components/dashboard/hooks/useAiUsage', () => ({
 import { UsageTab } from './usage.tab';
 import { useUsage } from '@postmill-ai/frontend/components/dashboard/hooks/useUsage';
 import { useAiUsage } from '@postmill-ai/frontend/components/dashboard/hooks/useAiUsage';
+import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 
 const mockedUseUsage = useUsage as unknown as Mock;
 const mockedUseAiUsage = useAiUsage as unknown as Mock;
@@ -182,16 +202,104 @@ describe('UsageTab', () => {
     mockedUseUsage.mockReturnValue({
       data: undefined,
       isLoading: false,
-      error: new Error('403'),
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 403),
     });
     mockedUseAiUsage.mockReturnValue({
       data: undefined,
       isLoading: false,
-      error: new Error('403'),
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 403),
     });
 
     render(<UsageTab />);
 
     expect(screen.getByTestId('empty-desc').textContent).toContain('billing access');
+    expect(screen.queryByTestId('error-state')).toBeNull();
+  });
+
+  it('reports a server failure as a load error, not a permission problem', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 500),
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 500),
+    });
+
+    render(<UsageTab />);
+
+    expect(screen.getByTestId('error-title').textContent).toBe(
+      'Usage data could not be loaded'
+    );
+    expect(screen.getByTestId('error-msg').textContent).toContain(
+      "couldn't load usage data"
+    );
+    expect(screen.queryByText(/billing access/)).toBeNull();
+  });
+
+  it('offers a retry that revalidates the failed halves', () => {
+    const retryUsage = vi.fn();
+    const retryAiUsage = vi.fn();
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('usage_fetch_failed', 'Failed to load usage', 500),
+      mutate: retryUsage,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: createFetchError('ai_usage_fetch_failed', 'Failed to load AI usage', 502),
+      mutate: retryAiUsage,
+    });
+
+    render(<UsageTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(retryUsage).toHaveBeenCalledTimes(1);
+    expect(retryAiUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a network failure without a status as a load error', () => {
+    mockedUseUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error('Network request failed'),
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: new Error('Network request failed'),
+    });
+
+    render(<UsageTab />);
+
+    expect(screen.getByTestId('error-title').textContent).toBe(
+      'Usage data could not be loaded'
+    );
+    expect(screen.queryByText(/billing access/)).toBeNull();
+  });
+
+  it('keeps the normal empty copy for a genuinely empty account', () => {
+    mockedUseUsage.mockReturnValue({
+      data: { billingEnabled: false },
+      isLoading: false,
+      error: undefined,
+    });
+    mockedUseAiUsage.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: undefined,
+    });
+
+    render(<UsageTab />);
+
+    expect(screen.getByTestId('empty-desc').textContent).toBe(
+      'Plan usage and AI budget will appear here.'
+    );
+    expect(screen.queryByText(/billing access/)).toBeNull();
+    expect(screen.queryByTestId('error-state')).toBeNull();
   });
 });
