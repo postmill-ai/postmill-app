@@ -427,6 +427,50 @@ describe('IntegrationService.checkAnalytics', () => {
     await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
     expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
   });
+
+  it('manual recovery bypasses the failure marker without refreshing a healthy static-token channel', async () => {
+    const rows = [{ label: 'Followers', data: [{ date: '2026-01-02', total: 20 }] }];
+    const analytics = vi.fn().mockResolvedValue(rows);
+    const refresh = vi.fn();
+    const { service } = build(analytics, refresh);
+    const disconnect = vi
+      .spyOn(service, 'disconnectChannel')
+      .mockResolvedValue(undefined as any);
+    const org = { id: 'org-1' } as any;
+    redis.store.set('integration-failed:org-1:i1:30', '1');
+
+    await expect(
+      service.checkAnalytics(org, 'i1', '30', false, true)
+    ).resolves.toEqual(rows);
+
+    expect(refresh).not.toHaveBeenCalled();
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(analytics).toHaveBeenCalledTimes(1);
+    expect(redis.store.get('integration:org-1:i1:30')).toBe(
+      JSON.stringify(rows)
+    );
+    expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
+  });
+
+  it('clears the failure marker when manual recovery is served from a warm cache', async () => {
+    const rows = [{ label: 'Followers', data: [{ date: '2026-01-02', total: 20 }] }];
+    const analytics = vi.fn();
+    const refresh = vi.fn();
+    const { service } = build(analytics, refresh);
+    const org = { id: 'org-1' } as any;
+    redis.store.set('integration:org-1:i1:30', JSON.stringify(rows));
+    redis.store.set('integration-failed:org-1:i1:30', '1');
+
+    await expect(
+      service.checkAnalytics(org, 'i1', '30', false, true)
+    ).resolves.toEqual(rows);
+    expect(analytics).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(redis.store.has('integration-failed:org-1:i1:30')).toBe(false);
+
+    // The following ordinary read must recover immediately from the marker.
+    await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
+  });
 });
 
 describe('IntegrationService.deleteChannel', () => {

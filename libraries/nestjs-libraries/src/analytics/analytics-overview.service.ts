@@ -999,8 +999,11 @@ export class AnalyticsOverviewService {
   // Calls the SAME IntegrationService.checkAnalytics the live fallback uses (its
   // integration:* ioRedis cache still applies) and persists the returned series
   // through the SAME upsert the daily sweep uses, so a refresh is durable — not
-  // a cosmetic one-off read. Provider errors are surfaced (not swallowed) so the
-  // controller returns an HTTP error the frontend can toast.
+  // a cosmetic one-off read. Skip only the failure backoff so the KAN-97 marker
+  // cannot block manual recovery for its 10-minute window; do NOT force a token
+  // refresh, or healthy static-token channels would be disconnected. Provider
+  // errors are surfaced (not swallowed) so the controller returns an HTTP error
+  // the frontend can toast.
   async refreshChannel(org: Organization, integrationId: string) {
     const [integration] = await this.analyticsRepository.getIntegrations(
       org.id,
@@ -1015,7 +1018,9 @@ export class AnalyticsOverviewService {
       data = await this.integrationService.checkAnalytics(
         org,
         integrationId,
-        String(REFRESH_WINDOW_DAYS)
+        String(REFRESH_WINDOW_DAYS),
+        false,
+        true
       );
     } catch (err) {
       // Provider/token failures surface as a 502 (frontend toast) rather than a

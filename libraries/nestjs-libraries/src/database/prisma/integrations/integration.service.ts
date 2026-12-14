@@ -563,11 +563,18 @@ export class IntegrationService {
     return { success: true };
   }
 
+  // `forceRefresh` forces the token-refresh branch; it exists for the
+  // RefreshToken retry below. `skipFailureBackoff` only bypasses the
+  // integration-failed marker (used by the on-demand Refresh button so a failed
+  // channel can be retried immediately). Keep them separate: forcing a token
+  // refresh for a healthy static-token channel (X, Facebook, Telegram, …)
+  // makes those adapters return no access token, which disconnects the channel.
   async checkAnalytics(
     org: Organization,
     integration: string,
     date: string,
-    forceRefresh = false
+    forceRefresh = false,
+    skipFailureBackoff = false
   ): Promise<AnalyticsData[]> {
     const getIntegration = await this.getIntegrationById(org.id, integration);
 
@@ -604,7 +611,11 @@ export class IntegrationService {
         .catch(() => undefined);
       throw err;
     };
-    if (!forceRefresh && (await ioRedis.get(failureKey))) {
+    if (
+      !forceRefresh &&
+      !skipFailureBackoff &&
+      (await ioRedis.get(failureKey))
+    ) {
       throw new Error('Analytics refresh failed recently');
     }
 
@@ -637,6 +648,13 @@ export class IntegrationService {
       `integration:${org.id}:${integration}:${date}`
     );
     if (getIntegrationData) {
+      // A manual recovery (skipFailureBackoff) or a successful RefreshToken
+      // retry can be served from the warm success entry. The marker may still
+      // be set from an earlier (or concurrent) failure, so clear it here too:
+      // otherwise the next ordinary read throws despite this success.
+      if (forceRefresh || skipFailureBackoff) {
+        await ioRedis.del(failureKey).catch(() => undefined);
+      }
       return JSON.parse(getIntegrationData);
     }
 
@@ -669,7 +687,7 @@ export class IntegrationService {
         return loadAnalytics;
       } catch (e) {
         if (e instanceof RefreshToken) {
-          return this.checkAnalytics(org, integration, date, true);
+          return this.checkAnalytics(org, integration, date, true, true);
         }
         this._logger.warn(
           `checkAnalytics failed for integration ${integration}: ${
