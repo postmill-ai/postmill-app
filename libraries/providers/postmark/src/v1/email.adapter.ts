@@ -67,9 +67,15 @@ export class PostmarkAdapter implements EmailCapability {
 
     return [{
       providerMessageId: payload.MessageID,
-      recipient: payload.Recipient,
+      // Delivery/Open/Click payloads use `Recipient`, while Bounce and
+      // SpamComplaint payloads use `Email`.
+      recipient: payload.Recipient || payload.Email,
       status,
-      occurredAt: new Date(payload.ReceivedAt || payload.OccurredAt || Date.now()),
+      // Bounce and SpamComplaint payloads use `BouncedAt` instead of
+      // `ReceivedAt`/`OccurredAt`.
+      occurredAt: new Date(
+        payload.ReceivedAt || payload.OccurredAt || payload.BouncedAt || Date.now(),
+      ),
     }];
   }
 }
