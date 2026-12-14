@@ -381,6 +381,58 @@ describe('plan changes', () => {
     expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
   });
 
+  it('upgrades the base subscription when an add-on is listed first', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
+        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: {} },
+      ],
+    });
+
+    const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'applied' });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', expect.objectContaining({
+      items: [{ id: 'si_base', price: 'price_m', quantity: 1 }],
+    }));
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_addon', expect.anything());
+  });
+
+  it('falls back to the portal without modifying an add-on when no base subscription exists', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [{ id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } }],
+    });
+    const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
+
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it('previews proration against the base subscription when an add-on is listed first', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
+        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: {} },
+      ],
+    });
+    mockStripe.invoices.createPreview.mockResolvedValue({ amount_remaining: 1200 });
+
+    expect(await adapter.previewProration({ customerRef: 'cus_1', plan: PLAN, period: 'MONTHLY' })).toEqual({ amountCents: 1200 });
+    expect(mockStripe.invoices.createPreview).toHaveBeenCalledWith(expect.objectContaining({
+      subscription: 'sub_base',
+      subscription_details: expect.objectContaining({
+        items: [{ id: 'si_base', price: 'price_m', quantity: 1 }],
+      }),
+    }));
+  });
+
   it('downgrade keeps billing at the current tier and tags pendingTier with no proration', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
@@ -430,6 +482,37 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
   });
 
+  it('cancelNow cancels the base and every related add-on, regardless of list order', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
+        base({ id: 'sub_base' }),
+        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+      ],
+    });
+
+    await adapter.cancelNow('cus_1');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_base');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_canceled');
+  });
+
+  it('cancelNow tears down remaining add-ons without a base and skips terminal subscriptions', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'storage' } },
+      ],
+    });
+
+    await adapter.cancelNow('cus_1');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_addon');
+  });
+
   it('cancelNow throws without a live subscription', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 's', status: 'canceled' }] });
     await expect(adapter.cancelNow('cus_1')).rejects.toThrow('No active subscription found');
@@ -447,6 +530,22 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } }] });
     expect(await adapter.applyDiscount('cus_1')).toBe(true);
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { discounts: [{ coupon: 'coupon_1' }] });
+  });
+
+  it('checks and applies discounts only to the base subscription', async () => {
+    process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' }, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
+        { id: 'sub_base', status: 'active', metadata: {}, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
+      ],
+    });
+
+    expect(await adapter.checkDiscount('cus_1')).toBe(true);
+    expect(await adapter.applyDiscount('cus_1')).toBe(true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', { discounts: [{ coupon: 'coupon_1' }] });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_addon', expect.anything());
   });
 
   it('listAddonQuantities sums packs per type and upsertAddon updates or creates', async () => {
