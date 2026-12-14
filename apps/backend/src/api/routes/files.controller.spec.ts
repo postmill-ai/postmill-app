@@ -380,6 +380,24 @@ describe('FilesController', () => {
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
+
+    it('surfaces the hosted-quota 402 and does not save the file', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402,
+        ),
+      );
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+      expect(mockSaveFile).not.toHaveBeenCalled();
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -416,6 +434,25 @@ describe('FilesController', () => {
         expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
       ]);
       expect(result).toHaveLength(2);
+    });
+
+    it('surfaces the hosted-quota 402 and does not bulk save', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402,
+        ),
+      );
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+      expect(mockBulkSave).not.toHaveBeenCalled();
     });
   });
 

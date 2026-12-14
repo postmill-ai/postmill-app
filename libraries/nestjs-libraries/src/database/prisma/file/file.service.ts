@@ -784,8 +784,9 @@ export class FileService {
 
   /**
    * Validate a client-supplied storage path belongs to the org and read the object.
-   * Throws HttpException(400) when the path does not match an org-owned prefix and
-   * HttpException(404) when the object cannot be read.
+   * Throws HttpException(400) when the path does not match an org-owned prefix,
+   * HttpException(404) when the object cannot be read, and HttpException(402)
+   * when the org is at its hosted storage cap.
    */
   async importFromPath(
     orgId: string,
@@ -802,16 +803,21 @@ export class FileService {
       folderId,
       orgId,
     );
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      buffer = await adapter.readFile(filePath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
+
+    // Checked after the read, outside its catch: a quota refusal is a real
+    // billing response (402) that opens the client's upgrade/add-on prompt, so
+    // it must not be mistaken for an unreadable object and rewritten to 404.
+    await this._storageService.assertWithinQuota(orgId, buffer.length);
+    return { buffer, fileSize: buffer.length };
   }
 
   // ── Import from URL ──────────────────────────────────────────
