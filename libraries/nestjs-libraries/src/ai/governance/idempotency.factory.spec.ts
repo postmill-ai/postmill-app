@@ -75,16 +75,58 @@ describe('IdempotencyFactory', () => {
       const [adapterArg, optionsArg] = mockIdempotentExpress.mock.calls[0];
       expect(adapterArg).toBeDefined();
       expect(optionsArg).toEqual({
-        ttl: 86_400,
+        ttl: 86_400_000,
+        shouldCache: expect.any(Function),
         errorHandler: expect.any(Function),
       });
+    });
+
+    it('uses a 24-hour TTL in milliseconds, not seconds', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const [, optionsArg] = mockIdempotentExpress.mock.calls[0];
+      // @reaatech/idempotency-middleware reads ttl in milliseconds; 86_400
+      // would expire replays after ~86 seconds instead of 24 hours.
+      expect(optionsArg.ttl).toBe(86_400_000);
+      expect(optionsArg.ttl).not.toBe(86_400);
     });
 
     it('sets the middleware on the instance after init', async () => {
       const factory = freshFactory();
       await factory.onModuleInit();
 
-      expect(factory.getMiddleware()).toBe(mockIdempotentMiddlewareFn);
+      const req = {} as any;
+      const res = { json: vi.fn() } as any;
+      const next = vi.fn();
+      await factory.getMiddleware()!(req, res, next);
+
+      expect(mockIdempotentMiddlewareFn).toHaveBeenCalledWith(req, res, next);
+    });
+
+    it('replays successful responses but not failed ones', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const [, optionsArg] = mockIdempotentExpress.mock.calls[0];
+      const req = {} as any;
+      const res = { statusCode: 201, json: vi.fn() } as any;
+      const next = vi.fn();
+      await factory.getMiddleware()!(req, res, next);
+
+      const created = { id: 'post_1' };
+      res.json(created);
+      expect(optionsArg.shouldCache(created)).toBe(true);
+
+      res.statusCode = 429;
+      const throttled = { error: 'Too Many Requests' };
+      res.json(throttled);
+      expect(optionsArg.shouldCache(throttled)).toBe(false);
+
+      res.statusCode = 500;
+      const failed = { error: 'Internal Server Error' };
+      res.json(failed);
+      expect(optionsArg.shouldCache(failed)).toBe(false);
     });
 
     it('returns null from getMiddleware() before initialization', () => {
