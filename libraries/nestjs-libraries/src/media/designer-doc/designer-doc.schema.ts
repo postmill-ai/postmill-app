@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { parseDesignerFilterToken } from '../design-render/filter-tokens';
 import { MAX_MOTION_BLUR_SAMPLES } from './motion-blur';
 import { isSvgMarkupSrc } from './svg-src';
+import { isDesignerSrc } from './renderable-src';
 import {
   DESIGNER_DOC_VERSION,
   MAX_CLIPS_PER_TRACK,
@@ -106,16 +107,10 @@ export const ColorSchema = z.string().max(MAX_COLOR_LEN);
 
 export const SrcSchema = z
   .string()
+  // Shared with the fileId resolver (composition-file-sources.ts) so a stored
+  // File.path that is not loadable can never be injected as a doc `src`.
   .refine(
-    (s) =>
-      s.startsWith('data:') ||
-      /^https?:\/\//.test(s) ||
-      // Same-origin relative upload path — the local storage adapter returns
-      // exactly this shape when FRONTEND_URL is unset. Restricted to the
-      // /uploads/ prefix (not any root-relative URL) so an attacker-controlled
-      // doc can't point the renderer at an arbitrary same-origin route.
-      /^\/uploads\//.test(s) ||
-      isSvgMarkupSrc(s),
+    isDesignerSrc,
     'src must be a data: or http(s) URL, a same-origin /uploads/ path, or raw SVG markup (icon elements only)'
   )
   .refine(

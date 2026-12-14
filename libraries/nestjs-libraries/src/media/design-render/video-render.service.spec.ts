@@ -106,6 +106,7 @@ describe('VideoRenderService', () => {
 
     fileService = {
       getFileByPath: vi.fn().mockResolvedValue({ id: 'file-anim-1' }),
+      getFileById: vi.fn().mockResolvedValue(null),
       saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
     };
     designService = {
@@ -287,6 +288,105 @@ describe('VideoRenderService', () => {
       posterTimeMs: 5001,
     })).rejects.toThrow('posterTimeMs must be within the composition duration');
     expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+  });
+
+  it('resolves fileId-only clips to the owned File path before storing the payload', async () => {
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-clip',
+      path: '/uploads/org/clip.png',
+      type: 'image/png',
+    });
+    const composition = videoOutput(5000);
+    (composition.tracks[0].clips[0] as any).src = undefined;
+    (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
+
+    await service.enqueueRender(orgId, { composition });
+
+    expect(fileService.getFileById).toHaveBeenCalledWith(orgId, 'file-clip');
+    const payloadCall = vi.mocked(ioRedis.set).mock.calls.find(
+      (call) => call[0] === 'video-render:payload:job-1',
+    );
+    expect(JSON.parse(payloadCall![1] as string).composition.tracks[0].clips[0]).toMatchObject({
+      fileId: 'file-clip',
+      src: '/uploads/org/clip.png',
+    });
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to enqueue when a fileId-only clip cannot be resolved', async () => {
+    fileService.getFileById.mockResolvedValue(null);
+    const composition = videoOutput(5000);
+    (composition.tracks[0].clips[0] as any).src = undefined;
+    (composition.tracks[0].clips[0] as any).fileId = 'file-404';
+
+    await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+      'Media for clip c1 (file file-404) could not be resolved',
+    );
+    expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+    expect(inngestClient.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a bare storage key', 'org-1/2026/clip.png'],
+    ['a root-relative non-uploads path', '/bucket/2026/clip.png'],
+  ])(
+    'refuses to enqueue when a fileId-only clip resolves to %s',
+    async (_label, path) => {
+      fileService.getFileById.mockResolvedValue({ id: 'file-clip', path, type: 'image/png' });
+      const composition = videoOutput(5000);
+      (composition.tracks[0].clips[0] as any).src = undefined;
+      (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
+
+      await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+        'Media for clip c1 (file file-clip) could not be resolved',
+      );
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(inngestClient.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['a document', 'application/pdf'],
+    ['an audio file', 'audio/mpeg'],
+  ])(
+    'refuses to enqueue when a fileId-only clip resolves to %s File row',
+    async (_label, type) => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-clip',
+        path: '/uploads/org/2026/clip',
+        type,
+      });
+      const composition = videoOutput(5000);
+      (composition.tracks[0].clips[0] as any).src = undefined;
+      (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
+
+      await expect(service.enqueueRender(orgId, { composition })).rejects.toThrow(
+        'Media for clip c1 (file file-clip) could not be resolved',
+      );
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(inngestClient.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('resolves fileId-only clips for template previews too', async () => {
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-clip',
+      path: '/uploads/org/clip.png',
+      type: 'image/png',
+    });
+    const composition = videoOutput(5000);
+    (composition.tracks[0].clips[0] as any).src = undefined;
+    (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
+
+    await service.enqueueTemplatePreview(orgId, 'tpl-1', composition);
+
+    expect(fileService.getFileById).toHaveBeenCalledWith(orgId, 'file-clip');
+    const payloadCall = vi.mocked(ioRedis.set).mock.calls.find(
+      (call) => call[0] === 'video-render:payload:job-1',
+    );
+    expect(JSON.parse(payloadCall![1] as string).composition.tracks[0].clips[0].src).toBe(
+      '/uploads/org/clip.png',
+    );
   });
 
   it('rejects compositions longer than 180 seconds', async () => {
