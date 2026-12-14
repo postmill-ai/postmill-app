@@ -1408,6 +1408,134 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.jobs.get('job-9')!.extraBatchPending).toBe(false);
     });
 
+    it('reports landed extras and an unknown sibling when a non-durable fan-out read throws', async () => {
+      const ctx = makeService();
+      const primary = makeJob({
+        id: 'job-9',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'completed',
+        extraArtifactsJson: null,
+        extraBatchPending: false,
+      });
+      ctx.jobs.set('job-9', primary);
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      // No persisted plan: the fallback plan write fails, so there is nothing to resume from.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-9-x1') throw new Error('connection pool timeout');
+        return readJob(orgId, id);
+      });
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, [
+          'https://cdn.test/a.png',
+          'https://cdn.test/b.png',
+        ]),
+      ).resolves.toBe(1);
+
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch partly saved',
+          message:
+            '1 of 2 extra image files from this batch was saved to the media library. ' +
+            '1 was not saved: connection pool timeout',
+          metadata: expect.objectContaining({
+            attemptedExtras: 2,
+            savedExtras: 1,
+            droppedExtras: 1,
+          }),
+        }),
+      );
+      expect(ctx.aiSettings.claimExtraArtifactBatchState).not.toHaveBeenCalled();
+      expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
+    });
+
+    it('reports an unconfirmed non-durable sibling when its post-claim re-read fails', async () => {
+      const ctx = makeService();
+      const primary = makeJob({
+        id: 'job-9',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'completed',
+        extraArtifactsJson: null,
+        extraBatchPending: false,
+      });
+      ctx.jobs.set('job-9', primary);
+      ctx.jobs.set(
+        'job-9-x1',
+        makeJob({
+          id: 'job-9-x1',
+          provider: 'ideogram',
+          operation: 'image',
+          status: 'pending',
+          artifactUrl: null,
+        }),
+      );
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      let x1Reads = 0;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-9-x1' && ++x1Reads > 1) throw new Error('connection pool timeout');
+        return readJob(orgId, id);
+      });
+      const claimStatus = ctx.aiSettings.claimMediaJobStatus.getMockImplementation()!;
+      ctx.aiSettings.claimMediaJobStatus.mockImplementation(
+        async (orgId: string, id: string, from: string[], to: string) => {
+          if (id === 'job-9-x1') return 0;
+          return claimStatus(orgId, id, from, to);
+        },
+      );
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, [
+          'https://cdn.test/a.png',
+          'https://cdn.test/b.png',
+        ]),
+      ).resolves.toBe(1);
+
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch partly saved',
+          message:
+            '1 of 2 extra image files from this batch was saved to the media library. ' +
+            '1 was not saved: connection pool timeout',
+          metadata: expect.objectContaining({
+            attemptedExtras: 2,
+            savedExtras: 1,
+            droppedExtras: 1,
+          }),
+        }),
+      );
+      expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
+    });
+
     it('retries an unknown-state sibling read instead of reporting and clearing the batch', async () => {
       const { ctx } = batchPrimary({
         extraArtifactsJson: JSON.stringify({

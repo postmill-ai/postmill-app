@@ -532,7 +532,7 @@ export class MediaJobLifecycleService {
         );
       }
     }
-    const outcome = await this._landExtraArtifactBatch(primary, plan, durable, true);
+    const outcome = await this._landExtraArtifactBatch(primary, plan, durable, durable);
     return outcome.saved;
   }
 
@@ -615,8 +615,19 @@ export class MediaJobLifecycleService {
       plan,
       retryUnknownErrors,
     );
-    if (outcome.pending > 0) {
+    if (outcome.pending > 0 && durable) {
       return { saved: outcome.saved, retryable: outcome.retryable };
+    }
+    if (!durable && outcome.pending > 0) {
+      // There is no persisted plan for the sweep to retry from, so any sibling we could not
+      // confirm as saved must be reported now instead of silently withholding the notice.
+      outcome.reasons.push(
+        ...Array.from(
+          { length: outcome.pending },
+          () => 'the extra artifact could not be confirmed as saved',
+        ),
+      );
+      outcome.pending = 0;
     }
     return {
       saved: await this._notifyExtraArtifactBatch(primary, plan, outcome, durable),
@@ -653,11 +664,20 @@ export class MediaJobLifecycleService {
         // store the same sibling twice. A loser re-reads: completed counts as saved, failed as
         // dropped, and anything else stays pending for the next pass.
         if (!(await this._claimForCompletion(sibling.id, sibling.organizationId))) {
-          const after = await this.getJob(sibling.id, sibling.organizationId).catch(() => null);
+          let reReadError: unknown;
+          const after = await this.getJob(sibling.id, sibling.organizationId).catch((err) => {
+            reReadError = err;
+            return null;
+          });
           if (after?.status === 'completed') {
             saved++;
           } else if (after?.status === 'failed') {
             reasons.push(extraArtifactFailureReason(after.error));
+          } else if (!after && !retryUnknownErrors) {
+            // No durable retry is available, so surface the unconfirmed sibling as not saved.
+            reasons.push(
+              extraArtifactFailureReason((reReadError as Error | undefined)?.message),
+            );
           } else {
             pending++;
             // The re-read itself failed: unknown state, so count it as retryable.
@@ -672,11 +692,20 @@ export class MediaJobLifecycleService {
         // completeJob records the failure on the sibling row and returns false. Re-read it to
         // quote the redacted reason; a row still pending/processing/landing is retryable and
         // must not be reported as finally lost.
-        const after = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
+        let reReadError: unknown;
+        const after = await this.getJob(sibling.id, primary.organizationId).catch((err) => {
+          reReadError = err;
+          return null;
+        });
         if (after?.status === 'completed') {
           saved++;
         } else if (after?.status === 'failed') {
           reasons.push(extraArtifactFailureReason(after.error));
+        } else if (!after && !retryUnknownErrors) {
+          // No durable retry is available, so surface the unconfirmed sibling as not saved.
+          reasons.push(
+            extraArtifactFailureReason((reReadError as Error | undefined)?.message),
+          );
         } else {
           pending++;
           // The re-read itself failed: unknown state, so count it as retryable.

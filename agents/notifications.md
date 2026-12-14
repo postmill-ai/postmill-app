@@ -97,6 +97,8 @@ aggregate notice and the plan is released, so a permanently failing batch cannot
 forever. The durable plan governs resumability, not whether the live fan-out notifies: a
 direct caller whose best-effort plan write fails still sends the aggregate notice for the extras it
 landed (there is no persisted state to claim or clear, and the sweep cannot discover that batch).
+Because that non-durable fan-out cannot retry, any sibling it could not confirm as saved is reported
+as not saved in the same aggregate notice.
 
 ## The 10 categories — three lockstep places
 
