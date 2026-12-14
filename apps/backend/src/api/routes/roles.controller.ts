@@ -118,9 +118,10 @@ export class RolesController {
   @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
   async create(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: CreateRoleDto,
   ) {
-    return this._rolesService.createRole(org.id, body);
+    return this._rolesService.createRole(org.id, user, body);
   }
 
   @Put('/:id')
@@ -128,10 +129,11 @@ export class RolesController {
   @CheckPolicies([AuthorizationActions.Update, Sections.TEAM_MEMBERS])
   async update(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Param('id') id: string,
     @Body() body: UpdateRoleDto,
   ) {
-    const result = await this._rolesService.updateRole(org.id, id, body);
+    const result = await this._rolesService.updateRole(org.id, user, id, body);
     if (!result) {
       throw new HttpException('Role not found', HttpStatus.NOT_FOUND);
     }
