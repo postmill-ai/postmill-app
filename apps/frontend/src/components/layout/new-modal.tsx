@@ -568,6 +568,7 @@ export const PromptModal: FC<{
   label: string;
   placeholder?: string;
   initialValue: string;
+  maxLength?: number;
   approveLabel: string;
   cancelLabel: string;
   resolution: (value: string | null) => void;
@@ -575,6 +576,7 @@ export const PromptModal: FC<{
   label,
   placeholder,
   initialValue,
+  maxLength,
   approveLabel,
   cancelLabel,
   resolution,
@@ -595,6 +597,7 @@ export const PromptModal: FC<{
         removeError={true}
         autoFocus={true}
         placeholder={placeholder}
+        maxLength={maxLength}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
@@ -635,6 +638,7 @@ export const usePromptModal = () => {
       label = '',
       placeholder = undefined as string | undefined,
       initialValue = '',
+      maxLength = undefined as number | undefined,
       approveLabel = t('ok', 'OK'),
       cancelLabel = t('cancel', 'Cancel'),
     } = {}) => {
@@ -648,6 +652,7 @@ export const usePromptModal = () => {
               label={label}
               placeholder={placeholder}
               initialValue={initialValue}
+              maxLength={maxLength}
               approveLabel={approveLabel}
               cancelLabel={cancelLabel}
               resolution={res}
