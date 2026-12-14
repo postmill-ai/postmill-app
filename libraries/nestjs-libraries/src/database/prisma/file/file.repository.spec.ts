@@ -189,6 +189,17 @@ describe('FileRepository — metadata storage', () => {
       select: expect.objectContaining({ metadata: true }),
     }));
   });
+
+  it('checks path tracking across every organization and includes trashed rows', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findAnyByPath('/uploads/org-1/export.png');
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { path: '/uploads/org-1/export.png' },
+      select: { id: true },
+    });
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

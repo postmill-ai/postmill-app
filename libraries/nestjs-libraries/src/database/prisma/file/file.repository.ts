@@ -378,16 +378,15 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, live or trashed. Path-ownership
-   * checks that gate a storage delete must include trashed rows so a restore
-   * never points at bytes another save already removed.
+   * Any row referencing this storage path, in any organization, live or
+   * trashed. Path-ownership checks that gate a storage delete must include
+   * trashed rows so a restore never points at bytes another save already
+   * removed, and must not be org-scoped: a path referenced by another tenant's
+   * row is still tracked bytes and must never be unlinked.
    */
-  findAnyByPath(org: string, filePath: string) {
+  findAnyByPath(filePath: string) {
     return this._file.model.file.findFirst({
-      where: {
-        organizationId: org,
-        path: filePath,
-      },
+      where: { path: filePath },
       select: { id: true },
     });
   }

@@ -10,6 +10,7 @@ import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.int
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { Readable } from 'stream';
 
 export interface ImportFromPathResult {
@@ -765,10 +766,46 @@ export class FileService {
   }
 
   /**
+   * The platform local upload root and platform S3 bucket are shared by every
+   * organization, so a path under those deployment-wide roots must also carry
+   * the caller's tenant directory. Org-owned provider configs keep their own
+   * configured public URL.
+   */
+  private _isInPlatformTenantNamespace(orgId: string, filePath: string): boolean {
+    const roots: Array<{ root: string; tenantRoot: string }> = [];
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+    if (frontendUrl) {
+      roots.push({
+        root: `${frontendUrl}/uploads/`,
+        tenantRoot: `${frontendUrl}/uploads/${orgId}/`,
+      });
+    }
+
+    const platform = getPlatformStorageConfig();
+    const platformS3Url =
+      platform.provider === 's3'
+        ? platform.publicUrl
+        : (process.env.S3_PUBLIC_URL || '');
+    const s3Base = platformS3Url.replace(/\/+$/, '');
+    if (s3Base) {
+      roots.push({
+        root: `${s3Base}/`,
+        tenantRoot: `${s3Base}/${orgId}/`,
+      });
+    }
+
+    return roots.every(
+      ({ root, tenantRoot }) =>
+        !filePath.startsWith(root) || filePath.startsWith(tenantRoot),
+    );
+  }
+
+  /**
    * Remove an exported object whose save was refused, so a definitive refusal
    * never leaves untracked bytes consuming org or provider quota. Only paths
-   * that belong to the org's storage are eligible, and an object any File row
-   * still references (live or trashed) is kept.
+   * inside the caller's tenant storage namespace are eligible (the platform
+   * local/S3 root is shared by every org), and an object any File row — in any
+   * org — still references (live or trashed) is kept.
    *
    * Never throws: the caller must surface the original refusal, and a cleanup
    * failure is a logged warning only.
@@ -786,7 +823,11 @@ export class FileService {
         return false;
       }
 
-      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
+      if (!this._isInPlatformTenantNamespace(orgId, filePath)) {
+        return false;
+      }
+
+      const tracked = await this._fileRepository.findAnyByPath(filePath);
       if (tracked) {
         return false;
       }

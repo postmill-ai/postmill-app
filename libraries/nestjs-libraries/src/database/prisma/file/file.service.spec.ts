@@ -746,7 +746,7 @@ describe('FileService — discarding a refused import', () => {
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
-        overrides.prefixes ?? ['https://app.example.com/uploads/'],
+        overrides.prefixes ?? ['https://app.example.com/uploads/org-1/'],
       ),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     };
@@ -761,7 +761,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -786,6 +786,41 @@ describe('FileService — discarding a refused import', () => {
     ).resolves.toBe(false);
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps the object when another organization's row references it", async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'file-foreign' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it("skips another organization's upload path under a permissive prefix list", async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter } = makeImportService({
+        prefixes: ['https://app.example.com/uploads/'],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          'https://app.example.com/uploads/org-2/export.png',
+        ),
+      ).resolves.toBe(false);
+
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
   });
 
   it('logs and swallows a removal failure so the original refusal survives', async () => {

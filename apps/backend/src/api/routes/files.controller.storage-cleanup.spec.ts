@@ -3,6 +3,7 @@ import { Organization, StorageProviderType } from '@prisma/client';
 import { FilesController } from './files.controller';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { LocalStorage } from '../../../../../libraries/providers/local/src/v1/storage.adapter';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -13,6 +14,7 @@ function makePrismaModel(overrides: Record<string, any> = {}) {
   return {
     file: {
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       delete: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),
@@ -173,5 +175,65 @@ describe('FilesController — storage cleanup on permanent delete', () => {
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
     expect(model.file.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('FilesController — bulk save refusal cleanup tenant boundary', () => {
+  const originalFrontendUrl = process.env.FRONTEND_URL;
+
+  beforeEach(() => {
+    process.env.FRONTEND_URL = 'http://localhost:4200';
+  });
+
+  afterEach(() => {
+    if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = originalFrontendUrl;
+  });
+
+  it("discards the caller's untracked object but never removes another org's local object", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'postmill-bulk-save-'));
+    const writeLocal = async (orgId: string, name: string) => {
+      const dir = path.join(tmpDir, orgId, '2026', '01', '15');
+      await fs.mkdir(dir, { recursive: true });
+      const fullPath = path.join(dir, name);
+      await fs.writeFile(fullPath, `${orgId}-${name}`);
+      return {
+        fullPath,
+        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/${name}`,
+      };
+    };
+    const own = await writeLocal('org-1', 'own.png');
+    const foreign = await writeLocal('org-2', 'victim.png');
+
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
+
+    const adapter = new LocalStorage(
+      { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+      tmpDir,
+      'org-1',
+    );
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['http://localhost:4200/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const ctrl = makeController(fileRepo, storageService);
+
+    await expect(
+      ctrl.bulkSaveFiles(org, {
+        items: [
+          { name: 'own.png', path: own.url },
+          { name: 'victim.png', path: foreign.url },
+        ],
+      } as any),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+    await expect(fs.access(own.fullPath)).rejects.toThrow();
+    await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
+
+    await fs.rm(tmpDir, { recursive: true, force: true });
   });
 });
