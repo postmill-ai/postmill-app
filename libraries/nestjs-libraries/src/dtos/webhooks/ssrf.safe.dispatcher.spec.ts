@@ -76,6 +76,44 @@ describe('ssrfSafeDispatcher', () => {
     expect((err as Error).message).toMatch(/Blocked IP/);
   });
 
+  it('hands an invalid SSRF_ALLOWED_PRIVATE_CIDRS to the callback instead of throwing', () => {
+    const original = process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+    process.env.SSRF_ALLOWED_PRIVATE_CIDRS = 'not-an-ip';
+
+    try {
+      vi.mocked(dns.lookup).mockImplementation(((
+        _hostname: string,
+        _options: unknown,
+        callback: (err: null, addresses: Array<{ address: string; family: number }>) => void,
+      ) => callback(null, [{ address: '93.184.215.14', family: 4 }])) as any);
+
+      const hostErrors: Error[] = [];
+      expect(() =>
+        connect.lookup('example.com', { all: true }, (e: Error) => {
+          hostErrors.push(e);
+        }),
+      ).not.toThrow();
+
+      const literalErrors: Error[] = [];
+      expect(() =>
+        connect.lookup('93.184.215.14', {}, (e: Error) => {
+          literalErrors.push(e);
+        }),
+      ).not.toThrow();
+
+      expect(hostErrors).toHaveLength(1);
+      expect(hostErrors[0].message).toMatch(/Invalid SSRF_ALLOWED_PRIVATE_CIDRS/);
+      expect(literalErrors).toHaveLength(1);
+      expect(literalErrors[0].message).toMatch(/Invalid SSRF_ALLOWED_PRIVATE_CIDRS/);
+    } finally {
+      if (original === undefined) {
+        delete process.env.SSRF_ALLOWED_PRIVATE_CIDRS;
+      } else {
+        process.env.SSRF_ALLOWED_PRIVATE_CIDRS = original;
+      }
+    }
+  });
+
   it('pins public literal IPs straight through', () => {
     const args: unknown[] = [];
     connect.lookup('93.184.215.14', {}, (...a: unknown[]) => args.push(...a));
