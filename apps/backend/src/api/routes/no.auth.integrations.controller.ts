@@ -33,6 +33,8 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { instagramOAuthErrorDetail } from '@postmill-ai/provider-kernel';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { Integration } from '@prisma/client';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -43,8 +45,18 @@ export class NoAuthIntegrationsController {
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
     private _organizationService: OrganizationService,
-    private _campaignTagService: CampaignTagService
+    private _campaignTagService: CampaignTagService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   @Post('/social-connect/:integration')
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
@@ -128,6 +140,13 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`config:${body.state}`);
     }
 
+    const egressIntegration = {
+      id: providerConfigId || integration,
+      organizationId: org.id,
+      providerConfigId: providerConfigId || null,
+      providerIdentifier: integration,
+    } as Integration;
+
     const clientInformation = await this._integrationManager.requireClientInformation(
       integration,
       org.id,
@@ -163,13 +182,15 @@ export class NoAuthIntegrationsController {
       AuthTokenDetails & { expectedAuthorizationError?: boolean }
     >(async (res) => {
       try {
-        const auth = await integrationProvider.authenticate(
-          {
-            code: body.code,
-            codeVerifier: getCodeVerifier,
-            refresh: body.refresh,
-          },
-          authClientInformation
+        const auth = await this._runWithChannelEgress(egressIntegration, () =>
+          integrationProvider.authenticate(
+            {
+              code: body.code,
+              codeVerifier: getCodeVerifier,
+              refresh: body.refresh,
+            },
+            authClientInformation
+          )
         );
 
         if (typeof auth === 'string') {
@@ -188,10 +209,14 @@ export class NoAuthIntegrationsController {
         if (refresh && integrationProvider.reConnect) {
           this._logger.log('reconnect');
           try {
-            const newAuth = await integrationProvider.reConnect(
-              auth.id,
-              refresh,
-              auth.accessToken
+            const newAuth = await this._runWithChannelEgress(
+              egressIntegration,
+              () =>
+                integrationProvider.reConnect!(
+                  auth.id,
+                  refresh,
+                  auth.accessToken
+                )
             );
             return res({ ...newAuth, refreshToken: body.refresh });
           } catch (err: any) {
@@ -364,8 +389,10 @@ export class NoAuthIntegrationsController {
             : null;
 
         if (fetchMethod) {
-          // @ts-ignore - dynamic method call
-          pages = await integrationProvider[fetchMethod](accessToken);
+          pages = await this._runWithChannelEgress(createUpdate, () =>
+            // @ts-ignore - dynamic method call
+            integrationProvider[fetchMethod](accessToken)
+          );
         }
       } catch (err) {
         this._logger.warn(
