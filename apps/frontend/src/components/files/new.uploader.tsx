@@ -24,6 +24,28 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
+// Rejected save-media calls are reconciled against the Files library. The
+// lookup can stall indefinitely (a slow connection, or a fetch wrapper that
+// never settles), so it is bounded: a timed-out probe counts as an unknown
+// result, which releases the uploader and shows the unconfirmed notice.
+export const SAVE_MEDIA_LOOKUP_TIMEOUT_MS = 5000;
+
+const LOOKUP_TIMED_OUT = Symbol('save-media-lookup-timeout');
+
+const raceLookupTimeout = <T,>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<T | typeof LOOKUP_TIMED_OUT> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof LOOKUP_TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(LOOKUP_TIMED_OUT), timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+};
+
 type UploadLimits = {
   maxBytes: number;
   image: { maxBytes: number };
@@ -446,24 +468,36 @@ export function useUppyUploader(props: {
         // exact stored path before reporting the save as failed — otherwise the
         // file is already gone from Uppy and a re-add + retry duplicates it.
         const findSavedMedia = async (name: string, path: string) => {
-          try {
-            const response = await fetchRef.current(
-              `/files/search?q=${encodeURIComponent(name)}`,
-              // A background reconciliation must not trigger a billing dialog
-              // or a second rate-limit toast while the batch is settling.
-              { suppressPaymentDialog: true, suppressRateLimitToast: true }
-            );
-            if (response.ok === false) {
+          const lookup = (async () => {
+            try {
+              const response = await fetchRef.current(
+                `/files/search?q=${encodeURIComponent(name)}`,
+                // A background reconciliation must not trigger a billing dialog
+                // or a second rate-limit toast while the batch is settling.
+                { suppressPaymentDialog: true, suppressRateLimitToast: true }
+              );
+              if (response.ok === false) {
+                return null;
+              }
+              const rows = await response.json();
+              if (!Array.isArray(rows)) {
+                return null;
+              }
+              return rows.find((row: any) => row?.path === path) ?? null;
+            } catch {
               return null;
             }
-            const rows = await response.json();
-            if (!Array.isArray(rows)) {
-              return null;
-            }
-            return rows.find((row: any) => row?.path === path) ?? null;
-          } catch {
-            return null;
-          }
+          })();
+
+          // A probe that never settles must not keep the completion handler
+          // pending: the uploader would stay locked with no notice until a
+          // reload. A timed-out probe is an unknown result, reported as
+          // unconfirmed rather than as a definite failure.
+          const result = await raceLookupTimeout(
+            lookup,
+            SAVE_MEDIA_LOOKUP_TIMEOUT_MS
+          );
+          return result === LOOKUP_TIMED_OUT ? null : result;
         };
 
         // `useFetch` resolves handled refusals (402/403/429) with the raw

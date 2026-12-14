@@ -120,7 +120,7 @@ vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
   useUppyDashboardA11y: () => undefined,
 }));
 
-import { useUppyUploader } from './new.uploader';
+import { SAVE_MEDIA_LOOKUP_TIMEOUT_MS, useUppyUploader } from './new.uploader';
 
 const limits = {
   maxBytes: 1024 * 1024 * 1024,
@@ -548,6 +548,59 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
       '/files',
       'Files'
     );
+  });
+
+  it('unlocks and reports unconfirmed when the library lookup never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      h.fetch = vi.fn(async (url: string) => {
+        if (url === '/files/limits') return okResponse(limits);
+        if (url.startsWith('/files/search?')) {
+          // A stalled lookup: neither resolves nor rejects.
+          return new Promise(() => {});
+        }
+        return unreadableResponse();
+      });
+      const { onUploadSuccess, onFileUploadSuccess, onEnd } = renderUploader();
+      await act(async () => {});
+
+      const uppy = h.instances[0];
+      let completion: Promise<unknown> | undefined;
+      act(() => {
+        completion = uppy.emit(
+          'complete',
+          transloaditComplete([{ id: 'file-1', name: 'a.png' }])
+        );
+      });
+
+      // The save rejected and the probe is hanging: nothing has been reported
+      // yet, and the uploader is still locked.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(h.setLocked).not.toHaveBeenCalledWith(false);
+      expect(h.toast).not.toHaveBeenCalled();
+
+      // The bounded probe times out; the completion handler still finishes and
+      // reports the file as unconfirmed instead of leaving it locked forever.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SAVE_MEDIA_LOOKUP_TIMEOUT_MS);
+        await completion;
+      });
+
+      expect(h.setLocked).toHaveBeenLastCalledWith(false);
+      expect(onEnd).toHaveBeenCalled();
+      expect(onFileUploadSuccess).not.toHaveBeenCalled();
+      expect(onUploadSuccess).not.toHaveBeenCalled();
+      expect(h.toast).toHaveBeenCalledWith(
+        'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+        'warning',
+        '/files',
+        'Files'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
