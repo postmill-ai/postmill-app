@@ -35,7 +35,11 @@ export class GatewayAdapter implements AIProviderAdapter {
     const key = `${creds.apiKey}||${creds.baseURL || ''}`;
     let gw = this._gatewayCache.get(key);
     if (!gw) {
-      gw = createGateway({ apiKey: creds.apiKey, baseURL: creds.baseURL || undefined });
+      gw = createGateway({
+        apiKey: creds.apiKey,
+        baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
+      });
       this._gatewayCache.set(key, gw);
     }
     return gw;
@@ -57,6 +61,26 @@ export class GatewayAdapter implements AIProviderAdapter {
 
   setSafeFetch(fetch: SafeFetchPort): void {
     this._safeFetch = fetch;
+  }
+
+  private _sdkFetch(baseURL?: string): typeof globalThis.fetch | undefined {
+    if (!baseURL || baseURL.replace(/\/+$/, '') === GATEWAY_DEFAULT_BASE_URL) return undefined;
+    const safeFetch = this._safeFetch;
+    if (!safeFetch) throw new Error('Gateway custom base URL requires safe fetch');
+    return async (input, init) => {
+      if (input instanceof Request) {
+        const request = new Request(input, init);
+        return safeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          redirect: request.redirect,
+          timeoutMs: 300_000,
+        });
+      }
+      return safeFetch(input, { ...init, timeoutMs: 300_000 });
+    };
   }
 
   async listModels(creds: Record<string, string>): Promise<ModelInfo[]> {
@@ -81,6 +105,7 @@ export class GatewayAdapter implements AIProviderAdapter {
       const provider = createGateway({
         apiKey: creds.apiKey,
         baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
       });
       await (provider as any).getAvailableModels();
       return { ok: true };
@@ -117,7 +142,10 @@ export class GatewayAdapter implements AIProviderAdapter {
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new ChatOpenAI({
       apiKey: creds.apiKey,
-      configuration: { baseURL: creds.baseURL || GATEWAY_DEFAULT_BASE_URL },
+      configuration: {
+        baseURL: creds.baseURL || GATEWAY_DEFAULT_BASE_URL,
+        fetch: this._sdkFetch(creds.baseURL),
+      },
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,
