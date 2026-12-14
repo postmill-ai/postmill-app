@@ -35,6 +35,24 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe('CampaignNoteRepository — updateContent', () => {
+  it('stores the revised mention ids with the edited content', async () => {
+    const { model, campaignNote } = makePrisma();
+    const repo = new CampaignNoteRepository(model as any);
+
+    await repo.updateContent('note-1', 'org-1', '<p>edited</p>', ['user-2']);
+
+    expect(campaignNote.updateMany).toHaveBeenCalledWith({
+      where: { id: 'note-1', organizationId: 'org-1', deletedAt: null },
+      data: {
+        content: '<p>edited</p>',
+        mentions: ['user-2'],
+        editedAt: expect.any(Date),
+      },
+    });
+  });
+});
+
 describe('CampaignNoteRepository — toggleReaction (M-04)', () => {
   it('throws when the note does not exist in the org', async () => {
     const { model, campaignNote } = makePrisma();
