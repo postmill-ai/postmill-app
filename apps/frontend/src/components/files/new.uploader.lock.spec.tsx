@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   saveRequests: [] as Array<{ resolve: (value: any) => void }>,
   locks: [] as boolean[],
   thumbnailsPending: false,
+  assembly: null as any,
   toast: vi.fn(),
 }));
 
@@ -32,6 +33,8 @@ vi.mock('@uppy/core', () => {
     clear() {
       this.files = {};
     }
+
+    cancelAll() {}
 
     on(event: string, handler: (...args: any[]) => any) {
       const list = this.handlers.get(event) || [];
@@ -63,6 +66,13 @@ vi.mock('@uppy/core', () => {
         id: 'ThumbnailGenerator',
         queueProcessing: h.thumbnailsPending,
       });
+    }
+
+    getPlugin(id: string) {
+      if (id === 'Transloadit') {
+        return { getAssembly: () => h.assembly };
+      }
+      return undefined;
     }
 
     getFiles() {
@@ -178,6 +188,7 @@ const transloaditComplete = (
   failed: [],
   transloadit: [
     {
+      ok: 'ASSEMBLY_COMPLETE',
       results: {
         ':original': entries.map(({ name, order }, index) => ({
           url: `https://cdn.test/${name}`,
@@ -243,6 +254,7 @@ beforeEach(() => {
   h.saveRequests = [];
   h.locks = [];
   h.thumbnailsPending = false;
+  h.assembly = null;
   h.toast.mockClear();
   h.fetch = vi.fn((url: string) => {
     if (url === '/files/limits') {
@@ -413,6 +425,86 @@ describe('useUppyUploader queued batch locking', () => {
       expect.objectContaining({ id })
     );
     expect(uppy.getState().files[id]).toBeUndefined();
+    expect(lastLock()).toBe(false);
+  });
+
+  it('settles and saves a successful Transloadit per-file retry', async () => {
+    const { uppy, onFileUploadSuccess } = renderUploader({
+      preserveFilesOnError: true,
+    });
+    await act(async () => {});
+
+    const id = addFile(uppy, 'retried.png');
+    await act(async () => {
+      await uppy.emit('complete', failedComplete(id));
+    });
+    expect(lastLock()).toBe(false);
+    expect(uppy.getState().files[id]).toBeDefined();
+
+    const stored = uppy.getState().files[id];
+    await act(async () => {
+      await uppy.emit('upload-retry', stored);
+    });
+    expect(lastLock()).toBe(true);
+
+    h.assembly = transloaditComplete([{ id, name: 'retried.png' }]).transloadit[0];
+
+    await act(async () => {
+      await uppy.emit('upload-success', stored, { body: {} });
+    });
+    // Transloadit is still encoding: the retry holds the lock until its
+    // postprocessing finishes and the results are saved.
+    expect(lastLock()).toBe(true);
+    expect(h.saveRequests).toHaveLength(0);
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit('postprocess-complete', stored);
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+    expect(lastLock()).toBe(true);
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('retried.png')));
+      await completion;
+    });
+
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-retried.png' }),
+      expect.objectContaining({ id })
+    );
+    expect(uppy.getState().files[id]).toBeUndefined();
+    expect(lastLock()).toBe(false);
+  });
+
+  it('releases the lock when a Transloadit per-file retry fails encoding', async () => {
+    const { uppy, onFileUploadSuccess } = renderUploader({
+      preserveFilesOnError: true,
+    });
+    await act(async () => {});
+
+    const id = addFile(uppy, 'retried.png');
+    await act(async () => {
+      await uppy.emit('complete', failedComplete(id));
+    });
+    expect(lastLock()).toBe(false);
+
+    const stored = uppy.getState().files[id];
+    await act(async () => {
+      await uppy.emit('upload-retry', stored);
+    });
+    expect(lastLock()).toBe(true);
+
+    h.assembly = { ok: 'ASSEMBLY_ERROR', results: {} };
+    await act(async () => {
+      await uppy.emit('postprocess-complete', stored);
+    });
+
+    expect(uppy.getState().files[id]).toBeDefined();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.saveRequests).toHaveLength(0);
     expect(lastLock()).toBe(false);
   });
 
