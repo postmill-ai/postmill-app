@@ -39,19 +39,29 @@ jobs:
           node-version: '24.19.0'
           cache: 'pnpm'
 
-      # The tag is the release contract; apps/sdk/package.json is the canonical version.
-      # Refuse when they disagree. A version npm already has is an error on a fresh run
-      # (forgot to bump) but expected on a re-run after a partial failure — then the npm
-      # step is skipped so the remaining steps can finish.
+      # The release tag is the publication contract; apps/sdk/package.json is the
+      # canonical version. Every real publication (tag push or manual run) must be
+      # backed by a remote sdk-vX.Y.Z tag, and a run started from a tag must use the
+      # matching tag. Dry-run rehearsals may run before the tag exists. A version npm
+      # already has is an error on a fresh run (forgot to bump) but expected on a
+      # re-run after a partial failure — then the npm step is skipped so the remaining
+      # steps can finish.
       - name: Resolve and gate the version
         run: |
           VER=$(node -p "require('./apps/sdk/package.json').version")
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME#sdk-v}"
-            if [ "$TAG" != "$VER" ]; then
+          RELEASE_TAG="sdk-v${VER}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "${GITHUB_REF_NAME}" != "${RELEASE_TAG}" ]; then
               echo "::error::Tag '${GITHUB_REF_NAME}' does not match apps/sdk/package.json ('$VER'). Bump the package version before tagging, or fix the tag."
               exit 1
             fi
+          fi
+          if [ -z "${DRY_RUN}" ]; then
+            if ! git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "::error::Required release tag '${RELEASE_TAG}' does not exist on origin. Push the tag before publishing; a manual run may only rehearse with dry_run enabled."
+              exit 1
+            fi
+            echo "OK: release tag ${RELEASE_TAG} exists on origin."
           fi
           if [ -n "$(npm view "${PKG}@${VER}" version 2>/dev/null)" ]; then
             if [ "${{ github.run_attempt }}" -gt 1 ]; then

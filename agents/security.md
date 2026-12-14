@@ -56,8 +56,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - IPv6 literals are normalized before classification: IPv4-mapped (`::ffff:0:0/96`,
   including the hexadecimal spelling WHATWG URL normalization produces),
   IPv4-compatible (`::/96`), and the NAT64 well-known prefix (`64:ff9b::/96`)
-  addresses apply the embedded IPv4 private/loopback/link-local/reserved policy at
-  both `isSafePublicHttpsUrl` and the dispatcher's literal and DNS checks.
+  addresses apply the embedded IPv4 private/loopback/link-local/reserved policy;
+  link-local (`fe80::/10`) and deprecated site-local (`fec0::/10`) checks match
+  parsed 16-bit groups, not string prefixes. Both apply at `isSafePublicHttpsUrl`
+  and the dispatcher's literal and DNS checks.
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
   (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
   a caller `signal` disables the built-in timer; it is only for a streaming caller that
@@ -272,6 +274,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   model }) } })` on `AIModelProvider.governedLanguageModel('agent', orgId)`, which carries the
   budget check + usage recording and prompt/output guardrails + telemetry for both
   `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
+  Guardrails honour the `GuardrailService` master switch: `guardrailSettings.enabled === false`
+  disables all input and output guardrails (unset/`true` keeps per-guardrail flags authoritative).
   **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry
@@ -340,13 +344,19 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   by unsetting both and redeploying. The Epure origin is separately allowlisted in frontend CSP.
 - Capture is disabled at source where possible; the scrubber is the backstop:
   `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`) wires
-  the helpers in `sentry-scrubber.ts` into `beforeSend` / `beforeSendTransaction`
-  (:78-88) and `beforeBreadcrumb` (:90-100), and sets `openAIIntegration({ recordInputs:
-  false, recordOutputs: false })` (:66-69). Enforcement points in
-  `sentry-scrubber.ts`: the `SENSITIVE_FIELDS` set (:4-9) redacts header, cookie, body,
-  extra and breadcrumb-data keys, matched case-insensitively (`isSensitiveField`,
-  :13-14) because Sentry stores Node's lowercased header names; `user.email`/`user.username`
-  always `[REDACTED]` (:87-92); Inngest request bodies dropped (:82-84).
+  the helpers in `sentry-scrubber.ts` into `beforeSend` / `beforeSendTransaction`,
+  `beforeSendLog` and `beforeBreadcrumb`, and sets `openAIIntegration({ recordInputs:
+  false, recordOutputs: false })`. Enforcement points in `sentry-scrubber.ts`: the
+  `SENSITIVE_FIELDS` set redacts header, cookie, body, extra and breadcrumb-data keys,
+  matched case-insensitively (`isSensitiveField`) because Sentry stores Node's lowercased
+  header names, and covers `authorization`, `x-csrf-token`, `x-api-key`,
+  `proxy-authorization`, `set-cookie` and `client_secret`; the `referer` header URL is
+  query-scrubbed too; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
+  credential names) redacts secrets in `request.url`, `query_string` (string, object and
+  tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
+  `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
+  `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
+  bodies are dropped.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)

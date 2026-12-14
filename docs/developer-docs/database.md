@@ -1,6 +1,6 @@
 # Database
 
-Postmill uses PostgreSQL with Prisma 6.5.0 as the ORM. The schema (`schema.prisma`) is authored in Prisma, and changes are applied through **committed SQL migrations** (`prisma migrate`). A baseline migration (`migrations/0_init`) captures the full pre-migrate schema; every later change ships its own reviewable migration directory.
+Postmill uses PostgreSQL with Prisma 6.5.0 as the ORM. The schema (`schema.prisma`) is authored in Prisma, and changes are applied through **committed SQL migrations** (`prisma migrate`). `migrations/0_init` is the fixed baseline — the schema as it stood in June 2026, before the first timestamped migration — and every later change ships its own reviewable timestamped migration directory.
 
 ---
 
@@ -38,9 +38,11 @@ This also runs automatically after `pnpm install` via a `postinstall` script.
 
 ### Baselining an existing database
 
-A database that was created **before migrations existed** (any older local dev DB, or the first production DB stood up via `db push`) already has every table from `migrations/0_init`. A bare `migrate deploy` against it aborts with **P3005 "database schema is not empty"**.
+A database that was created **before migrations existed** (an older local dev DB, or the first production DB stood up via `db push`) has all the baseline tables but no `_prisma_migrations` history. A bare `migrate deploy` against it aborts with **P3005 "database schema is not empty"**.
 
-**You normally don't need to do anything** — the canonical apply path used by `pm2-run` and CI is `pnpm run prisma-migrate-deploy-safe` (`tools/db/migrate-deploy-safe.mjs`), which detects P3005, auto-baselines `0_init` as already-applied, and re-deploys. It is idempotent and a no-op on a fresh/already-baselined DB. Pass `--no-baseline` to turn P3005 into a hard failure before any `migrate resolve`; the container entrypoint uses it so an unattended boot never guesses.
+**You normally don't need to do anything** if that database was pushed from the `0_init` baseline schema (the schema as of June 2026): the canonical apply path used by `pm2-run` and CI is `pnpm run prisma-migrate-deploy-safe` (`tools/db/migrate-deploy-safe.mjs`), which detects P3005, auto-baselines `0_init` as already-applied, and re-deploys. It is idempotent and a no-op on a fresh/already-baselined DB. Pass `--no-baseline` to turn P3005 into a hard failure before any `migrate resolve`; the container entrypoint uses it so an unattended boot never guesses.
+
+Baselining records `0_init` as applied without inspecting the database, so it is only safe for that pre-migrations baseline. `0_init` is a fixed baseline, not a snapshot of the current schema — the timestamped migrations after it add every later column and table. A database pushed from an **older** (or otherwise different) schema would be marked baselined while missing those later objects. For a local database, empty it and re-apply the committed migrations with `pnpm dlx prisma@6.5.0 migrate reset --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma` (or drop the database and run `pnpm run prisma-migrate-deploy-safe`); for a shared database, restore a backup instead.
 
 To baseline manually (e.g. before switching a long-lived DB over by hand):
 
@@ -48,7 +50,7 @@ To baseline manually (e.g. before switching a long-lived DB over by hand):
 pnpm run prisma-migrate-resolve --applied 0_init   # marks 0_init as already-applied
 ```
 
-Run this **once** per such database, then `pnpm run prisma-migrate-deploy` applies only the migrations authored after the baseline. A fresh/empty DB needs no baseline — `migrate deploy` runs `0_init` itself.
+Run this **once** per pre-migrations database that matches `0_init`, then `pnpm run prisma-migrate-deploy` applies only the migrations authored after the baseline. A fresh/empty DB needs no baseline — `migrate deploy` runs `0_init` itself.
 
 ---
 
@@ -82,8 +84,8 @@ pnpm run prisma-migrate-dev
 #    (Requires DATABASE_URL pointing at a DB that reflects the current/pre-change state.)
 pnpm run prisma-schema-diff > dev/schema-changes/[short-description].sql
 
-# 4. Guard the diff — blocks DROP TABLE / DROP COLUMN / DROP CONSTRAINT and
-#    ADD COLUMN ... NOT NULL without DEFAULT.
+# 4. Guard the diff — blocks DROP TABLE / DROP COLUMN / DROP CONSTRAINT,
+#    ADD COLUMN ... NOT NULL without DEFAULT, and ALTER COLUMN ... SET NOT NULL.
 node tools/db/schema-destructive-guard.mjs --file dev/schema-changes/[short-description].sql
 
 # 5. Apply on shared/production DBs via the committed migrations.
@@ -92,8 +94,8 @@ pnpm run prisma-migrate-deploy
 
 - **`prisma-migrate-dev`** authors and applies the migration locally; the committed migration is the source of truth for what every other environment applies via `prisma-migrate-deploy`.
 - **`prisma-schema-diff`** = `prisma migrate diff --from-url $DATABASE_URL --to-schema-datamodel [schema] --script` — the forward SQL only (no rollback); used to feed the destructive guard.
-- **`prisma-schema-check`** (`tools/db/schema-check.sh`) pipes the live `prisma-schema-diff` output into `tools/db/schema-destructive-guard.mjs` (Node, no deps); `pnpm run prisma-schema-check -- --file [path]` guards a saved diff instead, without touching the database. The guard reads SQL from `--file [path]` (or stdin) and **exits 1** if it finds `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT` or `ADD COLUMN ... NOT NULL` without a `DEFAULT`. The `NOT NULL` check runs per `ADD COLUMN` clause, so a `DROP NOT NULL`/`SET NOT NULL` on another clause of the same combined Prisma `ALTER TABLE` neither trips nor masks it.
-- **Destructive changes** (drops, in-place renames, a new required column) must follow an **expand/contract** plan — add the new shape, backfill, switch reads/writes, then drop the old shape in a follow-up migration — and the guard must be explicitly overridden with `ALLOW_DESTRUCTIVE_SCHEMA=true` to acknowledge the data-loss risk:
+- **`prisma-schema-check`** (`tools/db/schema-check.sh`) pipes the live `prisma-schema-diff` output into `tools/db/schema-destructive-guard.mjs` (Node, no deps); `pnpm run prisma-schema-check -- --file [path]` guards a saved diff instead, without touching the database. The guard reads SQL from `--file [path]` (or stdin) and **exits 1** if it finds `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without a `DEFAULT`, or `ALTER COLUMN ... SET NOT NULL` (a nullable-to-required change that fails on existing `NULL` rows). The `NOT NULL` checks run per clause, so an unrelated `DROP NOT NULL`/`SET NOT NULL` in the same combined Prisma `ALTER TABLE` neither trips a nullable `ADD COLUMN` nor masks its own finding.
+- **Destructive changes** (drops, in-place renames, a new required column, or making an existing column required) must follow an **expand/contract** plan — add the new shape, backfill, switch reads/writes, then drop the old shape in a follow-up migration — and the guard must be explicitly overridden with `ALLOW_DESTRUCTIVE_SCHEMA=true` to acknowledge the data-loss risk:
 
   ```bash
   ALLOW_DESTRUCTIVE_SCHEMA=true node tools/db/schema-destructive-guard.mjs --file dev/schema-changes/[drop].sql

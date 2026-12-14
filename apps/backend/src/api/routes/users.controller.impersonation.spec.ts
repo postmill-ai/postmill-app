@@ -11,6 +11,7 @@ const createController = () => {
     getUserSessions: vi.fn().mockResolvedValue([]),
     getSessionByTokenHash: vi.fn().mockResolvedValue(null),
   };
+  const deletion = { deleteUser: vi.fn().mockResolvedValue(undefined) };
   const controller = new UsersController(
     {} as any,
     {} as any,
@@ -20,10 +21,10 @@ const createController = () => {
     {} as any,
     {} as any,
     {} as any,
-    {} as any,
+    deletion as any,
     {} as any
   );
-  return { controller, auth };
+  return { controller, auth, deletion };
 };
 
 const mockResponse = () => {
@@ -220,5 +221,56 @@ describe('UsersController impersonation session isolation', () => {
       'admin-1',
       expect.any(String)
     );
+  });
+});
+
+describe('UsersController deleteMe impersonation guard', () => {
+  it('resolves the actor through the route decorators and rejects deletion', async () => {
+    const { controller, deletion } = createController();
+    const req = {
+      user: { id: 'customer-1', isSuperAdmin: true },
+      actorUser: { id: 'admin-1', isSuperAdmin: true },
+      params: {},
+    } as any;
+
+    await expect(
+      (controller.deleteMe as any)(...routeArgs('deleteMe', req))
+    ).rejects.toMatchObject({
+      status: 403,
+      message: 'End impersonation before deleting an account.',
+    });
+
+    expect(deletion.deleteUser).not.toHaveBeenCalled();
+  });
+
+  it('rejects account deletion while impersonating without deleting the target', async () => {
+    const { controller, deletion } = createController();
+    const actor = { id: 'admin-1', isSuperAdmin: true } as any;
+    const impersonated = { id: 'customer-1' } as any;
+    const response = mockResponse();
+
+    await expect(
+      controller.deleteMe(actor, impersonated, response)
+    ).rejects.toMatchObject({
+      status: 403,
+      message: 'End impersonation before deleting an account.',
+    });
+
+    expect(deletion.deleteUser).not.toHaveBeenCalled();
+    expect(response.cookie).not.toHaveBeenCalled();
+    expect(response.header).not.toHaveBeenCalled();
+  });
+
+  it('deletes the account for a non-impersonating request', async () => {
+    const { controller, deletion } = createController();
+    const user = { id: 'user-1', isSuperAdmin: false } as any;
+    const response = mockResponse();
+
+    await expect(controller.deleteMe(user, user, response)).resolves.toEqual({
+      success: true,
+    });
+
+    expect(deletion.deleteUser).toHaveBeenCalledWith('user-1');
+    expect(response.header).toHaveBeenCalledWith('logout', 'true');
   });
 });

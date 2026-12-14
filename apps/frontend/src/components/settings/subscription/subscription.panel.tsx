@@ -314,9 +314,10 @@ export const SubscriptionPanel: React.FC = () => {
   const currentTier = (subscription?.subscriptionTier as SubscriptionTier) ?? 'STARTER';
   const period: 'MONTHLY' | 'YEARLY' =
     subscription?.period === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
-  const renewalDate = subscription?.cancelAt
-    ? formatDate(subscription.cancelAt)
-    : '';
+  // The renewal / period-end date is the pending switch date. `cancelAt` is
+  // only the day a cancelled subscription stops, so keep the two separate.
+  const renewalDate = formatDate(subscription?.currentPeriodEnd);
+  const cancellationDate = formatDate(subscription?.cancelAt);
 
   const usageData: UsageData | null = usage?.usage ?? null;
   const limits: UsageLimits | null = usage?.limits ?? null;
@@ -604,10 +605,10 @@ export const SubscriptionPanel: React.FC = () => {
                   : t('billing_slash_month', '/month')}
               </span>
             </div>
-            {renewalDate && (
+            {(subscription?.cancelAt || renewalDate) && (
               <div className="text-[13px] text-newTableText">
                 {subscription?.cancelAt
-                  ? t('active_until_date', 'Active until {{date}}', { date: renewalDate })
+                  ? t('active_until_date', 'Active until {{date}}', { date: cancellationDate })
                   : t('renews_on_date', 'Renews on {{date}}', { date: renewalDate })}
               </div>
             )}
@@ -649,22 +650,30 @@ export const SubscriptionPanel: React.FC = () => {
         {subscription?.pendingTier && (
           <div className="rounded-[4px] bg-amber-500/10 border border-amber-500/20 p-[12px] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-[12px]">
             <span className="text-[13px] text-textColor">
-              {t(
-                'pending_tier_banner',
-                'Switches to {{tier}} on {{date}}.',
-                {
-                  tier: subscription.pendingTier,
-                  date: renewalDate || t('at_renewal', 'at renewal'),
-                }
-              )}
+              {subscription.cancelAt
+                ? t(
+                    'pending_tier_ends',
+                    'Your plan ends on {{date}}.',
+                    { date: cancellationDate }
+                  )
+                : t(
+                    'pending_tier_banner',
+                    'Switches to {{tier}} on {{date}}.',
+                    {
+                      tier: subscription.pendingTier,
+                      date: renewalDate || t('at_renewal', 'at renewal'),
+                    }
+                  )}
             </span>
-            <Button
-              loading={changeLoading}
-              secondary
-              onClick={handleUndoPending}
-            >
-              {t('undo', 'Undo')}
-            </Button>
+            {!subscription.cancelAt && (
+              <Button
+                loading={changeLoading}
+                secondary
+                onClick={handleUndoPending}
+              >
+                {t('undo', 'Undo')}
+              </Button>
+            )}
           </div>
         )}
       </div>

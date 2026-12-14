@@ -120,7 +120,7 @@ const PostDeepLink: FC = () => {
         closeOnEscape: true,
         withCloseButton: false,
         flush: true,
-        classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
+        classNames: { modal: 'w-[100%] max-w-[min(1100px,calc(100vw-24px))] text-textColor' },
         children: <PostDetailModal postId={postId} />,
         size: '80%',
       });

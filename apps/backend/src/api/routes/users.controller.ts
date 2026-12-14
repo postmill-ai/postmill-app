@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpException,
@@ -30,6 +31,7 @@ import {
   SELF_HOST_PLAN,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 
 import { ApiTags } from '@nestjs/swagger';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
@@ -106,6 +108,15 @@ export class UsersController {
       : await this._subscriptionService.getSubscriptionByOrganizationId(
           organization.id
         );
+    // A lapsed row (dunning grace over, or more than 24h past `cancelAt`) no
+    // longer entitles the org: the gates enforce STARTER through the same
+    // resolver, so the client must not show the paid tier or its channel cap.
+    const liveSubscription = isSubscriptionLive(subscription)
+      ? subscription
+      : null;
+    const tier = !billingEnabled()
+      ? org?.subscription?.subscriptionTier || SELF_HOST_PLAN
+      : liveSubscription?.subscriptionTier || 'STARTER';
     // @ts-ignore
     return {
       ...user,
@@ -114,14 +125,11 @@ export class UsersController {
       totalChannels: !billingEnabled()
         ? 10000
         : mergeEffectiveLimits(
-            pricing[subscription?.subscriptionTier || 'STARTER'] ??
-              pricing.STARTER,
-            subscription
+            pricing[tier] ?? pricing.STARTER,
+            liveSubscription
           ).channel,
       // @ts-ignore
-      tier:
-        org?.subscription?.subscriptionTier ||
-        (!billingEnabled() ? SELF_HOST_PLAN : 'STARTER'),
+      tier,
       // @ts-ignore
       role: org?.users[0]?.roleId,
       // @ts-ignore
@@ -542,9 +550,21 @@ export class UsersController {
   @Delete('/me')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async deleteMe(
+    @GetActorFromRequest() actor: User,
     @GetUserFromRequest() user: User,
     @Res({ passthrough: true }) response: Response
   ) {
+    // During super-admin impersonation `req.user` resolves to the target, so
+    // deleting `user.id` would permanently erase the customer's account and
+    // their solely-owned orgs. Account erasure is an explicit admin action:
+    // the administrator must end impersonation and delete the account as
+    // themselves (or through a dedicated admin flow).
+    if (actor.id !== user.id) {
+      throw new ForbiddenException(
+        'End impersonation before deleting an account.'
+      );
+    }
+
     await this._deletionService.deleteUser(user.id);
 
     // Clear the auth/session cookies — the account no longer exists.

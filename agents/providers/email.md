@@ -58,7 +58,7 @@ Unlike ai/social/storage providers, email has **no per-org credential rows, no `
 
 ## Webhooks
 
-One generic endpoint already exists: `POST /webhooks/email` in `EmailWebhooksController` (`apps/backend/src/api/routes/email-webhooks.controller.ts`), throttled 10 req/60 s. It no-ops (`{ ok: true }`) unless the active adapter has `capabilities.webhooks` plus both methods; otherwise `verifyWebhook` failure ⇒ 401, then each parsed event goes to `EmailLogService.applyWebhookEvent()`. **No new controller or route is needed for a new provider.**
+One generic endpoint already exists: `POST /webhooks/email` in `EmailWebhooksController` (`apps/backend/src/api/routes/email-webhooks.controller.ts`), throttle-exempt (`@SkipThrottle()`): signature verification is the access gate, and a per-IP cap would 429 providers that post one event per request from shared egress IPs. It no-ops (`{ ok: true }`) unless the active adapter has `capabilities.webhooks` plus both methods; otherwise `verifyWebhook` failure ⇒ 401, then each parsed event goes to `EmailLogService.applyWebhookEvent()`. **No new controller or route is needed for a new provider.**
 
 Resend's svix pattern (`libraries/providers/resend/src/v1/email.adapter.ts:53-85`):
 
