@@ -284,6 +284,90 @@ describe('PinterestProvider.post — video status polling (POLL-05)', () => {
   });
 });
 
+describe('PinterestProvider.post — video source selection (KAN-1225)', () => {
+  let provider: PinterestProvider;
+  const COVER = 'https://cdn.example.com/cover.jpg';
+  const VIDEO = 'https://cdn.example.com/movie.mp4';
+
+  const makeFetch = async (url: string) => {
+    if (url === 'https://api.pinterest.com/v5/media') {
+      return {
+        json: async () => ({
+          upload_url: UPLOAD_URL,
+          media_id: 'media-1',
+          upload_parameters: { key: 'k' },
+        }),
+      };
+    }
+    if (url.startsWith('https://api.pinterest.com/v5/media/')) {
+      return { json: async () => ({ status: 'succeeded' }) };
+    }
+    if (url === 'https://api.pinterest.com/v5/pins') {
+      return { json: async () => ({ id: 'pin-1' }) };
+    }
+    return { json: async () => ({}) };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: (() => ({ metadata: async () => ({ width: 100, height: 100 }) })) as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response()) as any,
+    } as any);
+
+    provider = new PinterestProvider();
+    vi.spyOn(provider as any, 'fetch').mockImplementation(makeFetch as any);
+  });
+
+  it.each([
+    ['cover attached first', [{ path: COVER }, { path: VIDEO }]],
+    ['video attached first', [{ path: VIDEO }, { path: COVER }]],
+  ])(
+    'downloads the MP4 and uses the image only as the cover (%s)',
+    async (_label, media) => {
+      const downloads: string[] = [];
+      (safeFetch as any).mockImplementation(async (url: string) => {
+        if (url === UPLOAD_URL) {
+          return { ok: true, status: 200 };
+        }
+        downloads.push(url);
+        return {
+          ok: true,
+          status: 200,
+          body: null,
+          headers: { get: () => 'video/mp4' },
+          blob: async () => new Blob([new Uint8Array([1, 2, 3])]),
+        };
+      });
+
+      await provider.post('id', 'token', [
+        { id: 'p1', message: 'hi', settings: {}, media },
+      ] as any);
+
+      // The registered video bytes must come from the MP4 attachment, never the cover.
+      expect(downloads).toEqual([VIDEO]);
+
+      const pinCall = (provider as any).fetch.mock.calls.find(
+        (call: any[]) => call[0] === 'https://api.pinterest.com/v5/pins',
+      );
+      const pinBody = JSON.parse(pinCall[1].body);
+      expect(pinBody.media_source).toEqual({
+        source_type: 'video_id',
+        media_id: 'media-1',
+        cover_image_url: COVER,
+      });
+    },
+  );
+});
+
 describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
   let provider: PinterestProvider;
 
