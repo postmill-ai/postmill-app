@@ -268,6 +268,26 @@ describe('CalendarWeekProvider undated draft failures', () => {
               tg: [],
               ci: null,
             },
+            {
+              i: 'scheduled-campaign',
+              c: 'Scheduled campaign post without a status',
+              d: '2030-01-01T11:00:00.000Z',
+              s: 'QUEUE',
+              g: 'group-3',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+            {
+              i: 'published-campaign',
+              c: 'Published campaign post without a status',
+              d: '2030-01-01T12:00:00.000Z',
+              s: 'PUBLISHED',
+              g: 'group-4',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
           ],
           comments: [],
         });
@@ -294,7 +314,7 @@ describe('CalendarWeekProvider undated draft failures', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
-        'legacy-campaign,standalone-draft'
+        'legacy-campaign,standalone-draft,scheduled-campaign,published-campaign'
       )
     );
     fireEvent.click(screen.getByText('Pending approval'));

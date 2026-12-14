@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 import {
   CalendarPost,
+  calendarApprovalStatus,
   calendarPostStatus,
   clusterCalendarCards,
   createCalendarCard,
@@ -141,5 +142,28 @@ describe('calendar card model', () => {
     expect(
       calendarPostStatus(post('legacy-standalone', 'g', '2030-01-01T10:00:00Z', 'DRAFT'))
     ).toBe('DRAFT');
+  });
+
+  it('only infers pending approval for null-status campaign drafts', () => {
+    expect(
+      calendarApprovalStatus(
+        post('legacy-campaign', 'g', '2030-01-01T10:00:00Z', 'DRAFT', null, 'campaign-1')
+      )
+    ).toBe('pending');
+    expect(
+      calendarApprovalStatus(
+        post('scheduled-campaign', 'g', '2030-01-01T10:00:00Z', 'QUEUE', null, 'campaign-1')
+      )
+    ).toBeNull();
+    expect(
+      calendarApprovalStatus(
+        post('published-campaign', 'g', '2030-01-01T10:00:00Z', 'PUBLISHED', null, 'campaign-1')
+      )
+    ).toBeNull();
+    expect(
+      calendarApprovalStatus(
+        post('legacy-standalone', 'g', '2030-01-01T10:00:00Z', 'DRAFT')
+      )
+    ).toBeNull();
   });
 });

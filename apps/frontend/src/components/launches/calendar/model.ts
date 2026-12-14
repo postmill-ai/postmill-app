@@ -54,9 +54,13 @@ const statusPriority: Record<CalendarDisplayStatus, number> = {
 // Campaign drafts created before the approval flow (or tagged into a campaign
 // later) can have no stored status. Planning and the post-detail rail treat
 // those as pending, so every calendar surface must resolve them the same way.
+// Only drafts can be pending: a scheduled or published post is never inferred
+// pending from its campaign alone.
 export const calendarApprovalStatus = (
-  post: Pick<CalendarPost, 'approvalStatus' | 'campaignId'>
-): string | null => post.approvalStatus || (post.campaignId ? 'pending' : null);
+  post: Pick<CalendarPost, 'state' | 'approvalStatus' | 'campaignId'>
+): string | null =>
+  post.approvalStatus ||
+  (post.state === 'DRAFT' && post.campaignId ? 'pending' : null);
 
 export const calendarPostStatus = (
   post: Pick<
