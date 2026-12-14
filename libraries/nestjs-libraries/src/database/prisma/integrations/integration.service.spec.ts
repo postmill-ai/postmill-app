@@ -303,6 +303,63 @@ describe('IntegrationService.refreshTokens', () => {
 
     expect(upsert.mock.calls[0][3]).toBe('Solstice Supply Co.');
   });
+
+  it('resolves refresh credentials through the integration named config', async () => {
+    const clientInformation = {
+      client_id: 'named-client',
+      client_secret: 'named-secret',
+    };
+    const provider = {
+      identifier: 'x',
+      oneTimeToken: false,
+      refreshToken: vi.fn().mockResolvedValue({
+        refreshToken: 'new-r',
+        accessToken: 'new-a',
+        expiresIn: 3600,
+        name: 'X',
+      }),
+    };
+    const repository = {
+      needsToBeRefreshed: vi.fn().mockResolvedValue([
+        {
+          id: 'i-x',
+          organizationId: 'org-1',
+          providerIdentifier: 'x',
+          providerVersion: 'v1',
+          providerConfigId: 'config-1',
+          refreshToken: 'old-r',
+          name: 'X',
+          internalId: 'x-1',
+        },
+      ]),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      requireClientInformation: vi.fn(
+        async (_identifier: string, _orgId: string, configId?: string) =>
+          configId === 'config-1' ? clientInformation : undefined
+      ),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    vi.spyOn(service, 'createOrUpdateIntegration').mockResolvedValue({} as any);
+
+    await service.refreshTokens();
+
+    expect(manager.requireClientInformation).toHaveBeenCalledWith(
+      'x',
+      'org-1',
+      'config-1'
+    );
+    expect(provider.refreshToken).toHaveBeenCalledWith('old-r', clientInformation);
+  });
 });
 
 describe('IntegrationService.checkAnalytics', () => {
