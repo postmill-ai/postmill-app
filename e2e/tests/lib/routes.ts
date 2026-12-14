@@ -1064,4 +1064,26 @@ const ROUTE_TEMPLATES: RouteDef[] = [
   }
 ];
 
+/**
+ * Every route path must be declared once. The metadata-title audit used to generate one test
+ * per ROUTES path, so a duplicate entry made Playwright reject the run at discovery time with
+ * `duplicate test title "title present: /analytics"`. The crawl / exercise / a11y sweeps still
+ * resolve ROUTE_TEMPLATES, so a duplicate would visit the same page twice and report every
+ * finding twice. Validate at module load so `playwright test --list` fails fast and names the
+ * offending path (KAN-220).
+ */
+function assertUniqueRoutePaths(routes: RouteDef[]): void {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const route of routes) {
+    if (seen.has(route.path)) duplicates.add(route.path);
+    seen.add(route.path);
+  }
+  if (duplicates.size) {
+    throw new Error(`Duplicate route path(s) in ROUTE_TEMPLATES: ${[...duplicates].join(', ')}`);
+  }
+}
+
+assertUniqueRoutePaths(ROUTE_TEMPLATES);
+
 export const AREAS = ["dashboard","agents","analytics","auth","billing","brands","campaigns","comments","misc","files","onboarding","media","posts","profile","provider","settings","share"];
