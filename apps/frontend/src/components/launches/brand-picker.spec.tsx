@@ -82,6 +82,23 @@ describe('BrandPicker', () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it('reads brands under the org-scoped cache key', async () => {
+    fetchMock.mockResolvedValue(response([brand('brand-1', 'Acme')]));
+    const cache = new Map<string, unknown>();
+
+    render(
+      <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>
+        <BrandPicker />
+      </SWRConfig>
+    );
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const keys = [...cache.keys()];
+    expect(keys).toContain('brands-list-org-1');
+    // A constant key would keep the previous org's brands after an org switch.
+    expect(keys).not.toContain('brands-list');
+  });
+
   it('renders nothing for a genuine empty response', async () => {
     fetchMock.mockResolvedValue(response([]));
 
