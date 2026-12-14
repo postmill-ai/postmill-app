@@ -54,6 +54,12 @@ export class DeepInfraMediaAdapter extends BearerTokenMediaAdapter {
   }
 
   async generateImage(prompt: string, options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
+    // This adapter submits the source only through `options.input`; a generic
+    // image-to-image call carries its source in `sourceUrl`. Reject before the
+    // paid inference request rather than returning an unconditioned image.
+    if (options?.sourceUrl) {
+      throw new Error('DeepInfra does not support image-to-image generation');
+    }
     const model = options?.model;
     const data = await this._infer(model!, { prompt, ...this._clean(options?.input) }, options);
     const urls = this._extractUrls(data, ['images', 'image', 'output', 'image_url'], 'image/png');
