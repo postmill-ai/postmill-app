@@ -8536,7 +8536,7 @@
   "setup_import_missing_assets_other": "كانت {{count}} ملفات مصدر مفقودة بالفعل. ستُمسح مراجعها.",
   "setup_import_missing_assets_two": "كان {{count}} ملفان مصدر مفقودان بالفعل. ستُمسح مراجعهما.",
   "setup_import_missing_assets_zero": "كانت {{count}} ملفات مصدر مفقودة بالفعل. ستُمسح مراجعها.",
-  "setup_import_owner_only": "يمكن لمالك المؤسسة فقط استيراد مؤسسة. اطلب من المالك إكمال هذه الخطوة.",
+  "setup_import_owner_only": "يمكن لمالك المؤسسة أو المسؤول فقط استيراد مؤسسة. اطلب من المالك أو المسؤول إكمال هذه الخطوة.",
   "setup_import_passphrase": "عبارة مرور الأرشيف",
   "setup_import_passphrase_placeholder": "12 حرفًا على الأقل",
   "setup_import_processing": "يجري الاستيراد في الخلفية. أبقِ هذه الصفحة مفتوحة؛ ستُعاد توجيهك عند الانتهاء.",

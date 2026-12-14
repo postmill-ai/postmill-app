@@ -8220,7 +8220,7 @@
   "setup_import_missing_assets": "{{count}} bronbestanden ontbraken al. Hun verwijzingen worden gewist.",
   "setup_import_missing_assets_one": "{{count}} bronbestand ontbrak al. De verwijzing wordt gewist.",
   "setup_import_missing_assets_other": "{{count}} bronbestanden ontbraken al. Hun verwijzingen worden gewist.",
-  "setup_import_owner_only": "Alleen een organisatie-eigenaar kan een organisatie importeren. Vraag de eigenaar om deze stap te voltooien.",
+  "setup_import_owner_only": "Alleen een organisatie-eigenaar of -beheerder kan een organisatie importeren. Vraag de eigenaar of beheerder om deze stap te voltooien.",
   "setup_import_passphrase": "Wachtwoordzin voor archief",
   "setup_import_passphrase_placeholder": "Minstens 12 tekens",
   "setup_import_processing": "Importeren op de achtergrond. Houd deze pagina open; je wordt doorgestuurd zodra het klaar is.",

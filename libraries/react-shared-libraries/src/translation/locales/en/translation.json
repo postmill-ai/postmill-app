@@ -8220,7 +8220,7 @@
   "setup_import_missing_assets": "{{count}} source files were already missing. Their references will be cleared.",
   "setup_import_missing_assets_one": "{{count}} source file was already missing. Its reference will be cleared.",
   "setup_import_missing_assets_other": "{{count}} source files were already missing. Their references will be cleared.",
-  "setup_import_owner_only": "Only an organization owner can import an organization. Ask the owner to complete this step.",
+  "setup_import_owner_only": "Only an organization owner or admin can import an organization. Ask an owner or admin to complete this step.",
   "setup_import_passphrase": "Archive passphrase",
   "setup_import_passphrase_placeholder": "At least 12 characters",
   "setup_import_processing": "Importing in the background. Keep this page open; you will be redirected when it finishes.",

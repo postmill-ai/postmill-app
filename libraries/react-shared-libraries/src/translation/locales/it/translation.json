@@ -8225,7 +8225,7 @@
   "setup_import_missing_assets": "{{count}} file di origine erano già mancanti. I loro riferimenti verranno rimossi.",
   "setup_import_missing_assets_one": "{{count}} file di origine era già mancante. Il suo riferimento verrà rimosso.",
   "setup_import_missing_assets_other": "{{count}} file di origine erano già mancanti. I loro riferimenti verranno rimossi.",
-  "setup_import_owner_only": "Solo il proprietario di un'organizzazione può importare un'organizzazione. Chiedi al proprietario di completare questo passaggio.",
+  "setup_import_owner_only": "Solo il proprietario o l'amministratore di un'organizzazione può importare un'organizzazione. Chiedi al proprietario o all'amministratore di completare questo passaggio.",
   "setup_import_passphrase": "Passphrase dell'archivio",
   "setup_import_passphrase_placeholder": "Almeno 12 caratteri",
   "setup_import_processing": "Importazione in background. Tieni aperta questa pagina; verrai reindirizzato al termine.",

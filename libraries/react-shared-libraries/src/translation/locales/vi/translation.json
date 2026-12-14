@@ -8220,7 +8220,7 @@
   "setup_import_missing_assets": "{{count}} tệp nguồn đã bị thiếu. Các tham chiếu của chúng sẽ bị xóa.",
   "setup_import_missing_assets_one": "{{count}} tệp nguồn đã bị thiếu. Tham chiếu của nó sẽ bị xóa.",
   "setup_import_missing_assets_other": "{{count}} tệp nguồn đã bị thiếu. Các tham chiếu của chúng sẽ bị xóa.",
-  "setup_import_owner_only": "Chỉ chủ sở hữu tổ chức mới có thể nhập tổ chức. Hãy nhờ chủ sở hữu hoàn tất bước này.",
+  "setup_import_owner_only": "Chỉ chủ sở hữu hoặc quản trị viên tổ chức mới có thể nhập tổ chức. Hãy nhờ chủ sở hữu hoặc quản trị viên hoàn tất bước này.",
   "setup_import_passphrase": "Cụm mật khẩu lưu trữ",
   "setup_import_passphrase_placeholder": "Ít nhất 12 ký tự",
   "setup_import_processing": "Đang nhập trong nền. Hãy giữ trang này mở; bạn sẽ được chuyển hướng khi hoàn tất.",

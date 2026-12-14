@@ -23,6 +23,7 @@ const expectedEnglish = {
   saving: 'Saving...',
   brand_create_failed: 'Failed to create brand',
   brand_name_missing: 'Name is required',
+  setup_import_owner_only: 'Only an organization owner or admin can import an organization. Ask an owner or admin to complete this step.',
 };
 
 describe('shared setup and brand translation catalogs', () => {
