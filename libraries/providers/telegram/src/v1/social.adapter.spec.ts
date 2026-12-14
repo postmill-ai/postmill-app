@@ -180,6 +180,50 @@ describe('TelegramProvider.post media resolution', () => {
   });
 });
 
+describe('TelegramProvider HTML payloads', () => {
+  const html =
+    '<p><strong>Bold</strong> <em>Italic</em> <s>Strike</s> <code>Code</code> <u>Under</u></p>';
+  const expected = '<b>Bold</b> <i>Italic</i> <s>Strike</s> <code>Code</code> <u>Under</u>\n';
+
+  it('keeps italic, strikethrough and monospace in text messages', async () => {
+    const sendMessage = vi.fn(async () => ({ message_id: 21 }));
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMessage }));
+
+    await provider.post(
+      'chan',
+      '-1001',
+      [{ id: 'p1', message: html } as any],
+      {} as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMessage.mock.calls[0][1]).toBe(expected);
+  });
+
+  it('keeps italic, strikethrough and monospace in photo captions', async () => {
+    const sendPhoto = vi.fn(async () => ({ message_id: 22 }));
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendPhoto }));
+
+    await provider.post(
+      'chan',
+      '-1001',
+      [
+        {
+          id: 'p1',
+          message: html,
+          media: [{ id: 'm1', path: 'https://cdn.example.com/x/pic.jpg' }],
+        } as any,
+      ],
+      {} as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendPhoto.mock.calls[0][2].caption).toBe(expected);
+  });
+});
+
 describe('TelegramProvider.authenticate', () => {
   it('accepts the platform env-app credential shape (token, not client_id)', async () => {
     const provider = new TelegramProvider();

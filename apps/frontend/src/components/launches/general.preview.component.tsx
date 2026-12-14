@@ -8,7 +8,7 @@ import { FC, useCallback } from 'react';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import useSWR from 'swr';
@@ -74,16 +74,7 @@ export const GeneralPreviewComponent: FC<{
     : integration?.picture;
 
   const renderContent = topValue.map((p) => {
-    const newContent = stripHtmlValidation(
-      'normal',
-      p.content.replace(
-        /<span.*?data-mention-id="([.\s\S]*?)"[.\s\S]*?>([.\s\S]*?)<\/span>/gi,
-        (match, match1, match2) => {
-          return `[[[${match2}]]]`;
-        }
-      ),
-      true
-    );
+    const newContent = toPreviewText(p.content, integration?.editor);
 
     const { start, end } = textSlicer(
       integration?.identifier || '',
