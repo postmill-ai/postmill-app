@@ -467,6 +467,10 @@ export class NotificationService {
    * failed, so the series was re-held. Record an in-app notice: the reschedule
    * request's error toast is transient, and the series needs a visible recovery
    * path. Email/push/comms are off because this is not a publish failure.
+   *
+   * The link opens the calendar's held-posts list (`?held=1`). A re-held series
+   * keeps its PUBLISHED state, so it cannot be dragged or edited on the calendar
+   * itself — the held list is the only surface that can reschedule it.
    */
   async notifyPostRescheduleFailure(orgId: string, postId: string) {
     await this.notify({
@@ -474,8 +478,8 @@ export class NotificationService {
       category: 'post_failed',
       title: 'A recurring series could not be rescheduled',
       message:
-        'The new date was saved, but the recurring series could not be restarted. It is paused, so you can reschedule it again from the calendar.',
-      link: '/posts',
+        'The new date was saved, but the recurring series could not be restarted. It is on hold — open Held posts on the calendar and choose a new date.',
+      link: '/posts?held=1',
       metadata: { postId },
       channels: { email: false, push: false, inApp: true, comms: false },
     });

@@ -942,7 +942,7 @@ describe('NotificationService', () => {
   });
 
   describe('notifyPostRescheduleFailure', () => {
-    it('records a durable in-app post_failed notice with a calendar link', async () => {
+    it('records a durable in-app post_failed notice with a held-posts link', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
       await service.notifyPostRescheduleFailure('org-1', 'post-1');
@@ -952,8 +952,8 @@ describe('NotificationService', () => {
         category: 'post_failed',
         title: 'A recurring series could not be rescheduled',
         message:
-          'The new date was saved, but the recurring series could not be restarted. It is paused, so you can reschedule it again from the calendar.',
-        link: '/posts',
+          'The new date was saved, but the recurring series could not be restarted. It is on hold — open Held posts on the calendar and choose a new date.',
+        link: '/posts?held=1',
         metadata: { postId: 'post-1' },
         channels: { email: false, push: false, inApp: true, comms: false },
       });
