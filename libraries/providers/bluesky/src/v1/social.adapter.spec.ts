@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BlueskyDto } from '@postmill-ai/provider-kernel';
 
 // Bluesky provider remediation tests:
 // - Agent and media HTTP uses the channel-aware SocialAbstract transport.
@@ -262,6 +263,12 @@ describe('BlueskyProvider.authenticate (S-19)', () => {
 });
 
 describe('BlueskyProvider remediation', () => {
+  it('declares the settings DTO so thread-finisher settings survive sanitization', () => {
+    const provider = new BlueskyProvider();
+
+    expect(provider.dto).toBe(BlueskyDto);
+  });
+
   it('fails with an actionable error when the channel has no stored credentials', async () => {
     // Demo-fixture / never-connected rows have an empty customInstanceDetails.
     // The guard must fire BEFORE fixedDecryption so the log says "reconnect the

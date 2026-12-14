@@ -364,7 +364,7 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['x', 'threads'])('publishes the %s thread finisher after the final normal reply', async (providerIdentifier) => {
+  it.each(['x', 'threads', 'bluesky'])('publishes the %s thread finisher after the final normal reply', async (providerIdentifier) => {
     const root = rootPost({
       settings: JSON.stringify({
         active_thread_finisher: true,
