@@ -81,6 +81,7 @@ import {
   DESIGN_IMPORT_MAX_BYTES,
   DesignImportValidationPipe,
 } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
 import type { Response } from 'express';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -262,7 +263,7 @@ export class DesignController {
   @UseInterceptors(FileInterceptor('file', {
     storage: diskStorage({ destination: TMP_UPLOAD_DIR }),
     limits: { fileSize: DESIGN_IMPORT_MAX_BYTES },
-  }))
+  }), TempUploadCleanupInterceptor)
   async import(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,

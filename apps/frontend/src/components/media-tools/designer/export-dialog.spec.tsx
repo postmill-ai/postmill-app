@@ -550,6 +550,73 @@ describe('ExportDialog static export recovery', () => {
 
 
 describe('ExportDialog video render retry guards', () => {
+  it('reuses the same output idempotency key when Retry follows a lost enqueue response', async () => {
+    const attemptKeys: Record<string, Array<string | undefined>> = {};
+    let lostResponse = false;
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const body = JSON.parse(options!.body!);
+        const outputId = body.composition.id as string;
+        attemptKeys[outputId] = [...(attemptKeys[outputId] || []), body.idempotencyKey];
+        if (outputId === 'video-a' && !lostResponse) {
+          lostResponse = true;
+          return Promise.reject(new TypeError('Network response was lost'));
+        }
+        const attempt = attemptKeys[outputId].length;
+        return Promise.resolve(fetchResponse({ id: `job-${outputId}-${attempt}` }));
+      }
+      if (url.startsWith('/media/designs/render-video/')) {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 10 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(attemptKeys['video-a']).toHaveLength(2));
+    expect(attemptKeys['video-a'][0]).toEqual(expect.any(String));
+    expect(attemptKeys['video-a'][1]).toBe(attemptKeys['video-a'][0]);
+  });
+
+  it('mints a fresh output idempotency key when retrying a genuinely failed job', async () => {
+    const attemptKeys: string[] = [];
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const body = JSON.parse(options!.body!);
+        if (body.composition.id === 'video-a') attemptKeys.push(body.idempotencyKey);
+        return Promise.resolve(fetchResponse({
+          id: body.composition.id === 'video-a' ? `job-a-${attemptKeys.length}` : 'job-b',
+        }));
+      }
+      if (url.startsWith('/media/designs/render-video/job-a-')) {
+        return Promise.resolve(fetchResponse({ status: 'failed', errorMessage: 'Render failed' }));
+      }
+      if (url === '/media/designs/render-video/job-b') {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 10 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(attemptKeys).toHaveLength(2));
+    expect(attemptKeys[0]).toEqual(expect.any(String));
+    expect(attemptKeys[1]).toEqual(expect.any(String));
+    expect(attemptKeys[1]).not.toBe(attemptKeys[0]);
+  });
+
   it('enqueues each failed output once on a double-click Retry', async () => {
     const postIds = ['job-a', 'job-b'];
     let postCount = 0;

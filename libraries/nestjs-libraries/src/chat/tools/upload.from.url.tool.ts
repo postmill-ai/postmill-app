@@ -6,6 +6,7 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { Readable } from 'stream';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import {
@@ -15,6 +16,7 @@ import {
 
 // Mirror FileService's MAX_IMPORT_SIZE (not exported) — cap remote reads at 512 MB.
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+const MAX_UPLOAD_ERROR = 'File exceeds the 512 MB upload limit';
 
 const ALLOWED_MIME = new Set<string>([
   'image/jpeg',
@@ -73,22 +75,37 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
           throw new Error('Failed to fetch URL');
         }
 
-        // Cap the read at 512 MB — reject on a declared oversized content-length
-        // before buffering, and again after reading (a lying/absent header).
+        // Cap the read at 512 MB. The content-length header is advisory (absent
+        // on chunked responses, spoofable), so stream through the same
+        // running-byte-cap reader FileService.importFromUrl uses — abort as
+        // soon as the cap is passed instead of buffering a multi-GB body.
         const declared = Number(response.headers.get('content-length'));
         if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
-          return { error: 'File exceeds the 512 MB upload limit' };
+          return { error: MAX_UPLOAD_ERROR };
         }
 
-        const buffer = Buffer.from(await response.arrayBuffer());
-        if (buffer.byteLength > MAX_UPLOAD_BYTES) {
-          return { error: 'File exceeds the 512 MB upload limit' };
+        let buffer: Buffer;
+        try {
+          buffer = await readResponseCapped(
+            response,
+            MAX_UPLOAD_BYTES,
+            MAX_UPLOAD_ERROR,
+          );
+        } catch (e) {
+          if (e instanceof Error && e.message === MAX_UPLOAD_ERROR) {
+            return { error: MAX_UPLOAD_ERROR };
+          }
+          throw e;
         }
         const detected = await fromBuffer(buffer);
         if (!detected || !ALLOWED_MIME.has(detected.mime)) {
           throw new Error('Unsupported file type.');
         }
 
+        // Count the incoming bytes against the org's hosted storage quota before
+        // writing: saveFile's own check only sees the (omitted) size and would
+        // otherwise accept an over-quota import and leave an orphaned object.
+        await this._storageService.assertWithinQuota(org.id, buffer.length);
         const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
         const getFile = await adapter.uploadFile({
           buffer,
@@ -103,11 +120,24 @@ so the attachment passes the upload-domain validation. Returns the hosted media 
           encoding: '',
         });
 
-        return this._fileService.saveFile(
-          org.id,
-          getFile.originalname,
-          getFile.path
-        );
+        // The object is already stored: on any saveFile failure (its own 402
+        // quota re-check, a DB error) delete it best-effort so the bytes are not
+        // left unmetered, then surface the original error.
+        try {
+          return await this._fileService.saveFile(
+            org.id,
+            getFile.originalname,
+            getFile.path,
+            undefined,
+            undefined,
+            // Object storage returns a URL, so saveFile cannot stat the path;
+            // pass the byte length or the row is metered as 0 bytes.
+            buffer.length
+          );
+        } catch (error) {
+          await adapter.removeFile(getFile.path).catch(() => undefined);
+          throw error;
+        }
       },
     });
   }

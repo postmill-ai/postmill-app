@@ -64,7 +64,7 @@ describe('AnalyticsShareService (7.6)', () => {
     ['90d', '2023-11-03'],
   ])('buildPublicReport resolves %s as an exact inclusive window', async (rangePreset, expectedFrom) => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2024-01-31T12:00:00Z'));
+    vi.setSystemTime(new Date(2024, 0, 31, 12));
     repo.getShareByToken.mockResolvedValue({
       organizationId: 'org-1',
       token: 'live',

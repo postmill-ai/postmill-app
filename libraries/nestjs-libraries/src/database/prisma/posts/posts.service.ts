@@ -1358,7 +1358,7 @@ export class PostsService {
       const existingPostCount = existingPostIds.length
         ? await this._postRepository.countExistingPostsByIds(orgId, existingPostIds)
         : 0;
-      await this._enforcePostsBudget(
+      await this.enforcePostsBudget(
         orgId,
         body.posts.length - existingPostCount,
       );
@@ -1933,7 +1933,7 @@ export class PostsService {
         post.campaignId === campaignId &&
         post.approvalStatus === 'approved'
     ).length;
-    await this._enforcePostsBudget(orgId, eligibleCount);
+    await this.enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
     for (const id of postIds) {
@@ -2491,7 +2491,7 @@ export class PostsService {
    * fires once per request, so a large batch would otherwise blow past the cap.
    * No-op when billing is disabled (no payment provider configured).
    */
-  private async _enforcePostsBudget(orgId: string, requestedCount: number) {
+  async enforcePostsBudget(orgId: string, requestedCount: number) {
     if (!billingEnabled() || requestedCount <= 0) {
       return;
     }
@@ -2553,7 +2553,7 @@ export class PostsService {
       (sum, r) => sum + (r.channels?.length || 0),
       0
     );
-    await this._enforcePostsBudget(orgId, requestedCount);
+    await this.enforcePostsBudget(orgId, requestedCount);
 
     const integrations = await this._integrationService.getIntegrationsList(orgId);
     const activeIntegrations = integrations.filter((f) => !f.disabled && !f.deletedAt);

@@ -156,7 +156,12 @@ export class AuthService {
           throw new Error('Email already exists');
         }
 
-        if (!(await this.canRegister(provider))) {
+        // A valid, unused invite is an explicit admission to the inviting org,
+        // so it bypasses DISABLE_REGISTRATION. Without one, the gate stands.
+        if (
+          !(addToOrg && typeof addToOrg !== 'boolean') &&
+          !(await this.canRegister(provider))
+        ) {
           throw new Error('Registration is disabled');
         }
 
@@ -251,7 +256,21 @@ export class AuthService {
 
     try {
       const getOrg: any = AuthChecker.verifyJWT(cookie);
-      if (dayjs(getOrg.timeLimit).isBefore(dayjs())) {
+      if (
+        !getOrg ||
+        typeof getOrg !== 'object' ||
+        typeof getOrg.orgId !== 'string' ||
+        !getOrg.orgId ||
+        typeof getOrg.id !== 'string' ||
+        !getOrg.id ||
+        typeof getOrg.timeLimit !== 'string' ||
+        (getOrg.purpose !== undefined && getOrg.purpose !== 'invite')
+      ) {
+        return false;
+      }
+
+      const timeLimit = dayjs(getOrg.timeLimit);
+      if (!timeLimit.isValid() || !timeLimit.isAfter(dayjs())) {
         return false;
       }
 
@@ -289,7 +308,11 @@ export class AuthService {
       return { user, addedOrg: false as const };
     }
 
-    if (!(await this.canRegister(provider))) {
+    const invited = addToOrg && typeof addToOrg !== 'boolean' ? addToOrg : undefined;
+
+    // Same rule as LOCAL registration: an invite admits the user even when
+    // self-registration is disabled; all other new provider users are gated.
+    if (!invited && !(await this.canRegister(provider))) {
       throw new Error('Registration is disabled');
     }
 
@@ -314,7 +337,6 @@ export class AuthService {
       lastName: body.lastName || undefined,
       preferredLanguage: body.preferredLanguage,
     };
-    const invited = addToOrg && typeof addToOrg !== 'boolean' ? addToOrg : undefined;
     let newUser: User;
     let addedOrg: UserOrganization | false = false;
     let registrationOrgId: string;
@@ -507,7 +529,8 @@ export class AuthService {
     provider: string,
     code: string,
     redirectUri?: string,
-    state?: string
+    state?: string,
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
@@ -535,8 +558,35 @@ export class AuthService {
       provider as Provider
     );
     if (checkExists) {
+      let addedOrg: UserOrganization | false = false;
+      if (addToOrg && typeof addToOrg !== 'boolean') {
+        // A stale invite (deleted role or org) must not block a normal sign-in.
+        // addUserToOrg throws in those cases; treat it as a skipped join.
+        try {
+          addedOrg = await this._organizationService.addUserToOrg(
+            checkExists.id,
+            addToOrg.id,
+            addToOrg.orgId,
+            addToOrg.role,
+            addToOrg.roleId,
+          );
+        } catch (err) {
+          Logger.warn(
+            `Invite join failed at OAuth sign-in: ${(err as Error)?.message ?? String(err)}`,
+            AuthService.name
+          );
+          addedOrg = false;
+        }
+        if (!addedOrg) {
+          Logger.warn(
+            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId}`,
+            AuthService.name
+          );
+        }
+      }
+
       const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id };
+      return { jwt, userId: checkExists.id, addedOrg };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -549,10 +599,15 @@ export class AuthService {
         token,
         userId: undefined as string | undefined,
         emailRequired: true as const,
+        addedOrg: false as const,
       };
     }
 
-    return { token, userId: undefined as string | undefined };
+    return {
+      token,
+      userId: undefined as string | undefined,
+      addedOrg: false as const,
+    };
   }
 
   async refreshAccessToken(refreshToken: string, ip: string, userAgent: string) {

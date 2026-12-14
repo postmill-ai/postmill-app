@@ -104,3 +104,4 @@ describe('proxy template-store callback', () => {
     expect(location.searchParams.get('provider')).toBe('GITHUB');
   });
 });
+

@@ -47,7 +47,7 @@ Verified sites (grep `layering: sanctioned leaf-read`):
 | `PostsService` — `database/prisma/posts/posts.service.ts` | `AnalyticsRepository`, `CampaignsRepository` | `AnalyticsService` / `CampaignsService` → `PostsService` |
 | `PostActivity` — `inngest/activities/post.activity.ts` | `CampaignsRepository` (UTM flag), `PostsRepository` (atomic publish claim) | `CampaignsService` → `PostsService` |
 | `WebhooksService` — `database/prisma/webhooks/webhooks.service.ts` | `IntegrationRepository` (id-only ownership check) | id-only read, no token decrypt |
-| `PermissionsService` — `apps/backend/src/services/auth/permissions/permissions.service.ts` | `AiSettingsRepository` (F4 video-export in-flight `AIMediaJob` count) | repo has no service back-edge; a service hop adds nothing |
+| `PermissionsService` — `apps/backend/src/services/auth/permissions/permissions.service.ts` | `AiSettingsRepository` (F4 video-export in-flight count + keyed replay lookup) | repo has no service back-edge; a service hop adds nothing |
 | `StorageService` — `database/prisma/storage/storage.service.ts` | `SubscriptionRepository` | cycle: `IntegrationService → StorageService → SubscriptionService → IntegrationService` |
 | `NotificationService` — `database/prisma/notifications/notification.service.ts` | `OrganizationRepository` (`getTeam`) | `OrganizationService` → `NotificationService` |
 | `OrgMediaProviderSettingsService` — `database/prisma/media-providers/org-media-provider-settings.service.ts` | `@Optional() OrgAiSettingsRepository` | `OrgAiSettingsService` imports `ProviderCredentialLinkService` from media-providers |

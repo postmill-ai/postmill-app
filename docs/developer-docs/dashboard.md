@@ -77,13 +77,13 @@ Results are sorted by severity (`critical` > `warning` > `info`) then count desc
 
 - `dashboard:summary:{orgId}:{userId}` — TTL 60s, single-flight miss handling.
 - `dashboard:attention:{orgId}:{userId}` — TTL 60s.
-- `dashboard:brief:{orgId}:{YYYY-MM-DD}` — TTL seconds until local midnight in the user's timezone; single-flight on generation.
+- `dashboard:brief:{orgId}:{YYYY-MM-DD}:{permissionHash}` — TTL seconds until local midnight in the user's timezone; single-flight on generation. `permissionHash` is the SHA-256 of the viewer's sorted permitted attention kinds plus `posts:read` access.
 
 Cache write failures are swallowed so Redis downtime does not break the dashboard.
 
 ## Daily Brief
 
-`DashboardBriefService` builds a prompt from the attention feed, yesterday's analytics, today's scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. The brief is cached per org per calendar day.
+`DashboardBriefService` builds a prompt from the attention feed, the last 7 days of analytics, the next 7 days of scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. Top posts and the 7-day schedule are included only when the viewer can read posts. The brief is cached per org, per calendar day, per permission set: viewers with the same effective permissions share one brief, and a viewer never receives a brief built from data their role can't read.
 
 ## Frontend RBAC
 

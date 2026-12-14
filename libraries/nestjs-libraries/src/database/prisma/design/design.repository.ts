@@ -198,7 +198,7 @@ export class DesignRepository {
 
   async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }) {
     const update = this._design.model.design.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data,
     });
     if (data.doc === undefined) return update;
@@ -213,8 +213,10 @@ export class DesignRepository {
   }
 
   softDelete(id: string, orgId: string) {
+    // `deletedAt: null` makes a repeat delete miss the row (Prisma P2025 → 404)
+    // instead of re-stamping deletedAt and pushing back version retention.
     return this._design.model.design.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }

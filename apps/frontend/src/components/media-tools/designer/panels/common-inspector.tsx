@@ -10,6 +10,7 @@ import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/d
 import {
   groupBounds,
   groupGeometryPatches,
+  isEffectivelyLocked,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
 
@@ -179,15 +180,17 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   };
 
   const resetToOriginal = () => {
+    let updated = false;
     selected.forEach((el) => {
-      if (el.naturalWidth && el.naturalHeight) {
-        updateElement(el.id, {
-          width: el.naturalWidth,
-          height: el.naturalHeight,
-        });
-      }
+      if (!el.naturalWidth || !el.naturalHeight) return;
+      if (isEffectivelyLocked(activeChildren, el)) return;
+      if (el.width === el.naturalWidth && el.height === el.naturalHeight) return;
+      updated = updateElement(el.id, {
+        width: el.naturalWidth,
+        height: el.naturalHeight,
+      }) || updated;
     });
-    pushHistory('reset_layer_size');
+    if (updated) pushHistory('reset_layer_size');
   };
 
   const hasImageWithNatural = selected.some(

@@ -266,6 +266,24 @@ describe('MediaJobsActivity', () => {
     );
   });
 
+  it('charges once when the same completed render job is processed again', async () => {
+    const { activity, videoRender, subscriptionService } = makeActivity({
+      jobsById: {
+        d1: { id: 'd1', provider: 'chromium-ffmpeg', model: null, organizationId: 'org-1', status: 'pending' },
+      },
+    });
+
+    await activity.processRenderJob('d1');
+    await activity.processRenderJob('d1');
+
+    expect(videoRender.processVideoRender).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'org-1' }),
+      'video_export',
+    );
+  });
+
   it('processRenderJob does not charge when the render does not reach completed', async () => {
     const { activity, videoRender, subscriptionService } = makeActivity({
       jobsById: {

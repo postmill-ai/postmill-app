@@ -692,11 +692,32 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     limit: number
   ): Promise<SocialPublishedPost[]> {
     const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
-    const response = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
-      )
-    ).json() as any;
+    const childrenField = 'children{id,media_type,media_url,thumbnail_url}';
+    const url = (includeChildren: boolean) =>
+      `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}${includeChildren ? `,${childrenField}` : ''}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+
+    let response: any;
+    try {
+      response = await (await this.fetch(url(true))).json();
+    } catch (error) {
+      // Keep the account import alive if the API rejects nested field
+      // expansion: retry without `children` so carousels import without
+      // media instead of the whole channel importing nothing. Only a Graph
+      // invalid-parameter error (code 100) is a field rejection; other 400s
+      // (throttling, permissions, malformed tokens) must still surface.
+      const { status, json } = error as { status?: number; json?: string };
+      let code: unknown;
+      try {
+        code = JSON.parse(json || '{}')?.error?.code;
+      } catch {
+        code = undefined;
+      }
+      if (status !== 400 || code !== 100) throw error;
+      this.logger.warn(
+        `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
+      );
+      response = await (await this.fetch(url(false))).json();
+    }
     const posts = (response?.data || [])
       .filter((post: any) => {
         const publishedAt = dayjs(post.timestamp);
@@ -704,15 +725,16 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       })
       .slice(0, limit);
 
-    return Promise.all(posts.map(async (post: any) => {
+    return posts.map((post: any) => {
       let mediaItems = [post];
       if (post.media_type === 'CAROUSEL_ALBUM') {
-        const children = await (
-          await this.fetch(
-            `https://graph.threads.net/v1.0/${encodeURIComponent(post.id)}/children?fields=id,media_type,media_url,thumbnail_url&limit=50&access_token=${encodeURIComponent(accessToken)}`
-          )
-        ).json() as any;
-        mediaItems = children?.data || [];
+        const children = post.children?.data;
+        if (!Array.isArray(children) || children.length === 0) {
+          this.logger.warn(
+            `Threads carousel ${post.id} has no children data; importing post without media`
+          );
+        }
+        mediaItems = Array.isArray(children) ? children : [];
       }
 
       const media = mediaItems
@@ -730,7 +752,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         publishedAt: dayjs(post.timestamp).toISOString(),
         media,
       };
-    }));
+    });
   }
 
   async postAnalytics(

@@ -417,7 +417,10 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (context.descendants || []).map((s: any) => ({
         platformCommentId: s.id,
-        parentPlatformCommentId: s.in_reply_to_id || undefined,
+        // A direct reply to the post carries the post's id as in_reply_to_id;
+        // that is top-level, not a child of a comment.
+        parentPlatformCommentId:
+          s.in_reply_to_id && s.in_reply_to_id !== postId ? s.in_reply_to_id : undefined,
         author: {
           id: s.account?.id || '',
           name: s.account?.display_name || s.account?.acct || '',

@@ -222,6 +222,32 @@ describe('DesignRepository — design versions', () => {
   });
 });
 
+describe('DesignRepository — soft delete', () => {
+  it('stamps deletedAt only on a live design in the caller organization', async () => {
+    const { repo, model } = makeRepo();
+    model.design.update.mockResolvedValue({ id: 'd1' });
+
+    await repo.softDelete('d1', 'org-1');
+
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'd1', organizationId: 'org-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+
+  it('propagates not-found for an already deleted or foreign design without re-stamping it', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.design.update.mockRejectedValue(notFound);
+
+    await expect(repo.softDelete('gone', 'org-1')).rejects.toBe(notFound);
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'gone', organizationId: 'org-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+});
+
 describe('DesignRepository — templates pagination', () => {
   it('findTemplatesByOrg without pagination returns the full list (no LIMIT/OFFSET)', async () => {
     const { repo, model } = makeRepo();
@@ -403,6 +429,23 @@ describe('DesignRepository — Bulk Create batches', () => {
 });
 
 
+describe('DesignRepository — design updates', () => {
+  it('scopes updates to live designs and propagates not-found for a deleted row', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.design.update.mockRejectedValue(notFound);
+
+    await expect(repo.update('deleted-design', 'org-1', { name: 'Changed' })).rejects.toBe(notFound);
+
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'deleted-design', organizationId: 'org-1', deletedAt: null },
+      data: { name: 'Changed' },
+    });
+    expect(model.$transaction).not.toHaveBeenCalled();
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('DesignRepository — share approval invalidation', () => {
   it('updates a document and resets its share approval in one transaction', async () => {
     const { repo, model } = makeRepo();
@@ -412,7 +455,7 @@ describe('DesignRepository — share approval invalidation', () => {
 
     expect(model.$transaction).toHaveBeenCalledTimes(1);
     expect(model.design.update).toHaveBeenCalledWith({
-      where: { id: 'design-1', organizationId: 'org-1' },
+      where: { id: 'design-1', organizationId: 'org-1', deletedAt: null },
       data: { doc },
     });
     expect(model.designShare.updateMany).toHaveBeenCalledWith({
@@ -431,7 +474,7 @@ describe('DesignRepository — share approval invalidation', () => {
     expect(model.$transaction).not.toHaveBeenCalled();
     expect(model.designShare.updateMany).not.toHaveBeenCalled();
     expect(model.design.update).toHaveBeenCalledWith({
-      where: { id: 'design-1', organizationId: 'org-1' },
+      where: { id: 'design-1', organizationId: 'org-1', deletedAt: null },
       data: { name: 'Renamed', previewFileId: 'preview-1', folderId: 'folder-1', isUserNamed: true },
     });
   });

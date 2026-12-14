@@ -1,12 +1,237 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { SlackProvider } from './social.adapter';
+
+const integration = { name: 'Postmill', picture: '' } as any;
+
+class TestRefreshTokenError extends Error {
+  constructor(
+    readonly identifier: string,
+    readonly json: string,
+    readonly body: BodyInit,
+    message = '',
+  ) {
+    super(message);
+  }
+}
+class TestBadBodyError extends Error {
+  constructor(
+    readonly identifier: string,
+    readonly json: string,
+    readonly body: BodyInit,
+    message = '',
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
+const jsonResponse = (body: Record<string, unknown>) =>
+  ({
+    json: async () => body,
+  }) as Response;
+
+beforeEach(() => {
+  // The kernel's BadBody/RefreshToken proxies construct the port-injected
+  // classes, so every test that can throw them needs the ports wired.
+  setSocialFetchPorts({
+    RefreshTokenError: TestRefreshTokenError,
+    BadBodyError: TestBadBodyError,
+  } as any);
+});
+
+describe('SlackProvider.deletePost failures', () => {
+  const deleteWithError = async (code: string) => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ ok: false, error: code }),
+    } as Response);
+
+    return provider
+      .deletePost('C1', 'xoxb-secret-token', {
+        id: 'post-1',
+        releaseId: '1700000000.000100',
+        settings: { channel: 'C1' },
+      } as any)
+      .catch((error: Error) => error);
+  };
+
+  it.each([
+    'invalid_auth',
+    'not_authed',
+    'token_revoked',
+    'token_expired',
+    'account_inactive',
+  ])('classifies %s as a refresh-token error', async (code) => {
+    const error = await deleteWithError(code);
+
+    expect(error).toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe(`Slack deletion failed: ${code}`);
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+  });
+
+  it.each(['ratelimited', 'rate_limited'])(
+    'reports %s as a retryable rate limit',
+    async (code) => {
+      const error = await deleteWithError(code);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+      expect((error as TestBadBodyError).status).toBe(429);
+      expect((error as Error).message).toBe(`Slack deletion failed: ${code}`);
+      expect((error as Error).message).not.toContain('xoxb-secret-token');
+    },
+  );
+
+  it('classifies other API failures as bad-body errors', async () => {
+    const error = await deleteWithError('channel_not_found');
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+    expect((error as TestBadBodyError).status).toBeUndefined();
+    expect((error as Error).message).toBe(
+      'Slack deletion failed: channel_not_found',
+    );
+  });
+
+  it('preserves already-deleted handling', async () => {
+    const result = await deleteWithError('message_not_found');
+
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('SlackProvider chat.postMessage failures', () => {
+  it('rejects post() permanently for channel_not_found', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(jsonResponse({ ok: false, error: 'channel_not_found' }));
+
+    const error = await provider
+      .post(
+        'C1',
+        'xoxb-secret-token',
+        [
+          {
+            id: 'post-1',
+            message: 'Hello',
+            settings: { channel: 'C1' },
+            media: [],
+          } as any,
+        ],
+        integration,
+      )
+      .catch((err: Error) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe(
+      'Slack post failed: channel_not_found',
+    );
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://slack.com/api/chat.postMessage',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('rejects comment() permanently for msg_too_long', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'msg_too_long' }),
+    );
+
+    const error = await provider
+      .comment(
+        'C1',
+        '1700000000.000100',
+        undefined,
+        'xoxb-secret-token',
+        [
+          {
+            id: 'post-2',
+            message: 'A thread reply',
+            settings: { channel: 'C1' },
+            media: [],
+          } as any,
+        ],
+        integration,
+      )
+      .catch((err: Error) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe('Slack comment failed: msg_too_long');
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+  });
+
+  it.each(['invalid_auth', 'token_revoked', 'account_inactive'])(
+    'rejects post() with the refresh class for %s',
+    async (code) => {
+      const provider = new SlackProvider();
+      vi.spyOn(provider, 'fetch').mockResolvedValue(
+        jsonResponse({ ok: false, error: code }),
+      );
+
+      const error = await provider
+        .post(
+          'C1',
+          'xoxb-secret-token',
+          [
+            {
+              id: 'post-1',
+              message: 'Hello',
+              settings: { channel: 'C1' },
+              media: [],
+            } as any,
+          ],
+          integration,
+        )
+        .catch((err: Error) => err);
+
+      expect(error).toBeInstanceOf(TestRefreshTokenError);
+      expect((error as Error).message).toBe(`Slack post failed: ${code}`);
+      expect((error as Error).message).not.toContain('xoxb-secret-token');
+    },
+  );
+
+  it('keeps ratelimited retryable as a plain error', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'ratelimited' }),
+    );
+
+    const error = await provider
+      .post(
+        'C1',
+        'xoxb-secret-token',
+        [
+          {
+            id: 'post-1',
+            message: 'Hello',
+            settings: { channel: 'C1' },
+            media: [],
+          } as any,
+        ],
+        integration,
+      )
+      .catch((err: Error) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as Error).message).toBe('Slack post failed: ratelimited');
+    expect((error as Error).message).not.toContain('xoxb-secret-token');
+  });
+});
 
 describe('SlackProvider.fetchComments', () => {
   it('throws for an HTTP-200 API error payload', async () => {
     const provider = new SlackProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: false, error: 'invalid_auth' }),
-    } as Response);
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'invalid_auth' }),
+    );
 
     await expect(
       provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
@@ -15,12 +240,33 @@ describe('SlackProvider.fetchComments', () => {
 
   it('returns an empty result for a successful response with no replies', async () => {
     const provider = new SlackProvider();
-    vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: true, messages: [] }),
-    } as Response);
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: true, messages: [] }),
+    );
 
     await expect(
       provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
+  });
+
+  it('treats a direct reply to the post as top-level (no parent)', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        messages: [
+          { ts: 'post-id', text: 'the post' },
+          { ts: '111.1', text: 'first reply', user: 'U1', thread_ts: 'post-id' },
+          { ts: '111.2', text: 'second reply', user: 'U2', thread_ts: 'post-id' },
+        ],
+        response_metadata: { next_cursor: '' },
+      }),
+    } as Response);
+
+    const result = await provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any);
+
+    expect(result.comments).toHaveLength(2);
+    expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
+    expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
   });
 });

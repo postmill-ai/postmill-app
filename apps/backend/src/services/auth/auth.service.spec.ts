@@ -89,6 +89,7 @@ const ENV_KEYS = [
   'DATAFAST_API_KEY',
   'FRONTEND_URL',
   'ADMIN_NOTIFICATIONS_EMAIL',
+  'JWT_SECRET',
 ] as const;
 const originalEnv = ENV_KEYS.map((k) => [k, process.env[k]] as const);
 
@@ -568,6 +569,53 @@ describe('AuthService (backend)', () => {
       );
     });
 
+    it('DISABLE_REGISTRATION lets a valid invite create the invited user', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(5);
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+      usersService.getUserByEmail.mockResolvedValue(null);
+      organizationService.createInvitedUser.mockResolvedValue({
+        user: { id: 'user-1', email: 'new@example.com' },
+        membership: { id: 'uo-1', organizationId: 'org-9' },
+      });
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.createInvitedUser).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'new@example.com' }),
+        'ip',
+        'ua',
+        invite
+      );
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.getCount).not.toHaveBeenCalled();
+      expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
+    });
+
+    it('DISABLE_REGISTRATION still refuses without an invite', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(5);
+      usersService.getUserByEmail.mockResolvedValue(null);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
+      ).rejects.toThrow('Registration is disabled');
+
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });
+
     it('does not create an org, session, or email when the invited join fails', async () => {
       usersService.getUserByEmail.mockResolvedValue(null);
       organizationService.createInvitedUser.mockRejectedValue(new Error('invite refused'));
@@ -795,6 +843,45 @@ describe('AuthService (backend)', () => {
       expect(result.jwt).toBe('jwt:user-2');
     });
 
+    it('DISABLE_REGISTRATION lets a valid invite create the invited provider user', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(5);
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+      providerInstance.getUser.mockResolvedValue({
+        id: 'google-1',
+        email: 'gh@example.com',
+        name: 'GH User',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createInvitedUser.mockResolvedValue({
+        user: { id: 'user-2', email: 'gh@example.com' },
+        membership: { id: 'uo-1', organizationId: 'org-9' },
+      });
+
+      const result = await service.routeAuth(
+        Provider.GOOGLE,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.createInvitedUser).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: Provider.GOOGLE, providerId: 'google-1' }),
+        'ip',
+        'ua',
+        invite
+      );
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.getCount).not.toHaveBeenCalled();
+      expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
+    });
+
     it('survives a postRegistration failure (registration still succeeds)', async () => {
       providerInstance.getUser.mockResolvedValue({
         id: 'gh-1',
@@ -963,24 +1050,85 @@ describe('AuthService (backend)', () => {
       expect(service.getOrgFromCookie('garbage')).toBe(false);
     });
 
-    it('returns false for an expired timeLimit', () => {
-      authCheckerMock.verifyJWT.mockReturnValue({
-        timeLimit: dayjs().subtract(1, 'hour').toISOString(),
-      });
-      expect(service.getOrgFromCookie('cookie')).toBe(false);
+    it.each([
+      ['session', { id: 'user-1', email: 'user@example.com', activated: true }],
+      [
+        'password-reset',
+        { id: 'user-1', expires: dayjs().add(20, 'minutes').toISOString() },
+      ],
+      ['activation', { id: 'user-1', email: 'user@example.com', activated: false }],
+    ])('returns false for a signed %s token', async (_name, payload) => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.verifyJWT.mockImplementation((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      expect(
+        service.getOrgFromCookie(RealAuthService.signJWT(payload))
+      ).toBe(false);
     });
 
-    it('returns the org payload while still valid', () => {
-      const payload = {
+    it('returns false for a signed invite without timeLimit', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.verifyJWT.mockImplementation((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+      const token = RealAuthService.signJWT({
+        email: 'a@b.com',
+        role: 'ADMIN',
+        orgId: 'org-1',
+        id: 'invite-1',
+      });
+
+      expect(service.getOrgFromCookie(token)).toBe(false);
+    });
+
+    it.each([
+      { orgId: undefined },
+      { orgId: '' },
+      { orgId: 1 },
+      { id: undefined },
+      { id: '' },
+      { id: 1 },
+      { timeLimit: undefined },
+      { timeLimit: 'not-a-date' },
+      { timeLimit: dayjs().subtract(1, 'hour').toISOString() },
+      { purpose: 'password_reset' },
+      { purpose: 'activation' },
+    ])('returns false for an invalid invite claim: %j', (claims) => {
+      authCheckerMock.verifyJWT.mockReturnValue({
         email: 'a@b.com',
         role: 'ADMIN',
         orgId: 'org-1',
         id: 'invite-1',
         timeLimit: dayjs().add(1, 'hour').toISOString(),
-      };
-      authCheckerMock.verifyJWT.mockReturnValue(payload);
-      expect(service.getOrgFromCookie('cookie')).toEqual(payload);
+        ...claims,
+      });
+
+      expect(service.getOrgFromCookie('cookie')).toBe(false);
     });
+
+    it.each([undefined, 'invite'])(
+      'returns the org payload while still valid (purpose: %s)',
+      (purpose) => {
+        const payload = {
+          email: 'a@b.com',
+          role: 'ADMIN',
+          orgId: 'org-1',
+          id: 'invite-1',
+          timeLimit: dayjs().add(1, 'hour').toISOString(),
+          purpose,
+        };
+        authCheckerMock.verifyJWT.mockReturnValue(payload);
+        expect(service.getOrgFromCookie('cookie')).toEqual(payload);
+      }
+    );
   });
 
   // ── Password reset / activation ──
@@ -1274,6 +1422,56 @@ describe('AuthService (backend)', () => {
       expect(await service.checkExists('GITHUB', 'code')).toEqual({
         jwt: 'jwt:user-1',
         userId: 'user-1',
+        addedOrg: false,
+      });
+    });
+
+    it('checkExists joins the inviting org for an existing invited account', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockResolvedValue({
+        organizationId: 'org-1',
+      });
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+        addedOrg: { organizationId: 'org-1' },
+      });
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-1',
+        'USER',
+        undefined
+      );
+    });
+
+    it('checkExists still signs in when the invite join throws', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockRejectedValue(
+        new BadRequestException('Role not found in organization')
+      );
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+        addedOrg: false,
       });
     });
 
@@ -1288,6 +1486,7 @@ describe('AuthService (backend)', () => {
       expect(await service.checkExists('GITHUB', 'code')).toEqual({
         token: 'token-1',
         userId: undefined,
+        addedOrg: false,
       });
     });
 
@@ -1340,6 +1539,7 @@ describe('AuthService (backend)', () => {
         token: 'token-1',
         userId: undefined,
         emailRequired: true,
+        addedOrg: false,
       });
     });
   });

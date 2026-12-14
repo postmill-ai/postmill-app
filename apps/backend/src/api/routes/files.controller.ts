@@ -23,6 +23,7 @@ import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/au
 import { ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
+import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { StockMediaService, CONTENT_PACK_CAPABILITY_MAP } from '@postmill-ai/nestjs-libraries/media/stock/stock-media.service';
@@ -119,7 +120,7 @@ export class FilesController {
           destination: TMP_UPLOAD_DIR,
       }),
       limits: { fileSize: UPLOAD_LIMITS.maxBytes }
-  }))
+  }), TempUploadCleanupInterceptor)
   async uploadServer(
     @GetOrgFromRequest() org: Organization,
     // The pipe must be bound to the FILE param, never via @UsePipes: method-scoped

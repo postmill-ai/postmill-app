@@ -16,7 +16,7 @@ type Tx = {
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
-    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
   aIOrgProviderConfig: { findMany: ReturnType<typeof vi.fn> };
   mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
@@ -45,7 +45,7 @@ const makeTx = (): Tx => ({
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
-    update: vi.fn(),
+    updateMany: vi.fn(),
   },
   aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
   mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
@@ -105,8 +105,8 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     );
 
     // Step 7: the blob key is removed, other rag settings are preserved.
-    expect(tx.aISystemSettings.update).toHaveBeenCalledTimes(1);
-    const updateArg = tx.aISystemSettings.update.mock.calls[0][0];
+    expect(tx.aISystemSettings.updateMany).toHaveBeenCalledTimes(1);
+    const updateArg = tx.aISystemSettings.updateMany.mock.calls[0][0];
     expect(updateArg.where).toEqual({ id: 'settings-1' });
     const rewritten = JSON.parse(updateArg.data.ragSettings);
     expect(rewritten.mediaProviders).toBeUndefined();
@@ -122,13 +122,13 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     await makeService(tx).backfill();
 
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 
   it('is a no-op when there are no AI system settings', async () => {
     await makeService(tx).backfill();
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 
   it('ignores unparseable ragSettings without touching the row', async () => {
@@ -140,7 +140,7 @@ describe('BackfillService — ragSettings.mediaProviders migration', () => {
     await makeService(tx).backfill();
 
     expect(tx.mediaProviderConfig.upsert).not.toHaveBeenCalled();
-    expect(tx.aISystemSettings.update).not.toHaveBeenCalled();
+    expect(tx.aISystemSettings.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -175,7 +175,7 @@ describe('BackfillService — org AI budget caps migration', () => {
       data: { aiBudgetMonthlyCap: 5, aiBudgetDailyCap: null, aiBudgetAlertThresholdPct: 0.5 },
     });
 
-    const updateArg = tx.aISystemSettings.update.mock.calls.find(
+    const updateArg = tx.aISystemSettings.updateMany.mock.calls.find(
       (c: any[]) => c[0]?.data?.budgetSettings !== undefined,
     )![0];
     const rewritten = JSON.parse(updateArg.data.budgetSettings);
@@ -420,5 +420,105 @@ describe('BackfillService — fal Kling default models', () => {
     for (const [args] of tx.orgDefaultModel.updateMany.mock.calls) {
       expect(Object.keys(args.data)).toEqual(['model']);
     }
+  });
+});
+
+describe('BackfillService — agent design preview visibility', () => {
+  type Row = {
+    id: string;
+    name: string;
+    originalName: string;
+    metadata: unknown;
+  };
+
+  const makeFileTx = (rows: Row[]) => ({
+    file: {
+      findMany: vi.fn().mockResolvedValue(rows),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+  });
+
+  const runStep = (tx: ReturnType<typeof makeFileTx>) => {
+    const service = new BackfillService({} as never);
+    return (service as any).backfillAgentDesignPreviews(tx);
+  };
+
+  it('queries only image rows named like the agent output that lack the marker', async () => {
+    const tx = makeFileTx([]);
+
+    await runStep(tx);
+
+    expect(tx.file.findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        type: 'image',
+        metadata: { path: ['internal'], equals: expect.anything() },
+        name: { startsWith: 'design-preview-' },
+      },
+      select: { id: true, name: true, originalName: true, metadata: true },
+    });
+  });
+
+  it('stamps agent preview rows through updateMany without dropping metadata', async () => {
+    const tx = makeFileTx([
+      {
+        id: 'file-1',
+        name: 'design-preview-1.png',
+        originalName: 'design-preview-1.png',
+        metadata: { mimeType: 'image/png', fileSize: 42 },
+      },
+      {
+        id: 'file-2',
+        name: 'design-preview-2.png',
+        originalName: 'design-preview-2.png',
+        metadata: null,
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'file-1', deletedAt: null },
+      data: {
+        metadata: { mimeType: 'image/png', fileSize: 42, internal: 'design-preview' },
+      },
+    });
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'file-2', deletedAt: null },
+      data: { metadata: { internal: 'design-preview' } },
+    });
+  });
+
+  it('leaves rows that are not the agent tool output visible', async () => {
+    const tx = makeFileTx([
+      {
+        // A user upload can share the prefix; the agent always wrote .png with
+        // a numeric timestamp.
+        id: 'file-1',
+        name: 'design-preview-hero.png',
+        originalName: 'design-preview-hero.png',
+        metadata: null,
+      },
+      {
+        // A /files/save-media row: the client chose a name in the agent's
+        // format, but originalName differs, so the agent did not write it.
+        id: 'file-2',
+        name: 'design-preview-1733000000003.png',
+        originalName: 'my-photo.png',
+        metadata: null,
+      },
+    ]);
+
+    await runStep(tx);
+
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when there are no legacy rows', async () => {
+    const tx = makeFileTx([]);
+
+    await expect(runStep(tx)).resolves.toBeUndefined();
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
   });
 });

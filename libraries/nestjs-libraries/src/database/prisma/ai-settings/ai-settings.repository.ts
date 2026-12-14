@@ -11,6 +11,24 @@ const ORG_BUDGET_SELECT = {
   aiBudgetAlertThresholdPct: true,
 } as const;
 
+export interface CreateMediaJobData {
+  organizationId: string;
+  userId?: string;
+  provider: string;
+  operation: string;
+  status?: string;
+  artifactUrl?: string;
+  provenance?: string;
+  costUsd?: number;
+  creditType?: string;
+  error?: string;
+  folderId?: string | null;
+  model?: string | null;
+  version?: string | null;
+  inputJson?: string | null;
+  idempotencyKey?: string;
+}
+
 @Injectable()
 export class AiSettingsRepository {
   constructor(
@@ -210,23 +228,28 @@ export class AiSettingsRepository {
   }
 
   // ── AIMediaJob ──
-  createMediaJob(data: {
-    organizationId: string;
-    userId?: string;
-    provider: string;
-    operation: string;
-    status?: string;
-    artifactUrl?: string;
-    provenance?: string;
-    costUsd?: number;
-    creditType?: string;
-    error?: string;
-    folderId?: string | null;
-    model?: string | null;
-    version?: string | null;
-    inputJson?: string | null;
-  }) {
+  createMediaJob(data: CreateMediaJobData) {
     return this._aiMediaJob.model.aIMediaJob.create({ data });
+  }
+
+  async createMediaJobIdempotently(data: CreateMediaJobData & { idempotencyKey: string }) {
+    try {
+      return await this.createMediaJob(data);
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      const existing = await this.getMediaJobByIdempotencyKey(
+        data.organizationId,
+        data.idempotencyKey,
+      );
+      if (!existing) throw err;
+      return existing;
+    }
+  }
+
+  getMediaJobByIdempotencyKey(organizationId: string, idempotencyKey: string) {
+    return this._aiMediaJob.model.aIMediaJob.findUnique({
+      where: { organizationId_idempotencyKey: { organizationId, idempotencyKey } },
+    });
   }
 
   updateMediaJob(

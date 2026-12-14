@@ -128,6 +128,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
   are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
   only tokens they minted via `signJWT`, which always embeds `exp`.
+- Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
+  strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
+  purpose claim; any `purpose` other than `invite` is rejected.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
@@ -219,6 +222,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
   `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
   → 403.
+- `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
+  `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
+  before authentication (`CollaborationGateway.initialize`).
 
 ## Global ValidationPipe
 
@@ -258,6 +264,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   resolves no single provider) and the per-provider cap (`provider_budget_exceeded`); both map to
   **429** with `{ error: 'BudgetExceeded', message: <reason> }` so the frontend's
   `ai-error-display` recognises it.
+
+## Disk-spooled uploads
+
+Large uploads (`/media/designs/import`, `/federation/install-template`, `/files/upload-server`)
+spool to `os.tmpdir()/postmill-uploads` through `FileInterceptor` + `diskStorage`. The route
+handler unlinks the file in its `finally`, and `TempUploadCleanupInterceptor`
+(`libraries/nestjs-libraries/src/upload/temp-upload-cleanup.interceptor.ts`) unlinks it when a
+param pipe or the body `ValidationPipe` rejects the request before the handler runs — without
+both, a rejected 1 GB upload is never reclaimed. Deletion is confined to the OS temp dir; any
+new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 
 ## NOT_SECURED — dev-only toggle
 
