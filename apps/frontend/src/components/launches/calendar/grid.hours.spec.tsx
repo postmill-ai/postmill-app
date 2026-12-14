@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, within } from '@testing-library/react';
-import dayjs from 'dayjs';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { CalendarColumn } from './grid';
 import { hourRange } from './hour-date';
 
@@ -98,7 +98,7 @@ const renderDay = (
   const rows = Array.from({ length: 24 }, (_, hour) =>
     hourRange(
       // A day column is a zone-local date at midnight, matching the views.
-      dayjs.tz(day, timezone),
+      newDayjs(day, timezone),
       hour,
       timezone
     )

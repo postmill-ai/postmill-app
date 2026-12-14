@@ -1,4 +1,54 @@
 import dayjs from 'dayjs';
+import {
+  getTimezone,
+  newDayjs,
+} from '@postmill-ai/frontend/components/layout/set.timezone';
+
+// Read an instant's calendar wall clock and zone offset with Intl. dayjs's tz
+// plugin re-derives both by formatting and parsing a locale string, which picks
+// the runtime offset when the runtime zone matches the calendar zone, so it
+// cannot be trusted to compare repeated or skipped wall times.
+const wallFormatters = new Map<string, Intl.DateTimeFormat>();
+
+const zonedParts = (instant: number, timezone: string) => {
+  let formatter = wallFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    wallFormatters.set(timezone, formatter);
+  }
+
+  const values: Record<string, string> = {};
+  for (const part of formatter.formatToParts(new Date(instant))) {
+    if (part.type !== 'literal') {
+      values[part.type] = part.value;
+    }
+  }
+
+  // Some ICU locales report midnight as hour 24.
+  const hour = values.hour === '24' ? '00' : values.hour;
+  const wall = `${values.year}-${values.month}-${values.day}T${hour}:${values.minute}`;
+  const offset =
+    Date.UTC(
+      Number(values.year),
+      Number(values.month) - 1,
+      Number(values.day),
+      Number(hour),
+      Number(values.minute),
+      Number(values.second)
+    ) -
+    Math.floor(instant / 1000) * 1000;
+
+  return { wall, offset };
+};
 
 // The calendar's wall date for a row, shifted by whole days. Built on UTC so
 // adding a day never lands on a DST-shortened/lengthened local day.
@@ -13,36 +63,36 @@ const wallDate = (date: dayjs.Dayjs, dayOffset: number) =>
 // otherwise the 00:00 row stays several wall hours wide and the first
 // occurrence's posts render under the 12:00 AM label. A fall-back can shift the
 // clock by more than an hour — two hours in Antarctica/Troll, three in
-// Antarctica/Casey — so sample every offset the zone uses within a day either
-// side and keep the earliest candidate that reads back as the same wall time.
-const OFFSET_SAMPLE_HOURS = [-24, -18, -12, -6, 0, 6, 12, 18, 24];
+// Antarctica/Casey — so try every offset the zone uses around the wall time and
+// keep the earliest instant that reads back as that wall time. Sampling a day
+// and a half either side brackets any single transition.
+const OFFSET_SAMPLE_HOURS = [-36, 0, 36];
 
 const firstWallOccurrence = (
   resolved: dayjs.Dayjs,
   wallTime: string,
   timezone: string
 ) => {
-  const wall = dayjs.utc(wallTime);
-  const instant = resolved.valueOf();
-  const offsets = new Set(
-    OFFSET_SAMPLE_HOURS.map((hours) =>
-      dayjs(instant + hours * 60 * 60 * 1000)
-        .tz(timezone)
-        .utcOffset()
-    )
-  );
+  const wallInstant = Date.parse(`${wallTime}:00Z`);
+  const offsets = new Set<number>();
+  for (const hours of OFFSET_SAMPLE_HOURS) {
+    offsets.add(
+      zonedParts(wallInstant + hours * 60 * 60 * 1000, timezone).offset
+    );
+  }
 
-  let earliest = resolved;
+  let earliest: number | null = null;
   for (const offset of offsets) {
-    const candidate = wall.subtract(offset, 'minute').tz(timezone);
+    const candidate = wallInstant - offset;
     if (
-      candidate.format('YYYY-MM-DDTHH:mm') === wallTime &&
-      candidate.valueOf() < earliest.valueOf()
+      zonedParts(candidate, timezone).wall === wallTime &&
+      (earliest === null || candidate < earliest)
     ) {
       earliest = candidate;
     }
   }
-  return earliest;
+
+  return earliest === null ? resolved : newDayjs(earliest, timezone);
 };
 
 // Build the instant for an hour row in the calendar's zone. Adding hours to
@@ -52,7 +102,7 @@ const firstWallOccurrence = (
 export const hourDate = (
   date: dayjs.Dayjs,
   hour: number,
-  timezone: string
+  timezone: string = getTimezone()
 ) => {
   const dayOffset = Math.floor(hour / 24);
   const hourOfDay = ((hour % 24) + 24) % 24;
@@ -60,9 +110,9 @@ export const hourDate = (
     hourOfDay
   ).padStart(2, '0')}:00`;
 
-  // Return the zoned object as-is: re-wrapping an already-zoned dayjs through
-  // newDayjs re-applies the offset and lands an hour late for the repeated hour
-  // when the runtime zone matches the calendar zone.
+  // A found occurrence is rebuilt from its instant. A wall time the zone skips
+  // keeps `dayjs.tz`'s forward resolution, which equals the next row's start, so
+  // the skipped row stays empty.
   return firstWallOccurrence(
     dayjs.tz(wallTime, timezone),
     wallTime,
