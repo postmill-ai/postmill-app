@@ -54,9 +54,18 @@ vi.mock('./steps/step-channels', () => ({ StepChannels: () => <div data-testid="
 vi.mock('./steps/step-brand', () => ({ StepBrand: () => <div data-testid="step-brand" /> }));
 vi.mock('./steps/step-extras', () => ({ StepExtras: () => <div data-testid="step-extras" /> }));
 vi.mock('./setup-stepper', () => ({
-  SetupStepper: ({ steps, currentStep }: any) => (
+  SetupStepper: ({ steps, currentStep, completedSteps, skippedSteps }: any) => (
     <div data-testid={`stepper-${currentStep}`}>
-      {steps.map((step: any) => <span key={step.id} data-step-id={step.id}>{step.label}</span>)}
+      {steps.map((step: any, index: number) => (
+        <span
+          key={step.id}
+          data-step-id={step.id}
+          data-completed={completedSteps.has(index)}
+          data-skipped={skippedSteps.has(index)}
+        >
+          {step.label}
+        </span>
+      ))}
     </div>
   ),
 }));
@@ -242,6 +251,21 @@ describe('SetupWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     expect(screen.getByTestId('stepper-1')).toBeDefined();
     expect(mockFetch).not.toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' });
+  });
+
+  it('clears skipped state after the user revisits and completes the step', () => {
+    renderWizard();
+    const channelsStep = () => document.querySelector('[data-step-id="channels"]') as HTMLElement;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(channelsStep().getAttribute('data-skipped')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(screen.getByTestId('stepper-1')).toBeDefined();
+    expect(channelsStep().getAttribute('data-skipped')).toBe('false');
+    expect(channelsStep().getAttribute('data-completed')).toBe('true');
   });
 
   it.each([
