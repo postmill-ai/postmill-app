@@ -642,4 +642,48 @@ describe('TextEditingOverlay trailing empty lines', () => {
     fireEvent.blur(editor);
     expect(onUpdate).not.toHaveBeenCalled();
   });
+
+  it.each([
+    // Copy the markup escapes (`'` → `&#39;`, `"` → `&quot;`) but the browser
+    // serializes back as raw characters. The untouched-editor gate must compare
+    // DOM-normalized markup, or every such blur counts as an edit.
+    ["Don't", 5],
+    ['Say "hi"', 8],
+    // The serializer also writes a non-breaking space as `&nbsp;`.
+    ['a\u00a0b', 3],
+  ])(
+    'does not rewrite stored split-tail runs when an untouched editor holds %j',
+    (copy, offset) => {
+      const flat = { ...el, text: `${copy}\n\n`, richText: undefined } as DesignerElement;
+      const rebuilt = {
+        ...flat,
+        ...buildTextElementPatch(
+          flat,
+          { fontWeight: 700 },
+          { start: offset, end: offset + 1 }
+        ),
+      } as DesignerElement;
+      expect(rebuilt.richText).toEqual([
+        { text: copy },
+        { text: '\n', fontWeight: 700 },
+        { text: '\n' },
+      ]);
+      const onUpdate = vi.fn();
+      const view = render(
+        React.createElement(TextEditingOverlay, {
+          element: rebuilt,
+          stageRect: { x: 0, y: 0, scale: 1 },
+          onUpdate,
+          onComplete: vi.fn(),
+        })
+      );
+      const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+      expect(serializedContentText(editor)).toBe(`${copy}\n\n`);
+
+      // Reopening and blurring without typing must keep the full text and the
+      // stored runs: reserializing cannot recover the style on the empty line.
+      fireEvent.blur(editor);
+      expect(onUpdate).not.toHaveBeenCalled();
+    }
+  );
 });

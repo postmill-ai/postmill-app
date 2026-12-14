@@ -676,6 +676,13 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
   // with dangerouslySetInnerHTML every rerender re-applies the initial HTML
   // and discards anything typed since editing started (see the mount effect).
   const initialHtmlRef = useRef<string | null>(null);
+  // The browser's own serialization of that markup, captured right after the
+  // mount assignment. `initialHtmlRef` is the escaped source (`'` → `&#39;`),
+  // while `innerHTML` gives those characters back raw and writes a literal
+  // non-breaking space as `&nbsp;`, so the untouched-editor gate below must
+  // compare against this normalized form or every blur on such copy counts as
+  // an edit.
+  const initialDomHtmlRef = useRef<string | null>(null);
   if (initialHtmlRef.current === null) {
     initialHtmlRef.current = element.richText?.length
       ? runsToHtml(element.richText, element)
@@ -690,6 +697,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     if (!el) return;
     editorNodeRef.current = el;
     el.innerHTML = initialHtmlRef.current ?? '';
+    initialDomHtmlRef.current = el.innerHTML;
     el.focus();
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -797,9 +805,10 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     // markup the overlay built. Reserializing it cannot gain anything — a
     // style that only lives on an empty trailing line has no glyphs, and so no
     // DOM node to serialize back — and would clear the run style it carries
-    // for no edit.
+    // for no edit. Compare the DOM's own serialization, not the escaped source
+    // (quotes and non-breaking spaces come back raw from `innerHTML`).
     if (
-      currentHtml === (initialHtmlRef.current ?? '') &&
+      currentHtml === (initialDomHtmlRef.current ?? initialHtmlRef.current ?? '') &&
       !inspectorRunsChanged &&
       !fontSizeDeltaRef.current
     ) {
