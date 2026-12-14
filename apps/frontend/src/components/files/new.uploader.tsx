@@ -502,15 +502,27 @@ export function useUppyUploader(props: {
               // result may omit it or send an empty object. Read it
               // defensively so one unannotated result cannot reject the whole
               // completion before the other rows are saved.
-              const order = +(item.user_meta?.addedOrder ?? 0);
+              const rawOrder = item.user_meta?.addedOrder;
+              // Only treat the result as annotated when it really carries an
+              // add order. Defaulting a missing order to 0 would attribute the
+              // result to the first file's add-time folder and clear that
+              // order's bookkeeping, possibly while its batch is in flight.
+              const hasOrder =
+                (typeof rawOrder === 'number' && Number.isFinite(rawOrder)) ||
+                (typeof rawOrder === 'string' &&
+                  rawOrder.trim() !== '' &&
+                  Number.isFinite(Number(rawOrder)));
+              const order = hasOrder ? Number(rawOrder) : NaN;
               // Prefer the add-time folder Transloadit echoes back; derived
               // results can omit it, so fall back to the folder recorded for
-              // that add order, then to the folder open at completion.
+              // that add order when the result is annotated, then to the
+              // folder open at completion.
               const metaFolderId = item.user_meta?.folderId;
               const folderId =
                 typeof metaFolderId === 'string'
                   ? metaFolderId
-                  : folderIdByAddedOrder.get(order) ?? currentFolderId;
+                  : (hasOrder ? folderIdByAddedOrder.get(order) : undefined) ??
+                    currentFolderId;
               return {
                 name: item.url.split('/').pop(),
                 originalName: item.name || '',

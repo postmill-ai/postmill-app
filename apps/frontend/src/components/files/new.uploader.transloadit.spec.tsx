@@ -60,6 +60,8 @@ vi.mock('@uppy/core', () => {
 
     clear() {}
 
+    cancelAll() {}
+
     emit(event: string, ...args: any[]) {
       return Promise.all(
         (this.handlers[event] || []).map((callback) => callback(...args))
@@ -131,11 +133,15 @@ type TransloaditResult = {
   order?: number;
   /** `undefined` omits the field, `''` is what the uploader sends from the root. */
   folderId?: string;
+  /** Derived results may omit `user_meta` entirely. */
+  omitUserMeta?: boolean;
+  /** Add order of the original Uppy file; defaults to the result order. */
+  fileOrder?: number;
 };
 
 const transloaditComplete = (results: TransloaditResult[]) => ({
-  successful: results.map(({ name, order }, index) => {
-    const addedOrder = order ?? index;
+  successful: results.map(({ order, fileOrder }, index) => {
+    const addedOrder = fileOrder ?? order ?? index;
     return {
       id: `file-${addedOrder}`,
       meta: { addedOrder: String(addedOrder) },
@@ -146,13 +152,17 @@ const transloaditComplete = (results: TransloaditResult[]) => ({
   transloadit: [
     {
       results: {
-        ':original': results.map(({ name, order, folderId }) => ({
+        ':original': results.map(({ name, order, folderId, omitUserMeta }) => ({
           url: `https://cdn.test/${encodeURIComponent(name)}`,
           name,
-          user_meta: {
-            addedOrder: String(order ?? 0),
-            ...(folderId === undefined ? {} : { folderId }),
-          },
+          ...(omitUserMeta
+            ? {}
+            : {
+                user_meta: {
+                  addedOrder: String(order ?? 0),
+                  ...(folderId === undefined ? {} : { folderId }),
+                },
+              }),
         })),
       },
     },
@@ -201,9 +211,9 @@ beforeEach(() => {
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
-      return { json: async () => limits };
+      return { ok: true, json: async () => limits };
     }
-    return { json: async () => savedMedia('media-1', 'a.png') };
+    return { ok: true, json: async () => savedMedia('media-1', 'a.png') };
   });
 });
 
@@ -484,6 +494,99 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         originalName: 'd.png',
         path: 'https://cdn.test/d.png',
         folderId: 'folder-4',
+      },
+    ]);
+  });
+
+  it('does not file an unannotated result in another file add-time folder', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // a.png is added in folder-1 and b.png in folder-2; the user then moves to
+    // folder-3 before the batch completes.
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'a.png'));
+    });
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-1', 'b.png'));
+    });
+    rerender({ folderId: 'folder-3' });
+
+    await act(async () => {
+      // b.png's derived result omits `user_meta` entirely, so it has no add
+      // order of its own. It must not inherit a.png's add-time folder; the
+      // documented final fallback is the folder open at completion.
+      await uppy.emit(
+        'complete',
+        transloaditComplete([
+          { name: 'a.png', order: 0, folderId: 'folder-1' },
+          { name: 'b.png', omitUserMeta: true },
+        ])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+      {
+        name: 'b.png',
+        originalName: 'b.png',
+        path: 'https://cdn.test/b.png',
+        folderId: 'folder-3',
+      },
+    ]);
+  });
+
+  it('does not drop a still-in-flight batch add-time folder when an unannotated result completes', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // Batch B is added in folder-1 (order 0) and batch A in folder-2 (order 1).
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'b.png'));
+    });
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-1', 'a.png'));
+    });
+    rerender({ folderId: 'folder-3' });
+
+    await act(async () => {
+      // A completes first with a result that omits `user_meta`. Its missing
+      // order must not be read as order 0 and forget B's in-flight folder.
+      await uppy.emit(
+        'complete',
+        transloaditComplete([
+          { name: 'a.png', omitUserMeta: true, fileOrder: 1 },
+        ])
+      );
+    });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete([{ name: 'b.png', order: 0 }])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-3',
+      },
+      {
+        name: 'b.png',
+        originalName: 'b.png',
+        path: 'https://cdn.test/b.png',
+        folderId: 'folder-1',
       },
     ]);
   });
