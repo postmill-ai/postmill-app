@@ -757,18 +757,28 @@ export class AiMediaService {
     }
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const { bytes, ext, mime } = await readValidatedImageSource(url);
+    // Check the hosted quota against the real byte count BEFORE writing. The
+    // file save below checks again with the same bytes; passing them also lets
+    // the row carry a size for cloud URLs, which cannot be stat()-ed.
+    await this._storageService.assertWithinQuota(orgId, bytes.length);
     const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
-    const saved = await this._fileService.saveFile(
-      orgId,
-      fileName,
-      path,
-      fileName,
-      undefined,
-      undefined,
-      { internal: options.internal },
-    );
-    return { id: saved.id, path: saved.path, name: saved.name };
+    try {
+      const saved = await this._fileService.saveFile(
+        orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+        { internal: options.internal },
+      );
+      return { id: saved.id, path: saved.path, name: saved.name };
+    } catch (err) {
+      // The object is already written; a failed row save must not leave it orphaned.
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
   }
 
   async listVoicesCached(
