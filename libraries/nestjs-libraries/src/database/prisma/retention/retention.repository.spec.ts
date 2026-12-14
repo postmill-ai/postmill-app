@@ -104,6 +104,65 @@ describe('RetentionRepository — AI Designer session purge intermediates', () =
   });
 });
 
+describe('RetentionRepository — soft-deleted file purge', () => {
+  it('re-asserts the soft-delete cutoff in the destructive write', async () => {
+    const prisma = {
+      file: {
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce([{ id: 'stale-file' }])
+          .mockResolvedValue([]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const repo = new RetentionRepository(prisma as any);
+    const cutoff = new Date('2026-11-08T00:00:00Z');
+
+    expect(await repo.purgeSoftDeletedFiles(cutoff)).toBe(1);
+    expect(prisma.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ['stale-file'] },
+        // A row restored after the candidate read has deletedAt = null, so the
+        // database must exclude it from this delete rather than trusting the
+        // id snapshot.
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('does not count a file restored between selection and the delete', async () => {
+    const prisma = {
+      file: {
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce([{ id: 'restored-file' }])
+          .mockResolvedValue([]),
+        // The database matched zero rows because the owner restored the file
+        // before this statement ran.
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(
+      await repo.purgeSoftDeletedFiles(new Date('2026-11-08T00:00:00Z'))
+    ).toBe(0);
+  });
+
+  it('is a no-op when nothing matches', async () => {
+    const prisma = {
+      file: {
+        findMany: vi.fn().mockResolvedValue([]),
+        deleteMany: vi.fn(),
+      },
+    };
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(await repo.purgeSoftDeletedFiles(new Date())).toBe(0);
+    expect(prisma.file.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('RetentionRepository — design version purge', () => {
   it('hard-deletes versions of designs soft-deleted past the window, batched', async () => {
     const prisma = {
