@@ -27,11 +27,25 @@ function makeActivity(opts: {
     reclaimStaleLandingJobs: vi.fn().mockResolvedValue(0),
     processJob: vi.fn().mockResolvedValue('pending'),
   };
+  const findJob = (id: string) =>
+    opts.jobsById?.[id] ?? (opts.pending ?? []).find((job) => job.id === id);
   const aiSettings = {
     getPendingMediaJobs: vi.fn().mockResolvedValue(opts.pending ?? []),
     getMediaJobById: vi.fn(async (_orgId: string, id: string) => opts.jobsById?.[id]),
     getMediaJobByIdUnscoped: vi.fn(async (id: string) => opts.jobsById?.[id]),
-    updateMediaJob: vi.fn(async () => undefined),
+    updateMediaJob: vi.fn(async (_orgId: string, id: string, data: any) => {
+      const job = findJob(id);
+      if (job) Object.assign(job, data);
+    }),
+    claimMediaJobStatus: vi.fn(
+      async (_orgId: string, id: string, from: string[], to: string, data: any = {}) => {
+        const job = findJob(id);
+        if (!job || !from.includes(job.status)) return 0;
+        job.status = to;
+        Object.assign(job, data);
+        return 1;
+      }
+    ),
   };
   const videoRender = {
     // A successful render transitions the job pending→completed (so the after-read passes).
@@ -244,12 +258,41 @@ describe('MediaJobsActivity', () => {
 
     const result = await activity.processPendingMediaJobs();
 
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'x1', {
-      status: 'failed',
-      error: 'Export exceeded its wall-clock budget with no live runner',
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'x1',
+      ['processing'],
+      'failed',
+      {
+        error: 'Export exceeded its wall-clock budget with no live runner',
+        artifactUrl: null,
+      }
+    );
     expect(designExport.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
     expect(result.failed).toBe(1);
+  });
+
+  it('does not fail or clean up a job that completed after the sweep selected it', async () => {
+    const { activity, aiSettings, designExport } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+    // The row is still in the sweep's pending snapshot but completed before the
+    // conditional failure claim runs.
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(designExport.discardArtifact).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
   });
 
   it('still offers cleanup when the failure write throws after it may have committed', async () => {
@@ -265,7 +308,7 @@ describe('MediaJobsActivity', () => {
         },
       ],
     });
-    aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database down'));
+    aiSettings.claimMediaJobStatus.mockRejectedValueOnce(new Error('database down'));
 
     const result = await activity.processPendingMediaJobs();
 

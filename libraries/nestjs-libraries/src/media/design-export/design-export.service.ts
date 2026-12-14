@@ -389,6 +389,7 @@ export class DesignExportService {
 
     await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
 
+    let artifactFileId: string | undefined;
     try {
       const payload = JSON.parse(raw) as DesignExportPayload;
       const { name, bytes, previewPath, previewBuffer, metadata } = await this._buildBundle(orgId, jobId, payload);
@@ -417,6 +418,7 @@ export class DesignExportService {
           },
         })
       );
+      artifactFileId = created.id;
 
       // COPY the source preview as the artifact thumbnail — never reference
       // the preview file itself: DesignService._cleanupReplacedFile
@@ -449,11 +451,26 @@ export class DesignExportService {
         }
       }
 
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'completed',
-        artifactUrl: path,
-        error: null,
-      });
+      // Claim the completion atomically. A concurrent sweep may have already
+      // failed this job (a slow but still-live runner), and a plain update would
+      // flip that failed row back to completed while its artifact was discarded.
+      const completed = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'completed',
+        { artifactUrl: path, error: null }
+      );
+      if (completed === 0) {
+        // Lost the completion claim: another path owns the row now. discardArtifact
+        // re-reads it, keeping a completed winner's artifact and removing only
+        // this runner's own file when the job was failed.
+        this._logger.warn(
+          `Design export ${jobId}: completion claim lost; checking this runner's artifact`
+        );
+        await this.discardArtifact(orgId, jobId, artifactFileId);
+        return;
+      }
       if (previewBuffer) {
         void this._designService.regenPreviews(orgId, {
           designIds: payload.kind === 'design' ? [payload.sourceId] : [],
@@ -468,26 +485,46 @@ export class DesignExportService {
     } catch (err) {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
-      // The artifact may already have been written when a later step (thumbnail
-      // copy, completion write) throws. Discard it by its job stamp so a failed
-      // export never leaves a completed-looking File row + blob behind. The
-      // status re-read in discardArtifact also covers a failure write that
-      // committed and then threw, and leaves a completed outcome's artifact
-      // alone.
+      // Claim the failure atomically. If the completion write committed and then
+      // threw, the row is already `completed` and this claim returns 0 — never
+      // overwrite it. The error and cleared artifactUrl commit with the status,
+      // so a failed row cannot keep pointing at a discarded blob.
+      let failedClaim = 0;
+      let claimError: unknown;
       try {
-        await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
-      } finally {
-        await this.discardArtifact(orgId, jobId);
+        failedClaim = await this._aiSettings.claimMediaJobStatus(
+          orgId,
+          jobId,
+          ['processing'],
+          'failed',
+          { error: message, artifactUrl: null }
+        );
+      } catch (claimErr) {
+        claimError = claimErr;
+        this._logger.warn(
+          `Design export ${jobId}: could not record failure: ${(claimErr as Error)?.message}`
+        );
       }
+      // On a won failure claim every job-stamped artifact belongs to a failed
+      // attempt, so remove them all. If the claim was lost or threw, discard only
+      // this runner's own file: discardArtifact re-reads the row, keeping a
+      // completed outcome's artifact and removing ours if the job is failed.
+      await this.discardArtifact(
+        orgId,
+        jobId,
+        failedClaim === 1 ? undefined : artifactFileId
+      );
+      if (claimError) throw claimError;
     }
   }
 
   /**
    * Remove the `.pdesign` File row + blobs a failed or crashed export left.
-   * Safe to call when nothing was written or the job completed meanwhile. Never
-   * throws: a cleanup problem is logged, and the job row stays the source of truth.
+   * Safe to call when nothing was written or the job completed meanwhile. When
+   * `fileId` is given, only that runner's artifact is considered. Never throws:
+   * a cleanup problem is logged, and the job row stays the source of truth.
    */
-  async discardArtifact(orgId: string, jobId: string): Promise<void> {
+  async discardArtifact(orgId: string, jobId: string, fileId?: string): Promise<void> {
     try {
       const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
       if (!job || job.status !== 'failed') {
@@ -496,7 +533,9 @@ export class DesignExportService {
         );
         return;
       }
-      const removed = await this._fileService.discardDesignExportArtifacts(orgId, jobId);
+      const removed = fileId
+        ? await this._fileService.discardDesignExportArtifacts(orgId, jobId, fileId)
+        : await this._fileService.discardDesignExportArtifacts(orgId, jobId);
       if (removed) {
         this._logger.warn(
           `Design export ${jobId}: discarded ${removed} artifact file(s) from the failed export`

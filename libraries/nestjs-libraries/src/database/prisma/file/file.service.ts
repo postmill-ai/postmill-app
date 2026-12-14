@@ -182,8 +182,12 @@ export class FileService {
    * paid object on the same row, so remove it too when it is not the same path.
    * Best-effort on storage: the row still goes away if an object is already gone.
    */
-  async discardDesignExportArtifacts(org: string, jobId: string): Promise<number> {
-    const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId);
+  async discardDesignExportArtifacts(
+    org: string,
+    jobId: string,
+    fileId?: string
+  ): Promise<number> {
+    const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId, fileId);
     let removed = 0;
     for (const file of files) {
       if (file.thumbnail && file.thumbnail !== file.path) {

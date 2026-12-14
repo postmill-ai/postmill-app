@@ -1010,6 +1010,27 @@ describe('AiSettingsService', () => {
     });
   });
 
+  describe('claimMediaJobStatus', () => {
+    it('delegates the conditional transition and terminal fields to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      await expect(
+        service.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'failed', {
+          error: 'boom',
+          artifactUrl: null,
+        })
+      ).resolves.toBe(1);
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['processing'],
+        'failed',
+        { error: 'boom', artifactUrl: null }
+      );
+    });
+  });
+
   describe('getMediaJobs', () => {
     it('delegates to repository with default limit', () => {
       mockRepo.getMediaJobs.mockReturnValue([]);

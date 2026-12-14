@@ -412,10 +412,14 @@ export class AiSettingsRepository {
     id: string,
     from: string[],
     to: string,
+    data: { artifactUrl?: string | null; error?: string | null } = {},
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: to },
+      // The status flip and the fields that describe the new state commit in one
+      // write, so a completed/failed row can never point at the other outcome's
+      // artifact or a stale error.
+      data: { ...data, status: to },
     });
     return res.count;
   }

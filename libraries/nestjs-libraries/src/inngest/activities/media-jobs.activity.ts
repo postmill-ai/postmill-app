@@ -247,23 +247,38 @@ export class MediaJobsActivity {
       for (const job of stuckExportJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
+        let claimedCleanup = false;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
-          });
-          result.processed++;
-          result.failed++;
-          this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          const claimed = await this._aiSettings.claimMediaJobStatus(
+            job.organizationId,
+            job.id,
+            ['processing'],
+            'failed',
+            {
+              error: 'Export exceeded its wall-clock budget with no live runner',
+              artifactUrl: null,
+            }
+          );
+          if (claimed === 1) {
+            result.processed++;
+            result.failed++;
+            claimedCleanup = true;
+            this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          }
         } catch (err) {
+          // The conditional write may have committed before the client threw;
+          // cleanup re-reads the row, so it only removes a genuinely failed job.
+          claimedCleanup = true;
           this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
         }
         // A runner that died after writing the artifact never reached its catch,
         // so the sweep must remove the job-stamped File row + blobs before
         // leaving the member with a failed job plus a passive library artifact
-        // (and paid bytes) they did not ask to keep. discardArtifact re-reads the
-        // row, so a completed job or a failure that did not commit keeps its file.
-        await this._designExportService.discardArtifact(job.organizationId, job.id);
+        // (and paid bytes) they did not ask to keep. A lost claim means the row
+        // completed after selection: do nothing, so its artifact stays.
+        if (claimedCleanup) {
+          await this._designExportService.discardArtifact(job.organizationId, job.id);
+        }
       }
 
       // Still-pending exports: re-enqueue via their own event (idempotent — the
