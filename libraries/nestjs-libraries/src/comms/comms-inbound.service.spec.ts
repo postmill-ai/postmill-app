@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { CommsInboundService, CommsInboundEvent } from './comms-inbound.service';
+import {
+  COMMS_MESSAGE_MAX_CHARS,
+  CommsInboundService,
+  CommsInboundEvent,
+  splitCommsMessage,
+} from './comms-inbound.service';
 
 const EVENT: CommsInboundEvent = {
   configId: 'cfg-1',
@@ -318,6 +323,44 @@ describe('CommsInboundService', () => {
       );
     });
 
+    it('splits a long approval across messages so the full post is delivered', async () => {
+      const summary = 'x'.repeat(COMMS_MESSAGE_MAX_CHARS * 2 + 10);
+      agentActivity.generateReply.mockResolvedValue({
+        text: 'Here is the plan.',
+        threadId: 'comms:link-1:777',
+        pendingConfirmation: { toolId: 'schedulePostTool', summary },
+      });
+      await service.process({ ...EVENT, text: 'schedule a post' });
+
+      const chunks = adapter.sendDirectMessage.mock.calls.map(
+        (call: any[]) => call[0].text as string,
+      );
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.every((chunk) => chunk.length <= COMMS_MESSAGE_MAX_CHARS)).toBe(true);
+      expect(chunks.join('')).toBe(
+        `Here is the plan.\n\nAction: ${summary}\nReply YES to confirm or NO to cancel.`,
+      );
+      expect(chunks[chunks.length - 1]).toContain('Reply YES to confirm or NO to cancel.');
+    });
+
+    it('clears a parked approval when the approval cannot be fully delivered', async () => {
+      const summary = 'x'.repeat(COMMS_MESSAGE_MAX_CHARS * 2 + 10);
+      agentActivity.generateReply.mockResolvedValue({
+        text: 'Here is the plan.',
+        threadId: 'comms:link-1:777',
+        pendingConfirmation: { toolId: 'schedulePostTool', summary },
+      });
+      adapter.sendDirectMessage
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error('429 rate limited'));
+
+      const result = await service.process({ ...EVENT, text: 'schedule a post' });
+
+      expect(adapter.sendDirectMessage).toHaveBeenCalledTimes(2);
+      expect(gate.clearPending).toHaveBeenCalledWith('comms:link-1:777');
+      expect(result.handled).toBe('agent_reply_undelivered');
+    });
+
     it("strips the model's own YES/NO sentence so the prompt appears once", async () => {
       agentActivity.generateReply.mockResolvedValue({
         text: 'Here is the plan. Please reply YES to confirm or NO to cancel.',
@@ -335,6 +378,30 @@ describe('CommsInboundService', () => {
       const result = await service.process({ ...EVENT, text: 'yes' });
       expect(result.handled).toBe('ignored_unknown_sender');
       expect(gate.getPending).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('splitCommsMessage', () => {
+    it('returns a short message unchanged', () => {
+      expect(splitCommsMessage('short')).toEqual(['short']);
+      expect(splitCommsMessage('')).toEqual(['']);
+    });
+
+    it('preserves every character when splitting and prefers line breaks', () => {
+      const line = `${'a'.repeat(100)}\n`;
+      const text = line.repeat(30);
+      const chunks = splitCommsMessage(text);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.join('')).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= COMMS_MESSAGE_MAX_CHARS)).toBe(true);
+    });
+
+    it('splits an unbroken string at the limit', () => {
+      const text = 'b'.repeat(COMMS_MESSAGE_MAX_CHARS + 25);
+      const chunks = splitCommsMessage(text);
+      expect(chunks).toHaveLength(2);
+      expect(chunks[0]).toHaveLength(COMMS_MESSAGE_MAX_CHARS);
+      expect(chunks.join('')).toBe(text);
     });
   });
 
