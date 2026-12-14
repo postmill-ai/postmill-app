@@ -175,6 +175,7 @@ export default defineConfig({
       'src/lib/**/*.spec.{ts,tsx}',
       'src/app/**/*.spec.{ts,tsx}',
       'src/components/auth/**/*.spec.{ts,tsx}',
+      'src/components/launches/launch-filter-select-rtl.spec.{ts,tsx}',
     ],
     coverage: {
       provider: 'v8',
