@@ -342,12 +342,12 @@ export class OrgImportService {
 
   async commitImport(orgId: string, ownerId: string, jobId: string, passphrase: string) {
     await this._assertOwner(orgId, ownerId);
-    await this._assertDestination(orgId);
     if (!isInngestEnabled()) {
       throw new ServiceUnavailableException('Organization import requires Inngest background processing.');
     }
     const job = await this._ownedJob(orgId, ownerId, jobId);
     if (['pending', 'processing', 'completed'].includes(job.status)) return this._publicJob(job);
+    await this._assertDestination(orgId);
     if (job.status !== 'ready' || !job.spoolPath || !job.archiveSha256 || !job.archiveKeyCiphertext) {
       throw new BadRequestException('Wait for background archive validation before starting import.');
     }
