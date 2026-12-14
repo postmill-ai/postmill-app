@@ -222,6 +222,32 @@ describe('DesignRepository — design versions', () => {
   });
 });
 
+describe('DesignRepository — soft delete', () => {
+  it('stamps deletedAt only on a live design in the caller organization', async () => {
+    const { repo, model } = makeRepo();
+    model.design.update.mockResolvedValue({ id: 'd1' });
+
+    await repo.softDelete('d1', 'org-1');
+
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'd1', organizationId: 'org-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+
+  it('propagates not-found for an already deleted or foreign design without re-stamping it', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.design.update.mockRejectedValue(notFound);
+
+    await expect(repo.softDelete('gone', 'org-1')).rejects.toBe(notFound);
+    expect(model.design.update).toHaveBeenCalledWith({
+      where: { id: 'gone', organizationId: 'org-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+});
+
 describe('DesignRepository — templates pagination', () => {
   it('findTemplatesByOrg without pagination returns the full list (no LIMIT/OFFSET)', async () => {
     const { repo, model } = makeRepo();
