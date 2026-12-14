@@ -391,6 +391,12 @@ describe('CommsInboundService', () => {
         threadId: 'comms:link-1:777',
         assistantText: expect.stringContaining('[Approval not delivered: deletePost]'),
       });
+      // The note must not claim the user was told when the notice failed too;
+      // it has to prompt the next turn to surface the drop instead.
+      const note = agentActivity.recordExchange.mock.calls[0][0].assistantText as string;
+      expect(note).not.toContain('The user was told');
+      expect(note).toContain('The user was not notified');
+      expect(note).toContain('Tell them');
     });
 
     it("strips the model's own YES/NO sentence so the prompt appears once", async () => {

@@ -247,14 +247,18 @@ export class CommsInboundService {
       // gone. The notice is a single short message, so it can still land when
       // the chunk that failed was the long one.
       await this._gate.clearPending(threadId);
-      await this._reply(event, APPROVAL_UNDELIVERED_REPLY);
+      const noticeDelivered = await this._reply(event, APPROVAL_UNDELIVERED_REPLY);
       // The model's own reply is already in the thread memory; add what the
       // user actually received so the next turn does not still believe a
-      // confirmation is pending.
+      // confirmation is pending. If even the short notice failed, say so —
+      // otherwise the next turn would assume the user already knows.
+      const noticeOutcome = noticeDelivered
+        ? 'The user was told to ask again or make the change in the Postmill web app.'
+        : 'The user was not notified: the notice could not be sent either. Tell them in your next reply that the approval was dropped and nothing is pending, and that they can ask again or make the change in the Postmill web app.';
       await this._agentActivity.recordExchange({
         orgId: organizationId,
         threadId,
-        assistantText: `[Approval not delivered: ${reply.pendingConfirmation.toolId}] Nothing was executed and nothing is pending. The user was told to ask again or make the change in the Postmill web app.`,
+        assistantText: `[Approval not delivered: ${reply.pendingConfirmation.toolId}] Nothing was executed and nothing is pending. ${noticeOutcome}`,
       });
       return { handled: 'agent_reply_undelivered' };
     }
