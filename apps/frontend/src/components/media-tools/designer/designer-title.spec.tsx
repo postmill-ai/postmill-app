@@ -17,6 +17,15 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: toastShow }),
 }));
+// The real useT suspends on i18next's async resource backend. Without a
+// Suspense boundary some runs commit an empty tree and every query fails
+// (KAN-2031); these assertions use the English fallbacks anyway.
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, options?: Record<string, unknown>) =>
+    fallback.replace(/\{\{(\w+)\}\}/g, (_match, name: string) =>
+      String(options?.[name] ?? '')
+    ),
+}));
 
 describe('DesignerTitle', () => {
   beforeEach(() => {
