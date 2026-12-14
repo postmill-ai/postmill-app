@@ -211,6 +211,62 @@ describe('YoutubeProvider.post (FETCH-04)', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('returns the uploaded video when the thumbnail fetch fails after the upload', async () => {
+    (safeFetch as any).mockImplementation(async (url: string) => {
+      if (url === 'https://cdn.example.com/thumb.jpg') {
+        return new Response('not found', {
+          status: 404,
+          statusText: 'Not Found',
+        });
+      }
+      return new Response('video-bytes', { status: 200 });
+    });
+    mockInsert.mockResolvedValue({ data: { id: 'video-3' } });
+
+    const provider = new YoutubeProvider();
+    const result = await provider.post(
+      'id',
+      'access-token',
+      makePostDetails(
+        'https://cdn.example.com/video.mp4',
+        'https://cdn.example.com/thumb.jpg'
+      )
+    );
+
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockSet).not.toHaveBeenCalled();
+    expect(result).toEqual([
+      {
+        id: 'p1',
+        releaseURL: 'https://www.youtube.com/watch?v=video-3',
+        postId: 'video-3',
+        status: 'success',
+      },
+    ]);
+  });
+
+  it('returns the uploaded video when the thumbnail upload fails after the insert', async () => {
+    (safeFetch as any).mockImplementation(
+      async (url: string) => new Response(`${url}-bytes`, { status: 200 })
+    );
+    mockInsert.mockResolvedValue({ data: { id: 'video-4' } });
+    mockSet.mockRejectedValue(new Error('thumbnail upload failed'));
+
+    const provider = new YoutubeProvider();
+    const result = await provider.post(
+      'id',
+      'access-token',
+      makePostDetails(
+        'https://cdn.example.com/video.mp4',
+        'https://cdn.example.com/thumb.jpg'
+      )
+    );
+
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockSet).toHaveBeenCalledTimes(1);
+    expect(result[0].postId).toBe('video-4');
+  });
+
   it('uploads a video without a thumbnail when none is supplied', async () => {
     (safeFetch as any).mockResolvedValue(
       new Response('media-bytes', { status: 200 })
