@@ -38,6 +38,13 @@ export type DesignerMenu =
 export interface DesignerAction {
   id: string;
   label: string | (() => string);
+  /**
+   * Optional stable i18n key for a label whose text changes with state (e.g.
+   * Last Filter naming the filter it will re-run). Without it `actionLabelKey`
+   * derives the key from the resolved label, which produces a locale-dependent
+   * key for dynamic labels and silently falls back to English.
+   */
+  labelKey?: string | (() => string);
   menu: DesignerMenu;
   /** Groups items into a flyout sub-menu (e.g. 'New', 'Align', 'Arrange', 'Upscale'). */
   submenu?: string;
@@ -138,6 +145,8 @@ export interface DesignerActionCtx {
   onFilter: (id: string) => void;
   onLastFilter: () => void;
   hasLastFilter: () => boolean;
+  /** i18n key for the current Last Filter label (no filter vs the applied one). */
+  lastFilterKey: () => string;
   lastFilterLabel: () => string;
   /** Discard a layer's non-destructive filter recipe, keeping the pixels. */
   onFlattenFilters: () => void;
@@ -152,6 +161,9 @@ export interface DesignerActionCtx {
 
 const resolveLabel = (a: DesignerAction): string =>
   typeof a.label === 'function' ? a.label() : a.label;
+
+const resolveLabelKey = (a: DesignerAction): string | undefined =>
+  typeof a.labelKey === 'function' ? a.labelKey() : a.labelKey;
 
 export const actionLabel = resolveLabel;
 
@@ -223,6 +235,8 @@ const slugLabel = (s: string): string =>
  * site (menu-bar.tsx / command-palette.tsx) via `t(actionLabelKey(action), actionLabel(action))`.
  */
 export const actionLabelKey = (a: DesignerAction): string => {
+  const explicit = resolveLabelKey(a);
+  if (explicit) return explicit;
   const label = resolveLabel(a);
   return REUSED_ACTION_LABEL_KEYS[label] ?? `designer_action_${a.id.replace(/-/g, '_')}_${slugLabel(label)}`;
 };
@@ -419,7 +433,7 @@ export const useDesignerActions = (
       // ---------------- Filter ----------------
       // Generated from the descriptor table so the menu and the implementations
       // cannot drift; each family becomes a submenu, as Photoshop lays them out.
-      { id: 'filter-last', label: ctx.lastFilterLabel, menu: 'filter', group: 'last', shortcut: '⌃⌘F', keywords: ['last filter', 'repeat'], enabled: () => ctx.hasLastFilter() && ctx.canEditPixels(), run: ctx.onLastFilter },
+      { id: 'filter-last', label: ctx.lastFilterLabel, labelKey: ctx.lastFilterKey, menu: 'filter', group: 'last', shortcut: '⌃⌘F', keywords: ['last filter', 'repeat'], enabled: () => ctx.hasLastFilter() && ctx.canEditPixels(), run: ctx.onLastFilter },
       { id: 'filter-flatten', label: 'Flatten Filters', menu: 'filter', group: 'last', keywords: ['flatten', 'rasterize', 'smart filters'], enabled: () => ctx.hasSmartFilters(), run: ctx.onFlattenFilters },
       // With nothing selected the whole family list renders grey and reads as
       // broken. In image mode, say what's missing instead — one enabled,

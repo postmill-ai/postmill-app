@@ -698,13 +698,22 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
 
   const hasLastFilter = useCallback(() => !!lastFilter.current, []);
 
-  const lastFilterLabel = useCallback(() => {
+  const lastFilterDescriptor = useCallback(() => {
     const last = lastFilter.current;
-    const label = last ? filterById(last.id)?.label : undefined;
-    return label
-      ? t('designer_last_filter_named', '{{name}}', { name: label })
+    return last ? filterById(last.id) : undefined;
+  }, []);
+
+  const lastFilterKey = useCallback(() => {
+    const descriptor = lastFilterDescriptor();
+    return descriptor ? `designer_filter_${descriptor.id}` : 'designer_last_filter';
+  }, [lastFilterDescriptor]);
+
+  const lastFilterLabel = useCallback(() => {
+    const descriptor = lastFilterDescriptor();
+    return descriptor
+      ? t(`designer_filter_${descriptor.id}`, descriptor.label)
       : t('designer_last_filter', 'Last Filter');
-  }, [t]);
+  }, [lastFilterDescriptor, t]);
 
   return {
     onSelectAll,
@@ -715,6 +724,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     onFilter,
     onLastFilter,
     hasLastFilter,
+    lastFilterKey,
     lastFilterLabel,
     onFlattenFilters,
     hasSmartFilters,
