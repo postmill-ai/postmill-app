@@ -1224,6 +1224,34 @@ test('Inspector font weight styles only the highlighted text run', async ({ page
   ]);
 });
 
+test('Inspector weight styles the whole layer after Escape discards a highlight', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+
+  // Escape ends the edit without a pointer or focus path through the Panel,
+  // so the remembered highlight must not survive into the Inspector.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-text-editor-id="body-copy"]')).toHaveCount(0);
+
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].fontWeight).toBe(700);
+  expect(state.doc.outputs[0].children[0].text).toBe('Hello world');
+  expect(state.doc.outputs[0].children[0].richText).toBeUndefined();
+});
+
 test('Edit as Video preserves the source and opens a timed editable design through resize and reload', async ({ page }) => {
   const originalSource = structuredClone(editAsVideoSourceDoc);
   const state = await installMocks(page, editAsVideoSourceDoc);
