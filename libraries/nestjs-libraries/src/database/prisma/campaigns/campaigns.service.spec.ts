@@ -412,6 +412,90 @@ describe('CampaignsService', () => {
     ]);
   });
 
+  it('ignores channelless posts when collecting summary follower channels', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: null,
+            goals: [{ metric: 'followers', target: 10 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: null,
+            state: 'DRAFT',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+          {
+            id: 'p2',
+            campaignId: 'c1',
+            integrationId: 'i1',
+            state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+      campaignItems: {
+        listByCampaign: vi.fn().mockResolvedValue([
+          { entityType: 'INTEGRATION', entityId: 'i2' },
+        ]),
+      },
+    });
+
+    await service.getSummaries('org1', 6);
+
+    expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
+      'org1',
+      ['i1', 'i2'],
+      expect.any(Date),
+      expect.any(Date),
+    );
+  });
+
+  it('returns zero follower growth for summaries with only channelless posts', async () => {
+    const { service, analyticsService } = makeService({
+      campaignsRepository: {
+        findActiveCampaigns: vi.fn().mockResolvedValue([
+          {
+            id: 'c1',
+            name: 'Launch',
+            startDate: new Date('2026-01-01'),
+            endDate: null,
+            goals: [{ metric: 'followers', target: 10 }],
+          },
+        ]),
+        getSummaryPosts: vi.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            campaignId: 'c1',
+            integrationId: null,
+            state: 'DRAFT',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+        ]),
+      },
+    });
+
+    const result = await service.getSummaries('org1', 6);
+
+    expect(analyticsService.getFollowerGrowth).not.toHaveBeenCalled();
+    expect(result[0].goals).toEqual([
+      { metric: 'followers', target: 10, current: 0, pct: 0 },
+    ]);
+  });
+
   it('uses dated clicks, published posts, and post analytics in dashboard goals', async () => {
     const { service, campaignsRepository } = makeService({
       campaignsRepository: {
