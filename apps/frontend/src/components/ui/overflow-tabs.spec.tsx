@@ -229,16 +229,53 @@ describe('OverflowTabs', () => {
     );
     const tab5 = screen.getByRole('tab', { name: 'Tab 5' });
     const tab6 = screen.getByRole('tab', { name: 'Tab 6' });
+    vi.spyOn(tab6, 'focus').mockImplementation(() => {
+      if (!tab6.classList.contains('mobile:hidden')) {
+        HTMLElement.prototype.focus.call(tab6);
+      }
+    });
 
     fireEvent.keyDown(tab5, { key: 'ArrowRight' });
     expect(onSelect).toHaveBeenCalledWith('k6');
-    expect(document.activeElement).toBe(tab6);
 
     rerender(
       <OverflowTabs items={items(7)} activeKey="k6" onSelect={onSelect} ariaLabel="More tabs" />
     );
     expect(tab6.getAttribute('data-overflow-slot')).toBe('inline');
     expect(inlineNames()).toEqual(['Tab 0', 'Tab 1', 'Tab 6']);
+    expect(document.activeElement).toBe(tab6);
+  });
+
+  it('does not restore focus after a no-op keyboard selection', () => {
+    function StatefulTabs() {
+      const [activeKey, setActiveKey] = React.useState('k0');
+      const [value, setValue] = React.useState('');
+      return (
+        <>
+          <OverflowTabs
+            items={items(7)}
+            activeKey={activeKey}
+            onSelect={setActiveKey}
+            ariaLabel="More tabs"
+          />
+          <input
+            aria-label="Panel field"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+          />
+        </>
+      );
+    }
+
+    render(<StatefulTabs />);
+    const tab0 = screen.getByRole('tab', { name: 'Tab 0' });
+    const field = screen.getByRole('textbox', { name: 'Panel field' });
+    tab0.focus();
+    fireEvent.keyDown(tab0, { key: 'Home' });
+    field.focus();
+    fireEvent.change(field, { target: { value: 'a' } });
+
+    expect(document.activeElement).toBe(field);
   });
 
   it('scrolls the selected tab fully into the visible track', () => {
