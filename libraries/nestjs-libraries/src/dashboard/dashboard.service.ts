@@ -266,7 +266,7 @@ export class DashboardService {
       aiProviderActive: !!aiConfig,
       mediaProviderActive,
       storageProviderActive,
-      teamMembers: team?.users?.length ?? 0,
+      teamMembers: team?.users?.filter((u) => !u.disabled).length ?? 0,
     };
   }
 
