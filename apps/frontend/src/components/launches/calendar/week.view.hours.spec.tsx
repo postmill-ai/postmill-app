@@ -161,4 +161,30 @@ describe('WeekView hours', () => {
       '2026-10-26T00:00:00.000Z'
     );
   });
+
+  it('leaves every skipped row of a two-hour spring-forward empty', () => {
+    state.startDate = '2026-03-29';
+    state.timezone = 'Antarctica/Troll';
+    render(<WeekView />);
+
+    const rows = rowsForDay(0);
+
+    // Troll skips two hours at 01:00 UTC on 29 March 2026, so the 01:00 and
+    // 02:00 rows are both empty instead of one of them duplicating the 03:00
+    // row's instants.
+    expect(rows[1].start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(rows[1].start.toISOString()).toBe(rows[1].end.toISOString());
+    expect(rows[2].start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(rows[2].start.toISOString()).toBe(rows[2].end.toISOString());
+
+    // 03:30 +02:00 (01:30 UTC) lands in the 03:00 row only.
+    expect(rowsContaining('2026-03-29T01:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-03-29T01:30:00.000Z', rows[3])).toBe(true);
+
+    expectContiguousCoverage(
+      rows,
+      '2026-03-29T00:00:00.000Z',
+      '2026-03-29T22:00:00.000Z'
+    );
+  });
 });
