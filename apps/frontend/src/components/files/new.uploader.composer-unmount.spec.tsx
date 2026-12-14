@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   folderId: null as string | null,
+  savedFolderId: null as string | null,
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
   locked: false,
   toasts: [] as any[][],
@@ -17,6 +18,7 @@ vi.mock('@uppy/core', () => {
   class FakeUppy {
     handlers = new Map<string, ((...args: any[]) => any)[]>();
     files: Record<string, any> = {};
+    state: Record<string, any> = {};
     counter = 0;
 
     constructor() {
@@ -40,8 +42,12 @@ vi.mock('@uppy/core', () => {
     use() {}
     setOptions() {}
     setFileMeta() {}
-    setFileState() {}
-    setState() {}
+    setFileState(id: string, patch: Record<string, any>) {
+      if (this.files[id]) this.files[id] = { ...this.files[id], ...patch };
+    }
+    setState(patch: Record<string, any>) {
+      this.state = { ...this.state, ...patch };
+    }
     iteratePlugins() {}
     once(event: string, handler: (...args: any[]) => any) {
       this.on(event, handler);
@@ -54,7 +60,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, info: [], ...this.state };
     }
 
     addFile(file: any) {
@@ -217,6 +223,7 @@ beforeEach(() => {
   h.instances = [];
   h.transloadit = [];
   h.folderId = null;
+  h.savedFolderId = null;
   h.locked = false;
   h.toasts = [];
   h.fetch = vi.fn((url: string, init?: any) => {
@@ -232,6 +239,7 @@ beforeEach(() => {
           originalName: body.originalName,
           path: `/uploads/${body.name}`,
           type: 'image',
+          folderId: h.savedFolderId,
         }),
       });
     }
@@ -318,9 +326,10 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     expect(h.toasts[0][4]).toBe(true);
   });
 
-  it('gives the Files notice the batch folder when there is one', async () => {
+  it('links the folder the saved rows were filed in', async () => {
     h.transloadit = ['transloadit-key'];
-    h.folderId = 'folder 1';
+    h.folderId = 'host folder';
+    h.savedFolderId = 'batch folder';
     const { uppy, unmount } = rendered();
     await act(async () => {});
 
@@ -335,11 +344,65 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
       [
         expect.any(String),
         'success',
-        '/files?folderId=folder%201',
+        '/files?folderId=batch%20folder',
         'Open in Files',
         true,
       ],
     ]);
+  });
+
+  it('links the Files root when the rows were filed at the root despite a host folder', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'host folder';
+    h.savedFolderId = null;
+    const { uppy, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(h.toasts).toEqual([
+      [
+        expect.any(String),
+        'success',
+        '/files',
+        'Open in Files',
+        true,
+      ],
+    ]);
+  });
+
+  it('links the Files root when a batch spans more than one folder', async () => {
+    const { uppy, unmount } = rendered();
+    await act(async () => {});
+
+    const first = queue(uppy, 'a.png');
+    const second = queue(uppy, 'b.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [
+          {
+            id: first,
+            meta: { addedOrder: '0' },
+            response: { body: { id: 'media-a', name: 'a.png', folderId: 'f1' } },
+          },
+          {
+            id: second,
+            meta: { addedOrder: '1' },
+            response: { body: { id: 'media-b', name: 'b.png', folderId: 'f2' } },
+          },
+        ],
+        failed: [],
+      });
+    });
+
+    expect(h.toasts[0][2]).toBe('/files');
   });
 
   it('uses host-neutral copy for a host that did not opt in to composer wording', async () => {
@@ -413,5 +476,39 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
       ],
     ]);
     expect(h.locked).toBe(false);
+  });
+
+  it('surfaces a failed upload as a warning once the host is gone', async () => {
+    const { uppy, onFileUploadError, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'late.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('upload-error', uppy.files[id], { message: 'Network down' });
+    });
+
+    // The host callback raised the only global warning on the release base; the
+    // unmounted host must not swallow that signal.
+    expect(onFileUploadError).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([['Could not upload late.png.', 'warning']]);
+  });
+
+  it('keeps a mounted host as the only error target', async () => {
+    const { uppy, onFileUploadError } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'late.png');
+
+    await act(async () => {
+      await uppy.emit('upload-error', uppy.files[id], { message: 'Network down' });
+    });
+
+    expect(onFileUploadError).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'late.png' }),
+      'Could not upload late.png.'
+    );
+    expect(h.toasts).toEqual([]);
   });
 });

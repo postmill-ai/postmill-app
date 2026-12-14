@@ -172,6 +172,7 @@ const setup = (props: Record<string, unknown> = {}) => {
     uppy: view.result.current,
     unmount: view.unmount,
     rerender: view.rerender,
+    unmount: view.unmount,
     onUploadSuccess,
     onFileUploadSuccess,
     onFileUploadError,
@@ -403,6 +404,26 @@ describe('useUppyUploader', () => {
       }
     });
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
+  });
+
+  it('raises a global warning for a failure that outlives its host', async () => {
+    const { uppy, onFileUploadError, unmount } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    uppy.addFile(makeFile('late.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Storage is full' });
+    });
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('Storage is full', 'warning')
+    );
+    expect(onFileUploadError).not.toHaveBeenCalled();
   });
 
   it('retains the existing clear-on-error behavior by default', async () => {

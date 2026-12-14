@@ -300,7 +300,9 @@ export function useUppyUploader(props: {
 
   // Saved media whose host is gone must not vanish into the Files list without
   // a trace. Name the files (first few, then a count) in a sticky notice that
-  // survives until dismissed and links straight to the batch folder in Files.
+  // survives until dismissed and links straight to the folder the rows were
+  // actually filed in (the host's selected folder can differ from that, for
+  // example a Transloadit batch filed at the root or a folder changed mid-batch).
   const notifySavedMediaWithoutHost = (savedMedia: any[]) => {
     const names = savedMedia
       .map((file) => file?.originalName || file?.name)
@@ -315,7 +317,14 @@ export function useUppyUploader(props: {
       : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
           count: savedMedia.length,
         });
-    const folderId = folderIdRef.current;
+    // The save response carries each row's own folderId. A batch is filed in
+    // one folder (or the root); only link a folder when every row agrees, so a
+    // mixed batch lands on the honest Files root instead of an arbitrary one.
+    const savedFolderIds = new Set(
+      savedMedia.map((file) => file?.folderId ?? null)
+    );
+    const folderId =
+      savedFolderIds.size === 1 ? [...savedFolderIds][0] : null;
     const href = folderId
       ? `/files?folderId=${encodeURIComponent(folderId)}`
       : '/files';
@@ -521,6 +530,11 @@ export function useUppyUploader(props: {
       if (!hasErrorInfo) uppy.info(message, 'error', 5000);
       if (hostMountedRef.current) {
         callbacksRef.current.onFileUploadError?.(file, message);
+      } else {
+        // Uppy's error UI died with the host, and the host callback that used
+        // to raise a global warning is no longer a valid delivery target. Keep
+        // the failure visible: a dropped upload must not look like a success.
+        toastRef.current.show(message, 'warning');
       }
     });
     uppy.on('complete', async (result) => {
