@@ -209,7 +209,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
                     aria-current={active ? 'page' : undefined}
                     className={clsx(
                       'group/rail relative w-full text-start flex items-center gap-[10px] rounded-e-[6px] text-[13px] text-textColor transition-colors',
-                      collapsed ? 'justify-center px-[8px] py-[10px]' : 'ps-[10px] pe-[12px] py-[8px]',
+                      collapsed ? 'justify-center px-[8px] py-[8px]' : 'ps-[10px] pe-[12px] py-[6px]',
                       active ? 'bg-boxHover' : 'hover:bg-boxHover'
                     )}
                   >
