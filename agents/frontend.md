@@ -918,7 +918,7 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   Every failure retains a manual recovery action, independent of the automatic-retry policy, and a
   manual upload retry reuses its cached blob rather than rerendering. Non-retryable 4xx responses
   preserve sanitized server reasons without retry advice. Quality/scale fallbacks run only after an
-  actual blob exceeds 10 MiB.
+  actual blob exceeds 50 MiB.
   `runStaticExportBatch` keeps completed output/page keys, continues after individual failures, and
   reports progress as each task settles. Task identity includes the configuration generation, output,
   page, format, scale, quality, and selected pages/outputs; changing any of them clears completed,

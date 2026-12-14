@@ -46,7 +46,7 @@ import {
   DesignerExportError,
   emptyStaticExportBatch,
   isUncertainUpload,
-  MAX_UPLOAD_BYTES,
+  MAX_SIMPLE_UPLOAD_BYTES,
   renderOutputWithFallback,
   renderPdfWithDiagnostics,
   runStaticExportBatch,
@@ -1303,8 +1303,8 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       // discharged separately by pingDownload().
       if (selectedFolderId) formData.append('folderId', selectedFolderId);
 
-      // upload-simple is capped at 10 MB; fall back to the server-side endpoint for larger files.
-      const endpoint = blob.size > MAX_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
+      // Keep buffered uploads small; disk-spool larger files through the server endpoint.
+      const endpoint = blob.size > MAX_SIMPLE_UPLOAD_BYTES ? '/files/upload-server' : '/files/upload-simple';
       staticRequestPhaseRef.current = 'upload';
       try {
         const saved = await uploadExportBlob(endpoint, formData, fetch, {
@@ -1376,7 +1376,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         : diagnostic.format.toUpperCase();
       message = t(
         'designer_export_reduce_failed',
-        'Could not reduce {{label}} under 10 MB. Choose a smaller scale or JPEG.',
+        'Could not reduce {{label}} under 50 MB. Choose a smaller scale or JPEG.',
         { label },
       );
     }
@@ -1567,7 +1567,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                   toaster.show(
                     t(
                       'designer_export_reduced_to_fit',
-                      'Export reduced to {{reduction}} to stay under 10 MB; the selected format was preserved.',
+                      'Export reduced to {{reduction}} to stay under 50 MB; the selected format was preserved.',
                       { reduction }
                     ),
                     'warning'

@@ -61,7 +61,7 @@ Files upload into the currently selected folder. Two upload methods are supporte
   images, videos, audio, and documents.
 - **File picker**: click the upload button in the toolbar to browse and select files.
 
-Default size limits are 10 MB per image, 1 GB per video, and 50 MB per audio file or document
+Default size limits are 50 MB per image, 1 GB per video, and 50 MB per audio file or document
 (PDF, TXT, Markdown, CSV, TSV, JSON); operators can change them (`UPLOAD_*_MAX_BYTES`).
 
 Uploads show progress indicators and complete with a success notification. A video's poster
