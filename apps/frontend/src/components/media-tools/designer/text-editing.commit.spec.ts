@@ -300,6 +300,44 @@ describe('TextEditingOverlay Inspector edits', () => {
   });
 });
 
+describe('TextEditingOverlay custom font families', () => {
+  const renderFamily = (fontFamily: string) => {
+    const rich = {
+      ...el,
+      richText: [{ text: 'Big sale today', fontFamily }],
+    } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: rich,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    return { editor, onUpdate };
+  };
+
+  it('keeps a non-ASCII custom family across an open/close round trip', () => {
+    const { editor, onUpdate } = renderFamily('思源黑体');
+
+    expect(editor.querySelector('span')?.style.fontFamily).toBe('"思源黑体"');
+
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('keeps a family with parentheses across an open/close round trip', () => {
+    const { editor, onUpdate } = renderFamily('Brand (Display)');
+
+    expect(editor.querySelector('span')?.style.fontFamily).toBe('"Brand (Display)"');
+
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+});
+
 describe('TextEditingOverlay font-size shortcuts', () => {
   it('handles a focused contenteditable once without bubbling a duplicate history commit', () => {
     const store = createDesignerStore();
