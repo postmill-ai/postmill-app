@@ -4,6 +4,7 @@ import { ChatOpenAI } from '@langchain/openai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { LanguageModelV2, ImageModelV2, EmbeddingModelV2, SpeechModelV2 } from '@ai-sdk/provider-v5';
 import { metadata as providerMetadata } from './metadata';
+import { openaiAiManifest } from './manifest';
 import {
   fetchOpenAIStyleModels,
   mergeLiveModels,
@@ -239,15 +240,7 @@ const adapter = new OpenAIAdapter();
 
 export const openaiAiModule: ProviderModule<any, any> = {
   metadata: providerMetadata,
-  manifest: {
-    domain: 'ai',
-    providerId: adapter.identifier,
-    version: 'v1',
-    displayName: adapter.name,
-    status: 'active',
-    credentialFields: (adapter as any).credentialFields || [],
-    capabilities: (adapter as any).capabilities,
-  },
+  manifest: openaiAiManifest,
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
     return adapter as any;
