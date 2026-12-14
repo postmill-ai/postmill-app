@@ -2729,6 +2729,36 @@ describe('SocialCommentsService — controller-moved logic', () => {
         );
       });
 
+      it('leaves platformCreatedAt undefined for a drained reply without a time', async () => {
+        const update = makeUpdate('-1001', '42', 'comment-1', 'no time');
+        update.comment.createdAt = '';
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [update],
+          nextCursor: '15',
+        });
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        // Never re-stamp a drained reply with "now": the upsert leaves the
+        // stored platformCreatedAt untouched when the provider returned none.
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            platformCommentId: 'comment-1',
+            platformCreatedAt: undefined,
+          }),
+        );
+      });
+
       it("dispatches another post's reply to that post when the current post syncs first", async () => {
         const fetchCommentUpdates = vi.fn().mockResolvedValue({
           updates: [

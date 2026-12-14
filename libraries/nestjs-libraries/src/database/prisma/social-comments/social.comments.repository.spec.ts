@@ -898,33 +898,39 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getPostsByCommentQueueTargets', () => {
-    it('resolves posts by chat + platform release id across organizations', async () => {
+    it('decrypts tokens in memory and keeps only posts in the drained chats', async () => {
       mockPost.findMany.mockResolvedValue([
         {
           id: 'p1',
           releaseId: '42',
           integrationId: 'i1',
           organizationId: 'org1',
-          integration: { token: '-1001' },
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+        {
+          id: 'p3',
+          releaseId: '42',
+          integrationId: 'i3',
+          organizationId: 'org3',
+          integration: { token: AuthService.fixedEncryption('-3003') },
         },
       ]);
 
       const result = await repository.getPostsByCommentQueueTargets(
         'telegram',
         ['-1001', '-2002'],
-        ['42', '77'],
+        ['42'],
       );
 
-      // Scoped to Telegram integrations for the drained chats — the same
-      // message id in another chat (or on another provider) is a different post.
+      // `Integration.token` is v2:-encrypted with a random IV, so the query
+      // must not filter on it; matching happens after decryption.
       expect(mockPost.findMany).toHaveBeenCalledWith({
         where: {
-          releaseId: { in: ['42', '77'] },
+          releaseId: { in: ['42'] },
           deletedAt: null,
           integration: {
             is: {
               providerIdentifier: 'telegram',
-              token: { in: ['-1001', '-2002'] },
               deletedAt: null,
             },
           },
@@ -943,6 +949,41 @@ describe('SocialCommentsRepository', () => {
           releaseId: '42',
           integrationId: 'i1',
           organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('skips rows whose token cannot be decrypted', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: 'not-encrypted' },
+        },
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['42'],
+      );
+
+      expect(result).toEqual([
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
           integration: { token: '-1001' },
         },
       ]);

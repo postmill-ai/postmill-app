@@ -193,7 +193,7 @@ describe('TelegramProvider.fetchComments', () => {
 
     const result = await provider.fetchComments(
       'chan',
-      'chat-id',
+      '-1001234567890',
       '7',
       undefined,
       {} as any,
@@ -203,7 +203,8 @@ describe('TelegramProvider.fetchComments', () => {
     expect(deleteWebHook).toHaveBeenCalledTimes(1);
     expect(result.comments).toHaveLength(1);
     expect(result.comments[0].platformCommentId).toBe('10');
-    expect(result.nextCursor).toBe('21');
+    // Per-post reads must not acknowledge the bot-wide queue.
+    expect(result.nextCursor).toBeUndefined();
   });
 
   it("never detaches another org's comms webhook on a shared bot", async () => {
@@ -1031,6 +1032,7 @@ describe('TelegramProvider.fetchComments', () => {
             message_id: 101,
             text: 'direct reply',
             date: 1700000000,
+            chat: { id: -1001234567890 },
             from: { id: 5, first_name: 'Ada', username: 'ada' },
             reply_to_message: { message_id: 42 },
           },
@@ -1041,6 +1043,7 @@ describe('TelegramProvider.fetchComments', () => {
             message_id: 102,
             text: 'reply to the post again',
             date: 1700000001,
+            chat: { id: -1001234567890 },
             from: { id: 6, first_name: 'Linus' },
             reply_to_message: { message_id: 42 },
           },
@@ -1051,7 +1054,7 @@ describe('TelegramProvider.fetchComments', () => {
 
     const result = await provider.fetchComments(
       'chat-id',
-      'chat-id',
+      '-1001234567890',
       '42',
       undefined,
       {} as any,

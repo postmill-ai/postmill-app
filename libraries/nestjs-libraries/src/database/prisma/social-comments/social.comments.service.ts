@@ -985,14 +985,13 @@ export class SocialCommentsService {
     // syncs. Drain once, persist every reply against its own post, then advance
     // the platform cursor. Reconciliation never runs for these sources.
     if (provider.fetchCommentUpdates) {
-      await this._syncQueuedComments(
+      return this._syncQueuedComments(
         orgId,
         post,
         provider,
         token,
         clientInformation
       );
-      return [];
     }
 
     while (hasMore && attempts < MAX_PAGES) {
@@ -1179,7 +1178,7 @@ export class SocialCommentsService {
     provider: SocialProvider,
     token: string,
     clientInformation?: ClientInformation
-  ): Promise<void> {
+  ): Promise<string[]> {
     const cursorKey = this._commentUpdateCursorKey(post, clientInformation);
 
     let cursor: string | undefined;
@@ -1213,7 +1212,7 @@ export class SocialCommentsService {
         errorName: err instanceof Error ? err.name : 'UnknownError',
         ...(detail ? { detail } : {}),
       });
-      return;
+      return [];
     }
 
     const updates = result.updates ?? [];
@@ -1253,6 +1252,8 @@ export class SocialCommentsService {
       string,
       { postId: string; organizationId: string }
     >();
+    const knownByPost = new Map<string, Set<string>>();
+    const newCommentIds: string[] = [];
     for (const update of updates) {
       const target = targets.get(
         targetKey(update.chatPlatformId, update.postPlatformId)
@@ -1261,6 +1262,19 @@ export class SocialCommentsService {
         // Not a Postmill post in that chat (or a reply to a non-post message) —
         // don't fabricate a comment row. The update carries no Postmill data.
         continue;
+      }
+
+      let knownCommentIds = knownByPost.get(target.id);
+      if (!knownCommentIds) {
+        knownCommentIds = new Set(
+          (
+            await this._socialCommentsRepository.getKnownCommentIds(
+              target.id,
+              target.organizationId
+            )
+          ).map((comment) => comment.platformCommentId)
+        );
+        knownByPost.set(target.id, knownCommentIds);
       }
 
       const comment = update.comment;
@@ -1282,13 +1296,21 @@ export class SocialCommentsService {
         likedByMe: comment.likedByMe,
         platformCreatedAt: comment.createdAt
           ? new Date(comment.createdAt)
-          : new Date(),
+          : undefined,
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
       });
       affectedPosts.set(target.id, {
         postId: target.id,
         organizationId: target.organizationId,
       });
+
+      if (knownCommentIds.has(comment.platformCommentId)) {
+        continue;
+      }
+      knownCommentIds.add(comment.platformCommentId);
+      if (target.organizationId === orgId) {
+        newCommentIds.push(comment.platformCommentId);
+      }
 
       try {
         await this._webhooksService.dispatchEvent(
@@ -1328,6 +1350,7 @@ export class SocialCommentsService {
         affected.organizationId
       );
     }
+    return newCommentIds;
   }
 
   private readonly _classificationSchema = z.object({
