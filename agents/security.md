@@ -388,9 +388,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
 - Refusal cleanup additionally checks that every candidate spelling resolves inside the caller's
   platform tenant namespace, normalizes paths to the same object identity adapters use (trims
-  whitespace as platform-S3 does, strips query/fragment, decodes percent escapes, and collapses dot
-  and repeated segments), and keeps the object when any organization's `File` row (live or trashed)
-  references it via `path`, `thumbnail`, or `metadata.generatedPosterUrl`.
+  whitespace/C0 controls as platform-S3 does, strips query/fragment, decodes percent escapes, parses
+  http(s) URLs with WHATWG URL semantics for backslash and dot segments, and collapses repeated
+  segments), and keeps the object when any organization's `File` row (live or trashed) references it
+  via `path`, `thumbnail`, or `metadata.generatedPosterUrl` under any equivalent owned public base.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 

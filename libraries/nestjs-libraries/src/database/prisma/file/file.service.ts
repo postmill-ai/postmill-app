@@ -25,10 +25,24 @@ const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
  * Collapse dot segments and repeated separators in a storage path while
  * preserving the URL origin, matching the object key both local (path.resolve)
  * and platform-S3 (URL pathname + segment validation) adapters resolve.
+ *
+ * Platform S3 parses http(s) URLs with the WHATWG URL parser, which also trims
+ * leading/trailing C0 controls and treats backslashes as separators for these
+ * special schemes before resolving dot segments. Mirror that parse first so a
+ * path alias that adapter accepts resolves to the same tracked object spelling.
  */
 function normalizeStoragePath(filePath: string): string {
   if (!filePath) {
     return filePath;
+  }
+  if (/^https?:\/\//i.test(filePath)) {
+    try {
+      const parsed = new URL(filePath);
+      const normalizedPath = pathPosix.normalize(parsed.pathname || '/');
+      return `${parsed.origin}${normalizedPath}`;
+    } catch {
+      // Malformed URL: fall through to the generic path normalization below.
+    }
   }
   const url = STORAGE_URL_PREFIX.exec(filePath);
   if (!url) {
@@ -910,8 +924,24 @@ export class FileService {
         return false;
       }
 
+      // The same object is addressable through every public base the org owns
+      // (for example the legacy /uploads URL and the platform S3 public URL),
+      // so check persisted references under each equivalent owned spelling too.
+      const trackingVariants = new Set(variants);
+      for (const variant of variants) {
+        for (const prefix of prefixes) {
+          if (!variant.startsWith(prefix)) {
+            continue;
+          }
+          const relativePath = variant.slice(prefix.length);
+          for (const targetPrefix of prefixes) {
+            trackingVariants.add(`${targetPrefix}${relativePath}`);
+          }
+        }
+      }
+
       const tracked = await this._fileRepository.findAnyByStorageReference(
-        variants
+        [...trackingVariants]
       );
       if (tracked) {
         return false;

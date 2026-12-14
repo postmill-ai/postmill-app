@@ -943,6 +943,70 @@ describe('FileService — discarding a refused import', () => {
     }
   });
 
+  it.each([
+    ['backslash dot segment', 'https://cdn.example.com/org-1/foo/..\\2026/01/15/export.png'],
+    ['trailing C0 control', 'https://cdn.example.com/org-1/2026/01/15/export.png\u0001'],
+  ])('checks the WHATWG canonical path for a platform-S3 %s alias', async (_label, aliasedUrl) => {
+    const originalEnv = {
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+      S3_BUCKET: process.env.S3_BUCKET,
+      S3_REGION: process.env.S3_REGION,
+      S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+    };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://cdn.example.com/org-1/'],
+        trackedRow: { id: 'file-1' },
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', aliasedUrl),
+      ).resolves.toBe(false);
+
+      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+        expect.arrayContaining([canonical]),
+      );
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('checks tracked references under every owned public base for the same object', async () => {
+    const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixes: [
+        'https://app.example.com/uploads/org-1/',
+        'https://cdn.example.com/org-1/',
+      ],
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+      expect.arrayContaining([canonical]),
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('skips cleanup when a dot-segment alias escapes the caller tenant', async () => {
     const originalFrontendUrl = process.env.FRONTEND_URL;
     process.env.FRONTEND_URL = 'https://app.example.com';
@@ -991,6 +1055,15 @@ describe('storagePathVariants', () => {
         'https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png',
         'https://app.example.com/uploads/org-1/2026/01/15/export.png',
       ]),
+    );
+  });
+
+  it.each([
+    ['backslash dot segment', 'https://cdn.example.com/org-1/foo/..\\2026/01/15/export.png'],
+    ['trailing C0 control', 'https://cdn.example.com/org-1/2026/01/15/export.png\u0001'],
+  ])('includes the WHATWG canonical URL for a %s alias', (_label, aliasedUrl) => {
+    expect(storagePathVariants(aliasedUrl)).toContain(
+      'https://cdn.example.com/org-1/2026/01/15/export.png',
     );
   });
 });
