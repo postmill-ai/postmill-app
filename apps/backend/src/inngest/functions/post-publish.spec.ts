@@ -646,4 +646,62 @@ describe('runPostPublish handler', () => {
     const secondId = await run('2026-07-03T00:00:00.000Z');
     expect(firstId).not.toBe(secondId);
   });
+
+  it('4.4f — a repeat chains occurrenceDate so consecutive occurrences stay distinct', async () => {
+    const post = rootPost({ intervalInDays: 1 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    const run = async (event: any) => {
+      const step = makeStep();
+      await handler({ step, event });
+      const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+        unknown,
+        any
+      ];
+      return payload;
+    };
+
+    const first = await run(
+      runEvent({ occurrenceDate: '2026-07-02T00:00:00.000Z' })
+    );
+    // Feed the first event's data back in, the way Inngest queues the next run.
+    const second = await run({ data: first.data });
+
+    expect(second.data.occurrenceDate).toBe('2026-07-04T00:00:00.000Z');
+    expect(second.id).toBe(
+      `post_post-1_repeat_0_${Date.parse('2026-07-04T00:00:00.000Z')}`
+    );
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('4.4f — a legacy repeat without occurrenceDate anchors on publishDate', async () => {
+    const publishDate = '2026-07-10T00:00:00.000Z';
+    const post = rootPost({ intervalInDays: 2, publishDate });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    // In-flight events emitted before occurrenceDate shipped carry no cursor;
+    // they must still schedule exactly one distinct next occurrence.
+    await handler({
+      step,
+      event: runEvent({ postNow: true, repeat: true }),
+    });
+
+    const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+      unknown,
+      any
+    ];
+    expect(payload.data.occurrenceDate).toBe('2026-07-12T00:00:00.000Z');
+    expect(payload.id).toBe(
+      `post_post-1_repeat_0_${Date.parse('2026-07-12T00:00:00.000Z')}`
+    );
+  });
 });
