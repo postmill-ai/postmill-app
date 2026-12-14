@@ -604,4 +604,152 @@ describe('PostsRepository multi-channel group save (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('keeps a detached channel live when the connected channel saves under a fresh group', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'popularPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'comments'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'errors'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'socialComment'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `mixed-group-org-${suffix}`;
+    const detachedIntegrationId = `mixed-group-detached-${suffix}`;
+    const connectedIntegrationId = `mixed-group-connected-${suffix}`;
+    const oldGroup = `mixed-group-old-${suffix}`;
+    const freshGroup = `mixed-group-fresh-${suffix}`;
+    const publishedAt = new Date('2030-06-01T12:00:00.000Z');
+
+    const makePost = (
+      id: string,
+      integrationId: string,
+      parentPostId: string | null,
+      content: string,
+    ) => ({
+      id,
+      organizationId,
+      integrationId,
+      group: oldGroup,
+      parentPostId,
+      content,
+      publishDate: publishedAt,
+      state: State.QUEUE,
+      settings: '{}',
+      image: '[]',
+    });
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Mixed group save test' },
+      });
+      await prisma.integration.createMany({
+        data: [detachedIntegrationId, connectedIntegrationId].map((id) => ({
+          id,
+          internalId: id,
+          organizationId,
+          name: id,
+          providerIdentifier: 'x',
+          type: 'social',
+          token: 'not-a-real-token',
+        })),
+      });
+      await prisma.post.createMany({
+        data: [
+          makePost('detached-root', detachedIntegrationId, null, 'detached root'),
+          makePost(
+            'detached-child',
+            detachedIntegrationId,
+            'detached-root',
+            'detached child'
+          ),
+          makePost(
+            'connected-root',
+            connectedIntegrationId,
+            null,
+            'connected root'
+          ),
+          makePost(
+            'connected-child',
+            connectedIntegrationId,
+            'connected-root',
+            'connected child'
+          ),
+        ],
+      });
+
+      await repository.createOrUpdatePost(
+        'update',
+        organizationId,
+        publishedAt.toISOString(),
+        {
+          integration: { id: connectedIntegrationId },
+          group: freshGroup,
+          settings: { __type: 'x' },
+          value: [
+            { id: 'connected-root', content: 'edited root', delay: 0, image: [] },
+            {
+              id: 'connected-child',
+              content: 'edited child',
+              delay: 0,
+              image: [],
+            },
+          ],
+        } as any,
+        [],
+        CreationMethod.WEB
+      );
+
+      const saved = await prisma.post.findMany({
+        where: { organizationId },
+        orderBy: { id: 'asc' },
+      });
+      expect(saved).toHaveLength(4);
+      expect(saved.every((post) => post.deletedAt === null)).toBe(true);
+      expect(
+        Object.fromEntries(
+          saved.map((post) => [
+            post.id,
+            {
+              group: post.group,
+              content: post.content,
+              parentPostId: post.parentPostId,
+            },
+          ])
+        )
+      ).toMatchObject({
+        'detached-root': {
+          group: oldGroup,
+          content: 'detached root',
+          parentPostId: null,
+        },
+        'detached-child': {
+          group: oldGroup,
+          content: 'detached child',
+          parentPostId: 'detached-root',
+        },
+      });
+      const connected = saved.filter((post) =>
+        post.id.startsWith('connected-')
+      );
+      expect(connected.every((post) => post.group !== oldGroup)).toBe(true);
+      expect(new Set(connected.map((post) => post.group)).size).toBe(1);
+      expect(
+        Object.fromEntries(connected.map((post) => [post.id, post.content]))
+      ).toEqual({
+        'connected-root': 'edited root',
+        'connected-child': 'edited child',
+      });
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId } });
+      await prisma.integration.deleteMany({ where: { organizationId } });
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.$disconnect();
+    }
+  });
 });

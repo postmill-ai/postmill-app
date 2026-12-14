@@ -257,8 +257,29 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         !(props.integrations || []).some(
           (item) => item.id === existingData.integration
         );
+      // A mixed group can contain a disconnected channel that is not part of
+      // the connected channel scope passed to the composer. Saving a connected
+      // channel back under the old group would reconcile (soft-delete) that
+      // detached channel's live rows, so move the submitted channels to a
+      // fresh group and leave the detached rows untouched.
+      const hasUnavailableGroupChannel =
+        !isDisconnectedRecovery &&
+        (existingData.posts || []).some((post: any) => {
+          if (post.parentPostId) {
+            return false;
+          }
+          const integrationId = post.integration?.id || post.integrationId;
+          return (
+            !!integrationId &&
+            !(props.integrations || []).some(
+              (item) => item.id === integrationId
+            )
+          );
+        });
       const group =
-        existingData.group && !isDisconnectedRecovery
+        existingData.group &&
+        !isDisconnectedRecovery &&
+        !hasUnavailableGroupChannel
           ? existingData.group
           : makeId(10);
       if (type === 'draft' && selectedIntegrations.length === 0) {
@@ -314,6 +335,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       colorize,
       existingData.group,
       existingData.integration,
+      existingData.posts,
       global,
       props.integrations,
       selectedIntegrations.length,

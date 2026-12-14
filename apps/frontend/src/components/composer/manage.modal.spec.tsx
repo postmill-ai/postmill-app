@@ -719,6 +719,61 @@ describe('ManageModal', () => {
     });
   });
 
+  it('saves a mixed group edit from the healthy channel under a fresh group', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [
+        {
+          id: 'post-detached',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+          integration: { id: 'channel-1' },
+        },
+        {
+          id: 'post-detached-reply',
+          parentPostId: 'post-detached',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+        },
+        {
+          id: 'post-connected',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+          integration: { id: 'int1' },
+        },
+        {
+          id: 'post-connected-reply',
+          parentPostId: 'post-connected',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+        },
+      ],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    // Moving the submitted connected channel to a fresh group leaves the
+    // detached channel's live rows in the old group untouched instead of
+    // reconciling (soft-deleting) them.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
   it('saves a disconnected-post recovery as a fresh channel-less draft', async () => {
     h.existing = {
       group: 'group-1',

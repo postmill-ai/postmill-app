@@ -97,8 +97,12 @@ export default function EditPostPage() {
     const channelIntegrationIds = Array.from(
       new Set(
         posts
-          .filter((post: any) => !post.parentPostId && post.integration?.id)
-          .map((post: any) => post.integration.id as string)
+          .filter((post: any) => !post.parentPostId)
+          .map(
+            (post: any) =>
+              (post.integration?.id || post.integrationId) as string | undefined
+          )
+          .filter((id: string | undefined): id is string => !!id)
       )
     );
     if (!channelIntegrationIds.length && postData?.integration) {
@@ -114,8 +118,9 @@ export default function EditPostPage() {
     // `postId` is the channel the user opened. Resolve it through the thread
     // root so threads open the channel they belong to.
     const selectedPost = postId ? postById.get(postId) : undefined;
-    const selectedChannelId = selectedPost
-      ? rootOf(selectedPost)?.integration?.id
+    const selectedRoot = selectedPost ? rootOf(selectedPost) : undefined;
+    const selectedChannelId = selectedRoot
+      ? selectedRoot.integration?.id || selectedRoot.integrationId
       : undefined;
     const focusedChannel = groupIntegrations.some(
       (integration) => integration.id === selectedChannelId
@@ -123,9 +128,12 @@ export default function EditPostPage() {
       ? selectedChannelId
       : undefined;
 
+    // Keep the selected root's stored integration even when it is disconnected,
+    // so a detached post opened by `postId` stays in recovery scope instead of
+    // falling back to the group's first (possibly connected) channel.
     const existingDataValue =
-      postData && focusedChannel
-        ? { ...postData, integration: focusedChannel }
+      postData && selectedChannelId
+        ? { ...postData, integration: selectedChannelId }
         : postData;
     // A disconnected stored channel opens as channel-less recovery content.
     // Keep the composer's connected-channel scope empty so it seeds only the
