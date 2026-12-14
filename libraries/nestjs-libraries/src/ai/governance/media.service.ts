@@ -11,7 +11,6 @@ import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/d
 import { OrgAiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.repository';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
-import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { BudgetService } from './budget.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -1311,7 +1310,6 @@ export class AiMediaService {
           orgId: params.orgId,
           userId: params.userId,
           operation: params.operation,
-          artifactUrl: params.artifactUrl,
         });
       }
     }
@@ -1327,13 +1325,18 @@ export class AiMediaService {
    * a requester-targeted notice that points at the completed job so the paid
    * artifact is not undisclosed. Best-effort: a notification failure must never
    * turn a completed generation into an error.
+   *
+   * The artifact URL is deliberately NOT copied into the notice metadata: the
+   * notification row is organization-shared (every member's inbox returns it),
+   * and image adapters may return an inline `data:...;base64,` artifact that
+   * would put a multi-megabyte payload into every org member's inbox. The
+   * `/media/queue?job=<id>` link and the job row already disclose it.
    */
   private async _notifyAbandonedGeneration(params: {
     jobId?: string;
     orgId: string;
     userId?: string;
     operation: MediaOperation;
-    artifactUrl?: string;
   }): Promise<void> {
     if (!this._notificationService || !params.userId) return;
     try {
@@ -1347,7 +1350,6 @@ export class AiMediaService {
         metadata: {
           mediaJobId: params.jobId,
           operation: params.operation,
-          artifactUrl: params.artifactUrl,
           reason: 'abandoned',
         },
         targetUserIds: [params.userId],

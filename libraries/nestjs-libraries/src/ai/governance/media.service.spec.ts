@@ -559,12 +559,56 @@ describe('AiMediaService', () => {
           metadata: expect.objectContaining({
             mediaJobId: 'job-1',
             operation: 'image',
-            artifactUrl: 'https://provider.example.com/late.png',
             reason: 'abandoned',
           }),
           channels: { email: false, push: false, inApp: true, comms: false },
         }),
       );
+      // The URL stays on the job row; the org-shared notification must not
+      // carry it.
+      expect(notification.notify.mock.calls[0][0].metadata).not.toHaveProperty('artifactUrl');
+    });
+
+    it('does not copy an inline data: artifact into the organization-shared notice', async () => {
+      const controller = new AbortController();
+      const inlineArtifact = `data:image/png;base64,${'A'.repeat(4000)}`;
+      const adapter = makeAdapter('openrouter', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return { multi: false, image: inlineArtifact, images: [inlineArtifact] };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The generation still completes: its artifact reaches the caller and
+      // the job row (the queue's disclosure path).
+      expect(result).toBe(inlineArtifact);
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: inlineArtifact }),
+      );
+
+      const notice = notification.notify.mock.calls[0][0];
+      expect(notice.link).toBe('/media/queue?job=job-1');
+      expect(notice.metadata).toEqual({
+        mediaJobId: 'job-1',
+        operation: 'image',
+        reason: 'abandoned',
+      });
+      expect(JSON.stringify(notice)).not.toContain('base64');
     });
 
     it('does not notify when the caller still holds the result', async () => {
