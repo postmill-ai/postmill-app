@@ -84,10 +84,50 @@ const makeService = () => {
     })),
   };
   const lifecycle = { createPendingJob: vi.fn(async () => ({ id: 'job-1', status: 'pending' })) };
+  const SWEEP_ERROR = 'Export exceeded its wall-clock budget with no live runner';
+  // The media-jobs sweep's confirm-and-fail step for `provider: design-export`
+  // (which Bulk Create shares), modelled as the atomic `processing → failed`
+  // claim it performs. A live runner must respect that decision.
+  const sweepFail = () => {
+    if (status !== 'processing') return false;
+    status = 'failed';
+    Object.assign(job, { status, error: SWEEP_ERROR });
+    return true;
+  };
+  let sweepAtNextWrite = false;
+  // Arm the sweep so it claims the row immediately before the runner's next
+  // status write — the check→write window a live job is swept in.
+  const armSweep = () => {
+    sweepAtNextWrite = true;
+  };
+  const runArmedSweep = () => {
+    if (!sweepAtNextWrite) return;
+    sweepAtNextWrite = false;
+    sweepFail();
+  };
   const aiSettings = {
     getMediaJobById: vi.fn(async () => job.organizationId === 'org-1' ? job : null),
     getMediaJobByIdUnscoped: vi.fn(async () => ({ ...job, status })),
+    claimMediaJobStatus: vi.fn(
+      async (
+        _org: string,
+        _id: string,
+        from: string[],
+        to: string,
+        patch?: Record<string, unknown>
+      ) => {
+        runArmedSweep();
+        if (!from.includes(status)) return 0;
+        status = to;
+        Object.assign(job, patch ?? {}, { status });
+        return 1;
+      }
+    ),
     updateMediaJob: vi.fn(async (_org: string, _id: string, update: any) => {
+      // The pre-fix runner changed status through this unconditional write, which
+      // is exactly what let a sweep's claim be overwritten. The race tests arm the
+      // sweep before the next write, so a regression back to this path turns red.
+      runArmedSweep();
       status = update.status ?? status;
       Object.assign(job, update);
     }),
@@ -189,9 +229,19 @@ const makeService = () => {
   return {
     service, renderService, lifecycle, aiSettings, designService, designerDocService,
     fileService, storageService, aiMediaService, writes, localAdapter, readFile, designExport,
-    notificationService,
+    notificationService, job, armSweep, SWEEP_ERROR,
   };
 };
+
+/**
+ * The patch a conditional terminal claim carried, or undefined when the runner
+ * never claimed that outcome. Asserting on the claim (not on a bare
+ * `updateMediaJob`) is what proves the status flip is conditional.
+ */
+const claimPatch = (aiSettings: any, to: string) =>
+  aiSettings.claimMediaJobStatus.mock.calls.find(([, , , status]) => status === to)?.[4] as
+    | Record<string, any>
+    | undefined;
 
 const seedPayload = (rows = [
   { name: 'Ada', image: 'https://cdn.example.test/a.png' },
@@ -610,9 +660,13 @@ describe('DesignBulkCreateService processing', () => {
       '"name","image"\r\n"Ada","https://cdn.example.test/a.png"\r\n"Grace","https://cdn.example.test/b.png"'
     );
     expect(readFile.mock.calls.filter(([path]) => path === '/uploads/org/existing.png').length).toBe(1);
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'completed', artifactUrl: '/uploads/org/artifact-9',
-    }));
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      ['processing'],
+      'completed',
+      expect.objectContaining({ artifactUrl: '/uploads/org/artifact-9', error: null })
+    );
     expect(redis.has('design-bulk:payload:job-1')).toBe(false);
   });
 
@@ -849,9 +903,9 @@ describe('DesignBulkCreateService processing', () => {
     expect(aiMediaService.saveUrlToFile.mock.calls[0][1])
       .toBe('https://drive.google.com/uc?export=download&id=product-1');
     expect(renderService.renderPage).toHaveBeenCalledTimes(10);
-    const completed = aiSettings.updateMediaJob.mock.calls.find(([, , update]) => update.status === 'completed')?.[2];
-    expect(JSON.parse(completed.inputJson)).toHaveLength(5);
-    expect(JSON.parse(completed.inputJson).every((result: any) => result.designId && !result.error)).toBe(true);
+    const completed = claimPatch(aiSettings, 'completed');
+    expect(JSON.parse(completed!.inputJson)).toHaveLength(5);
+    expect(JSON.parse(completed!.inputJson).every((result: any) => result.designId && !result.error)).toBe(true);
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(true);
   });
 
@@ -873,10 +927,10 @@ describe('DesignBulkCreateService processing', () => {
     expect(fileService.saveGeneratedMedia.mock.calls.some(([, data]) => data.name === 'Campaign.zip')).toBe(false);
     expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
     expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
-    expect(aiSettings.updateMediaJob.mock.calls.some(([, , update]) => update.status === 'completed')).toBe(false);
-    const failed = aiSettings.updateMediaJob.mock.calls.find(([, , update]) => update.status === 'failed')?.[2];
-    expect(failed.error).toBe('Row 2: Blocked URL');
-    const results = JSON.parse(failed.inputJson);
+    expect(aiSettings.claimMediaJobStatus.mock.calls.some(([, , , status]) => status === 'completed')).toBe(false);
+    const failed = claimPatch(aiSettings, 'failed');
+    expect(failed!.error).toBe('Row 2: Blocked URL');
+    const results = JSON.parse(failed!.inputJson);
     expect(results).toHaveLength(2);
     expect(results.every((result: any) =>
       !result.designId && !result.editableFileId && result.fileIds.length === 0
@@ -892,7 +946,7 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
-    expect(aiSettings.updateMediaJob.mock.calls.some(([, , update]) => update.status === 'completed')).toBe(true);
+    expect(aiSettings.claimMediaJobStatus.mock.calls.some(([, , , status]) => status === 'completed')).toBe(true);
   }, 20_000);
 
   it('enforces the batch cap before saving an oversized editable archive', async () => {
@@ -904,8 +958,8 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
-    const failed = aiSettings.updateMediaJob.mock.calls.find(([, , update]) => update.status === 'failed')?.[2];
-    expect(failed.error).toBe('Row 1: Bulk Create output exceeds the 1 GB batch limit.');
+    const failed = claimPatch(aiSettings, 'failed');
+    expect(failed!.error).toBe('Row 1: Bulk Create output exceeds the 1 GB batch limit.');
     expect(fileService.saveGeneratedMedia).toHaveBeenCalledTimes(2);
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'file-1');
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'file-2');
@@ -938,11 +992,15 @@ describe('DesignBulkCreateService processing', () => {
     for (const id of ['file-1', 'file-2', 'file-3', 'file-4', 'file-5']) {
       expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', id);
     }
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'failed', error: 'ZIP write failed',
-    }));
-    const failed = aiSettings.updateMediaJob.mock.calls.find(([, , update]) => update.status === 'failed')?.[2];
-    expect(JSON.parse(failed.inputJson)[0].editableFileId).toBeUndefined();
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      ['processing'],
+      'failed',
+      expect.objectContaining({ error: 'ZIP write failed' })
+    );
+    const failed = claimPatch(aiSettings, 'failed');
+    expect(JSON.parse(failed!.inputJson)[0].editableFileId).toBeUndefined();
   });
 
   it('tracks an imported row image for rollback when metadata reading fails', async () => {
@@ -953,9 +1011,13 @@ describe('DesignBulkCreateService processing', () => {
     await service.processBulkCreate('job-1');
 
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'remote-a');
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'failed', error: 'Row 1: metadata read failed',
-    }));
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      ['processing'],
+      'failed',
+      expect.objectContaining({ error: 'Row 1: metadata read failed' })
+    );
   });
 
   it('keeps the editable archive when thumbnail metadata is unavailable', async () => {
@@ -965,7 +1027,7 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
-    expect(aiSettings.updateMediaJob.mock.calls.some(([, , update]) => update.status === 'completed')).toBe(true);
+    expect(aiSettings.claimMediaJobStatus.mock.calls.some(([, , , status]) => status === 'completed')).toBe(true);
     expect(fileService.deleteFile).not.toHaveBeenCalled();
   });
 
@@ -993,24 +1055,92 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
-    expect(aiSettings.updateMediaJob.mock.calls.filter(([, , update]) => update.status === 'processing'))
-      .toHaveLength(3);
+    // One conditional `processing → processing` claim per completed row: the
+    // claim both bumps `updatedAt` and confirms the runner still owns the job.
+    expect(aiSettings.claimMediaJobStatus.mock.calls
+      .filter(([, , from, to]) => to === 'processing' && from.includes('processing')))
+      .toHaveLength(2);
     expect(designService.createDesign.mock.calls[0][2].doc.outputs[0].children[1]).toMatchObject({
       src: 'https://cdn.example.test/existing.png', fileId: 'existing-file',
     });
   });
 
-  it('stops on a terminal sweep status and never resurrects the job as completed', async () => {
-    const { service, aiSettings, designService } = makeService();
+  it('stops when the sweep fails the job between a heartbeat read and its write', async () => {
+    const { service, renderService, designService, fileService, localAdapter, job, armSweep, SWEEP_ERROR } = makeService();
     seedPayload();
-    aiSettings.getMediaJobByIdUnscoped
-      .mockReturnValueOnce(Promise.resolve({ id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION, status: 'pending' }))
-      .mockImplementation(async () => ({ id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION, status: 'failed' }));
+    // The sweep declares the job dead while row 1 is rendering. On the pre-fix
+    // code the heartbeat's read still saw `processing`, so its unconditional
+    // write resurrected the job and the batch completed.
+    renderService.renderPage.mockImplementationOnce(async () => {
+      armSweep();
+      return PNG_BYTES;
+    });
 
     await service.processBulkCreate('job-1');
 
     expect(designService.createDesign).toHaveBeenCalledTimes(1);
-    expect(aiSettings.updateMediaJob.mock.calls.some(([, , update]) => update.status === 'completed')).toBe(false);
+    // The runner accepted the sweep's decision: the row it had built is rolled
+    // back and no terminal completion is recorded.
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-Hello Ada');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'file-1');
+    // `writeFileStream` is only used for the final batch ZIP.
+    expect(localAdapter.writeFileStream).not.toHaveBeenCalled();
+    expect(job.status).toBe('failed');
+    expect(job.error).toBe(SWEEP_ERROR);
+  });
+
+  it('does not complete or keep artifacts when the sweep fails the job before the completion write', async () => {
+    const { service, designService, fileService, job, armSweep, SWEEP_ERROR } = makeService();
+    let artifactId: string | undefined;
+    const saveGeneratedMedia = fileService.saveGeneratedMedia.getMockImplementation()!;
+    fileService.saveGeneratedMedia.mockImplementation(async (org: string, data: any) => {
+      const created = await saveGeneratedMedia(org, data);
+      // The ZIP artifact is persisted, then the sweep declares the job dead —
+      // exactly the window the old completion read→unconditional write covered.
+      if (data.name === 'Campaign.zip') {
+        artifactId = created.id;
+        armSweep();
+      }
+      return created;
+    });
+    seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
+
+    await service.processBulkCreate('job-1');
+
+    // The just-written ZIP and the batch's design are removed instead of
+    // leaving a failed job pointing at live artifacts.
+    expect(artifactId).toBeDefined();
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', artifactId);
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-Hello Only');
+    expect(job.status).toBe('failed');
+    expect(job.artifactUrl).toBeUndefined();
+    expect(job.error).toBe(SWEEP_ERROR);
+  });
+
+  it('does not start a job the sweep already failed', async () => {
+    const { service, aiSettings, designService, renderService } = makeService();
+    seedPayload();
+    aiSettings.getMediaJobByIdUnscoped.mockResolvedValueOnce({
+      id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION, status: 'failed',
+    });
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.createDesign).not.toHaveBeenCalled();
+    expect(renderService.renderPage).not.toHaveBeenCalled();
+    expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not start a job whose pending claim it loses', async () => {
+    const { service, aiSettings, designService, renderService } = makeService();
+    seedPayload();
+    // Another path moved the row out of `pending` between our read and our claim.
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await service.processBulkCreate('job-1');
+
+    expect(designService.createDesign).not.toHaveBeenCalled();
+    expect(renderService.renderPage).not.toHaveBeenCalled();
   });
 
   it('fails an all-failed batch without creating a ZIP', async () => {
@@ -1020,10 +1150,16 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'failed', error: 'Row 1: Invalid row',
-      inputJson: JSON.stringify([{ row: 1, fileIds: [], error: 'Invalid row' }]),
-    }));
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      ['processing'],
+      'failed',
+      expect.objectContaining({
+        error: 'Row 1: Invalid row',
+        inputJson: JSON.stringify([{ row: 1, fileIds: [], error: 'Invalid row' }]),
+      })
+    );
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(false);
   });
 
@@ -1071,10 +1207,12 @@ describe('DesignBulkCreateService processing', () => {
 
     await expect(service.processBulkCreate('job-1')).resolves.toBeUndefined();
 
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
       'org-1',
       'job-1',
-      expect.objectContaining({ status: 'completed' })
+      ['processing'],
+      'completed',
+      expect.objectContaining({ error: null })
     );
   });
 
@@ -1093,9 +1231,13 @@ describe('DesignBulkCreateService processing', () => {
   it('marks an expired payload failed and notifies the initiator', async () => {
     const { service, aiSettings, notificationService } = makeService();
     await service.processBulkCreate('job-1');
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'failed', error: expect.stringMatching(/expired/),
-    }));
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed',
+      expect.objectContaining({ error: expect.stringMatching(/expired/) })
+    );
     expect(notificationService.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Bulk Create failed',
@@ -1145,9 +1287,13 @@ describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
     // render or archive is produced; its object is discarded on refusal.
     expect(fileService.saveGeneratedMedia.mock.calls[0][1].name).toBe('uploaded.png');
     expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'failed', error: expect.stringContaining('storage limit'),
-    }));
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      ['processing'],
+      'failed',
+      expect.objectContaining({ error: expect.stringContaining('storage limit') })
+    );
   });
 
   it('removes the just-written row image when the save is refused', async () => {
@@ -1201,10 +1347,12 @@ describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
       localAdapter.writeBuffer.mock.results.map((result) => result.value),
     );
     expect(localAdapter.removeFile).toHaveBeenCalledWith(writtenPaths.at(-1));
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
       'org-1',
       'job-1',
-      expect.objectContaining({ status: 'failed' }),
+      ['processing'],
+      'failed',
+      expect.objectContaining({ error: expect.stringContaining('Hosted storage limit') })
     );
   });
 });
