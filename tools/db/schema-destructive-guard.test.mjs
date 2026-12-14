@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -380,6 +381,203 @@ test('still blocks a DROP in a U& Unicode string code body', () => {
   assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
   assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
   assert.doesNotMatch(result.stderr, /\(line 3\)/);
+});
+
+test('detects DROP TABLE when the keywords span lines', () => {
+  const result = runGuard('DROP\nTABLE "Gone";');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('detects DROP COLUMN and DROP CONSTRAINT split across lines', () => {
+  const sql =
+    'ALTER TABLE "X" DROP\nCOLUMN "gone";\n' + 'ALTER TABLE "X" DROP\nCONSTRAINT "x_pkey";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP CONSTRAINT\] \(line 3\)/);
+});
+
+test('a DROP keyword in a comment does not span lines into a finding', () => {
+  const sql = '-- DROP\nTABLE "fake";\nALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags column operations without the optional COLUMN keyword', () => {
+  // PostgreSQL allows ALTER TABLE operations to omit COLUMN, so hand-written
+  // migrations using these spellings must still be guarded.
+  const sql =
+    'ALTER TABLE "X" DROP "gone";\n' +
+    'ALTER TABLE "X" DROP IF EXISTS "gone";\n' +
+    'ALTER TABLE "X" ADD "required" TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "existing" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"required" TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"existing" SET NOT NULL/);
+});
+
+test('still flags the explicit COLUMN forms', () => {
+  const sql =
+    'ALTER TABLE "X" DROP COLUMN "gone";\n' +
+    'ALTER TABLE "X" ADD COLUMN "required" TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER COLUMN "existing" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+});
+
+test('does not treat other DROP/ADD/ALTER operations as column changes', () => {
+  // Only a missing COLUMN keyword should widen the patterns; non-column
+  // operations must keep behaving exactly as before.
+  const sql =
+    'ALTER TABLE "X" ALTER "a" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "b" DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT "x_check" CHECK ("a" > 0);\n' +
+    'ALTER TABLE "X" ADD PRIMARY KEY ("a");\n' +
+    'ALTER INDEX "x_idx" RENAME TO "y_idx";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('a bare DROP or a spaced ADD CONSTRAINT outside a column change is not flagged', () => {
+  const sql =
+    'ALTER TABLE "X"\n  ADD\n  CONSTRAINT "c" CHECK ("a" IS NOT NULL);\n' +
+    'ALTER TABLE "X" ADD /* why */ CONSTRAINT "d" CHECK ("b" IS NOT NULL);\n' +
+    'DROP ROUTINE f;\n' +
+    'DROP TEXT SEARCH CONFIGURATION c;\n' +
+    "DO $$ BEGIN\n  -- drop stale rows first\n  RAISE NOTICE 'drop shadow';\nEND $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags an enum-typed bare ADD and a bare DROP at the end of the input', () => {
+  const result = runGuard('ALTER TABLE "X" ADD "e" "MyEnum" NOT NULL;\nALTER TABLE "X" DROP "y"');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /"e" "MyEnum" NOT NULL/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+});
+
+test('flags unquoted keyword-named columns in bare DROP operations', () => {
+  // These are unreserved words: PostgreSQL accepts them as column names, so
+  // `ALTER TABLE "T" DROP type` is a column drop, not a `DROP TYPE` statement.
+  for (const name of [
+    'type',
+    'value',
+    'identity',
+    'role',
+    'language',
+    'event',
+    'access',
+    'server',
+    'policy',
+    'rule',
+    'domain',
+    'schema',
+  ]) {
+    const result = runGuard(`ALTER TABLE "T" DROP ${name};`);
+    assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/, name);
+  }
+});
+
+test('flags unquoted keyword-named columns in bare ADD and ALTER operations', () => {
+  const sql =
+    'ALTER TABLE "T" ADD type TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ADD value TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ADD identity TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER type SET NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER value SET NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER identity SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 3, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 3, result.stderr);
+});
+
+test('matches bare column operations case-insensitively', () => {
+  const result = runGuard('alter table "T" drop type, add value TEXT NOT NULL, alter identity SET NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+});
+
+test('standalone object statements and ALTER COLUMN DROP subactions stay clean', () => {
+  const sql =
+    'DROP TYPE "T";\n' +
+    'DROP ROLE r;\n' +
+    'DROP POLICY p ON "T";\n' +
+    'DROP LANGUAGE l;\n' +
+    "ALTER TYPE \"T\" ADD VALUE 'x';\n" +
+    'ALTER TYPE "T" ADD ATTRIBUTE a TEXT;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP DEFAULT;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP EXPRESSION;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP IDENTITY;\n' +
+    'ALTER TABLE "T" ALTER COLUMN unquoted DROP NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER unquoted DROP DEFAULT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('optional COLUMN support does not change results for committed migrations', () => {
+  const migrationsRoot = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../libraries/nestjs-libraries/src/database/prisma/migrations'
+  );
+  const migrationFiles = readdirSync(migrationsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(migrationsRoot, entry.name, 'migration.sql'))
+    .filter((file) => existsSync(file));
+
+  const flagged = [];
+  for (const file of migrationFiles) {
+    const result = spawnSync(process.execPath, [guard, '--file', file], {
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_DESTRUCTIVE_SCHEMA: '' },
+    });
+    if (result.status !== 0) flagged.push(basename(dirname(file)));
+  }
+
+  // These historical migrations are intentionally destructive and were applied
+  // with the override. Every other committed migration must stay clean.
+  assert.deepEqual(flagged.sort(), [
+    '20260701000000_drop_exising_plug_data',
+    '20260830180000_no_legacy_v1',
+    '20260915000000_drop_customer',
+    '20261021000000_design_version_creator_setnull',
+  ]);
 });
 
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {
