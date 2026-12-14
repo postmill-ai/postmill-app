@@ -255,13 +255,14 @@ export const Subreddit: FC<{
           {!!results.length && !loading && (
             <div className="z-400 w-full absolute bg-input mt-[-20px] outline-hidden border-newTableBorder border cursor-pointer">
               {results.map((r: { id: string; name: string }) => (
-                <div
+                <button
+                  type="button"
                   onClick={setResult(r)}
                   key={r.id}
-                  className="px-[16px] py-[5px] hover:bg-secondary"
+                  className="px-[16px] py-[5px] hover:bg-secondary cursor-pointer text-left w-full border-0 bg-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary"
                 >
                   {r.name}
-                </div>
+                </button>
               ))}
             </div>
           )}
