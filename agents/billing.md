@@ -183,6 +183,10 @@ super-admin branch to the billing path.
   batch instead of blocking newer expired rows.
   A null-to-set `cancelAt` transition sends one localized transactional email to each active owner;
   duplicate snapshots and resume do not renotify. Delivery is non-fatal and billing-off sends nothing.
+- **Cancel, resume, downgrade and proration preview never create a vendor customer.** They use the
+  org's existing customer ref. Without one, cancel, resume and downgrade return 400 (`No payment
+  customer found for this organization`) and proration preview returns `{ price: 0 }`. None of them
+  calls the provider's `ensureCustomer`.
 - **Price-env changes grandfather:** a new `ADDON_*_PRICE_CENTS` value creates a new Stripe
   Price for new purchases only; existing add-on subscriptions keep the old price (migrating
   them is a manual Stripe operation). The same env value must feed both the Stripe price
