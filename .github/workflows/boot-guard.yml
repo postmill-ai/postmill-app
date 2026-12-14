@@ -189,6 +189,9 @@ jobs:
       - name: OpenAPI drift gate
         run: node tools/codegen/generate-openapi.mjs --check
 
+      - name: OpenAPI response contract tests
+        run: node --test tools/codegen/openapi-response-contracts.test.mjs
+
       - name: Boot backend and assert it answers (not a 502/crash-loop)
         run: |
           node apps/backend/dist/apps/backend/src/main.js > backend-boot.log 2>&1 &

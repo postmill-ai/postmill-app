@@ -16,7 +16,7 @@ import { Throttle } from '@nestjs/throttler';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { Organization } from '@prisma/client';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { AnalyticsService, BestTimeEntry } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { AnalyticsShareService } from '@postmill-ai/nestjs-libraries/analytics/analytics-share.service';
 import {
@@ -392,6 +392,7 @@ export class PublicAnalyticsV1Controller {
   // ── Anomaly alerts (Phase 4) ──
 
   @Get('/anomalies')
+  @ApiOkResponse({ schema: { type: 'array', items: { type: 'object' } } })
   async listAnomalies(
     @GetOrgFromRequest() org: Organization,
     @Query('limit') limit?: string,
