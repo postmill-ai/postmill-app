@@ -264,15 +264,32 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-    return this._fileService.saveFile(
-      org.id,
-      body.name,
-      body.path,
-      body.originalName || undefined,
-      body.folderId,
-      fileSize
-    );
+    try {
+      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+      return await this._fileService.saveFile(
+        org.id,
+        body.name,
+        body.path,
+        body.originalName || undefined,
+        body.folderId,
+        fileSize
+      );
+    } catch (err) {
+      // The object is already in storage before this route runs (a Transloadit
+      // export, or a preventSave upload). A refused save must not leave those
+      // bytes untracked: no File row means the library cannot delete them and
+      // hosted quota does not even see them. Best-effort — the helper only
+      // removes org-owned paths no row references, and the original refusal
+      // always surfaces.
+      try {
+        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
+        );
+      }
+      throw err;
+    }
   }
 
   @Delete('/:id')

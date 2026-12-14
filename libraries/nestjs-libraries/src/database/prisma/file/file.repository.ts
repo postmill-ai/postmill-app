@@ -427,6 +427,22 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Any row referencing this storage path, live or trashed. Used when deciding
+   * whether an object may be discarded: bytes another row points at must never
+   * be removed, and trashed rows count because restoring one must still find
+   * its object.
+   */
+  findAnyByPath(org: string, filePath: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        path: filePath,
+      },
+      select: { id: true },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {

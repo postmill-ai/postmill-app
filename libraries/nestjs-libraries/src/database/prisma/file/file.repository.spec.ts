@@ -100,6 +100,25 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   });
 });
 
+describe('FileRepository — findAnyByPath', () => {
+  it('scopes by org and includes trashed rows when checking path ownership', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'trashed-file' });
+
+    await expect(
+      repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
+    ).resolves.toEqual({ id: 'trashed-file' });
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        path: 'https://cdn.example.com/uploads/x.png',
+      },
+      select: { id: true },
+    });
+  });
+});
+
 describe('FileRepository — metadata storage', () => {
   it('stores metadata as a JSON object, not a string', async () => {
     const { repo, model } = makeRepo();
