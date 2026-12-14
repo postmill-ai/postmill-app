@@ -139,6 +139,11 @@ jobs:
       - name: SDK publish tag contract unit tests
         run: node --test tools/release/publish-sdk-tag-contract.test.mjs
 
+      - name: Prisma reset regression test
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
+        run: node --test tools/db/prisma-reset.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
