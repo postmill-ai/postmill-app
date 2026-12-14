@@ -582,12 +582,36 @@ test('does not widen non-column operations for symbol-led names', () => {
     // DROP action, so adding a nullable symbol-led column stays clean even when
     // the type is `int` or the name is the table of an ADD.
     'ALTER TABLE ©t ADD ©drop int;\n' +
-    'ALTER TABLE ©drop ADD x int;';
+    'ALTER TABLE ©drop ADD x int;\n' +
+    // A `$` that is part of an unquoted identifier is not a dollar-quote delimiter.
+    'ALTER TABLE x ADD foo$drop int;\n' +
+    'ALTER TABLE foo$drop ADD y int;';
 
   const result = runGuard(sql);
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks a DROP that immediately follows a dollar-quote delimiter', () => {
+  // Regression for KAN-1665 review: the standalone-keyword gate treated the
+  // opening tag's closing `$` as an identifier continuation character, so a
+  // function or DO body whose first statement is DROP was missed.
+  const sql =
+    `CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$DROP TABLE "A";$$;\n` +
+    `DO $$BEGIN EXECUTE $q$DROP TABLE "B"$q$; END$$;\n` +
+    `DO $$DROP TABLE "C"; END$$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+
+  const spaced = runGuard('DO $$ DROP TABLE "T"; END $$;');
+  assert.equal(spaced.status, 1, spaced.stdout + spaced.stderr);
+  assert.match(spaced.stderr, /\[DROP TABLE\] \(line 1\)/);
 });
 
 test('still flags the explicit COLUMN forms', () => {
