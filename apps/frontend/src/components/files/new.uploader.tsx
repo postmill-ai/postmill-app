@@ -610,41 +610,47 @@ export function useUppyUploader(props: {
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
-        // Warn before invoking host callbacks so a throwing callback cannot
-        // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
-          toastRef.current.show(
-            toSave.length > 1
-              ? tRef.current(
-                  'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
-                  {
-                    saved: savedRows.length,
-                    total: toSave.length,
-                    files: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                )
-              : tRef.current(
-                  'upload_save_failed',
-                  'Could not save the uploaded media "{{file}}".',
-                  {
-                    file: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                ),
-            'warning'
-          );
-        }
-
-        // Never confirm an empty batch: the host treats the callbacks as proof
-        // that at least one result reached Files.
-        if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+        try {
+          // Never confirm an empty batch: the host treats the callbacks as proof
+          // that at least one result reached Files.
+          if (savedRows.length > 0) {
+            for (const savedFile of savedRows) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(savedRows);
           }
-          callbacksRef.current.onUploadSuccess(savedRows);
+        } finally {
+          // Warn after invoking the host callbacks, inside `finally` so a
+          // throwing callback cannot suppress the only notice that part of the
+          // batch was not saved. Hosts like the media picker toast a success
+          // per delivered row, and the shared toaster holds a single text slot:
+          // warning first would be overwritten and the failed file would never
+          // be named.
+          if (refusedNames.length > 0) {
+            const refused = refusedNames.join(', ');
+            toastRef.current.show(
+              toSave.length > 1
+                ? tRef.current(
+                    'upload_save_partial',
+                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                    {
+                      saved: savedRows.length,
+                      total: toSave.length,
+                      files: refused,
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media "{{file}}".',
+                    {
+                      file: refused,
+                      interpolation: { escapeValue: false },
+                    }
+                  ),
+              'warning'
+            );
+          }
         }
         return;
       }
