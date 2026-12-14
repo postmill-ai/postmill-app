@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import { AIMediaJob } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 
@@ -278,7 +279,7 @@ export class AiSettingsRepository {
     organizationId: string,
     limit = 50,
     opts: { status?: string; provider?: string; cursor?: string } = {}
-  ) {
+  ): Promise<AIMediaJob[]> {
     // `[organizationId, status, createdAt]` and `[provider, createdAt]` are both
     // indexed, so filtering here stays index-backed.
     //
