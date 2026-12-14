@@ -384,6 +384,23 @@ class-definition time (a `makeId()` in a decorator, say) leaks into the artifact
 fail on every run. See `libraries/nestjs-libraries/src/dtos/auth/matches.property.validator.ts` for
 the pattern that replaced one such case.
 
+## CI system packages
+
+Every workflow that installs apt packages must use the shared composite action
+`.github/actions/install-apt-packages` — never its own `apt-get` block. The action repairs the
+runner's package sources *before* the first `apt-get update`: GitHub images sometimes start with no
+Ubuntu sources at all (`ubuntu26/20261207.23`), and unneeded third-party lists such as
+`packages.microsoft.com` can answer 403, which failed ~20 previously-green PRs on re-run. Concretely
+it recreates `/etc/apt/sources.list.d/ubuntu.sources` (deb822; codename, `main restricted universe
+multiverse`, Ubuntu keyring) when it is missing, ensures `universe` is enabled in an existing
+`ubuntu.sources` (the renderer needs `ffmpeg`), and disables every apt list whose URLs are not Ubuntu,
+then installs with the historical bounded timeouts and one `archive.ubuntu.com` fallback. The source
+repair only runs on Ubuntu runners (other distros are left untouched); the install step still runs.
+Pass job-specific packages with `with: packages: ...` (the renderer job adds `ffmpeg`).
+`.github/workflows/apt-sources-recovery.yml` reproduces a source-less runner, an existing source
+without `universe`, a broken third-party list, and a non-Ubuntu (`debian:bookworm`) container **on**
+every change to the action, on `merge_group`, and weekly on a schedule; keep it green.
+
 ## Checklist
 
 - [ ] Specs co-located as `*.spec.ts` (unit) / `*.int-spec.ts` (DB or recorded-fixture integration), matching the package's include globs — frontend specs must land inside the `apps/frontend/vitest.config.ts` allowlist.
