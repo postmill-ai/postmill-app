@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma } from '@prisma/client';
@@ -101,8 +104,38 @@ export class FileRepository {
 
   constructor(
     private _file: PrismaRepository<'file'>,
-    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>
+    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>,
+    private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * Serialise a quota check-and-insert across every backend instance.
+   *
+   * The hosted quota check reads committed usage and the insert happens later,
+   * so concurrent uploads can all pass the check and land over the cap. This
+   * takes a transaction-scoped Postgres advisory lock keyed on the org; the
+   * callback MUST read usage and insert through `tx` so the lock is held until
+   * the row is committed and the next waiter sees it.
+   *
+   * The lock auto-releases when the transaction ends (including on error), so
+   * there is no unlock path to forget.
+   */
+  async withOrgQuotaLock<T>(
+    org: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T> {
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        // Two-key form keeps quota locks in their own namespace. hashtext gives
+        // each org a stable int4 key with no lock-table rows to manage.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+        return fn(tx);
+      },
+      // A queued upload waits for the lock holder; allow a large-file insert
+      // but fail loudly rather than hang forever on a stuck holder.
+      { maxWait: 15_000, timeout: 60_000 }
+    );
+  }
 
   /**
    * Verify a client-supplied folder id belongs to `org` before attaching a file
@@ -111,10 +144,12 @@ export class FileRepository {
    */
   private async _resolveOwnedFolderId(
     org: string,
-    folderId?: string | null
+    folderId?: string | null,
+    tx?: Prisma.TransactionClient
   ): Promise<string | undefined> {
     if (!folderId) return undefined;
-    const folder = await this._fileFolder.model.fileFolder.findFirst({
+    const folderModel = tx ? tx.fileFolder : this._fileFolder.model.fileFolder;
+    const folder = await folderModel.findFirst({
       where: { id: folderId, organizationId: org },
       select: { id: true },
     });
@@ -138,7 +173,12 @@ export class FileRepository {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
-    }
+    },
+    /**
+     * Transaction client from `withOrgQuotaLock`. When present, the folder
+     * lookup and insert run inside the lock's transaction.
+     */
+    tx?: Prisma.TransactionClient
   ) {
     const mimeType = mimeFromName(fileName);
     const fileType = mediaCategoryFromMime(mimeType);
@@ -189,7 +229,8 @@ export class FileRepository {
 
     meta.fileSize = resolvedFileSize;
 
-    const ownedFolderId = await this._resolveOwnedFolderId(org, folderId);
+    const ownedFolderId = await this._resolveOwnedFolderId(org, folderId, tx);
+    const fileModel = tx ? tx.file : this._file.model.file;
 
     const data: any = {
       organization: {
@@ -206,7 +247,7 @@ export class FileRepository {
       ...(ownedFolderId ? { folder: { connect: { id: ownedFolderId } } } : {}),
     };
 
-    return this._file.model.file.create({
+    return fileModel.create({
       data,
       select: {
         id: true,
@@ -231,9 +272,11 @@ export class FileRepository {
       fileSize?: number;
       metadata?: Record<string, unknown>;
     },
+    tx?: Prisma.TransactionClient,
   ) {
-    const ownedFolderId = await this._resolveOwnedFolderId(org, data.folderId);
-    return this._file.model.file.create({
+    const ownedFolderId = await this._resolveOwnedFolderId(org, data.folderId, tx);
+    const fileModel = tx ? tx.file : this._file.model.file;
+    return fileModel.create({
       data: {
         organization: { connect: { id: org } },
         name: data.name,
@@ -993,8 +1036,12 @@ export class FileRepository {
     });
   }
 
-  async getStorageBytes(org: string): Promise<number> {
-    const result = await this._file.model.file.aggregate({
+  async getStorageBytes(
+    org: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const fileModel = tx ? tx.file : this._file.model.file;
+    const result = await fileModel.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,

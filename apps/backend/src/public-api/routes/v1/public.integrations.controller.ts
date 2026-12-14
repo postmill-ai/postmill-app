@@ -31,10 +31,12 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { Organization } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { GetPostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.posts.dto';
 import { ChangePostStatusDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change.post.status.dto';
@@ -109,7 +111,32 @@ export class PublicIntegrationsController {
     private _aiMediaService: AiMediaService,
   ) {}
 
+  // The object is already stored when saveFile runs; on any post-write failure
+  // (its own 402 quota re-check, a DB error) delete it best-effort so the bytes
+  // are not left unmetered, then surface the original error.
+  private async _saveOrRemove(
+    orgId: string,
+    adapter: IStorageAdapter,
+    getFile: { originalname: string; path: string },
+    size: number,
+  ) {
+    try {
+      return await this._fileService.saveFile(
+        orgId,
+        getFile.originalname,
+        getFile.path,
+        undefined,
+        undefined,
+        size,
+      );
+    } catch (error) {
+      await adapter.removeFile(getFile.path).catch(() => undefined);
+      throw error;
+    }
+  }
+
   @Post('/upload')
+  @RequirePermission('media', 'create')
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -133,16 +160,15 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
 
+    // Check before writing: an over-quota upload must not leave an orphaned object.
+    await this._storageService.assertWithinQuota(org.id, file.size);
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile(file);
-    return this._fileService.saveFile(
-      org.id,
-      getFile.originalname,
-      getFile.path
-    );
+    return this._saveOrRemove(org.id, adapter, getFile, file.size);
   }
 
   @Post('/upload-from-url')
+  @RequirePermission('media', 'create')
   async uploadsFromUrl(
     @GetOrgFromRequest() org: Organization,
     @Body() body: UploadDto
@@ -184,6 +210,8 @@ export class PublicIntegrationsController {
       throw new HttpException({ msg: limitCheck.reason }, 400);
     }
 
+    // Check before writing: an over-quota import must not leave an orphaned object.
+    await this._storageService.assertWithinQuota(org.id, buffer.length);
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile({
       buffer,
@@ -198,11 +226,7 @@ export class PublicIntegrationsController {
       encoding: '',
     });
 
-    return this._fileService.saveFile(
-      org.id,
-      getFile.originalname,
-      getFile.path
-    );
+    return this._saveOrRemove(org.id, adapter, getFile, buffer.length);
   }
 
   @Get('/find-slot')
@@ -261,6 +285,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/posts')
+  @RequirePermission('posts', 'create')
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -316,6 +341,7 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/posts/:id')
+  @RequirePermission('posts', 'delete')
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -336,6 +362,7 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/posts/group/:group')
+  @RequirePermission('posts', 'delete')
   deletePostByGroup(
     @GetOrgFromRequest() org: Organization,
     @Param('group') group: string
@@ -347,7 +374,9 @@ export class PublicIntegrationsController {
   @Get('/is-connected')
   async getActiveIntegrations(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
-    return { connected: true };
+    return {
+      connected: await this._integrationService.hasActiveIntegration(org.id),
+    };
   }
 
   @Get('/integrations')
@@ -433,12 +462,26 @@ export class PublicIntegrationsController {
       );
     }
 
-    try {
-      const clientInformation = await this._integrationManager.requireClientInformation(
-        providerId,
-        org.id
-      );
+    // 'direct' channels (Bluesky & co.) connect with ACCOUNT credentials entered
+    // in the connect form — there is no developer app, so requiring org/env
+    // credentials would make them unconnectable. Mirror the internal connect
+    // route: those providers take the optional path and still reach
+    // generateAuthUrl. Resolve credentials outside the catch so a genuine
+    // ProviderNotConfiguredError keeps its typed 409 rather than becoming a 500.
+    const needsAppCredentials =
+      !integrationProvider.externalUrl &&
+      integrationProvider.setupDescriptor?.authType !== 'direct';
+    const clientInformation = needsAppCredentials
+      ? await this._integrationManager.requireClientInformation(
+          providerId,
+          org.id
+        )
+      : await this._integrationManager.getClientInformation(
+          providerId,
+          org.id
+        );
 
+    try {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl(clientInformation);
 
@@ -468,6 +511,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/generate-video')
+  @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
     @Body() body: VideoDto
@@ -569,6 +613,7 @@ export class PublicIntegrationsController {
   }
 
   @Post('/video/function')
+  @RequirePermission('media', 'create')
   async videoFunction(
     @GetOrgFromRequest() org: Organization,
     @Body() body: VideoFunctionDto
@@ -605,6 +650,7 @@ export class PublicIntegrationsController {
   }
 
   @Delete('/integrations/:id')
+  @RequirePermission('channels', 'delete')
   async deleteChannel(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -680,6 +726,7 @@ export class PublicIntegrationsController {
   }
 
   @Put('/posts/:id/status')
+  @RequirePermission('posts', 'update')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.API],
     [AuthorizationActions.Create, Sections.POSTS_PER_MONTH]
@@ -694,6 +741,7 @@ export class PublicIntegrationsController {
   }
 
   @Put('/posts/:id/release-id')
+  @RequirePermission('posts', 'update')
   async updateReleaseId(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -708,6 +756,7 @@ export class PublicIntegrationsController {
   // analytics home after the /analytics/v2 unification.
 
   @Post('/integration-trigger/:id')
+  @RequirePermission('channels', 'update')
   async triggerIntegrationTool(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,

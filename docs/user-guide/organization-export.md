@@ -6,7 +6,7 @@ Organization owners can download a restorable archive from **Settings → Organi
 2. Select **Create organization export** and wait for the job to complete.
 3. Select **Create download link**, then **Download archive**. The link works once and expires after five minutes.
 
-The archive contains organization configuration, members, designs, posts, provider settings, file bytes, and uploaded custom brand fonts. Provider credentials are encrypted with your passphrase. Billing entitlements, passwords, sessions, API keys, OAuth grants, and background runtime state are not included. New exports use the v1.1 format; the importer also accepts existing v1 archives.
+The archive contains organization configuration, members, designs, posts, provider settings, file bytes, and uploaded custom brand fonts. Provider credentials are encrypted with your passphrase. Billing entitlements, passwords, sessions, API keys, OAuth grants, and background runtime state (including Template Store submissions) are not included. New exports use the v1.1 format; the importer also accepts existing v1 archives.
 
 **The passphrase cannot be recovered.** You need it to import the archive. Do not send it with the ZIP file.
 

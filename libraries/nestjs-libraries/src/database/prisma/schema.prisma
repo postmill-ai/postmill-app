@@ -1175,6 +1175,12 @@ model OAuthAuthorization {
 model InstanceIdentity {
   id            String    @id @default(uuid())
   kid           String    @unique
+  // Singleton anchor: every insert carries this fixed key, so two replicas racing
+  // their first use collide on the unique index instead of persisting divergent
+  // signing keys. Nullable so rows written before the column existed (including
+  // divergent duplicates) stay valid — NULLs do not collide. Keep in sync with
+  // FEDERATION_IDENTITY_SINGLETON_KEY in federation.service.ts.
+  singletonKey  String?   @unique @default("instance")
   publicJwk     Json
   privateKeyEnc String
   createdAt     DateTime  @default(now())
@@ -1263,7 +1269,7 @@ model AIOrgProviderConfig {
   identifier             String
   version                String   @default("v1")
   enabled                Boolean  @default(false)
-  isActive               Boolean  @default(false) // only one can be active per org
+  isActive               Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials            String?
   defaultModel           String?
   reasoningModel         String?
@@ -1305,7 +1311,7 @@ model OrgShortLinkConfig {
   identifier     String
   version        String   @default("v1")
   enabled        Boolean  @default(false)
-  isActive       Boolean  @default(false)
+  isActive       Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials    String?
   customDomain   String?
   name           String?
@@ -1388,6 +1394,10 @@ model AppRole {
   permissions    AppRolePermission[]
   memberships    UserOrganization[]
 
+  // System-template rows (organizationId IS NULL AND isSystem = true) are also
+  // protected by the partial unique index `AppRole_system_key_unique` created in
+  // migration 20261212000000_reconcile_system_roles. Prisma cannot model partial
+  // indexes; `migrate diff` ignores it, so keep it in the migration only.
   @@unique([organizationId, key])
   @@index([organizationId])
 }
@@ -1551,7 +1561,7 @@ model MediaProviderConfig {
   identifier          String
   version             String         @default("v1")
   enabled             Boolean        @default(false)
-  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); only one per org
+  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); at most one per org, DB partial unique index
   credentials         String?        // encrypted
   storageProviderId   String?        // null = LOCAL
   storageRootFolderId String?        // root folder in storage

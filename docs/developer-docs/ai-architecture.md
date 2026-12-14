@@ -153,16 +153,16 @@ In-memory health tracking for every provider. Records success/error counters, co
 
 ### CircuitBreakerService
 
-Per-provider state machine:
+Per-organization, per-provider state machine (keyed by `org + provider`; AI credentials are BYOK, so one org's failure must never pause the provider for others):
 
 ```
-CLOSED ──(5 consecutive failures)──▶ OPEN
+CLOSED ──(5 consecutive outage failures)──▶ OPEN
 OPEN ──(30s cooldown)──▶ HALF_OPEN
 HALF_OPEN ──(success)──▶ CLOSED
 HALF_OPEN ──(failure)──▶ OPEN
 ```
 
-While a breaker is OPEN, `AIModelProvider._withFallback` skips the primary provider and routes to the configured `fallbackProvider`.
+Only provider-outage failures count: `unavailable` (5xx / network) and `timeout`. Account/auth, quota, rate-limit, bad-request, and local errors (e.g. invalid JSON from structured output) never open the breaker. While a breaker is OPEN, `AIModelProvider._withFallback` skips that org's primary provider and routes to the configured `fallbackProvider`.
 
 ### SemanticCacheService (OPT-IN)
 

@@ -185,6 +185,7 @@ describe('AuthMiddleware', () => {
     await middleware.use(req, res, next);
 
     expect((req as any).user).toEqual({ id: 'user-1' });
+    expect((req as any).actorUser).toEqual({ id: 'user-1' });
     expect(next).toHaveBeenCalledTimes(1);
     expect(res.status).not.toHaveBeenCalled();
   });
@@ -194,6 +195,7 @@ describe('AuthMiddleware', () => {
       ok: true,
       context: {
         user: { id: 'user-1' },
+        actor: { id: 'admin-1' },
         org: { id: 'org-1' },
         impersonated: false,
         expiresAt: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
@@ -217,6 +219,7 @@ describe('AuthMiddleware', () => {
       ok: true,
       context: {
         user: { id: 'user-1' },
+        actor: { id: 'admin-1' },
         org: { id: 'org-1' },
         impersonated: false,
         expiresAt: Math.floor(Date.now() / 1000),
@@ -246,6 +249,7 @@ describe('AuthMiddleware', () => {
       ok: true,
       context: {
         user: { id: 'user-1' },
+        actor: { id: 'admin-1' },
         org: { id: 'org-1' },
         impersonated: true,
         expiresAt: Math.floor(Date.now() / 1000),
@@ -258,5 +262,7 @@ describe('AuthMiddleware', () => {
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(res.cookie).not.toHaveBeenCalled();
+    expect((req as any).user).toEqual({ id: 'user-1' });
+    expect((req as any).actorUser).toEqual({ id: 'admin-1' });
   });
 });

@@ -1,4 +1,5 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { lockProviderActivation } from '@postmill-ai/nestjs-libraries/database/prisma/provider-activation.lock';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -122,20 +123,31 @@ export class OrgShortLinkSettingsRepository {
   }
 
   async setActive(orgId: string, identifier: string, version?: string) {
-    await this._orgShortLinkConfig.model.orgShortLinkConfig.updateMany({
-      where: { organizationId: orgId, isActive: true },
-      data: { isActive: false },
-    });
-    const config = await this.getByIdentifier(orgId, identifier);
-    if (!config) throw new Error('Configuration not found');
-    const data: { isActive: true; enabled: true; version?: string } = {
-      isActive: true,
-      enabled: true,
-    };
-    if (version) data.version = version;
-    return this._orgShortLinkConfig.model.orgShortLinkConfig.update({
-      where: { id: config.id, organizationId: orgId },
-      data,
+    return this._transaction.model.$transaction(async (tx) => {
+      // Serialize per-org activations (see lockProviderActivation) so the
+      // target read, clear, and set are one atomic step. Reading the target
+      // inside the transaction also means a concurrently deleted target aborts
+      // the transaction, restoring the previously active row instead of
+      // clearing it.
+      await lockProviderActivation(tx, orgId);
+      const config = await tx.orgShortLinkConfig.findFirst({
+        where: { organizationId: orgId, identifier },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!config) throw new Error('Configuration not found');
+      const data: { isActive: true; enabled: true; version?: string } = {
+        isActive: true,
+        enabled: true,
+      };
+      if (version) data.version = version;
+      await tx.orgShortLinkConfig.updateMany({
+        where: { organizationId: orgId, isActive: true },
+        data: { isActive: false },
+      });
+      return tx.orgShortLinkConfig.update({
+        where: { id: config.id, organizationId: orgId },
+        data,
+      });
     });
   }
 

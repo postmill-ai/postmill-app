@@ -11,6 +11,7 @@ import { OrgPortabilityRepository } from './org-portability.repository';
 import { OrgPortabilityService } from './org-portability.service';
 import { OrgImportRepository } from './org-import.repository';
 import { OrgImportService } from './org-import.service';
+import { readOrgArchiveManifest } from './org-import-archive';
 import { createOrgArchiveKey, wrapOrgArchiveKey } from './org-portability.crypto';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 
@@ -189,6 +190,35 @@ describe('organization portability across two deployments', () => {
           metadata: { mime: 'image/png' },
         },
       });
+      const trashedFile = await source.file.create({
+        data: {
+          organizationId: sourceOrg.id,
+          folderId: folder.id,
+          name: 'trashed.png',
+          path: path.join(sourceStorage, 'trashed.png'),
+          fileSize: 10,
+          metadata: { mime: 'image/png' },
+          deletedAt: new Date(),
+        },
+      });
+      const submissionFile = await source.file.create({
+        data: {
+          organizationId: sourceOrg.id,
+          folderId: folder.id,
+          name: 'submission-render.mp4',
+          path: path.join(sourceStorage, 'submission-render.mp4'),
+          fileSize: 10,
+          metadata: { mime: 'video/mp4', internal: 'design-submission' },
+        },
+      });
+      await source.fileUsageEvent.createMany({
+        data: [
+          { organizationId: sourceOrg.id, fileId: presentFile.id, action: 'insert', actionId: 'usage-present' },
+          { organizationId: sourceOrg.id, fileId: missingFile.id, action: 'insert', actionId: 'usage-missing' },
+          { organizationId: sourceOrg.id, fileId: trashedFile.id, action: 'insert', actionId: 'usage-trashed' },
+          { organizationId: sourceOrg.id, fileId: submissionFile.id, action: 'insert', actionId: 'usage-submission' },
+        ],
+      });
       const sourceFont = path.join(sourceStorage, 'brand-font.ttf');
       const sourceFontUrl = 'https://cdn.example.test/brand-font.ttf?signature=secret';
       const missingFont = path.join(sourceStorage, 'missing-font.ttf');
@@ -209,7 +239,7 @@ describe('organization portability across two deployments', () => {
         data: {
           organizationId: sourceOrg.id,
           createdById: formerMember.id,
-          previewFileId: missingFile.id,
+          previewFileId: trashedFile.id,
           name: 'Portable design',
           doc: {
             outputs: [{
@@ -262,6 +292,26 @@ describe('organization portability across two deployments', () => {
         where: { userId: sourceMember.id },
         data: { pictureId: missingFile.id, avatarUrl: missingAsset },
       });
+      await source.templateStoreSubmission.create({
+        data: {
+          organizationId: sourceOrg.id,
+          designId: sourceDesign.id,
+          submittedByUserId: sourceOwner.id,
+          sourceName: 'Portable design',
+          sourceDoc: { version: 1, mode: 'image', outputs: [] },
+          metadataJson: JSON.stringify({ name: 'Portable design' }),
+          sellerAgreementVersion: 'agreement-1',
+          idempotencyKey: randomUUID(),
+          mode: 'image',
+          // A source-instance job that must not resume on the destination.
+          status: 'ready',
+          archivePath: sourceAsset,
+          archiveSha256: 'a'.repeat(64),
+          archiveBytes: 20,
+          nextAttemptAt: new Date(Date.now() - 60_000),
+          expiresAt: new Date(Date.now() + 7 * 24 * 3_600_000),
+        },
+      });
 
       const sourceRepository = new OrgPortabilityRepository(source as unknown as PrismaService);
       const sourceFileAdapter = localAdapter(sourceStorage, [missingAsset, missingFont]);
@@ -294,6 +344,7 @@ describe('organization portability across two deployments', () => {
       const archive = readFileSync(completedExport.spoolPath);
       expect(archive.toString('utf8')).not.toContain('access-token');
       expect(archive.toString('utf8')).not.toContain('client-secret');
+      expect(readOrgArchiveManifest(completedExport.spoolPath).domains.TemplateStoreSubmission).toBeUndefined();
 
       process.env.ENCRYPTION_KEY = 'destination-encryption-key-with-32-bytes';
       process.env.JWT_SECRET = 'destination-jwt-secret';
@@ -335,6 +386,10 @@ describe('organization portability across two deployments', () => {
       const validated = await importer.getJob(destinationOrg.id, destinationOwner.id, upload.id);
       expect(validated.status).toBe('ready');
       expect(validated.progress.missingAssets).toBe(2);
+      // Trash and Template Store submission renders are excluded from both the File domain and
+      // the asset inventory; only the present and byte-less live files remain.
+      expect(validated.progress.counts.File).toBe(2);
+      expect(validated.progress.counts.FileUsageEvent).toBe(2);
       const validationEventIds = inngest.send.mock.calls
         .map(([event]) => event)
         .filter((event) => event.name === 'org/portability.import')
@@ -378,6 +433,11 @@ describe('organization portability across two deployments', () => {
       expect(importedWebhook.integrations.map((row: any) => row.id)).toEqual([importedIntegration.id]);
 
       expect(await destination.file.count({ where: { organizationId: destinationOrg.id } })).toBe(1);
+      const importedUsage = await destination.fileUsageEvent.findMany({
+        where: { organizationId: destinationOrg.id },
+      });
+      expect(importedUsage).toHaveLength(1);
+      expect(importedUsage[0]).toMatchObject({ fileId: expect.any(String), actionId: 'usage-present' });
       const importedFile = await destination.file.findFirst({ where: { organizationId: destinationOrg.id } });
       expect(importedFile.path.startsWith(destinationStorage)).toBe(true);
       expect(importedFile.thumbnail).toBeNull();
@@ -430,6 +490,8 @@ describe('organization portability across two deployments', () => {
       expect(importedJob.status).toBe('completed');
       expect(importedJob.archiveKeyCiphertext).toBeNull();
       expect(importedJob.spoolPath).toBeNull();
+      expect(await destination.templateStoreSubmission.count({ where: { organizationId: destinationOrg.id } })).toBe(0);
+      expect(inngest.send.mock.calls.map(([event]) => event.name)).not.toContain('template-store/submit');
       expect(organizations.inviteTeamMember).toHaveBeenCalledTimes(2);
       expect(importedJob.progress.invitations).toEqual({ sent: 2, skipped: [] });
 

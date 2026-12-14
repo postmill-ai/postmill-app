@@ -684,6 +684,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
     getPostRootsByGroup: vi.fn(),
+    getCampaignDrafts: vi.fn().mockResolvedValue([]),
     getTags: vi.fn().mockResolvedValue([]),
     hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
     updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
@@ -1160,6 +1161,51 @@ describe('draft completeness guards', () => {
 
     expect(body.date).toBeUndefined();
     expect(body.posts[0].integration).toBeUndefined();
+  });
+
+  it('flattens every nested follow-up in order with content, media and delay', () => {
+    const { service } = makePostsService();
+    const body = service.buildCreateDtoFromPost({
+      content: 'Root message',
+      image: '[{"id":"media-root","path":"root.png"}]',
+      delay: 0,
+      settings: '{}',
+      integration: { id: 'channel-1' },
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      childrenPost: [
+        {
+          content: 'Second message',
+          image: '[{"id":"media-2","path":"second.png"}]',
+          delay: 5,
+          childrenPost: [
+            {
+              content: 'Third message',
+              image: '[]',
+              delay: 10,
+              childrenPost: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(body.posts[0].value).toEqual([
+      {
+        content: 'Root message',
+        image: [{ id: 'media-root', path: 'root.png' }],
+        delay: 0,
+      },
+      {
+        content: 'Second message',
+        image: [{ id: 'media-2', path: 'second.png' }],
+        delay: 5,
+      },
+      {
+        content: 'Third message',
+        image: [],
+        delay: 10,
+      },
+    ]);
   });
 });
 
@@ -1691,6 +1737,86 @@ describe('bulkCreate — per-provider validation + media_url import', () => {
     expect(createSpy).not.toHaveBeenCalled();
     expect(rows[0].success).toBe(false);
     expect(rows[0].error).toMatch(/image or video/);
+  });
+
+  it.each([
+    ['https://example.com/clip.mov', 'https://cdn.example/clip.mov', 'video'],
+    ['https://example.com/clip.webm', 'https://cdn.example/clip.webm', 'video'],
+    ['https://example.com/image.avif', 'https://cdn.example/image.avif', 'image'],
+    ['https://example.com/cover.tiff', 'https://cdn.example/cover.tiff', 'image'],
+  ])(
+    'rejects the non-postable media_url %s with a row error and removes the import',
+    async (mediaUrl, storedPath, type) => {
+      const importFromUrl = vi
+        .fn()
+        .mockResolvedValue({ id: 'file-3', path: storedPath, type });
+      const deleteFile = vi.fn().mockResolvedValue(undefined);
+      const { service, createSpy } = setup({ importFromUrl, deleteFile });
+
+      const { rows } = await service.bulkCreate('org-1', {
+        rows: [{ content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl }],
+      } as any);
+
+      expect(deleteFile).toHaveBeenCalledWith('org-1', 'file-3');
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(rows[0].success).toBe(false);
+      expect(rows[0].error).toMatch(/supported image or video/);
+      expect(rows[0].error).toContain('mp4');
+    },
+  );
+
+  it.each([
+    ['https://example.com/CLIP.MP4', 'https://cdn.example/CLIP.MP4'],
+    ['https://example.com/PHOTO.JPG', 'https://cdn.example/PHOTO.JPG'],
+  ])('accepts the postable media_url %s case-insensitively', async (mediaUrl, storedPath) => {
+    const importFromUrl = vi
+      .fn()
+      .mockResolvedValue({ id: 'file-4', path: storedPath, type: 'image' });
+    const { service, createSpy } = setup({ importFromUrl });
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [{ content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl }],
+    } as any);
+
+    expect(importFromUrl).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ url: mediaUrl }),
+    );
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(rows[0].success).toBe(true);
+  });
+
+  it('accepts a media_url without a file extension when the stored file is postable', async () => {
+    const importFromUrl = vi
+      .fn()
+      .mockResolvedValue({ id: 'file-6', path: 'https://cdn.example/uploads/abc.jpg', type: 'image' });
+    const { service, createSpy } = setup({ importFromUrl });
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [
+        { content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl: 'https://images.example.com/photo?id=42' },
+      ],
+    } as any);
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(rows[0].success).toBe(true);
+  });
+
+  it('rejects an imported file whose sniffed stored extension is not postable', async () => {
+    const importFromUrl = vi
+      .fn()
+      .mockResolvedValue({ id: 'file-5', path: 'https://cdn.example/mislabeled.mov', type: 'video' });
+    const deleteFile = vi.fn().mockResolvedValue(undefined);
+    const { service, createSpy } = setup({ importFromUrl, deleteFile });
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [{ content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl: 'https://example.com/mislabeled.png' }],
+    } as any);
+
+    expect(deleteFile).toHaveBeenCalledWith('org-1', 'file-5');
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(rows[0].success).toBe(false);
+    expect(rows[0].error).toMatch(/supported image or video/);
   });
 
   it('removes the imported media when every channel in the row fails validation', async () => {
@@ -2614,6 +2740,59 @@ describe('getPostsByGroup', () => {
       picture: 'picture.png',
       profile: 'profile',
     });
+  });
+});
+
+describe('getCampaignDrafts', () => {
+  it('rebuilds nested draft threads and exposes only each thread root', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getCampaignDrafts.mockResolvedValue([
+      {
+        id: 'root-1',
+        parentPostId: null,
+        group: 'group-1',
+        content: 'Root',
+        image: '[]',
+        delay: 0,
+      },
+      {
+        id: 'child-1',
+        parentPostId: 'root-1',
+        group: 'group-1',
+        content: 'Second',
+        image: '[]',
+        delay: 5,
+      },
+      {
+        id: 'child-2',
+        parentPostId: 'child-1',
+        group: 'group-1',
+        content: 'Third',
+        image: '[]',
+        delay: 10,
+      },
+      {
+        id: 'root-2',
+        parentPostId: null,
+        group: 'group-2',
+        content: 'Other draft',
+        image: '[]',
+        delay: 0,
+      },
+    ]);
+
+    const result = await service.getCampaignDrafts('org-1', 'campaign-1');
+
+    expect(Object.keys(result)).toEqual(['group-1', 'group-2']);
+    expect(result['group-1']).toHaveLength(1);
+    expect(result['group-1'][0].id).toBe('root-1');
+    expect(result['group-1'][0].childrenPost.map((post: any) => post.id)).toEqual([
+      'child-1',
+    ]);
+    expect(result['group-1'][0].childrenPost[0].childrenPost.map((post: any) => post.id)).toEqual([
+      'child-2',
+    ]);
+    expect(result['group-2'].map((post: any) => post.id)).toEqual(['root-2']);
   });
 });
 

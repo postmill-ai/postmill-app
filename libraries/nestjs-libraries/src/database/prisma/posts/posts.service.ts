@@ -68,6 +68,10 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasPostableMediaExtension,
+  POSTABLE_MEDIA_EXTENSIONS,
+} from '@postmill-ai/helpers/upload-limits.client';
 import { stripLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
 import { validate } from 'class-validator';
@@ -1809,11 +1813,35 @@ export class PostsService {
 
   async getCampaignDrafts(orgId: string, campaignId: string) {
     const drafts = await this._postRepository.getCampaignDrafts(campaignId, orgId);
-    const grouped: Record<string, typeof drafts> = {};
+
+    // The repository returns the whole thread so copy can preserve follow-ups.
+    // Rebuild the parentPostId chain into nested children and expose only the
+    // roots here — the campaign drafts list treats one root as one draft.
+    const childrenByParent = new Map<string, typeof drafts>();
+    const roots: typeof drafts = [];
     for (const draft of drafts) {
-      const key = draft.group || 'Uncategorized';
+      if (!draft.parentPostId) {
+        roots.push(draft);
+        continue;
+      }
+      const siblings = childrenByParent.get(draft.parentPostId);
+      if (siblings) {
+        siblings.push(draft);
+      } else {
+        childrenByParent.set(draft.parentPostId, [draft]);
+      }
+    }
+
+    const withThread = (draft: (typeof drafts)[number]): any => ({
+      ...draft,
+      childrenPost: (childrenByParent.get(draft.id) || []).map(withThread),
+    });
+
+    const grouped: Record<string, typeof drafts> = {};
+    for (const root of roots) {
+      const key = root.group || 'Uncategorized';
       if (!grouped[key]) grouped[key] = [];
-      grouped[key].push(draft);
+      grouped[key].push(withThread(root));
     }
     return grouped;
   }
@@ -1972,25 +2000,22 @@ export class PostsService {
     // Post.settings and Post.image are JSON strings in the DB — parse them
     // before handing them back to createOrUpdatePost, which stringifies again.
     const settings = this._parsePostJson(post.settings, {});
-    const image = this._parsePostJson(post.image, []);
-    const values = [
-      {
-        content: post.content || '',
-        image,
-        delay: post.delay || 0,
-      },
-    ];
+    const values: Array<{ content: string; image: any; delay: number }> = [];
 
-    // Preserve direct thread children if they were loaded (best-effort).
-    if (Array.isArray(post.childrenPost)) {
-      for (const child of post.childrenPost) {
-        values.push({
-          content: child.content || '',
-          image: this._parsePostJson(child.image, []),
-          delay: child.delay || 0,
-        });
+    // Flatten the whole parentPostId chain. createOrUpdatePost recreates the
+    // thread by chaining one row per value, so every follow-up must be present
+    // in order or the clone silently truncates.
+    const appendValues = (threadPost: any) => {
+      values.push({
+        content: threadPost.content || '',
+        image: this._parsePostJson(threadPost.image, []),
+        delay: threadPost.delay || 0,
+      });
+      for (const child of threadPost.childrenPost || []) {
+        appendValues(child);
       }
-    }
+    };
+    appendValues(post);
 
     return {
       type: 'draft',
@@ -2646,11 +2671,18 @@ export class PostsService {
     return { rows: results };
   }
 
+  /** Supported bulk-import media types, shared with the composer and API. */
+  private _unsupportedBulkMediaMessage(): string {
+    return `media_url must point to a supported image or video (${POSTABLE_MEDIA_EXTENSIONS.join(
+      ', ',
+    )})`;
+  }
+
   /**
    * Download a bulk-import `media_url` into the org's media library via the
    * shared `FileService.importFromUrl` path (safeFetch, 512 MB cap, MIME
-   * allow-list, storage quota). Posts take images/video only, so an imported
-   * audio file is removed again and rejected.
+   * allow-list, storage quota). Posts take only the provider-supported
+   * image/video subset, so anything else is removed again and rejected.
    */
   private async _importBulkMedia(
     orgId: string,
@@ -2671,9 +2703,14 @@ export class PostsService {
         `Could not import media_url: ${this._errorText(err)}`,
       );
     }
-    if (file.type !== 'image' && file.type !== 'video') {
+    // The upload pipe rewrites the stored filename to the sniffed extension,
+    // so this also catches a `.png` URL whose bytes are a `.mov`/audio file.
+    if (
+      (file.type !== 'image' && file.type !== 'video') ||
+      !hasPostableMediaExtension(file.path)
+    ) {
       await this._fileService.deleteFile(orgId, file.id).catch(() => undefined);
-      throw new BadRequestException('media_url must point to an image or video');
+      throw new BadRequestException(this._unsupportedBulkMediaMessage());
     }
     return { id: file.id, path: file.path };
   }

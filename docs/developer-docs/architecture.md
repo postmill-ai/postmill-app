@@ -121,7 +121,7 @@ See [Frontend Conventions](./frontend-conventions.md) for the full policy.
 4. `PostActivity` resolves the provider through `IntegrationManager` and calls `provider.post()`.
 5. After a successful publish:
    - **Internal plugs** (`@PostPlug`) execute (one-shot post-publish actions, e.g. "have another account repost this").
-   - If `settings.firstComment` is set and the provider supports it (gated via `providerCapabilities.firstComment`), the workflow posts a first comment. This is **idempotent** — it records `firstCommentPostedAt` so retries cannot double-post. Failure is **non-fatal** (the post stays published).
+   - If `settings.firstComment` is set and the provider supports it (gated via `providerCapabilities.firstComment`), the workflow posts a first comment. This is **idempotent per occurrence** — it records `firstCommentPostedAt` plus the occurrence in `firstCommentOccurrenceDate`, so retries of the same occurrence cannot double-post while each recurrence still gets its own comment. Failure is **non-fatal** (the post stays published).
 6. Webhooks fire for `post.published` events.
 
 ## How analytics works

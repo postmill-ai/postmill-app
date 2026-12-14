@@ -45,7 +45,7 @@ Two credential types are accepted:
 
 API keys are per-user, per-org. The resolved org and user's role are attached to the request, so RBAC and billing gates still apply. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`.
 
 ## Rate limiting
 
@@ -123,9 +123,9 @@ Base: `/public/v1`
 | GET | `/public/v1/integrations` | List connected integrations |
 | DELETE | `/public/v1/integrations/:id` | Delete a channel integration |
 | GET | `/public/v1/integration-settings/:id` | Get integration rules, max length, settings schema, tools |
-| GET | `/public/v1/social/:integration` | Get OAuth authorization URL for a provider |
+| GET | `/public/v1/social/:integration` | Start a channel connection: the OAuth URL, or the connect state for direct providers |
 | POST | `/public/v1/integration-trigger/:id` | Trigger a dynamic provider tool |
-| GET | `/public/v1/is-connected` | Check whether the org has any active integration |
+| GET | `/public/v1/is-connected` | Check whether the org has at least one active integration (not deleted, not disabled, finished connecting, and not needing reauthentication) |
 
 `GET /public/v1/social/:integration` requires an explicit provider version:
 
@@ -133,6 +133,8 @@ Base: `/public/v1`
 - Or pass `?version=v1` with a bare provider id.
 - A bare id without a version is rejected.
 - An unknown or retired version returns `404` or `410`.
+
+Direct-credential providers (for example Bluesky) have no developer app, so this endpoint doesn't need org or environment app credentials for them. For these providers `url` is not a link: it is the connect `state`, which the dashboard's credential form submits with the account credentials. A provider that needs app credentials and has none returns `409` with `reason: "not_configured"`.
 
 ## Analytics
 
@@ -328,7 +330,7 @@ Used during OAuth callbacks and public provider-page connection.
 Common status codes:
 
 - `400` — Validation error, missing fields, or malformed dates.
-- `401` — Missing or invalid API key/OAuth token, or no active subscription.
+- `401` — Missing or invalid API key/OAuth token, or no live subscription.
 - `403` — Insufficient OAuth scope or RBAC permission.
 - `404` — Unknown resource.
 - `409` — Idempotency conflict.

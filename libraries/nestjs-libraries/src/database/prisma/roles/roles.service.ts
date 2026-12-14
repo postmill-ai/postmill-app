@@ -255,14 +255,19 @@ export class RolesService {
   private async _assertNotLastOwnerDemotion(
     orgId: string,
     targetUserId: string,
-    targetRole: { id: string }
+    targetRole: { id: string; key?: string; isSystem?: boolean }
   ) {
-    const ownerRoleId = await this._repository.getOwnerRoleId();
-    if (!ownerRoleId || targetRole.id === ownerRoleId) {
+    if (targetRole.isSystem && targetRole.key === 'owner') {
       return; // assigning the owner role can never strand the org
     }
     const membership = await this._repository.getMemberRoleId(orgId, targetUserId);
-    if (membership?.roleId !== ownerRoleId) {
+    if (!membership?.roleId) {
+      return;
+    }
+    // Compare against every system owner role id: a duplicated owner template
+    // role (pre-reconciliation) must not let a real Owner slip past the guard.
+    const ownerRoleIds = await this._repository.getOwnerRoleIds();
+    if (!ownerRoleIds.includes(membership.roleId)) {
       return;
     }
     const owners = await this._repository.countOwners(orgId);

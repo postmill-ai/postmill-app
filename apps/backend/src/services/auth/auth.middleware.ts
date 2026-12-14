@@ -52,6 +52,8 @@ export class AuthMiddleware implements NestMiddleware {
         if (NO_WORKSPACE_ROUTES.has(req.path)) {
           // @ts-expect-error
           req.user = result.user;
+          // @ts-expect-error
+          req.actorUser = result.user;
           next();
           return;
         }
@@ -66,10 +68,12 @@ export class AuthMiddleware implements NestMiddleware {
       throw new HttpForbiddenException();
     }
 
-    const { user, org, impersonated } = result.context;
+    const { user, actor, org, impersonated } = result.context;
 
     // @ts-expect-error
     req.user = user;
+    // @ts-expect-error
+    req.actorUser = actor;
     // @ts-expect-error
     req.org = org;
 

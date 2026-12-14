@@ -161,6 +161,7 @@ describe('sanitizeProviderSettings', () => {
       firstCommentId: 'comment-123',
       firstCommentReleaseURL: 'https://x.com/acme/status/1#comment-123',
       firstCommentPostedAt: '2099-02-01T12:01:00.000Z',
+      firstCommentOccurrenceDate: '2099-02-01T12:00:00.000Z',
     };
 
     for (const identifier of ['x', 'instagram', 'mastodon']) {

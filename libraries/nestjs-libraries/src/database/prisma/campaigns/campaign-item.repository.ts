@@ -104,13 +104,16 @@ export class CampaignItemRepository {
   }
 
   // ── POST special-case (Post.campaignId) ──
+  // `deletedAt: null` keeps soft-deleted posts read-only: normal post and
+  // campaign reads exclude them, so tagging must not resurrect one. The
+  // returned `count` is the ownership/existence signal for the service.
   async setPostCampaign(
     organizationId: string,
     postId: string,
     campaignId: string | null
   ) {
     return this._post.model.post.updateMany({
-      where: { id: postId, organizationId },
+      where: { id: postId, organizationId, deletedAt: null },
       data: { campaignId },
     });
   }

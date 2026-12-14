@@ -15,6 +15,48 @@ const s256Challenge = (verifier: string) =>
 const REDIRECT_URI = 'https://store.example.com/cb';
 const ISSUER = 'https://instance.example.com';
 
+// In-memory stand-in for the InstanceIdentity table, including the DB-level
+// guarantees the migration adds: one row per singleton key (the column defaults
+// to 'instance', so even a caller that omits it collides), and a unique kid.
+// The setImmediate yields make two callers interleave exactly like two replicas
+// that both read an empty table before either insert commits.
+const identityStore = () => {
+  const rows: Array<Record<string, any>> = [];
+  let sequence = 0;
+  const singletonKey = (row: Record<string, any>) => row.singletonKey ?? 'instance';
+  return {
+    rows,
+    async getIdentity() {
+      await new Promise((resolve) => setImmediate(resolve));
+      return (
+        [...rows].sort(
+          (a, b) =>
+            a.createdAt.getTime() - b.createdAt.getTime() ||
+            String(a.id).localeCompare(String(b.id))
+        )[0] ?? null
+      );
+    },
+    async createIdentity(data: Record<string, any>) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (rows.some((row) => singletonKey(row) === singletonKey(data))) {
+        throw new Error(
+          'Unique constraint failed on the fields: (`singletonKey`)'
+        );
+      }
+      if (rows.some((row) => row.kid === data.kid)) {
+        throw new Error('Unique constraint failed on the fields: (`kid`)');
+      }
+      const row = {
+        ...data,
+        id: `identity-${++sequence}`,
+        createdAt: new Date(Date.now() + sequence),
+      };
+      rows.push(row);
+      return row;
+    },
+  };
+};
+
 const makeGrant = (overrides: Record<string, unknown> = {}) => ({
   id: 'grant-1',
   userId: 'user-1',
@@ -92,6 +134,9 @@ describe('FederationService (Postmill ID)', () => {
       expect(repository.createIdentity).toHaveBeenCalledOnce();
       const stored = repository.createIdentity.mock.calls[0][0];
       expect(stored.privateKeyEnc).toMatch(/^enc:/);
+      // The singleton key is what makes concurrent first use collide; the random
+      // row id and per-key kid never did.
+      expect(stored.singletonKey).toBe('instance');
       expect(stored.kid).toMatch(/^[0-9a-f]{16}$/);
       expect(jwks.keys).toHaveLength(1);
       expect(jwks.keys[0]).toMatchObject({
@@ -150,6 +195,75 @@ describe('FederationService (Postmill ID)', () => {
       await expect(service.getJwks()).rejects.toThrow('db down');
       // One create attempt only — no retry loop, no stack growth.
       expect(repository.createIdentity).toHaveBeenCalledTimes(1);
+    });
+
+    // Regression guard for the divergent-signing-key bug: independent random row
+    // ids + a kid unique per generated key meant two empty-table inserts both
+    // succeeded, so the catch-based winner reread never ran.
+    describe('concurrent first use', () => {
+      const useStore = () => {
+        const store = identityStore();
+        repository.getIdentity.mockImplementation(() => store.getIdentity());
+        repository.createIdentity.mockImplementation((data: any) =>
+          store.createIdentity(data)
+        );
+        return store;
+      };
+
+      const replica = () =>
+        new FederationService(repository, encryption, designService);
+
+      it('converges two replicas racing their first JWKS on one identity', async () => {
+        const store = useStore();
+
+        const jwks = await Promise.all([replica().getJwks(), replica().getJwks()]);
+
+        expect(jwks[0].keys[0].kid).toBe(jwks[1].keys[0].kid);
+        expect(store.rows).toHaveLength(1);
+        // The loser adopted the winner's row through the constraint, it did not
+        // overwrite the cache with its own generated key.
+        expect(jwks[0].keys[0].kid).toBe(store.rows[0].kid);
+      });
+
+      it('converges two concurrent first requests inside one replica', async () => {
+        const store = useStore();
+        const jwks = await Promise.all([service.getJwks(), service.getJwks()]);
+
+        expect(jwks[0].keys[0].kid).toBe(jwks[1].keys[0].kid);
+        expect(store.rows).toHaveLength(1);
+      });
+
+      it('signs id_tokens with a kid every replica advertises', async () => {
+        const store = useStore();
+        repository.findByCode.mockResolvedValue(makeGrant());
+
+        const token = await replica().exchangeCode(
+          'the-code',
+          REDIRECT_URI,
+          'verifier-1'
+        );
+        const jwks = await replica().getJwks();
+
+        const header = JSON.parse(
+          Buffer.from(token.id_token.split('.')[0], 'base64url').toString()
+        ) as { kid: string };
+        expect(header.kid).toBe(jwks.keys[0].kid);
+        expect(store.rows).toHaveLength(1);
+        expect(
+          verify(
+            token.id_token,
+            crypto.createPublicKey({
+              key: {
+                kty: jwks.keys[0].kty,
+                n: jwks.keys[0].n,
+                e: jwks.keys[0].e,
+              },
+              format: 'jwk',
+            }),
+            { algorithms: ['RS256'], audience: FEDERATION_AUDIENCE, issuer: ISSUER }
+          )
+        ).toMatchObject({ sub: 'user-1' });
+      });
     });
   });
 

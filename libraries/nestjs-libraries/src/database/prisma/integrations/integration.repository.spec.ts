@@ -4,9 +4,15 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function () {
     return { model: {} };
   }),
+  PrismaTransaction: vi.fn(function () {
+    return { model: {} };
+  }),
 }));
 
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { IntegrationRepository } from './integration.repository';
 
 describe('IntegrationRepository', () => {
@@ -14,12 +20,14 @@ describe('IntegrationRepository', () => {
   let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
   let mockPosts: Record<string, ReturnType<typeof vi.fn>>;
   let mockPlugs: Record<string, ReturnType<typeof vi.fn>>;
+  let transactionRepo: { model: Record<string, ReturnType<typeof vi.fn>> };
 
   beforeEach(() => {
     vi.clearAllMocks();
 
     mockIntegration = {
       findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
       update: vi.fn().mockResolvedValue({ id: 'int-1' }),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -45,11 +53,19 @@ describe('IntegrationRepository', () => {
     const mentionsRepo = new (PrismaRepository as any)();
     mentionsRepo.model = { mentions: {} };
 
+    transactionRepo = new (PrismaTransaction as any)();
+    transactionRepo.model = {
+      $transaction: vi.fn(async (work: (tx: any) => unknown) =>
+        work({ integration: mockIntegration, post: mockPosts })
+      ),
+    };
+
     repository = new IntegrationRepository(
       integrationRepo,
       postsRepo,
       plugsRepo,
-      mentionsRepo
+      mentionsRepo,
+      transactionRepo as any
     );
   });
 
@@ -82,6 +98,40 @@ describe('IntegrationRepository', () => {
       });
 
       expect(mockPosts.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('runs the duplicate lookup and every write in one transaction', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'internal-1',
+        name: 'Revived',
+      });
+
+      expect(transactionRepo.model.$transaction).toHaveBeenCalledTimes(1);
+      // Within the callback: findExisting → post soft-delete → duplicate update → revival.
+      expect(mockIntegration.findUnique).toHaveBeenCalledTimes(1);
+      expect(mockPosts.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('propagates a failed replacement update after the destructive writes so the transaction rolls back', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
+      mockIntegration.update
+        .mockResolvedValueOnce({ id: 'existing-id' })
+        .mockRejectedValueOnce(new Error('replacement update failed'));
+
+      await expect(
+        repository.updateIntegration('int-1', {
+          organizationId: 'org-1',
+          internalId: 'internal-1',
+          name: 'Revived',
+        })
+      ).rejects.toThrow('replacement update failed');
+
+      expect(mockPosts.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.update).toHaveBeenCalledTimes(2);
     });
 
     it('scopes both the duplicate soft-delete and the revival update by organizationId', async () => {
@@ -325,6 +375,31 @@ describe('IntegrationRepository', () => {
         },
         orderBy: { id: 'asc' },
       });
+    });
+  });
+
+  describe('hasActiveIntegration', () => {
+    it('scopes the probe to the organization and usable channel state', async () => {
+      mockIntegration.findFirst.mockResolvedValue({ id: 'int-1' });
+
+      await expect(repository.hasActiveIntegration('org-1')).resolves.toBe(true);
+
+      expect(mockIntegration.findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          disabled: false,
+          refreshNeeded: false,
+          inBetweenSteps: false,
+        },
+        select: { id: true },
+      });
+    });
+
+    it('returns false when no channel matches', async () => {
+      mockIntegration.findFirst.mockResolvedValue(null);
+
+      await expect(repository.hasActiveIntegration('org-1')).resolves.toBe(false);
     });
   });
 

@@ -53,6 +53,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   set `validateRedirects` so every manually followed hop is validated through the
   same channel dispatcher and strips credential headers when a hop leaves the
   original origin. `safeFetch` remains the requirement for other user URLs.
+- IPv6 literals are normalized before classification: IPv4-mapped (`::ffff:0:0/96`,
+  including the hexadecimal spelling WHATWG URL normalization produces),
+  IPv4-compatible (`::/96`), and the NAT64 well-known prefix (`64:ff9b::/96`)
+  addresses apply the embedded IPv4 private/loopback/link-local/reserved policy at
+  both `isSafePublicHttpsUrl` and the dispatcher's literal and DNS checks.
 - Timeouts: default 30 s (`OUTBOUND_HTTP_TIMEOUT_MS`), webhooks 10 s
   (`WEBHOOK_TIMEOUT_MS`), per-call `timeoutMs` capped at 300 s. `timeoutMs: 0` together with
   a caller `signal` disables the built-in timer; it is only for a streaming caller that
@@ -138,7 +143,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - `id_token`s for first-party SSO are **RS256** with the auto-generated instance key
   (`InstanceIdentity` table, private PEM encrypted via `EncryptionService`) — never
-  the HS256 `JWT_SECRET` session key, and never shared between instances.
+  the HS256 `JWT_SECRET` session key. The table is a **singleton per deployment**:
+  every insert carries the fixed `singletonKey` (`instance`), so replicas racing
+  their first use collide on the unique index and converge on one persisted identity
+  instead of persisting divergent keys; every replica then advertises that kid over
+  JWKS. Separate deployments never share a key.
   Enforcement: `libraries/nestjs-libraries/src/database/prisma/federation/federation.service.ts`.
 - There is **no client registration**: the audience is fixed
   (`postmill-template-store`) and codes are only sent to redirect URIs on the
@@ -322,12 +331,14 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `NEXT_PUBLIC_EPURE_DSN` are public ingest keys, never PATs; unset/invalid means Sentry-only. Roll back
   by unsetting both and redeploying. The Epure origin is separately allowlisted in frontend CSP.
 - Capture is disabled at source where possible; the scrubber is the backstop:
-  `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`).
-  Enforcement points: `SENSITIVE_FIELDS` set (:8-13) redacting headers/cookies/body
-  fields via `beforeSend` / `beforeSendTransaction` (:158-164) and `beforeBreadcrumb`
-  (:166-176); `user.email`/`user.username` always `[REDACTED]` (:95-100); Inngest
-  request bodies dropped (:89-92); `openAIIntegration({ recordInputs: false,
-  recordOutputs: false })` (:146-149).
+  `initializeSentry` (`libraries/nestjs-libraries/src/sentry/initialize.sentry.ts`) wires
+  the helpers in `sentry-scrubber.ts` into `beforeSend` / `beforeSendTransaction`
+  (:78-88) and `beforeBreadcrumb` (:90-100), and sets `openAIIntegration({ recordInputs:
+  false, recordOutputs: false })` (:66-69). Enforcement points in
+  `sentry-scrubber.ts`: the `SENSITIVE_FIELDS` set (:4-9) redacts header, cookie, body,
+  extra and breadcrumb-data keys, matched case-insensitively (`isSensitiveField`,
+  :13-14) because Sentry stores Node's lowercased header names; `user.email`/`user.username`
+  always `[REDACTED]` (:87-92); Inngest request bodies dropped (:82-84).
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
@@ -428,9 +439,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - In-flight archive keys exist only as `EncryptionService` ciphertext and are cleared on
   completion, failure, or expiry. Archives are mode-0600 files in `ORG_PORTABILITY_SPOOL_DIR`
   (default `${TMPDIR}/postmill-org-archives`, re-chmod-ed to 0700 on every use via `ensureOrgSpoolDir`), never public `/uploads` or public buckets; hourly
-  cleanup removes expired archives. The manifest authenticates each domain's exact NDJSON SHA-256
+  cleanup removes expired archives and any unreferenced spool file older than 24 hours, and
+  organization or owner deletion removes their archives after the transaction commits. The manifest authenticates each domain's exact NDJSON SHA-256
   as well as the asset inventory. Missing source objects are explicitly marked in the manifest.
-- Billing entitlements, passwords, sessions, API keys, OAuth grants, and runtime state are excluded.
+- Billing entitlements, passwords, sessions, API keys, OAuth grants, and runtime state (including
+  Template Store submissions) are excluded.
   Signed URL query strings are stripped. Archive/asset limits are configurable positive byte
   counts. The streaming writer has no ZIP64 support, so the archive ceiling is 4 GiB minus 1 MiB
   (4,293,918,720 bytes) and 65,000 entries, including when a larger override is supplied.

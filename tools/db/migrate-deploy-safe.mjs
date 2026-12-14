@@ -13,11 +13,17 @@
  *   - Empty DB (CI / boot-guard)           → deploy applies 0_init + later migrations. No baseline.
  *   - Existing db-push DB (local dev/prod)  → P3005 → auto-baseline 0_init → deploy. One-time, idempotent.
  *   - Already-baselined DB                  → deploy is a no-op (or applies new migrations).
+ *   - P3005 with `--no-baseline`            → exit 1 before any `migrate resolve`. The container
+ *                                             entrypoint passes this: an unattended boot must never
+ *                                             guess that an unknown database is a legacy db-push DB.
  *
- * Used by `pnpm run prisma-migrate-deploy-safe` (pm2-run + CI). The raw
+ * Used by `pnpm run prisma-migrate-deploy-safe` (pm2-run + CI), and by the
+ * production container's entrypoint before it starts serving traffic. The raw
  * `prisma-migrate-deploy` script stays available for explicit use.
  *
- * No external deps — shells out to the pinned prisma CLI.
+ * No external deps — shells out to the pinned prisma CLI. Prefers the Prisma
+ * binary installed in the workspace (the production image has `node_modules/.bin/prisma`
+ * but no pnpm); falls back to `pnpm dlx prisma@6.5.0` in environments without it.
  *
  * ASSUMPTIONS / sharp edges:
  *   - The auto-baseline marks `0_init` as applied WITHOUT verifying the live DB matches it.
@@ -31,15 +37,29 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const SCHEMA = './libraries/nestjs-libraries/src/database/prisma/schema.prisma';
-const PRISMA = ['dlx', 'prisma@6.5.0'];
+// Resolve from the repository root so the script works from any cwd (the
+// container invokes it from /app, but `docker exec` callers may not).
+const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const SCHEMA = join(
+  ROOT,
+  'libraries/nestjs-libraries/src/database/prisma/schema.prisma'
+);
+const LOCAL_PRISMA = join(ROOT, 'node_modules/.bin/prisma');
+const PRISMA_DLX = ['dlx', 'prisma@6.5.0'];
 const BASELINE = '0_init';
+const NO_BASELINE = process.argv.includes('--no-baseline');
 // Generous cap so a large committed migration set can't trip the default 1 MB stdout buffer.
 const MAX_BUFFER = 64 * 1024 * 1024;
 
 function prisma(args, { capture = false } = {}) {
-  return execFileSync('pnpm', [...PRISMA, ...args, '--schema', SCHEMA], {
+  const [command, commandArgs] = existsSync(LOCAL_PRISMA)
+    ? [LOCAL_PRISMA, args]
+    : ['pnpm', [...PRISMA_DLX, ...args]];
+  return execFileSync(command, [...commandArgs, '--schema', SCHEMA], {
     stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit',
     encoding: 'utf8',
     maxBuffer: MAX_BUFFER,
@@ -65,6 +85,16 @@ try {
 
   if (!needsBaseline) {
     console.error('migrate-deploy-safe: deploy failed (not a baseline case).');
+    process.exit(1);
+  }
+
+  if (NO_BASELINE) {
+    console.error(
+      'migrate-deploy-safe: P3005 — the database schema is not empty but has no ' +
+        'migration history. Refusing to baseline automatically (--no-baseline). ' +
+        'Check that DATABASE_URL points at Postmill\'s database; if it does, run ' +
+        '`prisma migrate status` and open an issue with the output before changing anything.'
+    );
     process.exit(1);
   }
 
