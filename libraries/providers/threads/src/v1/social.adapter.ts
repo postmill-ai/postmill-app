@@ -15,7 +15,7 @@ import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import { BadBody, SocialAbstract } from '@postmill-ai/provider-kernel';
 import { capitalize, chunk } from 'lodash';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
@@ -838,11 +838,33 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         url += `&after=${cursor}`;
       }
 
-      const { data, paging } = await (
+      const { data, paging, error } = await (
         await this.fetch(url)
       ).json() as any;
 
-      const comments: SocialCommentDTO[] = (data || []).map((reply: any) => ({
+      // See agents/providers/social.md §7: an empty list is authoritative for
+      // comment reconciliation, so a 2xx error envelope or a body without a
+      // `data` array must throw instead of looking like "no comments".
+      if (error) {
+        const detail = typeof error?.message === 'string' && error.message.trim();
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ data, paging, error }),
+          '{}',
+          detail || 'Threads comment fetch failed'
+        );
+      }
+
+      if (!Array.isArray(data)) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ data, paging }),
+          '{}',
+          'Threads comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = data.map((reply: any) => ({
         platformCommentId: reply.id,
         author: {
           id: reply.id,
