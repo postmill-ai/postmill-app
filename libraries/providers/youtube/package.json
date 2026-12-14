@@ -6,7 +6,9 @@
   "types": "src/index.ts",
   "dependencies": {
     "@postmill-ai/provider-kernel": "workspace:*",
-    "gaxios": "^6.7.1"
+    "gaxios": "^6.7.1",
+    "google-auth-library": "^9.11.0",
+    "googleapis": "^137.1.0"
   },
   "license": "AGPL-3.0",
   "engines": {
