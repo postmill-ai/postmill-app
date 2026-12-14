@@ -191,6 +191,13 @@ export class IntegrationManager {
             return {
               name: p.name,
               identifier: p.identifier,
+              // Normalized platform label (first line of multi-line provider
+              // names, e.g. Instagram's "(Standalone)"/"(Facebook Business)"
+              // suffixes). Mirrors `getSocialProviderCatalog` and the channel
+              // list so every catalog surface carries the same field.
+              providerName: this.getSocialProviderName(p.identifier, {
+                provider: p,
+              }),
               toolTip: p.toolTip,
               editor: p.editor,
               isExternal: !!p.externalUrl,
