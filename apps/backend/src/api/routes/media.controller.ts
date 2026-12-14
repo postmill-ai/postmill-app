@@ -17,7 +17,8 @@ import {
 import { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiTags } from '@nestjs/swagger';
@@ -48,6 +49,7 @@ import { VoiceoverScriptDto } from '@postmill-ai/nestjs-libraries/dtos/ai/voiceo
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AiDefaultsService, DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
@@ -86,7 +88,8 @@ export class MediaController {
     private _stockMediaService: StockMediaService,
     private _brandsService: BrandsService,
     private _videoSegmentTransform: VideoSegmentTransformService,
-    private _designerAssistant: DesignerAssistantService
+    private _designerAssistant: DesignerAssistantService,
+    private _notificationService: NotificationService
   ) {}
 
   @Post('/generate-video')
@@ -314,6 +317,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateImageFromText(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Req() req: Request,
     @Body('prompt') prompt: string
   ) {
@@ -322,7 +326,37 @@ export class MediaController {
       return false;
     }
     const output = (image as { output: string }).output;
-    return this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    const saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    await this._notifyImageSaved(org.id, user.id, saved);
+    return saved;
+  }
+
+  /**
+   * Image generation is synchronous: the image is written to Files before this
+   * response returns, so there is no async media-job completion to notify the
+   * user. The composer closes (and locks) before the request finishes and the
+   * Designer panel's toast dies with the unmounted panel, so record a persistent
+   * in-app notice for the requesting user — pointing them at the saved file.
+   */
+  private async _notifyImageSaved(
+    orgId: string,
+    userId: string,
+    saved: { id: string; path: string; name: string }
+  ): Promise<void> {
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'AI image ready',
+        message: `Your AI image "${saved.name}" was generated and saved to Files.`,
+        link: '/files',
+        metadata: { fileId: saved.id, path: saved.path, operation: 'image' },
+        targetUserIds: [userId],
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(`AI image notification failed: ${(err as Error).message}`);
+    }
   }
 
   @Post('/remove-background')
