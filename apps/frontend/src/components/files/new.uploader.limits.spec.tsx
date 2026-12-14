@@ -178,26 +178,40 @@ afterEach(() => {
   cleanup();
 });
 
+// Every refusal shape `afterRequest`/`useFetch` can hand back to the uploader:
+// 402/406/403 NO_WORKSPACE (entitlement refusals), a plain RBAC 403, a throttled
+// 429 and a server 500. None may replace the limit table with an error envelope.
+const refusedLimitsResponses = [
+  { status: 402, error: 'PAYMENT_REQUIRED' },
+  { status: 403, error: 'NO_WORKSPACE' },
+  { status: 403, error: 'FORBIDDEN' },
+  { status: 406, error: 'TRIAL_FINISH_REQUIRED' },
+  { status: 429, error: 'TOO_MANY_REQUESTS' },
+  { status: 500, error: 'INTERNAL_SERVER_ERROR' },
+] as const;
+
 describe('useUppyUploader /files/limits handling', () => {
-  it('keeps the safe defaults when the limits response is refused', async () => {
-    h.fetch = vi.fn(async () =>
-      refusedResponse(500, {
-        statusCode: 500,
-        message: 'Could not read upload limits',
-        error: 'Internal Server Error',
-      })
-    ) as any;
+  for (const { status, error } of refusedLimitsResponses) {
+    it(`keeps the safe defaults when the limits response is refused (${status} ${error})`, async () => {
+      h.fetch = vi.fn(async () =>
+        refusedResponse(status, {
+          statusCode: status,
+          message: 'Could not read upload limits',
+          error,
+        })
+      ) as any;
 
-    const uppy = renderUploader();
-    await flushLimits();
+      const uppy = renderUploader();
+      await flushLimits();
 
-    const file = imageFile('a.png');
-    uppy.files[file.id] = file;
+      const file = imageFile('a.png');
+      uppy.files[file.id] = file;
 
-    await expect(uppy.runPreProcessors([file.id])).resolves.toBeDefined();
-    expect(uppy.files[file.id]).toBeDefined();
-    expect(h.toast).not.toHaveBeenCalled();
-  });
+      await expect(uppy.runPreProcessors([file.id])).resolves.toBeDefined();
+      expect(uppy.files[file.id]).toBeDefined();
+      expect(h.toast).not.toHaveBeenCalled();
+    });
+  }
 
   it('still applies the server limits when the response is OK', async () => {
     h.fetch = vi.fn(async () => okResponse(limits(MB))) as any;
