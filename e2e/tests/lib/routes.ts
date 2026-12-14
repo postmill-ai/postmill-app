@@ -21,10 +21,19 @@ export interface RouteDef {
   note?: string;
 }
 
-/** Backend origin the frontend calls directly (cross-origin) — used by the auditor. */
-export const BACKEND_ORIGIN = process.env.E2E_BACKEND_ORIGIN || 'http://localhost:3000';
 /** Frontend base — overridden by Playwright baseURL; kept for URL display stripping. */
 export const BASE = process.env.E2E_BASE || 'http://localhost:4200';
+
+export function resolveBackendOrigin(
+  baseURL: string | undefined,
+  configuredOrigin = process.env.E2E_BACKEND_ORIGIN,
+): string {
+  if (configuredOrigin) return configuredOrigin.replace(/\/+$/, '');
+  const frontendOrigin = new URL(baseURL || 'https://app.postmill.ai').origin;
+  return frontendOrigin === 'https://app.postmill.ai'
+    ? 'https://api.postmill.ai'
+    : 'http://localhost:3000';
+}
 
 const TOKEN = {
   campaign: '__CAMPAIGN_ID__',
@@ -40,29 +49,51 @@ export interface RouteFixtures {
   userId?: string;
 }
 
-async function getJson(request: APIRequestContext, path: string): Promise<any | null> {
+async function getJson(request: APIRequestContext, origin: string, path: string): Promise<any | null> {
+  let res;
   try {
-    const res = await request.get(`${BACKEND_ORIGIN}${path}`, {
+    res = await request.get(`${origin}${path}`, {
       headers: { Accept: 'application/json' },
       timeout: 15_000,
     });
-    if (!res.ok()) return null;
+  } catch (error) {
+    throw new Error(`Route fixture request ${path} failed: ${String(error)}`);
+  }
+  // 403 (RBAC) and 402 (billing tier) are access denials: omit the routes.
+  if (res.status() === 402 || res.status() === 403) return null;
+  if (!res.ok()) {
+    throw new Error(`Route fixture request ${path} returned HTTP ${res.status()}`);
+  }
+  try {
     return await res.json();
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(`Route fixture request ${path} returned invalid JSON: ${String(error)}`);
   }
 }
 
 /**
  * Resolve the seeded entities the route inventory depends on, through the
- * authenticated API (the browser context's cookies). Any entity that cannot be
- * read — e.g. a persona without that permission — is omitted rather than left
- * as a stale hard-coded id.
+ * authenticated API (the browser context's cookies). Explicit RBAC and billing
+ * denials and empty lists omit their routes; transport, auth, and protocol failures are fatal.
  */
-export async function resolveFixtures(request: APIRequestContext): Promise<RouteFixtures> {
-  const self = await getJson(request, '/user/self');
-  const campaigns = await getJson(request, '/campaigns?limit=50');
-  const brands = await getJson(request, '/brands');
+export async function resolveFixtures(
+  request: APIRequestContext,
+  baseURL?: string,
+): Promise<RouteFixtures> {
+  const origin = resolveBackendOrigin(baseURL);
+  const self = await getJson(request, origin, '/user/self');
+  const campaigns = await getJson(request, origin, '/campaigns?limit=50');
+  const brands = await getJson(request, origin, '/brands');
+
+  if (self !== null && (typeof self?.id !== 'string' || !self.id)) {
+    throw new Error('Route fixture request /user/self returned no user id');
+  }
+  if (campaigns !== null && !Array.isArray(campaigns)) {
+    throw new Error('Route fixture request /campaigns?limit=50 returned a non-array response');
+  }
+  if (brands !== null && !Array.isArray(brands)) {
+    throw new Error('Route fixture request /brands returned a non-array response');
+  }
 
   let campaignId: string | undefined;
   let campaignShareToken: string | undefined;
@@ -75,7 +106,7 @@ export async function resolveFixtures(request: APIRequestContext): Promise<Route
     // Share state is only present on the authenticated dashboard response.
     for (const candidate of [active, ...campaigns].filter(Boolean)) {
       if (campaignShareToken) break;
-      const dashboard = await getJson(request, `/campaigns/${candidate.id}/dashboard`);
+      const dashboard = await getJson(request, origin, `/campaigns/${candidate.id}/dashboard`);
       if (dashboard?.campaign?.shareEnabled && dashboard.campaign.shareToken) {
         campaignId = candidate.id;
         campaignShareToken = dashboard.campaign.shareToken;
@@ -94,8 +125,11 @@ export async function resolveFixtures(request: APIRequestContext): Promise<Route
 }
 
 /** Build the crawlable route list, substituting fixtures and dropping unresolved tokens. */
-export async function resolveRoutes(request: APIRequestContext): Promise<RouteDef[]> {
-  const fixtures = await resolveFixtures(request);
+export async function resolveRoutes(
+  request: APIRequestContext,
+  baseURL?: string,
+): Promise<RouteDef[]> {
+  const fixtures = await resolveFixtures(request, baseURL);
   const values: Record<string, string | undefined> = {
     [TOKEN.campaign]: fixtures.campaignId,
     [TOKEN.campaignShare]: fixtures.campaignShareToken,
