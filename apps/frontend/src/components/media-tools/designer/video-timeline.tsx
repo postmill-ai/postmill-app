@@ -2635,7 +2635,8 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (!isVideo || !vo) return;
-      const editingText = !!(e.target as HTMLElement)?.matches?.('input,textarea');
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         // Delete acts on the WHOLE multi-selection (the primary clip when it
@@ -2654,21 +2655,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
             state.removeClips(currentOutput, refs);
           }
         }
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'c' &&
-        !editingText
-      ) {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
         const state = store.getState();
         if (state.selectedClips.length) {
           e.preventDefault();
           state.copySelectedClips();
         }
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'v' &&
-        !editingText
-      ) {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
         const state = store.getState();
         if (state.clipClipboard.length) {
           e.preventDefault();
@@ -2676,8 +2669,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         }
       } else if (
         (e.key === ',' || e.key === '.') &&
-        !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !editingText
+        !e.ctrlKey && !e.metaKey && !e.altKey
       ) {
         // Frame step: ,/. walk the playhead one frame back/forward (CapCut
         // muscle memory), bounded to the timeline.
@@ -2691,19 +2683,17 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         previewRef.current?.seek(next);
       } else if (
         e.key.toLowerCase() === 'm' &&
-        !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !editingText
+        !e.ctrlKey && !e.metaKey && !e.altKey
       ) {
         // M drops a marker at the playhead (CapCut muscle memory).
         e.preventDefault();
         store.getState().addMarker(currentOutput, store.getState().playheadMs);
-      } else if (e.key === ' ' && !(e.target as HTMLElement)?.matches?.('input,textarea')) {
+      } else if (e.key === ' ') {
         e.preventDefault();
         handlePlayPause();
       } else if (
         e.key.toLowerCase() === 's' &&
         !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !(e.target as HTMLElement)?.matches?.('input,textarea') &&
         selectedClip && selectedClip.outputIndex === currentOutput
       ) {
         // Plain S splits; Ctrl/Cmd+S must fall through to the global Save handler
