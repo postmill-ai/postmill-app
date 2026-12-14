@@ -453,6 +453,17 @@ export class DesignExportService {
         artifactUrl: path,
         error: null,
       });
+      // The Designer's completion toast lives in a 2s poll that dies with the
+      // tab; the POST may also have failed after Inngest accepted the event,
+      // while this runner still owns the row. Announce the artifact through the
+      // media category (as provider media jobs do) so the member can find it.
+      // Best-effort: the helper never throws, so it cannot flip the outcome.
+      await this._lifecycle.notifyMediaJob(
+        job,
+        'Design export ready',
+        `Your ${payload.kind === 'template' ? 'template' : 'design'} export "${name}" is ready in the media library.`,
+        '/files',
+      );
       if (previewBuffer) {
         void this._designService.regenPreviews(orgId, {
           designIds: payload.kind === 'design' ? [payload.sourceId] : [],

@@ -90,7 +90,10 @@ const makeService = (over: {
   designRenderService?: any;
   designPreviewService?: any;
 } = {}) => {
-  const lifecycle = { createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })) };
+  const lifecycle = {
+    createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })),
+    notifyMediaJob: vi.fn(async () => undefined),
+  };
   const aiSettings = {
     getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? over.job ?? null : null)),
     getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? over.job ?? null : null)),
@@ -331,7 +334,7 @@ describe('DesignExportService.processExport', () => {
   });
 
   it('no-ops when another runner holds the claim', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
+    const { service, aiSettings, lifecycle } = makeService({ job: pendingExportJob });
     primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
     // Claim SET NX loses (returns null).
     redisMock.set.mockImplementation(async (key: string) =>
@@ -341,10 +344,39 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(lifecycle.notifyMediaJob).not.toHaveBeenCalled();
+  });
+
+  it('announces the artifact even when the enqueue request failed but a runner completed the export', async () => {
+    // inngest.send rejects after Inngest accepted the event, so the POST told the
+    // member the export failed while the runner owns the row and finishes it.
+    // With the Designer's poll never started, the persistent notice is the only
+    // way the member learns the artifact exists.
+    h.send.mockRejectedValueOnce(new Error('dispatch response lost'));
+    const { service, lifecycle } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+    });
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('dispatch response lost');
+
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+    await service.processExport('job-1');
+
+    expect(lifecycle.notifyMediaJob).toHaveBeenCalledTimes(1);
+    expect(lifecycle.notifyMediaJob).toHaveBeenCalledWith(
+      pendingExportJob,
+      'Design export ready',
+      'Your design export "Hero" is ready in the media library.',
+      '/files'
+    );
   });
 
   it('bundles assets + fonts and completes with the artifact path', async () => {
-    const { service, aiSettings, localAdapter, fileService, designRenderService } = makeService({
+    const { service, aiSettings, localAdapter, fileService, designRenderService, lifecycle } = makeService({
       job: pendingExportJob,
       design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
       files: {
@@ -385,6 +417,17 @@ describe('DesignExportService.processExport', () => {
       error: null,
     });
 
+    // The completion is announced through the media category: the Designer's
+    // poll toast is gone if the member left the tab (or the enqueue POST failed
+    // while the accepted runner still completed the export).
+    expect(lifecycle.notifyMediaJob).toHaveBeenCalledTimes(1);
+    expect(lifecycle.notifyMediaJob).toHaveBeenCalledWith(
+      pendingExportJob,
+      'Design export ready',
+      'Your design export "Hero" is ready in the media library.',
+      '/files'
+    );
+
     // The bundle parses back: manifest matches contents, doc verbatim.
     const parsed = parsePostmillFile(artifact);
     expect(parsed.manifest.formatVersion).toBe(POSTMILL_FORMAT_VERSION);
@@ -416,7 +459,7 @@ describe('DesignExportService.processExport', () => {
   });
 
   it('fails the job with a clear message when assets exceed the 1 GB ceiling', async () => {
-    const { service, aiSettings, localAdapter } = makeService({
+    const { service, aiSettings, localAdapter, lifecycle } = makeService({
       job: pendingExportJob,
       design: { id: 'd1', name: 'Huge', doc: docWithMedia() },
       files: {
@@ -435,6 +478,7 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(lifecycle.notifyMediaJob).not.toHaveBeenCalled();
     expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
       status: 'failed',
       error: expect.stringMatching(/over the 1 GB export ceiling/),
@@ -612,7 +656,7 @@ describe('DesignExportService.processExport', () => {
   });
 
   it('fails an image export instead of silently omitting a requested JPG', async () => {
-    const { service, aiSettings, localAdapter, designRenderService } = makeService({
+    const { service, aiSettings, localAdapter, designRenderService, lifecycle } = makeService({
       job: pendingExportJob,
       design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
       files: {},
@@ -623,6 +667,7 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(lifecycle.notifyMediaJob).not.toHaveBeenCalled();
     expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
       status: 'failed',
       error: 'JPEG renderer unavailable',
