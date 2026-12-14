@@ -290,6 +290,28 @@ describe('FileRepository — metadata storage', () => {
     });
   });
 
+  it('pages every stored path for an organization, live and trashed', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', path: '/uploads/org-1/clip.mp4?v=2' },
+    ]);
+
+    await expect(
+      repo.findStoragePathsByOrganization('org-1', 500, 'file-0')
+    ).resolves.toEqual([
+      { id: 'file-1', path: '/uploads/org-1/clip.mp4?v=2' },
+    ]);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        id: { gt: 'file-0' },
+      },
+      orderBy: { id: 'asc' },
+      take: 500,
+      select: { id: true, path: true },
+    });
+  });
+
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');

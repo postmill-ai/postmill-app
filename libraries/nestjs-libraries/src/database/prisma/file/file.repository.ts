@@ -444,6 +444,24 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Page through every File row's stored path for an organization, live or
+   * trashed. Cleanup compares canonical storage-object identities rather than
+   * raw path strings because stored paths may carry query, fragment, or
+   * percent-encoded variants of the same object.
+   */
+  findStoragePathsByOrganization(org: string, limit: number, cursor?: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: limit,
+      select: { id: true, path: true },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {

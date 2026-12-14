@@ -43,6 +43,8 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
+const TRACKED_PATH_PAGE_SIZE = 500;
+
 const SVG_RASTER_MAX_EDGE = 2048;
 
 // Canonical display extension per stored MIME (only types with one obvious extension).
@@ -867,6 +869,43 @@ export class FileService {
       );
       if (tracked) {
         return false;
+      }
+
+      // A stored File row can hold a query, fragment, or percent-encoded
+      // variant of the same object URL because save-media persists body.path
+      // verbatim. Match every live and trashed row by canonical identity so
+      // cleanup never deletes bytes a row still owns.
+      const findStoragePaths = (
+        this._fileRepository as Partial<FileRepository>
+      ).findStoragePathsByOrganization;
+      if (typeof findStoragePaths === 'function') {
+        let cursor: string | undefined;
+        for (;;) {
+          const rows = await findStoragePaths.call(
+            this._fileRepository,
+            orgId,
+            TRACKED_PATH_PAGE_SIZE,
+            cursor
+          );
+          if (!Array.isArray(rows)) {
+            throw new Error('Could not read tracked storage paths');
+          }
+          if (rows.length === 0) {
+            break;
+          }
+          if (
+            rows.some(
+              (row) =>
+                canonicalizeStorageObjectPath(row.path) === canonicalPath
+            )
+          ) {
+            return false;
+          }
+          if (rows.length < TRACKED_PATH_PAGE_SIZE) {
+            break;
+          }
+          cursor = rows[rows.length - 1].id;
+        }
       }
 
       const adapter = await this._storageService.resolveAdapterForFolder(
