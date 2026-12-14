@@ -414,14 +414,15 @@ export class MediaJobLifecycleService {
   // Land extra artifacts from a single generation as independent sibling completed jobs.
   // Public entry point shared by the async poll path (extraArtifactUrls) and the sync
   // studio path (a multi-image generateImage returns the full set inline); applies the
-  // §6.2 fan-out cap in one place.
+  // §6.2 fan-out cap in one place and sends one aggregate batch notice for the extras
+  // that landed so paid siblings are not silent. Returns the number saved.
   async landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
-  ): Promise<void> {
-    if (!urls.length) return;
-    await this._landExtraArtifacts(primary, urls.slice(0, MAX_EXTRA_ARTIFACTS), metadata);
+  ): Promise<number> {
+    if (!urls.length) return 0;
+    return this._landExtraArtifacts(primary, urls.slice(0, MAX_EXTRA_ARTIFACTS), metadata);
   }
 
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
@@ -432,7 +433,8 @@ export class MediaJobLifecycleService {
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
-  ): Promise<void> {
+  ): Promise<number> {
+    let saved = 0;
     for (const url of urls) {
       try {
         const sibling = await this.createPendingJob({
@@ -445,13 +447,30 @@ export class MediaJobLifecycleService {
           version: primary.version,
           inputJson: primary.inputJson,
         });
-        await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false });
+        if (await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false })) {
+          saved++;
+        }
       } catch (err) {
         this._logger.warn(
           `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
         );
       }
     }
+
+    // Siblings deliberately complete with notify:false so a multi-image/audio batch doesn't
+    // fire one notification per extra. Without this aggregate notice the paid extras land in
+    // Files silently — the primary's single "ready" notice doesn't mention them.
+    if (saved > 0) {
+      await this._notify(
+        primary,
+        'success',
+        `AI ${primary.operation} batch ready`,
+        `${saved} extra file${saved === 1 ? '' : 's'} from this ${primary.operation} batch ${
+          saved === 1 ? 'was' : 'were'
+        } saved to the media library.`,
+      );
+    }
+    return saved;
   }
 
   // Download the artifact (provider URLs expire), land it in tenant storage under the
@@ -722,9 +741,10 @@ export class MediaJobLifecycleService {
       }
     }
 
-    // §6.2: siblings (extra takes) pass notify:false — the primary already told the
-    // user "ready", and a sibling that fails between create and complete must not
-    // fire a spurious failure notification for a take the user never asked for.
+    // §6.2: siblings (extra takes) pass notify:false — the batch's primary already told
+    // the user "ready", and `_landExtraArtifacts` sends one aggregate notice for the saved
+    // extras. A sibling that fails between create and complete must not fire a spurious
+    // failure notification for a take the user never asked for.
     if (options?.notify !== false) {
       await this._notify(
         job,
