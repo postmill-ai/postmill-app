@@ -4,6 +4,7 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo
 import useSWR from 'swr';
 import { StepFrame } from '@postmill-ai/frontend/components/setup/step-frame';
 import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { createBrand } from '@postmill-ai/frontend/components/settings/brand/create-brand';
 import { withBrandColorRoles, withBrandLogoRoles } from '@postmill-ai/frontend/components/settings/brand/brand-visual-fields';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
@@ -33,7 +34,12 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
   const user = useUser();
   const { show: showToast } = useToaster();
   const permissions = usePermissions();
-  const { data: brands, isLoading, mutate } = useBrands();
+  const { data: brands, error, isLoading, mutate } = useBrands();
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const fetchError = error as FetchError | undefined;
+  const loadError = fetchError?.messageKey
+    ? t(fetchError.messageKey, fetchError.message)
+    : fetchError?.message;
   const existingBrand = useMemo(
     () => brands?.find((brand) => brand.isDefault) || brands?.[0],
     [brands],
@@ -99,7 +105,9 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
   }, [newColor, palette]);
 
   const save = useCallback(async () => {
-    if (isLoading) return false;
+    // A failed brand-list load is not an empty brand list. Keep Continue from
+    // treating it as one until a retry succeeds; Skip remains available.
+    if (isLoading || loadError) return false;
     if (!dirty) return true;
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -139,7 +147,7 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
     } finally {
       setSaving(false);
     }
-  }, [isLoading, dirty, name, palette, logoFileIds, logoRoles, brandId, fetch, t, showToast, mutate]);
+  }, [isLoading, loadError, dirty, name, palette, logoFileIds, logoRoles, brandId, fetch, t, showToast, mutate]);
 
   useImperativeHandle(ref, () => ({ continue: save }), [save]);
 
@@ -169,8 +177,21 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
             {t('setup_brand_unavailable_body', 'Skip this optional step. You can review your plan or ask an administrator to set up a brand later.')}
           </p>
         </div>
+      ) : loadError && !existingBrand ? (
+        <div role="alert" className="max-w-[680px] bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]">
+          <p className="text-[14px] font-[500] text-dangerText">{loadError}</p>
+          <Button secondary onClick={() => { void mutate(); }} className="mt-[12px]">
+            {t('try_again', 'Try again')}
+          </Button>
+        </div>
       ) : (
         <div className="max-w-[680px] flex flex-col gap-[20px] bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]">
+          {loadError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-[12px] rounded-[8px] border border-newTableBorder p-[12px] text-[13px] text-dangerText">
+              {t('brand_refresh_failed', 'Some brand details could not be refreshed.')}
+              <Button secondary onClick={() => { void mutate(); }}>{t('try_again', 'Try again')}</Button>
+            </div>
+          )}
           <Input
             disableForm
             label={t('setup_brand_name', 'Brand name')}

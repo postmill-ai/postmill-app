@@ -7,6 +7,7 @@ const fetchMock = vi.fn();
 const mutateMock = vi.fn();
 const toasterShow = vi.fn();
 let brands: Brand[] = [];
+let brandError: (Error & { messageKey?: string; status?: number }) | undefined;
 let brandKitLimit = 1;
 let brandLoading = false;
 let beforeContinue: (() => Promise<boolean>) | null = null;
@@ -25,7 +26,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ tier: { brand_kits: brandKitLimit } }),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
-  useBrands: () => ({ data: brands, isLoading: brandLoading, mutate: mutateMock }),
+  useBrands: () => ({ data: brands, error: brandError, isLoading: brandLoading, mutate: mutateMock }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: { onSelect: (item: { fileId: string }) => void }) => {
@@ -66,6 +67,7 @@ describe('StepBrand', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     brands = [];
+    brandError = undefined;
     brandKitLimit = 1;
     brandLoading = false;
     beforeContinue = null;
@@ -133,6 +135,35 @@ describe('StepBrand', () => {
     renderStep();
     expect(screen.getByRole('status').textContent).toBe('Loading your brand...');
     expect(screen.queryByLabelText('Brand name')).toBeNull();
+    await act(async () => expect(await beforeContinue!()).toBe(false));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('shows a retryable failure instead of a blank create form when the brand list fails', async () => {
+    brandError = Object.assign(new Error('Failed to load brands'), {
+      messageKey: 'failed_to_load_brands',
+      status: 500,
+    });
+    renderStep();
+    expect(screen.getByRole('alert').textContent).toContain('Failed to load brands');
+    expect(screen.queryByLabelText('Brand name')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutateMock).toHaveBeenCalledTimes(1);
+    await act(async () => expect(await beforeContinue!()).toBe(false));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps an existing brand editable but blocks Continue after a refresh fails', async () => {
+    brands = [existing];
+    brandError = Object.assign(new Error('Failed to load brands'), {
+      messageKey: 'failed_to_load_brands',
+      status: 500,
+    });
+    renderStep();
+    expect(screen.getByLabelText('Brand name')).toBeDefined();
+    expect(screen.getByText('Some brand details could not be refreshed.')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutateMock).toHaveBeenCalledTimes(1);
     await act(async () => expect(await beforeContinue!()).toBe(false));
     expect(fetchMock).not.toHaveBeenCalled();
   });
