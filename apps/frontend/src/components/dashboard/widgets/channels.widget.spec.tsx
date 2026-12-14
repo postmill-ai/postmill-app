@@ -246,6 +246,24 @@ describe('reconnectChannel', () => {
     expect(navigate).toHaveBeenCalledWith('https://provider.example/oauth');
   });
 
+  it('reconnects a Mastodon-family channel without an external URL', async () => {
+    const navigate = vi.fn();
+    mocks.fetch.mockResolvedValue(
+      response(true, { url: 'https://fosstodon.org/oauth/authorize' })
+    );
+
+    await reconnectChannel(
+      mocks.fetch,
+      { id: 'channel-1', identifier: 'mastodon' },
+      navigate
+    );
+
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      '/integrations/social/mastodon?refresh=channel-1'
+    );
+    expect(navigate).toHaveBeenCalledWith('https://fosstodon.org/oauth/authorize');
+  });
+
   it.each([
     ['custom fields', { customFields: [{ key: 'password' }] }],
     ['the custom-fields flag', { isCustomFields: true }],
