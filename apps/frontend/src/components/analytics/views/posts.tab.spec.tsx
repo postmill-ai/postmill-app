@@ -262,6 +262,25 @@ describe('PostsTab', () => {
     expect(screen.getByText('Post Detail')).toBeTruthy();
   });
 
+  it('exposes a keyboard-focusable details action for every post', () => {
+    render(
+      <PostsTab {...baseProps} posts={samplePosts} total={2} />
+    );
+
+    const details = screen.getAllByRole('button', { name: /^View Post: / });
+    expect(details).toHaveLength(2);
+    expect(details[0].getAttribute('aria-label')).toBe(
+      'View Post: Hello world announcement post'
+    );
+    expect((details[0] as HTMLButtonElement).type).toBe('button');
+
+    details[0].focus();
+    expect(document.activeElement).toBe(details[0]);
+
+    fireEvent.click(details[0]);
+    expect(screen.getByText('Post Detail')).toBeTruthy();
+  });
+
   it('shows loading in post detail panel', () => {
     mockUsePostDetail.mockReturnValue({
       data: undefined,

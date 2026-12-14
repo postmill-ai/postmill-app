@@ -85,9 +85,25 @@ export const PostsTab: FC<PostsTabProps> = ({
       {
         key: 'content',
         header: t('content', 'Content'),
-        render: (post: Post) => (
-          <span className="max-w-[240px] truncate block">{post.content}</span>
-        ),
+        render: (post: Post) => {
+          const label =
+            post.content?.trim() || t('post_detail', 'Post Detail');
+          return (
+            <button
+              type="button"
+              onClick={(event) => {
+                // The row also opens the drawer for pointer users; keep this
+                // action independent so keyboard activation runs it exactly once.
+                event.stopPropagation();
+                setSelectedPostId(post.postId);
+              }}
+              aria-label={`${t('view_post', 'View Post')}: ${label}`}
+              className="max-w-[240px] truncate block text-left cursor-pointer rounded-[2px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"
+            >
+              {post.content}
+            </button>
+          );
+        },
       },
       {
         key: 'channel',
