@@ -3,6 +3,7 @@
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { formatAnalyticsDate } from '../date-range';
 
 interface AreaChartProps {
   data: { date: string; value: number }[];
@@ -84,6 +85,10 @@ export const AreaChart: FC<AreaChartProps> = ({
             titleFont: { size: 12, weight: 'normal' },
             bodyFont: { size: 12, weight: 'bold' },
             callbacks: {
+              title(items) {
+                const label = items[0]?.label;
+                return label ? formatAnalyticsDate(label) : '';
+              },
               label(context) {
                 const value = context.parsed.y;
                 if (format === 'percent') return value.toFixed(1) + '%';

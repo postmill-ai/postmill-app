@@ -211,6 +211,11 @@ describe('ChannelDetailPanel', () => {
     expect(screen.getByText('Metric top post')).toBeTruthy();
     expect(screen.getByText(/321/)).toBeTruthy();
     expect(screen.getByText('By Day')).toBeTruthy();
+    // By Day rows use the app date style, never raw ISO dates.
+    expect(screen.getByText('Jan 1, 2026')).toBeTruthy();
+    expect(screen.getByText('Jan 2, 2026')).toBeTruthy();
+    expect(screen.queryByText('2026-01-01')).toBeNull();
+    expect(screen.queryByText('2026-01-02')).toBeNull();
   });
 
   it('renders KPI metadata when the metric response has no top posts', () => {
