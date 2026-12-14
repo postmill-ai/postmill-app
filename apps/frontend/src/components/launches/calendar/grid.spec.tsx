@@ -278,15 +278,24 @@ describe('CalendarColumn grouped drag', () => {
 
   it('preserves the representative time of day in month view', async () => {
     mocks.display = 'month';
-    render(
-      <CalendarColumn getDate={dayjs('2030-01-03T23:59:59.000Z')} />
-    );
+    // Month cells are wall dates in the calendar zone. A local wall time keeps
+    // the cell's local day on 2030-01-03 in every host zone; a Z instant is
+    // already the next local day on hosts east of UTC.
+    render(<CalendarColumn getDate={dayjs('2030-01-03T23:00:00')} />);
 
     await mocks.dropOptions.drop(groupItem);
 
-    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).date).toBe(
-      '2030-01-03T10:15:00'
-    );
+    // The request is serialized as UTC, so the expected value depends on the
+    // host offset. Round-trip the request and assert the cell kept its local
+    // day while the post kept its local time of day. This holds from UTC-12
+    // through UTC+14, including fractional offsets such as +13:45.
+    const requestDate = dayjs
+      .utc(JSON.parse(mocks.fetch.mock.calls[0][1].body).date)
+      .local();
+    const publishTime = dayjs(first.publishDate);
+
+    expect(requestDate.format('YYYY-MM-DD')).toBe('2030-01-03');
+    expect(requestDate.format('HH:mm')).toBe(publishTime.format('HH:mm'));
   });
 
   it('does not create an optimistic move when the group request fails', async () => {
