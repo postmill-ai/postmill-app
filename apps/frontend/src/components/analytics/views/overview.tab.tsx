@@ -262,7 +262,14 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     modal.openModal({
       title: t('analytics_explain_period', 'Explain this period'),
       withCloseButton: true,
-      children: <NarrateModal from={from} to={to} />,
+      children: (
+        <NarrateModal
+          from={from}
+          to={to}
+          integrations={integrations}
+          campaigns={campaigns}
+        />
+      ),
     });
   };
 

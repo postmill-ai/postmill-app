@@ -23,8 +23,21 @@ export const useNarrate = () => {
   const fetch = useFetch();
 
   return useCallback(
-    async (from: string, to: string): Promise<string> => {
+    async (
+      from: string,
+      to: string,
+      integrations: string[] = [],
+      campaigns: string[] = []
+    ): Promise<string> => {
       const params = new URLSearchParams({ from, to });
+      // Send the same channel/campaign scope as the Overview so the narration
+      // cannot describe activity outside what the user is looking at.
+      if (integrations.length > 0) {
+        params.set('integrations', integrations.join(','));
+      }
+      if (campaigns.length > 0) {
+        params.set('campaigns', campaigns.join(','));
+      }
       const res = await fetch(`/public/v1/analytics/narrate?${params.toString()}`, {
         method: 'POST',
       });
