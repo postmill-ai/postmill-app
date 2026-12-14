@@ -332,14 +332,28 @@ export class BackfillService {
     const orgs = await this.prisma.organization.findMany({
       select: { id: true },
     });
+    const failedOrgIds: string[] = [];
     for (const org of orgs) {
       try {
         await this._defaultsSeed.seedUnset(org.id);
       } catch (err) {
+        failedOrgIds.push(org.id);
         this._logger.warn(
           `Default-model backfill failed for org ${org.id}: ${(err as Error).message}`,
         );
       }
+    }
+    // Throw after the whole sweep so _runStep does not mark this one-time step
+    // applied. The ledger gate then retries it on a later boot, and seedUnset
+    // only writes categories that are still unset, so the orgs that already
+    // succeeded are no-ops on the retry.
+    if (failedOrgIds.length > 0) {
+      const sample = failedOrgIds.slice(0, 10).join(', ');
+      const suffix =
+        failedOrgIds.length > 10 ? `, … (${failedOrgIds.length} total)` : '';
+      throw new Error(
+        `Default-model backfill failed for ${failedOrgIds.length}/${orgs.length} organization(s): ${sample}${suffix}`,
+      );
     }
   }
 
