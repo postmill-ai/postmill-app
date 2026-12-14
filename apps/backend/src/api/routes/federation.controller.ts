@@ -33,6 +33,7 @@ import {
   DESIGN_IMPORT_MAX_BYTES,
   DesignImportValidationPipe,
 } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
 
 // Disk-spooled template installs (bundled .pdesign files can reach 1 GB) —
 // same pattern as the design import route in design.controller.ts.
@@ -155,22 +156,22 @@ export class FederationController {
   @UseInterceptors(FileInterceptor('file', {
     storage: diskStorage({ destination: TMP_UPLOAD_DIR }),
     limits: { fileSize: DESIGN_IMPORT_MAX_BYTES },
-  }))
+  }), TempUploadCleanupInterceptor)
   async installTemplate(
     @Headers('authorization') authorization: string | undefined,
     @UploadedFile(new DesignImportValidationPipe()) file: Express.Multer.File,
   ) {
-    const token = authorization?.startsWith('Bearer ')
-      ? authorization.slice('Bearer '.length)
-      : undefined;
-    if (!token || !token.startsWith('posf_')) {
-      throw new HttpException(
-        { error: 'invalid_token' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
     try {
+      const token = authorization?.startsWith('Bearer ')
+        ? authorization.slice('Bearer '.length)
+        : undefined;
+      if (!token || !token.startsWith('posf_')) {
+        throw new HttpException(
+          { error: 'invalid_token' },
+          HttpStatus.UNAUTHORIZED
+        );
+      }
+
       return await this._federationService.installTemplate(token, file);
     } finally {
       // The temp spool file is always removed, success or failure.
