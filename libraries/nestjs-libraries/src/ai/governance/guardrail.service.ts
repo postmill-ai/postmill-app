@@ -295,6 +295,14 @@ export class GuardrailService {
     return !!entry?.enabled;
   }
 
+  /**
+   * The master switch is off only when explicitly `false`; unset keeps the
+   * historical per-guardrail behaviour (`true` and unset are equivalent).
+   */
+  private _masterEnabled(settings: GuardrailSettingsConfig): boolean {
+    return settings.enabled !== false;
+  }
+
   private _buildInputGuardrails(settings: GuardrailSettingsConfig): Guardrail<string, string>[] {
     const list: Guardrail<string, string>[] = [];
     const inp = settings.inputGuardrails;
@@ -350,6 +358,16 @@ export class GuardrailService {
     const settingsKey = JSON.stringify(settings);
     if (this._cachedSettingsKey === settingsKey && this._cachedInputChain) {
       return { inputChain: this._cachedInputChain, outputChain: this._cachedOutputChain, budget: this._budgetConfig(settings) };
+    }
+
+    // Master off disables every input and output guardrail, regardless of the
+    // per-guardrail flags. Return no chains so checks pass content through
+    // untouched (and the streaming path does not buffer).
+    if (!this._masterEnabled(settings)) {
+      this._cachedInputChain = null;
+      this._cachedOutputChain = null;
+      this._cachedSettingsKey = settingsKey;
+      return { inputChain: null, outputChain: null, budget: this._budgetConfig(settings) };
     }
 
     const inputGuardrails = this._buildInputGuardrails(settings);
@@ -412,6 +430,7 @@ export class GuardrailService {
    */
   async hasActiveOutputGuardrails(): Promise<boolean> {
     const settings = await this._getSettings();
+    if (!this._masterEnabled(settings)) return false;
     const output = settings.outputGuardrails;
     if (!output) return false;
     return (
