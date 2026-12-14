@@ -21,7 +21,10 @@ import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { runSocialDelete } from '@postmill-ai/provider-kernel';
+import {
+  isMetaGraphTokenError,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
@@ -152,7 +155,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         value: string;
       }
     | undefined {
-    if (body.includes('Error validating access token')) {
+    if (isMetaGraphTokenError(body)) {
       return { type: 'refresh-token', value: 'Threads access token expired' };
     }
 
