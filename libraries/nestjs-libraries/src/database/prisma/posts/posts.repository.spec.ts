@@ -625,6 +625,7 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     await repository.getPostsList('org-1', { state: 'scheduled' } as any);
 
     expect(findMany.mock.calls[0][0].where.publishDate.gte).toBeInstanceOf(Date);
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'asc' });
   });
 
   it('getScheduledPostDates selects only publishDate in the window', async () => {
