@@ -7,6 +7,7 @@ import { FilesController } from './files.controller';
 const mockImportFromPath = vi.fn();
 const mockDiscardUntrackedStorageObject = vi.fn();
 const mockRemoveImportedPathSource = vi.fn();
+const mockRemoveImportedPathCopy = vi.fn();
 const mockSaveFile = vi.fn();
 const mockBulkSave = vi.fn();
 const mockGetByIds = vi.fn();
@@ -38,6 +39,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     importFromPath = mockImportFromPath;
     discardUntrackedStorageObject = mockDiscardUntrackedStorageObject;
     removeImportedPathSource = mockRemoveImportedPathSource;
+    removeImportedPathCopy = mockRemoveImportedPathCopy;
     saveFile = mockSaveFile;
     bulkSave = mockBulkSave;
     getByIds = mockGetByIds;
@@ -412,7 +414,7 @@ describe('FilesController', () => {
         'folder-1',
         4,
       );
-      expect(mockRemoveImportedPathSource).toHaveBeenCalledWith(undefined);
+      expect(mockRemoveImportedPathSource).toHaveBeenCalledWith('org-1', undefined);
       expect(result).toEqual({ id: 'file-1' });
     });
 
@@ -442,7 +444,7 @@ describe('FilesController', () => {
         'folder-1',
         4,
       );
-      expect(mockRemoveImportedPathSource).toHaveBeenCalledWith(cleanupSource);
+      expect(mockRemoveImportedPathSource).toHaveBeenCalledWith('org-1', cleanupSource);
     });
 
     it('marks a root fallback so the client can name the destination', async () => {
@@ -473,14 +475,17 @@ describe('FilesController', () => {
       expect(result).toEqual({ id: 'file-1', folderId: null, destinationFallback: true });
     });
 
-    it('keeps the copied source when the row cannot be saved', async () => {
+    it('keeps the source but removes its copy when the row cannot be saved', async () => {
       const controller = makeController();
+      const cleanupSource = { adapter: {}, path: 'https://app.example.com/uploads/a.png' };
+      const cleanupCopy = { adapter: {}, path: 'https://cdn.example.com/copied.png' };
       mockImportFromPath.mockResolvedValue({
         buffer: Buffer.from('data'),
         fileSize: 4,
         path: 'https://cdn.example.com/copied.png',
         folderId: 'folder-1',
-        cleanupSource: { adapter: {}, path: 'https://app.example.com/uploads/a.png' },
+        cleanupSource,
+        cleanupCopy,
       });
       mockSaveFile.mockRejectedValue(new Error('db down'));
 
@@ -492,6 +497,7 @@ describe('FilesController', () => {
         } as any),
       ).rejects.toThrow('db down');
 
+      expect(mockRemoveImportedPathCopy).toHaveBeenCalledWith(cleanupCopy);
       expect(mockRemoveImportedPathSource).not.toHaveBeenCalled();
     });
 
@@ -575,8 +581,12 @@ describe('FilesController', () => {
   // POST /bulk/save
   // ---------------------------------------------------------------------------
   describe('POST /bulk/save', () => {
-    it('uses FileService.importFromPath for each item and bulk saves', async () => {
+    it('imports each item and saves them independently', async () => {
       const controller = makeController();
+      const cleanupSource = {
+        adapter: {},
+        path: 'https://cdn.example.com/b.png',
+      };
       mockImportFromPath
         .mockResolvedValueOnce({
           buffer: Buffer.from('x'),
@@ -589,9 +599,11 @@ describe('FilesController', () => {
           fileSize: 1,
           path: 'https://cdn.example.com/b.png',
           folderId: 'f-1',
-          cleanupSource: { adapter: {}, path: 'https://cdn.example.com/b.png' },
+          cleanupSource,
         });
-      mockBulkSave.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
+      mockSaveFile
+        .mockResolvedValueOnce({ id: 'file-1' })
+        .mockResolvedValueOnce({ id: 'file-2' });
 
       const result = await controller.bulkSaveFiles(org, {
         items: [
@@ -613,22 +625,81 @@ describe('FilesController', () => {
         'https://cdn.example.com/b.png',
         'f-1',
       );
-      expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
-        expect.objectContaining({
-          name: 'a.png',
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        1,
+        'org-1',
+        'a.png',
+        'https://cdn.example.com/copied-a.png',
+        undefined,
+        undefined,
+        1,
+      );
+      expect(mockSaveFile).toHaveBeenNthCalledWith(
+        2,
+        'org-1',
+        'b.png',
+        'https://cdn.example.com/b.png',
+        undefined,
+        'f-1',
+        1,
+      );
+      expect(mockRemoveImportedPathSource).toHaveBeenCalledWith(
+        'org-1',
+        cleanupSource,
+      );
+      expect(mockRemoveImportedPathCopy).not.toHaveBeenCalled();
+      expect(result).toEqual([{ id: 'file-1' }, { id: 'file-2' }]);
+    });
+
+    it('cleans a failed item independently without touching its siblings', async () => {
+      const controller = makeController();
+      const failedCopy = {
+        adapter: {},
+        path: 'https://cdn.example.com/copied-a.png',
+      };
+      const failedSource = {
+        adapter: {},
+        path: 'https://app.example.com/uploads/a.png',
+      };
+      const savedSource = {
+        adapter: {},
+        path: 'https://app.example.com/uploads/b.png',
+      };
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
           path: 'https://cdn.example.com/copied-a.png',
-          folderId: undefined,
+          folderId: null,
+          cleanupSource: failedSource,
+          cleanupCopy: failedCopy,
+        })
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('y'),
           fileSize: 1,
-        }),
-        expect.objectContaining({
-          name: 'b.png',
-          path: 'https://cdn.example.com/b.png',
-          folderId: 'f-1',
-          fileSize: 1,
-        }),
-      ]);
-      expect(mockRemoveImportedPathSource).toHaveBeenCalledTimes(2);
-      expect(result).toHaveLength(2);
+          path: 'https://cdn.example.com/copied-b.png',
+          folderId: null,
+          cleanupSource: savedSource,
+        });
+      mockSaveFile
+        .mockRejectedValueOnce(new Error('quota exceeded'))
+        .mockResolvedValueOnce({ id: 'file-2' });
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
+            { name: 'b.png', path: 'https://app.example.com/uploads/b.png' },
+          ],
+        } as any),
+      ).rejects.toThrow('quota exceeded');
+
+      expect(mockRemoveImportedPathCopy).toHaveBeenCalledWith(failedCopy);
+      expect(mockRemoveImportedPathSource).toHaveBeenCalledTimes(1);
+      expect(mockRemoveImportedPathSource).toHaveBeenCalledWith(
+        'org-1',
+        savedSource,
+      );
     });
   });
 

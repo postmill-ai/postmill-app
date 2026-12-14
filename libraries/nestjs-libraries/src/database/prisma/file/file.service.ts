@@ -16,7 +16,7 @@ import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/m
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
 
-export interface ImportedPathSource {
+export interface ImportedPathObject {
   adapter: IStorageAdapter;
   path: string;
 }
@@ -31,7 +31,9 @@ export interface ImportFromPathResult {
   /** Set when copying into the folder failed and the row stayed at the root. */
   destinationFallback?: boolean;
   /** Source object to remove once the copied row is persisted. */
-  cleanupSource?: ImportedPathSource;
+  cleanupSource?: ImportedPathObject;
+  /** Copied object to remove if the row cannot be persisted. */
+  cleanupCopy?: ImportedPathObject;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -1032,6 +1034,7 @@ export class FileService {
         path: copiedPath,
         folderId: folderId ?? null,
         cleanupSource: { adapter: source.adapter, path: filePath },
+        cleanupCopy: { adapter: destination.adapter, path: copiedPath },
       };
     } catch (err) {
       // A mounted provider can be read-only, full, or misconfigured. Never
@@ -1068,11 +1071,47 @@ export class FileService {
   }
 
   /**
-   * Remove the source object after a cross-provider save-media copy was
-   * persisted. warn-only: the row already points at the copied object.
+   * Remove the cross-provider copy written for a save that failed before its
+   * row existed. warn-only: the original save error must reach the caller, and
+   * there is no row to keep consistent.
    */
-  async removeImportedPathSource(cleanup?: ImportedPathSource) {
+  async removeImportedPathCopy(cleanup?: ImportedPathObject) {
     if (!cleanup) return;
+    try {
+      await cleanup.adapter.removeFile(cleanup.path);
+    } catch (err) {
+      this._logger.warn(
+        `Could not remove imported copy ${cleanup.path}: ${(err as Error).message}`
+      );
+    }
+  }
+
+  /**
+   * Remove the source object after a cross-provider save-media copy was
+   * persisted. The source path is client-supplied, so cleanup must never
+   * become a delete capability: skip it while any File row (including trashed
+   * rows that can be restored) still references the object. warn-only: the row
+   * already points at the copied object.
+   */
+  async removeImportedPathSource(org: string, cleanup?: ImportedPathObject) {
+    if (!cleanup) return;
+
+    let reference: { id: string } | null | undefined;
+    try {
+      reference = await this._fileRepository.findAnyByPath(org, cleanup.path);
+    } catch (err) {
+      this._logger.warn(
+        `Could not check imported source references for ${cleanup.path}: ${(err as Error).message}`
+      );
+      return;
+    }
+    if (reference) {
+      this._logger.warn(
+        `Keeping imported source ${cleanup.path}: still referenced by file ${reference.id}`
+      );
+      return;
+    }
+
     try {
       await cleanup.adapter.removeFile(cleanup.path);
     } catch (err) {
@@ -1094,7 +1133,7 @@ export class FileService {
   async discardUntrackedStorageObject(
     orgId: string,
     filePath: string,
-    folderId?: string | null,
+    _folderId?: string | null,
   ): Promise<boolean> {
     try {
       const prefixes =

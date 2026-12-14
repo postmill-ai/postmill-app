@@ -1272,7 +1272,12 @@ describe('FileService — save-media path import', () => {
         ),
       assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     };
-    return { service: new FileService(makeRepo().fileRepo, storageService as any), storageService };
+    const { fileRepo, model } = makeRepo();
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      storageService,
+      model,
+    };
   }
 
   const srcAdapter = () => ({
@@ -1346,9 +1351,70 @@ describe('FileService — save-media path import', () => {
       adapter: source,
       path: 'https://app.example.com/uploads/a.png',
     });
+    expect(result.cleanupCopy).toEqual({
+      adapter: destination,
+      path: 'https://cdn.example.com/copied.png',
+    });
 
-    await service.removeImportedPathSource(result.cleanupSource);
+    await service.removeImportedPathSource('org-1', result.cleanupSource);
     expect(source.removeFile).toHaveBeenCalledWith('https://app.example.com/uploads/a.png');
+  });
+
+  it('keeps a source object that still backs a library row', async () => {
+    const source = srcAdapter();
+    const destination = dstAdapter();
+    const { service, model } = makeImportService(
+      () => ({ adapter: source, configId: null }),
+      () => ({ adapter: destination, configId: 'r2-1' })
+    );
+    model.file.findFirst.mockResolvedValue({ id: 'existing-file', deletedAt: null });
+
+    const result = await service.importFromPath(
+      'org-1',
+      'https://app.example.com/uploads/a.png',
+      'folder-1'
+    );
+    await service.removeImportedPathSource('org-1', result.cleanupSource);
+
+    expect(model.file.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', path: 'https://app.example.com/uploads/a.png' },
+      })
+    );
+    expect(source.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the source when the reference lookup fails', async () => {
+    const source = srcAdapter();
+    const { service, model } = makeImportService(
+      () => ({ adapter: source, configId: null }),
+      () => ({ adapter: dstAdapter(), configId: 'r2-1' })
+    );
+    model.file.findFirst.mockRejectedValue(new Error('db down'));
+
+    await service.removeImportedPathSource('org-1', {
+      adapter: source,
+      path: 'https://app.example.com/uploads/a.png',
+    });
+
+    expect(source.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes a copy that never got a row', async () => {
+    const destination = dstAdapter();
+    const { service } = makeImportService(
+      () => ({ adapter: srcAdapter(), configId: null }),
+      () => ({ adapter: destination, configId: 'r2-1' })
+    );
+
+    await service.removeImportedPathCopy({
+      adapter: destination,
+      path: 'https://cdn.example.com/copied.png',
+    });
+
+    expect(destination.removeFile).toHaveBeenCalledWith(
+      'https://cdn.example.com/copied.png'
+    );
   });
 
   it('files at the root when a cross-provider copy cannot be made', async () => {

@@ -38,6 +38,7 @@ function makeController() {
       }
     }),
     removeImportedPathSource: vi.fn(),
+    removeImportedPathCopy: vi.fn(),
   };
   const contentPackCapabilityMap: Record<string, string> = {
     photo: 'photos',
@@ -259,7 +260,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
-      expect(fileService.bulkSave).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
     });
 
     it('rejects the batch if any object does not exist', async () => {
@@ -277,12 +278,15 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
 
-      expect(fileService.bulkSave).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
     });
 
     it('saves the batch when every path is valid and reachable', async () => {
       const { ctrl, adapter, fileService } = makeController();
       adapter.readFile.mockResolvedValue(Buffer.from('bytes'));
+      fileService.saveFile
+        .mockResolvedValueOnce({ id: 'file-1' })
+        .mockResolvedValueOnce({ id: 'file-2' });
 
       const result = await ctrl.bulkSaveFiles(org, {
         items: [
@@ -292,10 +296,24 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       } as any);
 
       expect(adapter.readFile).toHaveBeenCalledTimes(2);
-      expect(fileService.bulkSave).toHaveBeenCalledWith('org-1', [
-        { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png', fileSize: 5 },
-        { name: 'b.png', path: 'https://app.example.com/uploads/org-1/b.png', fileSize: 5 },
-      ]);
+      expect(fileService.saveFile).toHaveBeenNthCalledWith(
+        1,
+        'org-1',
+        'a.png',
+        'https://app.example.com/uploads/org-1/a.png',
+        undefined,
+        undefined,
+        5,
+      );
+      expect(fileService.saveFile).toHaveBeenNthCalledWith(
+        2,
+        'org-1',
+        'b.png',
+        'https://app.example.com/uploads/org-1/b.png',
+        undefined,
+        undefined,
+        5,
+      );
       expect(result).toEqual([{ id: 'file-1' }, { id: 'file-2' }]);
     });
   });

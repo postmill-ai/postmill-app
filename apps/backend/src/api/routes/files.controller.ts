@@ -70,6 +70,37 @@ export class FilesController {
     private _videoThumbnailService: VideoThumbnailService
   ) {}
 
+  /**
+   * Persist one Transloadit/import result and finish its storage lifecycle: on
+   * a failed row save, discard the cross-provider copy while keeping the
+   * client-visible source so the save can be retried; on success, remove the
+   * source (unless a live library row still references it).
+   */
+  private async _saveImportedMedia(
+    orgId: string,
+    imported: Awaited<ReturnType<FileService['importFromPath']>>,
+    item: { name: string; originalName?: string }
+  ) {
+    let saved;
+    try {
+      saved = await this._fileService.saveFile(
+        orgId,
+        item.name,
+        imported.path,
+        item.originalName || undefined,
+        imported.folderId ?? undefined,
+        imported.fileSize
+      );
+    } catch (err) {
+      await this._fileService.removeImportedPathCopy(imported.cleanupCopy);
+      throw err;
+    }
+    await this._fileService.removeImportedPathSource(orgId, imported.cleanupSource);
+    return imported.destinationFallback
+      ? { ...saved, destinationFallback: true }
+      : saved;
+  }
+
   // Uploaded videos get an async thumbnail (fire-and-forget — the upload
   // response never waits on ffmpeg).
   private _enqueueVideoThumbnail(orgId: string, file: Express.Multer.File, savedId: string) {
@@ -272,18 +303,7 @@ export class FilesController {
         body.path,
         body.folderId
       );
-      const saved = await this._fileService.saveFile(
-        org.id,
-        body.name,
-        imported.path,
-        body.originalName || undefined,
-        imported.folderId ?? undefined,
-        imported.fileSize
-      );
-      await this._fileService.removeImportedPathSource(imported.cleanupSource);
-      return imported.destinationFallback
-        ? { ...saved, destinationFallback: true }
-        : saved;
+      return await this._saveImportedMedia(org.id, imported, body);
     } catch (err) {
       // The Transloadit export is already written to storage before this route
       // runs. A refused save (quota, folder ownership, DB error) must not leave
@@ -492,27 +512,26 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
+    // Import every item first: an unreachable or foreign path still rejects the
+    // whole batch before any row is written.
     const imports = await Promise.all(
       body.items.map((item) =>
         this._fileService.importFromPath(org.id, item.path, item.folderId)
       )
     ) as Awaited<ReturnType<FileService['importFromPath']>>[];
-    const items = body.items.map((item, index) => ({
-      ...item,
-      path: imports[index].path,
-      folderId: imports[index].folderId ?? undefined,
-      fileSize: imports[index].fileSize,
-    }));
-    const saved = await this._fileService.bulkSave(org.id, items);
-    await Promise.all(
-      imports.map((imported) =>
-        this._fileService.removeImportedPathSource(imported.cleanupSource)
+    // Save each item independently so a failed row cleans only its own copy and
+    // keeps its source for a retry; already-written rows stay intact.
+    const outcomes = await Promise.allSettled(
+      imports.map((imported, index) =>
+        this._saveImportedMedia(org.id, imported, body.items[index])
       )
     );
-    return saved.map((row, index) =>
-      imports[index].destinationFallback
-        ? { ...row, destinationFallback: true }
-        : row
+    const failure = outcomes.find(
+      (outcome) => outcome.status === 'rejected'
+    ) as PromiseRejectedResult | undefined;
+    if (failure) throw failure.reason;
+    return (outcomes as PromiseFulfilledResult<unknown>[]).map(
+      (outcome) => outcome.value
     );
   }
 
