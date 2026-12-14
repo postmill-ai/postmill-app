@@ -7066,6 +7066,8 @@
   "auto_index_sources": "Motifs d'URL",
   "autopost_added": "Publication automatique ajoutée avec succès",
   "autopost_deleted": "Règle de publication automatique supprimée",
+  "autopost_delete_failed": "Impossible de supprimer la règle de publication automatique",
+  "autopost_toggle_failed": "Impossible de modifier la règle de publication automatique",
   "autopost_empty_hint": "La publication automatique crée des publications pour vous à partir d'un flux RSS. Ajoutez un flux pour commencer.",
   "autopost_updated": "Autopost mis à jour avec succès",
   "available": "Disponible",

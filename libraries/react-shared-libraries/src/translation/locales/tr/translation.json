@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URL Kalıpları",
   "autopost_added": "Otomatik gönderi başarıyla eklendi",
   "autopost_deleted": "Otomatik gönderi kuralı silindi",
+  "autopost_delete_failed": "Otomatik gönderi kuralı silinemedi",
+  "autopost_toggle_failed": "Otomatik gönderi kuralı değiştirilemedi",
   "autopost_empty_hint": "Otomatik gönderi, bir RSS beslemesinden sizin için gönderiler oluşturur. Başlamak için bir besleme ekleyin.",
   "autopost_updated": "Otomatik gönderi başarıyla güncellendi",
   "available": "Kullanılabilir",

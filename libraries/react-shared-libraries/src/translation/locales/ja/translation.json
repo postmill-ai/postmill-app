@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URLパターン",
   "autopost_added": "自動投稿が正常に追加されました",
   "autopost_deleted": "自動投稿ルールを削除しました",
+  "autopost_delete_failed": "自動投稿ルールを削除できませんでした",
+  "autopost_toggle_failed": "自動投稿ルールを変更できませんでした",
   "autopost_empty_hint": "自動投稿はRSSフィードから投稿を自動で作成します。始めるにはフィードを追加してください。",
   "autopost_updated": "自動投稿が正常に更新されました",
   "available": "利用可能",

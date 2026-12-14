@@ -7066,6 +7066,8 @@
   "auto_index_sources": "Padrões de URL",
   "autopost_added": "Autopost adicionado com sucesso",
   "autopost_deleted": "Regra de autopost excluída",
+  "autopost_delete_failed": "Não foi possível excluir a regra de autopost",
+  "autopost_toggle_failed": "Não foi possível alterar a regra de autopost",
   "autopost_empty_hint": "O autopost cria publicações para você a partir de um feed RSS. Adicione um feed para começar.",
   "autopost_updated": "Autopost atualizado com sucesso",
   "available": "Disponível",

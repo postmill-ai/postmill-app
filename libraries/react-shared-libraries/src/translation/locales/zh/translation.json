@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URL 模式",
   "autopost_added": "自动发布添加成功",
   "autopost_deleted": "自动发帖规则已删除",
+  "autopost_delete_failed": "无法删除自动发帖规则",
+  "autopost_toggle_failed": "无法更改自动发帖规则",
   "autopost_empty_hint": "自动发帖会根据 RSS 源为您创建帖子。添加源即可开始。",
   "autopost_updated": "自动发布更新成功",
   "available": "可用",

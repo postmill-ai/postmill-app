@@ -7066,6 +7066,8 @@
   "auto_index_sources": "Patrones de URL",
   "autopost_added": "Autopublicación añadida con éxito",
   "autopost_deleted": "Regla de publicación automática eliminada",
+  "autopost_delete_failed": "No se pudo eliminar la regla de publicación automática",
+  "autopost_toggle_failed": "No se pudo cambiar la regla de publicación automática",
   "autopost_empty_hint": "La publicación automática crea publicaciones por ti a partir de una fuente RSS. Añade una fuente para empezar.",
   "autopost_updated": "Autopublicación actualizada correctamente",
   "available": "Disponible",

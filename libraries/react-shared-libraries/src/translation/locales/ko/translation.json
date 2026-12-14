@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URL 패턴",
   "autopost_added": "자동 게시가 성공적으로 추가되었습니다",
   "autopost_deleted": "자동 게시 규칙이 삭제되었습니다",
+  "autopost_delete_failed": "자동 게시 규칙을 삭제할 수 없습니다",
+  "autopost_toggle_failed": "자동 게시 규칙을 변경할 수 없습니다",
   "autopost_empty_hint": "자동 게시는 RSS 피드에서 게시물을 만들어 줍니다. 피드를 추가해 시작하세요.",
   "autopost_updated": "자동 게시가 성공적으로 업데이트되었습니다",
   "available": "사용 가능",

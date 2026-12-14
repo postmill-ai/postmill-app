@@ -7161,6 +7161,8 @@
   "auto_index_sources": "Wzorce URL",
   "autopost_added": "Autopost został dodany",
   "autopost_deleted": "Reguła automatycznego publikowania usunięta",
+  "autopost_delete_failed": "Nie udało się usunąć reguły automatycznego publikowania",
+  "autopost_toggle_failed": "Nie udało się zmienić reguły automatycznego publikowania",
   "autopost_empty_hint": "Autopost tworzy posty za Ciebie na podstawie kanału RSS. Dodaj kanał, aby zacząć.",
   "autopost_updated": "Autopost został zaktualizowany",
   "available": "Dostępny",

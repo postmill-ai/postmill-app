@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URL Patterns",
   "autopost_added": "Autopost added successfully",
   "autopost_deleted": "Autopost rule deleted",
+  "autopost_delete_failed": "Could not delete the autopost rule",
+  "autopost_toggle_failed": "Could not change the autopost rule",
   "autopost_empty_hint": "Autopost creates posts for you from an RSS feed. Add a feed to get started.",
   "autopost_updated": "Autopost updated successfully",
   "available": "Available",

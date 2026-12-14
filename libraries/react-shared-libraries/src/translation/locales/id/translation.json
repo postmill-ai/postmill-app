@@ -7061,6 +7061,8 @@
   "auto_index_sources": "Pola URL",
   "autopost_added": "Autopost berhasil ditambahkan",
   "autopost_deleted": "Aturan posting otomatis dihapus",
+  "autopost_delete_failed": "Tidak dapat menghapus aturan posting otomatis",
+  "autopost_toggle_failed": "Tidak dapat mengubah aturan posting otomatis",
   "autopost_empty_hint": "Posting otomatis membuat postingan untuk Anda dari feed RSS. Tambahkan feed untuk memulai.",
   "autopost_updated": "Autopost berhasil diperbarui",
   "available": "Tersedia",

@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URL-Muster",
   "autopost_added": "Autopost erfolgreich hinzugefügt",
   "autopost_deleted": "Autopost-Regel gelöscht",
+  "autopost_delete_failed": "Die Autopost-Regel konnte nicht gelöscht werden",
+  "autopost_toggle_failed": "Die Autopost-Regel konnte nicht geändert werden",
   "autopost_empty_hint": "Autopost erstellt Beiträge aus einem RSS-Feed für dich. Füge einen Feed hinzu, um zu starten.",
   "autopost_updated": "Autopost erfolgreich aktualisiert",
   "available": "Verfügbar",

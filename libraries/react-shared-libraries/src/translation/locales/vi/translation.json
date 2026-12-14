@@ -7061,6 +7061,8 @@
   "auto_index_sources": "Mẫu URL",
   "autopost_added": "Tự động đăng bài đã được thêm thành công",
   "autopost_deleted": "Đã xóa quy tắc đăng tự động",
+  "autopost_delete_failed": "Không thể xóa quy tắc đăng tự động",
+  "autopost_toggle_failed": "Không thể thay đổi quy tắc đăng tự động",
   "autopost_empty_hint": "Đăng tự động tạo bài đăng cho bạn từ nguồn cấp RSS. Hãy thêm nguồn cấp để bắt đầu.",
   "autopost_updated": "Cập nhật tự động đăng thành công",
   "available": "Khả dụng",

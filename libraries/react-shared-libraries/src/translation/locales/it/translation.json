@@ -7066,6 +7066,8 @@
   "auto_index_sources": "Pattern di URL",
   "autopost_added": "Autopost aggiunto con successo",
   "autopost_deleted": "Regola di pubblicazione automatica eliminata",
+  "autopost_delete_failed": "Impossibile eliminare la regola di pubblicazione automatica",
+  "autopost_toggle_failed": "Impossibile modificare la regola di pubblicazione automatica",
   "autopost_empty_hint": "La pubblicazione automatica crea post per te da un feed RSS. Aggiungi un feed per iniziare.",
   "autopost_updated": "Autopost aggiornato con successo",
   "available": "Disponibile",

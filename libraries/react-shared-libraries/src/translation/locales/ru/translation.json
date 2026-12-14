@@ -7153,6 +7153,8 @@
   "auto_index_sources": "Шаблоны URL",
   "autopost_added": "Автопост успешно добавлен",
   "autopost_deleted": "Правило автопостинга удалено",
+  "autopost_delete_failed": "Не удалось удалить правило автопостинга",
+  "autopost_toggle_failed": "Не удалось изменить правило автопостинга",
   "autopost_empty_hint": "Автопостинг создаёт посты из RSS-ленты. Добавьте ленту, чтобы начать.",
   "autopost_updated": "Автопост успешно обновлён",
   "available": "Доступно",

@@ -7245,6 +7245,8 @@
   "auto_index_sources": "أنماط URL",
   "autopost_added": "تمت إضافة النشر التلقائي بنجاح",
   "autopost_deleted": "تم حذف قاعدة النشر التلقائي",
+  "autopost_delete_failed": "تعذر حذف قاعدة النشر التلقائي",
+  "autopost_toggle_failed": "تعذر تغيير قاعدة النشر التلقائي",
   "autopost_empty_hint": "ينشئ النشر التلقائي منشورات لك من خلاصة RSS. أضف خلاصة للبدء.",
   "autopost_updated": "تم تحديث النشر التلقائي بنجاح",
   "available": "متاح",

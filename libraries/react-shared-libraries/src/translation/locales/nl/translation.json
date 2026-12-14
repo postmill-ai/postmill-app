@@ -7061,6 +7061,8 @@
   "auto_index_sources": "URL-patronen",
   "autopost_added": "Autopost toegevoegd",
   "autopost_deleted": "Automatische postregel verwijderd",
+  "autopost_delete_failed": "Kan de automatische postregel niet verwijderen",
+  "autopost_toggle_failed": "Kan de automatische postregel niet wijzigen",
   "autopost_empty_hint": "Autopost maakt automatisch berichten voor je aan op basis van een RSS-feed. Voeg een feed toe om te beginnen.",
   "autopost_updated": "Autopost bijgewerkt",
   "available": "Beschikbaar",
