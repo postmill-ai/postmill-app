@@ -337,11 +337,31 @@ export class DiscourseProvider extends SocialAbstract implements SocialProvider 
       raw += `\n\n${await this.uploadMedia(creds, media)}`;
     }
 
+    // A thread follow-up replies to the previous post inside the topic.
+    // Discourse identifies replies by post number, while lastCommentId is the
+    // previous comment's post id, so resolve it first.
+    let replyToPostNumber: number | undefined;
+    if (lastCommentId) {
+      const previous = await (
+        await this.fetch(`${creds.base}/posts/${lastCommentId}.json`, {
+          headers: this.headers(creds),
+        }, this.identifier)
+      ).json();
+      const postNumber = Number(previous?.post_number);
+      if (Number.isInteger(postNumber) && postNumber > 0) {
+        replyToPostNumber = postNumber;
+      }
+    }
+
     const created = await (
       await this.fetch(`${creds.base}/posts.json`, {
         method: 'POST',
         headers: { ...this.headers(creds), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic_id: Number(postId), raw }),
+        body: JSON.stringify({
+          topic_id: Number(postId),
+          raw,
+          ...(replyToPostNumber ? { reply_to_post_number: replyToPostNumber } : {}),
+        }),
       }, this.identifier)
     ).json();
 
