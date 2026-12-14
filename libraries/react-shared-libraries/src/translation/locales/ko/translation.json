@@ -8457,5 +8457,8 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "플랫폼에서 성공적으로 삭제한 작업은 되돌릴 수 없습니다. 게시물은 Postmill에 남아 있으므로 실패한 채널에서 다시 시도할 수 있습니다.",
   "remote_delete_confirmation_one": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
-  "remote_delete_confirmation_other": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다."
+  "remote_delete_confirmation_other": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+  "upload_save_failed": "{{file}}이(가) 저장되었는지 확인할 수 없습니다. Files 라이브러리에 이미 있을 수 있으니 다시 업로드하기 전에 확인하세요.",
+  "upload_save_partial": "{{total}}개 중 {{saved}}개 저장됨. 확인할 수 없음: {{files}}. 다시 업로드하기 전에 Files 라이브러리를 확인하세요. 이미 저장되어 있을 수 있습니다.",
+  "upload_save_partial_refused": "{{total}}개 중 {{saved}}개 저장됨. {{refusal}} 확인할 수 없음: {{files}}. 다시 업로드하기 전에 Files 라이브러리를 확인하세요. 이미 저장되어 있을 수 있습니다."
 }

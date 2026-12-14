@@ -24,6 +24,28 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
+// Rejected save-media calls are reconciled against the Files library. The
+// lookup can stall indefinitely (a slow connection, or a fetch wrapper that
+// never settles), so it is bounded: a timed-out probe counts as an unknown
+// result, which releases the uploader and shows the unconfirmed notice.
+export const SAVE_MEDIA_LOOKUP_TIMEOUT_MS = 5000;
+
+const LOOKUP_TIMED_OUT = Symbol('save-media-lookup-timeout');
+
+const raceLookupTimeout = <T,>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<T | typeof LOOKUP_TIMED_OUT> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof LOOKUP_TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(LOOKUP_TIMED_OUT), timeoutMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+};
+
 type UploadLimits = {
   maxBytes: number;
   image: { maxBytes: number };
@@ -439,43 +461,121 @@ export function useUppyUploader(props: {
           (item) => item.name
         );
 
+        // A rejected save call does not prove the row was not persisted. The
+        // server commits the File row before writing the response, so a 2xx
+        // body the client cannot parse (or a connection that drops after the
+        // commit) still leaves the row in the Files library. Look it up by the
+        // exact stored path before reporting the save as failed — otherwise the
+        // file is already gone from Uppy and a re-add + retry duplicates it.
+        const findSavedMedia = async (name: string, path: string) => {
+          const lookup = (async () => {
+            try {
+              const response = await fetchRef.current(
+                `/files/search?q=${encodeURIComponent(name)}`,
+                // A background reconciliation must not trigger a billing dialog
+                // or a second rate-limit toast while the batch is settling.
+                { suppressPaymentDialog: true, suppressRateLimitToast: true }
+              );
+              if (response.ok === false) {
+                return null;
+              }
+              const rows = await response.json();
+              if (!Array.isArray(rows)) {
+                return null;
+              }
+              return rows.find((row: any) => row?.path === path) ?? null;
+            } catch {
+              return null;
+            }
+          })();
+
+          // A probe that never settles must not keep the completion handler
+          // pending: the uploader would stay locked with no notice until a
+          // reload. A timed-out probe is an unknown result, reported as
+          // unconfirmed rather than as a definite failure.
+          const result = await raceLookupTimeout(
+            lookup,
+            SAVE_MEDIA_LOOKUP_TIMEOUT_MS
+          );
+          return result === LOOKUP_TIMED_OUT ? null : result;
+        };
+
         // `useFetch` resolves handled refusals (402/403/429) with the raw
         // Response instead of throwing. Treat a non-OK response as a failed
         // save rather than mapping its error envelope into the saved-file
         // list, and keep the rows that other calls did save.
         const settled = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order }) => {
-            const response = await fetchRef.current('/files/save-media', {
-              method: 'POST',
-              body: JSON.stringify({
-                name,
-                originalName,
-                path,
-              }),
-            });
-            if (response.ok === false) {
-              throw new Error(
-                await readErrorMessage(
-                  response,
-                  tRef.current('upload_failed', 'Upload failed')
-                )
-              );
+            try {
+              const response = await fetchRef.current('/files/save-media', {
+                method: 'POST',
+                body: JSON.stringify({
+                  name,
+                  originalName,
+                  path,
+                }),
+              });
+              if (response.ok === false) {
+                return {
+                  status: 'refused' as const,
+                  name,
+                  message: await readErrorMessage(
+                    response,
+                    tRef.current('upload_failed', 'Upload failed')
+                  ),
+                  order,
+                };
+              }
+              try {
+                return {
+                  status: 'saved' as const,
+                  file: await response.json(),
+                  order,
+                };
+              } catch {
+                // 2xx: the row persisted, only the response body is unreadable.
+                return { status: 'unreadable' as const, name, path, order };
+              }
+            } catch {
+              // The request may have committed before the connection failed.
+              return { status: 'unreadable' as const, name, path, order };
             }
-            return { file: await response.json(), order };
           })
         );
 
-        const loadAllMedia = settled
-          .flatMap((result) =>
-            result.status === 'fulfilled' ? [result.value] : []
-          )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+        const outcomes = settled.map((result, index) =>
+          result.status === 'fulfilled'
+            ? result.value
+            : { status: 'unreadable' as const, ...toSave[index] }
+        );
 
-        const failedMessage = settled.find(
-          (result) => result.status === 'rejected'
+        // Confirm unreadable results against the library so a persisted row is
+        // surfaced to the host (and its file success callback) instead of being
+        // announced as lost.
+        const confirmed = await Promise.all(
+          outcomes.map(async (outcome) => {
+            if (outcome.status !== 'unreadable') {
+              return outcome;
+            }
+            const file = await findSavedMedia(outcome.name, outcome.path);
+            return file
+              ? { status: 'saved' as const, file, order: outcome.order }
+              : outcome;
+          })
+        );
+        confirmed.sort((a, b) => a.order - b.order);
+
+        const loadAllMedia = confirmed.flatMap((outcome) =>
+          outcome.status === 'saved' ? [outcome.file] : []
+        );
+        // Only an outcome whose save could not be confirmed belongs in the
+        // "check your library" list. A refused save is a definite failure and
+        // must not be described as possibly already saved.
+        const unconfirmedNames = confirmed.flatMap((outcome) =>
+          outcome.status === 'unreadable' ? [outcome.name] : []
+        );
+        const refusedMessage = confirmed.find(
+          (outcome) => outcome.status === 'refused'
         );
 
         setLockedRef.current(false);
@@ -486,12 +586,60 @@ export function useUppyUploader(props: {
         if (loadAllMedia.length > 0) {
           callbacksRef.current.onUploadSuccess(loadAllMedia);
         }
-        if (failedMessage?.status === 'rejected') {
+        if (unconfirmedNames.length > 0) {
+          // The row may still be in the library (the insert committed but the
+          // response was lost). Point the user there instead of asserting the
+          // save failed, so a retry does not duplicate the file.
+          const unconfirmedFiles = unconfirmedNames.join(', ');
+          const refusalText =
+            refusedMessage?.status === 'refused'
+              ? refusedMessage.message.trim()
+              : '';
+          const refusal =
+            refusalText && !/[.!?]$/.test(refusalText)
+              ? `${refusalText}.`
+              : refusalText;
+          // The toaster shows one notice at a time. A mixed batch must keep the
+          // definite refusal and the unconfirmed files in that single notice so
+          // neither is dropped.
+          let notice: string;
+          if (refusal) {
+            notice = tRef.current(
+              'upload_save_partial_refused',
+              'Saved {{saved}} of {{total}} files. {{refusal}} Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.',
+              {
+                saved: loadAllMedia.length,
+                total: confirmed.length,
+                refusal,
+                files: unconfirmedFiles,
+              }
+            );
+          } else if (confirmed.length > 1) {
+            notice = tRef.current(
+              'upload_save_partial',
+              'Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.',
+              {
+                saved: loadAllMedia.length,
+                total: confirmed.length,
+                files: unconfirmedFiles,
+              }
+            );
+          } else {
+            notice = tRef.current(
+              'upload_save_failed',
+              'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
+              { file: unconfirmedFiles }
+            );
+          }
           toastRef.current.show(
-            failedMessage.reason instanceof Error &&
-              failedMessage.reason.message
-              ? failedMessage.reason.message
-              : tRef.current('upload_failed', 'Upload failed'),
+            notice,
+            'warning',
+            '/files',
+            tRef.current('files', 'Files')
+          );
+        } else if (refusedMessage?.status === 'refused') {
+          toastRef.current.show(
+            refusedMessage.message || tRef.current('upload_failed', 'Upload failed'),
             'warning'
           );
         }

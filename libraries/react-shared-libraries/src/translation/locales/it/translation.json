@@ -8463,5 +8463,8 @@
   "remote_delete_partial_explanation": "Le eliminazioni riuscite sulle piattaforme non possono essere annullate. Il post rimane in Postmill così puoi riprovare i canali non riusciti.",
   "remote_delete_confirmation_one": "Elimina definitivamente {{count}} pubblicazione pubblicata da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "remote_delete_confirmation_many": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
-  "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata."
+  "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
+  "upload_save_failed": "Impossibile confermare che {{file}} sia stato salvato. Potrebbe essere già nella libreria File; controlla lì prima di caricarlo di nuovo.",
+  "upload_save_partial": "Salvati {{saved}} file su {{total}}. Impossibile confermare: {{files}}. Controlla la tua libreria File prima di caricarli di nuovo: potrebbero essere già lì.",
+  "upload_save_partial_refused": "Salvati {{saved}} file su {{total}}. {{refusal}} Impossibile confermare: {{files}}. Controlla la tua libreria File prima di caricarli di nuovo: potrebbero essere già lì."
 }
