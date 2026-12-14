@@ -19,6 +19,7 @@ import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { OnlyURL } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { MediaStreamService } from '@postmill-ai/nestjs-libraries/media/stream/media-stream.service';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 @ApiTags('Public')
 @Controller('/public')
@@ -99,7 +100,10 @@ export class PublicController {
     @Req() req: Request
   ) {
     const { url } = query;
-    if (!url.toLowerCase().endsWith('mp4')) {
+    // Match the pathname case-insensitively; signed media URLs carry a query
+    // string and may append a fragment, neither of which is part of the file.
+    const path = url.split(/[?#]/, 1)[0];
+    if (!hasExtension(path, 'mp4')) {
       return res.status(400).type('text/plain').send('Invalid video URL');
     }
 
