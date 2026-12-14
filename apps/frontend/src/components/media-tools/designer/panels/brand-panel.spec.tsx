@@ -1,10 +1,14 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
 import { addBrandLogo, applyBrandColor, applyBrandFont } from './brand-actions';
 import { createDesignerStore } from '../designer.store';
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+
+// Unmount between tests explicitly so this file does not rely on Testing Library's
+// implicit `afterEach` global for cleanup.
+afterEach(cleanup);
 
 const fetchMock = vi.fn();
 const swrMock = vi.fn();
