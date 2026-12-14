@@ -307,6 +307,34 @@ const renderModal = (overrides: Partial<any> = {}) =>
     />
   );
 
+// jsdom's global shim always reports `matches: false` (tall viewport). Tests for
+// the folded laptop checklist install a short-desktop match instead.
+const SHORT_DESKTOP_QUERY = '(max-height: 800px) and (min-width: 1024px)';
+const mockShortDesktopViewport = () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query === SHORT_DESKTOP_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  return () => {
+    if (original) {
+      Object.defineProperty(window, 'matchMedia', original);
+    } else {
+      delete (window as any).matchMedia;
+    }
+  };
+};
+
 const scheduleButton = () => screen.getByTestId('composer-primary-action');
 
 describe('ManageModal', () => {
@@ -1233,6 +1261,72 @@ describe('ManageModal', () => {
       expect.objectContaining({ type: 'schedule' }),
       { background: true, signal: expect.any(AbortSignal) }
     );
+  });
+
+  it('starts with the inline checklist folded on short laptop viewports', () => {
+    const restoreViewport = mockShortDesktopViewport();
+    h.preflightData = PASSING_PREFLIGHT;
+
+    try {
+      renderModal();
+      expect(
+        screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+      ).toBe('false');
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  it('expands a folded inline checklist when a Schedule attempt is blocked', async () => {
+    const restoreViewport = mockShortDesktopViewport();
+    const blocking = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [
+            {
+              code: 'invalid_settings',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'x-provider',
+              field: 'title',
+              params: { platform: 'X' },
+            },
+          ],
+        },
+      ],
+      blocking: [] as any[],
+    };
+    blocking.blocking = [blocking.results[0]];
+    h.preflightData = blocking;
+    h.runPreflightImpl = vi.fn(async () => blocking);
+
+    try {
+      renderModal();
+      expect(
+        screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+      ).toBe('false');
+
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      await waitFor(() =>
+        expect(
+          screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+        ).toBe('true')
+      );
+      expect(postCalls()).toBe(0);
+    } finally {
+      restoreViewport();
+    }
   });
 
   it('keeps a blocking Schedule attempt in the expanded inline panel and routes its fix action', async () => {
