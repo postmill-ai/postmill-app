@@ -1319,6 +1319,58 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       }));
       expect(result.mediaId).toBe('media-1');
     });
+
+    it('sends a persistent in-app notice linking to Files', async () => {
+      // The synchronous STT caller may have navigated away before the response,
+      // so the stored transcript must not be left as a silent Files row.
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+
+      await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
+      expect(notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Transcript ready',
+        message: 'Your transcript is ready in Files.',
+        link: '/files',
+        metadata: {
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          provider: 'deepgram',
+          operation: 'stt',
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
+    });
+
+    it('keeps the stored transcript when the notice cannot be sent', async () => {
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      notificationService.notify.mockRejectedValue(new Error('notification down'));
+
+      const result = await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
+      expect(result.mediaId).toBe('media-1');
+    });
   });
 
   describe('processPendingJobs (polling sweep)', () => {

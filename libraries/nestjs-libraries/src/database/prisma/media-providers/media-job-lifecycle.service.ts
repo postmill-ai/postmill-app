@@ -877,7 +877,10 @@ export class MediaJobLifecycleService {
   }
 
   // §11.1: STT output is a transcript document under documents/ with the source and
-  // segments captured in Media.metadata.
+  // segments captured in Media.metadata. Synchronous speech-to-text has no lifecycle
+  // completion, so storing the document must also emit a persistent in-app notice:
+  // the caller may navigate away before the HTTP response lands, and without this the
+  // transcript is only a passive Files row the user has to discover manually.
   async storeTranscript(params: {
     organizationId: string;
     provider: string;
@@ -890,7 +893,7 @@ export class MediaJobLifecycleService {
       source: 'stt',
       ...(params.segments ? { segments: params.segments } : {}),
     };
-    return this._writeToTenantStorage({
+    const stored = await this._writeToTenantStorage({
       organizationId: params.organizationId,
       provider: params.provider,
       operation: 'stt',
@@ -899,6 +902,28 @@ export class MediaJobLifecycleService {
       mime: 'text/plain',
       metadata,
     });
+
+    // Best-effort: a failed notice must never lose an already-stored transcript.
+    try {
+      await this._notificationService.notify({
+        orgId: params.organizationId,
+        category: 'media',
+        title: 'Transcript ready',
+        message: 'Your transcript is ready in Files.',
+        link: '/files',
+        metadata: {
+          mediaId: stored.mediaId,
+          path: stored.path,
+          provider: params.provider,
+          operation: 'stt',
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(`Transcript notification failed: ${(err as Error).message}`);
+    }
+
+    return stored;
   }
 
   // ── Polling sweep entrypoint (Temporal activity) ──
