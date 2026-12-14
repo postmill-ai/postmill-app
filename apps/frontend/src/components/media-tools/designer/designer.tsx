@@ -1537,6 +1537,7 @@ const DesignerContent: FC<
       onFilter: pixelOps.onFilter,
       onLastFilter: pixelOps.onLastFilter,
       hasLastFilter: pixelOps.hasLastFilter,
+      lastFilterKey: pixelOps.lastFilterKey,
       lastFilterLabel: pixelOps.lastFilterLabel,
       onFlattenFilters: pixelOps.onFlattenFilters,
       hasSmartFilters: pixelOps.hasSmartFilters,
