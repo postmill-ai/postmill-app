@@ -162,7 +162,7 @@ export const EditorCopilotBridge: FC<{
         positiveNumber(metadata?.durationMs) ??
         (durationSeconds !== undefined ? durationSeconds * 1000 : undefined);
       const type = mediaType(file, media.path);
-      const alt = nonEmptyString(media.alt ?? file?.alt);
+      const alt = nonEmptyString(media.alt) ?? nonEmptyString(file?.alt);
       const description = nonEmptyString(file?.description);
       const sourceDesignName = nonEmptyString(metadata?.sourceDesignName);
       return {
