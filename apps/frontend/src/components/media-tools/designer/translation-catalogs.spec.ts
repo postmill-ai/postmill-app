@@ -372,6 +372,24 @@ describe('Background removal translation catalogs', () => {
   });
 });
 
+describe('Apply-result dialog translation catalogs', () => {
+  it('translates designer_apply_result in every non-English locale', () => {
+    const key = 'designer_apply_result';
+
+    expect(english[key]).toBe('Apply result');
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+        .toEqual(placeholders(english[key]));
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
+
 describe('Sticker translation catalogs', () => {
   it('mentions stickers in the brand empty state', () => {
     expect(english.designer_brand_empty_state).toMatch(/sticker/i);
