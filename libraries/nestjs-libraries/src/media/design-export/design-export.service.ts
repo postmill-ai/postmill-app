@@ -379,10 +379,24 @@ export class DesignExportService {
       raw != null &&
       (await ioRedis.set(exportClaimKey(jobId), '1', 'EX', PAYLOAD_TTL_SECONDS, 'NX')) !== null;
     if (!raw) {
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
-        error: 'Export payload expired — please re-export the design',
-      });
+      // The row may have moved off `pending` after the read above: a slow runner
+      // that read the payload before the TTL expired can be mid-export, and a
+      // job may already have completed. Claim the genuine expiry failure
+      // conditionally so a late dispatch cannot overwrite that outcome (and its
+      // single notice); a lost claim leaves the recorded terminal state alone.
+      const expired = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['pending'],
+        'failed',
+        { error: 'Export payload expired — please re-export the design' }
+      );
+      if (expired !== 1) {
+        this._logger.log(
+          `Design export ${jobId} was already claimed by another path; keeping its recorded outcome`
+        );
+        return;
+      }
       // The poll that started this job may already be gone (tab closed, network
       // drop), so the terminal outcome must reach the initiating member itself.
       await this.notifyExportFailed(job, 'The export payload expired before the job ran.');

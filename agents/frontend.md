@@ -1166,7 +1166,9 @@ and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. The media-jobs 
 export jobs to their own event (never the provider-poll path) and fails stuck ones past a 15 min
 budget plus a 60 s grace, only after an atomic `processing → failed` claim — the runner marks
 `completed` through the same kind of conditional claim, so a job the sweep already declared dead is
-never late-completed (its late artifact File row + blob is removed instead). Import
+never late-completed (its late artifact File row + blob is removed instead). A payload missing at
+dispatch (TTL expired) is failed through a `pending → failed` claim as well, so a late dispatch
+cannot overwrite a job another runner already claimed or completed. Import
 (`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites
