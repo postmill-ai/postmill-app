@@ -144,6 +144,10 @@ export class AiDesignerSaverService {
         path: preview.url,
         type: 'image/png',
         folderId: options.saveFolderId ?? null,
+        // The buffer was rendered during the final unregistered save; without
+        // its size the deferred row is minted with 0 bytes, so Files shows
+        // 0 B and the delivery never consumes (or trips) hosted usage.
+        fileSize: preview.fileSize,
       });
       outputPreviews.push({ ...preview, fileId: file.id });
       pageIndex++;
@@ -270,6 +274,7 @@ export class AiDesignerSaverService {
           formatId: output?.formatId || `output-${pageIndex}`,
           fileId: file.id,
           url: file.path,
+          fileSize: page.length,
         });
       } else {
         // Unregistered intermediate render: reachable URL for the critic and
@@ -279,6 +284,9 @@ export class AiDesignerSaverService {
           formatId: output?.formatId || `output-${pageIndex}`,
           fileId: '',
           url: path,
+          // Kept in memory only: `registerPreviews` uses it when it mints the
+          // delivery File rows from these buffers.
+          fileSize: page.length,
         });
       }
       pageIndex++;
