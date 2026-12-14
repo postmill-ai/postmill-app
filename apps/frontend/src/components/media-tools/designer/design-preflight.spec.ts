@@ -458,6 +458,35 @@ describe('analyzeDesignerPreflight', () => {
     const quiet = analyzeDesignerPreflight(layered, [{ outputIndex: 0, pages: [0] }]);
     expect(quiet.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
   });
+
+  it('ignores video text overlap when the clips never share a frame', () => {
+    const clip = (id: string, value: string, startMs: number, endMs: number) => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1, startMs, endMs,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Hello', 0, 1000)] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye', 1000, 2000)] },
+        ],
+      }],
+    };
+    const sequential = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(sequential.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+
+    const concurrent = structuredClone(fixture);
+    concurrent.outputs[0].tracks[1].clips[0].startMs = 500;
+    const overlapping = analyzeDesignerPreflight(concurrent, [{ outputIndex: 0, pages: [0] }]);
+    expect(overlapping.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap', clip: { trackId: 'track-two', clipId: 'clip-two' },
+      }),
+    ]));
+  });
 });
 
 describe('KAN-111 format consistency preflight', () => {

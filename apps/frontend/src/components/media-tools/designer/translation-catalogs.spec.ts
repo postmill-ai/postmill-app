@@ -276,6 +276,7 @@ const formatScopeKeys = [
   'designer_element_removed_linked_formats',
   'designer_frozen_formats_skipped',
   'designer_preflight_text_overflow',
+  'designer_preflight_text_overlap',
   'designer_preflight_missing_linked_elements',
 ];
 

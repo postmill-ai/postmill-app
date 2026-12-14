@@ -5269,6 +5269,7 @@
   "designer_frozen_formats_skipped_many": "{{count}} замороженных форматов без изменений",
   "designer_frozen_formats_skipped_other": "{{count}} замороженного формата без изменений",
   "designer_preflight_text_overflow": "Текст выходит за рамки блока или холста на {{target}}",
+  "designer_preflight_text_overlap": "Текст перекрывает другой текст на {{target}}",
   "designer_preflight_missing_linked_elements": "{{count}} связанный/связанных элемент/элементов отсутствует на {{target}}",
   "designer_preflight_missing_linked_elements_one": "{{count}} связанный элемент отсутствует на {{target}}",
   "designer_preflight_missing_linked_elements_few": "{{count}} связанных элемента отсутствует на {{target}}",
