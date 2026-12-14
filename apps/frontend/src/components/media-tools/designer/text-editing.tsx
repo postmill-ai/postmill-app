@@ -253,25 +253,24 @@ const textToHtml = (text: string): string => {
 
 export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
   if (!runs.length) return '';
-  // Only the last non-empty run can end the content, so it owns the trailing
-  // newlines; earlier newlines are internal and stay `<br>`s.
-  let lastTextIndex = -1;
-  for (let index = runs.length - 1; index >= 0; index--) {
-    if ((runs[index].text || '').length) {
-      lastTextIndex = index;
-      break;
-    }
+  // The content's trailing newlines can arrive across several runs — a styled
+  // newline is its own run — so count them over the whole text, not just the
+  // last non-empty run. They become empty blocks; internal newlines stay
+  // `<br>`s.
+  const trailing = trailingNewlineCount(runs.map((run) => run.text || '').join(''));
+  // Strip those trailing newlines from the rendered run bodies (from the back)
+  // so the empty-block tail below is the only representation of them. A style
+  // on an empty trailing line has no glyphs to paint; the store runs keep it.
+  const bodies = runs.map((run) => run.text || '');
+  let budget = trailing;
+  for (let index = bodies.length - 1; index >= 0 && budget > 0; index--) {
+    const strip = Math.min(budget, bodies[index].length);
+    bodies[index] = bodies[index].slice(0, bodies[index].length - strip);
+    budget -= strip;
   }
-  const lastText = lastTextIndex >= 0 ? runs[lastTextIndex].text || '' : '';
-  const trailing = trailingNewlineCount(lastText);
-  const lastTextBody = trailing ? lastText.slice(0, -trailing) : lastText;
-  const textAt = (index: number): string => {
-    const text = index === lastTextIndex ? lastTextBody : runs[index].text || '';
-    return escapeHtml(text).replace(/\n/g, '<br>');
-  };
   const html = runs
     .map((run, index) => {
-      const text = textAt(index);
+      const text = escapeHtml(bodies[index]).replace(/\n/g, '<br>');
       const css = runStyleToCss(run, el);
       // A raw style attribute needs kebab-case CSS properties — camelCase
       // React keys such as `fontWeight` are dropped by the CSS parser, which
@@ -285,9 +284,7 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
       return style ? `<span style="${style}">${text}</span>` : text;
     })
     .join('');
-  const hasContent = runs.some(
-    (run, index) => (index === lastTextIndex ? lastTextBody : run.text || '').length > 0
-  );
+  const hasContent = bodies.some((body) => body.length > 0);
   return html + trailingEmptyLinesHtml(trailing, hasContent);
 };
 
@@ -794,10 +791,23 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     const currentHtml =
       editorRef.current?.innerHTML ?? editorNodeRef.current?.innerHTML ?? '';
     const initial = initialElementRef.current;
-    const serializedRuns = serializeHtml(currentHtml, initial);
-    const serializedText = serializedRuns.map((run) => run.text).join('');
     const inspectorRunsChanged =
       JSON.stringify(element.richText ?? []) !== JSON.stringify(initial.richText ?? []);
+    // Nothing touched the editor and the store runs: the DOM is exactly the
+    // markup the overlay built. Reserializing it cannot gain anything — a
+    // style that only lives on an empty trailing line has no glyphs, and so no
+    // DOM node to serialize back — and would clear the run style it carries
+    // for no edit.
+    if (
+      currentHtml === (initialHtmlRef.current ?? '') &&
+      !inspectorRunsChanged &&
+      !fontSizeDeltaRef.current
+    ) {
+      onComplete();
+      return;
+    }
+    const serializedRuns = serializeHtml(currentHtml, initial);
+    const serializedText = serializedRuns.map((run) => run.text).join('');
     const initialRuns = serializeHtml(initialHtmlRef.current ?? '', initial);
     const domFormattingChanged =
       JSON.stringify(serializedRuns) !== JSON.stringify(initialRuns);

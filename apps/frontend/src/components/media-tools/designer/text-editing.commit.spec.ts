@@ -1,10 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
-import { buildTextEditCommit, TextEditingOverlay } from './text-editing';
+import { buildTextEditCommit, runsToHtml, TextEditingOverlay } from './text-editing';
 import { onTextEditDiscarded } from './text-edit-session';
 import { createDesignerStore, type DesignerElement, type TextRun } from './designer.store';
 import { adjustSelectedTextFontSize } from './text-shortcuts';
+import { buildTextElementPatch } from './panels/text-format-panel';
+import { serializedContentText } from './text-serialization';
 
 const el = {
   id: 't1',
@@ -500,7 +502,6 @@ describe('TextEditingOverlay block line breaks', () => {
   });
 });
 
-<<<<<<< HEAD
 describe('TextEditingOverlay discarded sessions', () => {
   const renderOverlay = () => {
     const onUpdate = vi.fn();
@@ -576,6 +577,68 @@ describe('TextEditingOverlay trailing empty lines', () => {
     expect(editor.innerHTML).toBe('<span style="font-weight:700">abcd</span><div><br></div>');
     // The store already holds the Inspector runs, so blur has nothing to
     // write back; the point is that the visible empty line survived the sync.
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('keeps a tail split across runs when the Inspector patch styles one newline', () => {
+    const flat = { ...el, text: 'abcd\n\n', richText: undefined } as DesignerElement;
+    // A serialized selection from the end of the line into the first blank line
+    // (offsets 4-5) makes the Text panel split the tail: the styled newline is
+    // its own run, so the element's text ends with a run that is not the only
+    // one holding the trailing newlines.
+    const patch = buildTextElementPatch(flat, { fontWeight: 700 }, { start: 4, end: 5 });
+    expect(patch.richText).toEqual([
+      { text: 'abcd' },
+      { text: '\n', fontWeight: 700 },
+      { text: '\n' },
+    ]);
+    const rebuilt = { ...flat, ...patch } as DesignerElement;
+
+    // The rebuilt markup must serialize back to the whole text, not drop the
+    // newline that arrives in an earlier run.
+    const host = document.createElement('div');
+    host.innerHTML = runsToHtml(rebuilt.richText!, rebuilt);
+    expect(serializedContentText(host)).toBe('abcd\n\n');
+
+    // The Inspector applies that patch mid-edit, so the overlay rewrites the
+    // DOM from the store runs. The empty lines must survive the rewrite.
+    const onUpdate = vi.fn();
+    const props = {
+      stageRect: { x: 0, y: 0, scale: 1 },
+      onUpdate,
+      onComplete: vi.fn(),
+    };
+    const view = render(React.createElement(TextEditingOverlay, { ...props, element: flat }));
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    view.rerender(React.createElement(TextEditingOverlay, { ...props, element: rebuilt }));
+    expect(serializedContentText(editor)).toBe('abcd\n\n');
+
+    // A blur with no further typing must not shorten the element.
+    fireEvent.blur(editor);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not rewrite stored split-tail runs when the editor is untouched', () => {
+    const flat = { ...el, text: 'abcd\n\n', richText: undefined } as DesignerElement;
+    const rebuilt = {
+      ...flat,
+      ...buildTextElementPatch(flat, { fontWeight: 700 }, { start: 4, end: 5 }),
+    } as DesignerElement;
+    const onUpdate = vi.fn();
+    const view = render(
+      React.createElement(TextEditingOverlay, {
+        element: rebuilt,
+        stageRect: { x: 0, y: 0, scale: 1 },
+        onUpdate,
+        onComplete: vi.fn(),
+      })
+    );
+    const editor = view.container.querySelector<HTMLElement>('[data-text-editor-id="t1"]')!;
+    expect(serializedContentText(editor)).toBe('abcd\n\n');
+
+    // Nothing changed, so reopening and blurring writes nothing — the style on
+    // the empty trailing line stays in the store runs.
     fireEvent.blur(editor);
     expect(onUpdate).not.toHaveBeenCalled();
   });

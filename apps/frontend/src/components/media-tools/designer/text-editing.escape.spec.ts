@@ -154,4 +154,31 @@ describe('runsToHtml trailing empty lines', () => {
       runsToHtml([{ text: 'ab', fontWeight: 700 }, { text: '\n' } as TextRun], el)
     ).toBe('<span style="font-weight:700">ab</span><div><br></div>');
   });
+
+  it('counts trailing newlines across runs when a style splits the tail', () => {
+    // The Text panel writes this shape for a selection that starts at the end
+    // of the line and ends inside the first blank line.
+    expect(
+      runsToHtml(
+        [
+          { text: 'abcd' },
+          { text: '\n', fontWeight: 700 },
+          { text: '\n' },
+        ] as TextRun[],
+        el
+      )
+    ).toBe('abcd<span style="font-weight:700"></span><div><br></div><div><br></div>');
+  });
+
+  it('renders newline-only text split across runs as all its empty lines', () => {
+    expect(runsToHtml([{ text: '\n' }, { text: '\n' }] as TextRun[], el)).toBe(
+      '<div><br></div><div><br></div><div><br></div>'
+    );
+  });
+
+  it('keeps an internal newline as a <br> when a later run ends the text', () => {
+    expect(
+      runsToHtml([{ text: 'a\nb' }, { text: '\n', fontWeight: 700 }] as TextRun[], el)
+    ).toBe('a<br>b<span style="font-weight:700"></span><div><br></div>');
+  });
 });
