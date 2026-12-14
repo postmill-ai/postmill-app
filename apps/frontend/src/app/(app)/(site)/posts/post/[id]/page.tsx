@@ -104,6 +104,9 @@ export default function EditPostPage() {
     if (!channelIntegrationIds.length && postData?.integration) {
       channelIntegrationIds.push(postData.integration);
     }
+    const connectedIntegrationIds = new Set(
+      (integrations || []).map((integration) => integration.id)
+    );
     const groupIntegrations = (integrations || []).filter((integration) =>
       channelIntegrationIds.includes(integration.id)
     );
@@ -120,13 +123,22 @@ export default function EditPostPage() {
       ? selectedChannelId
       : undefined;
 
+    const existingDataValue =
+      postData && focusedChannel
+        ? { ...postData, integration: focusedChannel }
+        : postData;
+    // A disconnected stored channel opens as channel-less recovery content.
+    // Keep the composer's connected-channel scope empty so it seeds only the
+    // detached thread into global values and saves as a fresh group; passing
+    // the group's healthy channels would select them and drop the recovery.
+    const isDisconnectedRecovery =
+      !!existingDataValue?.integration &&
+      !connectedIntegrationIds.has(existingDataValue.integration);
+
     return {
-      focusedChannel,
-      groupIntegrations,
-      existingDataValue:
-        postData && focusedChannel
-          ? { ...postData, integration: focusedChannel }
-          : postData,
+      focusedChannel: isDisconnectedRecovery ? undefined : focusedChannel,
+      groupIntegrations: isDisconnectedRecovery ? [] : groupIntegrations,
+      existingDataValue,
     };
   }, [integrations, postData, postId]);
 

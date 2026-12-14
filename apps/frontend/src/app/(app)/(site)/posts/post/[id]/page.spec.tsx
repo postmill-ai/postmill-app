@@ -208,6 +208,51 @@ describe('EditPostPage', () => {
     expect(firstValue).toMatchObject({ integration: 'channel-2' });
   });
 
+  it('keeps a disconnected stored channel in recovery scope when another group channel is connected', async () => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/integrations/list') {
+        return response(true, {
+          integrations: [{ id: 'channel-2' }],
+        });
+      }
+      if (path === '/posts/group/group-1') {
+        return response(true, {
+          ...validGroup,
+          integration: 'channel-1',
+          posts: [
+            {
+              ...validGroup.posts[0],
+              id: 'post-1',
+              integrationId: 'channel-1',
+              integration: { id: 'channel-1' },
+            },
+            {
+              ...validGroup.posts[0],
+              id: 'post-2',
+              integrationId: 'channel-2',
+              integration: { id: 'channel-2' },
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    renderPage();
+
+    expect(await screen.findByTestId('composer')).toBeTruthy();
+    expect(composerPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrations: [],
+        allIntegrations: [{ id: 'channel-2' }],
+      })
+    );
+    expect(composerPropsMock.mock.lastCall?.[0].focusedChannel).toBeUndefined();
+    expect(composerExistingDataMock.mock.lastCall?.[0]).toMatchObject({
+      integration: 'channel-1',
+    });
+  });
+
   it('opens a thread on its root channel', async () => {
     searchParamsMock.mockImplementation((key) =>
       key === 'postId' ? 'post-2-thread' : null

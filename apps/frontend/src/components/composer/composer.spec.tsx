@@ -225,6 +225,24 @@ describe('Composer existing-data initialization', () => {
     expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
   });
 
+  it('keeps disconnected recovery scope empty when other group channels are connected', async () => {
+    render(
+      <ExistingDataContextProvider value={mixedGroup}>
+        <Composer
+          allIntegrations={[healthyChannel]}
+          integrations={[healthyChannel]}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(
+      useLaunchStore.getState().global.map((value) => value.id)
+    ).toEqual(['post-1', 'post-1-reply']);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
   it('loads every channel of a group and opens the requested one', async () => {
     const post = (id: string, overrides: Record<string, unknown> = {}) => ({
       id,

@@ -193,11 +193,21 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       }
     }
 
-    const loadedChannels = groupPostsByChannel(existingData.posts || []).filter(
-      ({ root }) =>
-        root?.integration?.id &&
-        props.integrations?.some((i) => i.id === root.integration.id)
-    );
+    // A disconnected stored channel is recovered as channel-less global
+    // content. Do not seed the other connected channels of its group, or the
+    // non-empty selection would skip the recovery save path.
+    const isDisconnectedRecovery =
+      !!existingData.integration &&
+      !(props.integrations || []).some(
+        (integration) => integration.id === existingData.integration
+      );
+    const loadedChannels = isDisconnectedRecovery
+      ? []
+      : groupPostsByChannel(existingData.posts || []).filter(
+          ({ root }) =>
+            root?.integration?.id &&
+            props.integrations?.some((i) => i.id === root.integration.id)
+        );
 
     if (loadedChannels.length) {
       for (const { root, thread } of loadedChannels) {
@@ -220,7 +230,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       if (focused) {
         setCurrent(focused);
       }
-    } else if (existingData.integration) {
+    } else if (existingData.integration && !isDisconnectedRecovery) {
       // Older payloads may not carry per-root integrations; keep the
       // single-channel fallback for them.
       const integration = integrations.find(
