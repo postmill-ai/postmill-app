@@ -788,15 +788,18 @@ export class FileService {
         ? destination.adapter
         : source.adapter
       ).readFile(filePath);
-      if (sameProvider) {
-        await this._storageService.assertWithinQuota(orgId, buffer.length);
-        return { buffer, fileSize: buffer.length, path: filePath };
-      }
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
+    }
+
+    if (sameProvider) {
+      // Only a read failure means the object is missing: the hosted-quota
+      // refusal (402) must reach the client, not become a 404.
+      await this._storageService.assertWithinQuota(orgId, buffer.length);
+      return { buffer, fileSize: buffer.length, path: filePath };
     }
 
     // Cross-provider save: the object is only readable through its owning

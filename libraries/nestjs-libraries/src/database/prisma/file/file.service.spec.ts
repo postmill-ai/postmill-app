@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { FileService } from './file.service';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -735,6 +735,67 @@ describe('FileService — save-media path import', () => {
     expect(storage.assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
     expect(result).toMatchObject({ fileSize: bytes.length, path: filePath });
     expect(result.cleanup).toBeUndefined();
+  });
+
+  it('preserves a hosted-quota 402 on the same-provider path', async () => {
+    const quota = new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+    const adapter = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockRejectedValue(quota),
+      assertWithinProviderQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      bytes.length,
+    );
+    expect(storage.assertWithinProviderQuota).not.toHaveBeenCalled();
+  });
+
+  it('still maps a same-provider read failure to 404', async () => {
+    const adapter = {
+      readFile: vi.fn().mockRejectedValue(new Error('NoSuchKey')),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: null,
+      }),
+      assertWithinQuota: vi.fn(),
+      assertWithinProviderQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storage.assertWithinQuota).not.toHaveBeenCalled();
   });
 
   it('copies a base-storage object into a folder mounted on another provider', async () => {
