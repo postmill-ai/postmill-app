@@ -60,7 +60,7 @@ describe('navigateAfterAuth', () => {
   it('honours a stored same-origin return URL first', () => {
     getAndClear.mockReturnValue('https://app.example.com/launches?x=1');
     navigateAfterAuth('onboarding', getAndClear);
-    expect(location.href).toBe('https://app.example.com/launches?x=1');
+    expect(location.href).toBe('/launches?x=1');
   });
 
   it('resolves a stored relative return URL against the public browser origin', () => {
@@ -71,6 +71,21 @@ describe('navigateAfterAuth', () => {
 
   it('refuses a cross-origin return URL', () => {
     getAndClear.mockReturnValue('https://evil.example.com/');
+    navigateAfterAuth('reload', getAndClear);
+    expect(location.href).toBe('/');
+  });
+
+  it.each(['//evil.example.com/', '/\\evil.example.com/'])(
+    'refuses the ambiguous same-site return URL %s',
+    (value) => {
+      getAndClear.mockReturnValue(value);
+      navigateAfterAuth('reload', getAndClear);
+      expect(location.href).toBe('/');
+    }
+  );
+
+  it('never sends an authenticated user back to an auth page', () => {
+    getAndClear.mockReturnValue('/auth/login?returnUrl=%2Fdashboard');
     navigateAfterAuth('reload', getAndClear);
     expect(location.href).toBe('/');
   });

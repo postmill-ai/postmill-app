@@ -33,6 +33,12 @@ vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
   useReturnUrl: () => ({ getAndClear: () => null }),
 }));
 
+const signOutMock = vi.hoisted(() => ({ signOutUrl: vi.fn() }));
+vi.mock('@postmill-ai/frontend/lib/return-url', () => ({
+  signOutUrl: signOutMock.signOutUrl,
+  sameOriginPath: () => null,
+}));
+
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://localhost:3000/api',
@@ -54,7 +60,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     },
 }));
 
-import LayoutContext from './layout.context';
+import LayoutContext, { setClientCookie } from './layout.context';
 
 const makeResponse = (
   status: number,
@@ -199,6 +205,62 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
     expect(result).toBe(false);
     expect(window.location.pathname).toBe('/no-workspace');
+  });
+});
+
+describe('LayoutContext afterRequest — session expiry keeps the page', () => {
+  // window.location is not writable in jsdom; swap in a stub so the navigation
+  // the 401 handler performs can be asserted.
+  const location = {
+    pathname: '/posts/post/post-123',
+    search: '?from=calendar',
+    href: '',
+    origin: 'https://app.example.com',
+    reload: vi.fn(),
+  };
+  const originalLocation = window.location;
+
+  beforeEach(() => {
+    signOutMock.signOutUrl.mockReset().mockReturnValue('/auth/logout?returnUrl=stub');
+    Object.defineProperty(window, 'location', {
+      value: location,
+      writable: true,
+      configurable: true,
+    });
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  it('signs out through a URL that remembers the current page', async () => {
+    const result = await capturedAfterRequest('/user/self', {}, makeResponse(401));
+
+    expect(result).toBe(true);
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
+  });
+
+  it('keeps the same destination when clearing the cookie forces a re-login', () => {
+    setClientCookie('auth', '', -10);
+
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
   });
 });
 

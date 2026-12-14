@@ -1,5 +1,6 @@
 'use client';
 import { storageGet, storageRemove, storageSet } from '@postmill-ai/frontend/lib/safe-storage';
+import { sameOriginPath } from '@postmill-ai/frontend/lib/return-url';
 
 import { useSearchParams } from 'next/navigation';
 import { FC, useCallback, useEffect } from 'react';
@@ -7,18 +8,13 @@ const ReturnUrlComponent: FC = () => {
   const params = useSearchParams();
   const url = params.get('returnUrl');
   useEffect(() => {
-    if (!url) {
-      return;
-    }
-    try {
-      // Resolved against our own origin so a relative returnUrl is honoured
-      // rather than throwing into the catch below and vanishing; the origin
-      // check still rejects an absolute off-site value.
-      const parsed = new URL(url!, window.location.origin);
-      if (parsed.origin === window.location.origin) {
-        storageSet('local', 'returnUrl', url!);
-      }
-    } catch {
+    // Only a same-origin destination is parked (and it is stored as a path so
+    // an absolute URL on our origin never leaks the origin into the value).
+    // Without a valid one an already-parked destination is left alone: moving
+    // between auth pages must not drop the page the visitor originally wanted.
+    const destination = sameOriginPath(url, window.location.origin);
+    if (destination) {
+      storageSet('local', 'returnUrl', destination);
     }
   }, [url]);
   return null;

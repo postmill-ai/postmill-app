@@ -22,11 +22,11 @@ describe('ReturnUrlComponent', () => {
     expect(stored()).toBe(target);
   });
 
-  it('stores an absolute return URL on the browser origin', () => {
+  it('stores an absolute return URL on the browser origin as a path', () => {
     const absolute = `${window.location.origin}/launches?x=1`;
     search = `returnUrl=${encodeURIComponent(absolute)}`;
     render(<ReturnUrlComponent />);
-    expect(stored()).toBe(absolute);
+    expect(stored()).toBe('/launches?x=1');
   });
 
   it.each([
@@ -42,6 +42,12 @@ describe('ReturnUrlComponent', () => {
 
   it('stores nothing when there is no returnUrl', () => {
     search = '';
+    render(<ReturnUrlComponent />);
+    expect(stored()).toBeNull();
+  });
+
+  it('does not park an auth page as a destination', () => {
+    search = `returnUrl=${encodeURIComponent('/auth/login')}`;
     render(<ReturnUrlComponent />);
     expect(stored()).toBeNull();
   });
