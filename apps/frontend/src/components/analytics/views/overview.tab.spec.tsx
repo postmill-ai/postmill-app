@@ -5,6 +5,16 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
 
+const { mockOpenModal } = vi.hoisted(() => ({ mockOpenModal: vi.fn() }));
+
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({ openModal: mockOpenModal }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
+  useAiActive: () => true,
+}));
+
 vi.mock('../hooks/useCountUp', () => ({
   useCountUp: (target: number) => target,
 }));
@@ -571,5 +581,27 @@ describe('OverviewTab', () => {
     expect(platformBar?.data.labels).toEqual(['X']);
     platformBar?.options.onClick(null, [{ index: 0 }]);
     expect(onSelectChannel).toHaveBeenCalledWith('i1');
+  });
+
+  it('opens narration with the active channel and campaign scope', () => {
+    mockOpenModal.mockClear();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        campaigns={['c1']}
+        onSelectMetric={vi.fn()}
+      />
+    );
+    screen.getByText('Explain this period').click();
+    expect(mockOpenModal).toHaveBeenCalledTimes(1);
+    const children = mockOpenModal.mock.calls[0][0].children;
+    expect(children.props).toMatchObject({
+      from: '2024-01-01',
+      to: '2024-01-07',
+      integrations: ['i1', 'i2'],
+      campaigns: ['c1'],
+    });
   });
 });

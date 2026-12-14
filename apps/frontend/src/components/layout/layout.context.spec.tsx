@@ -33,6 +33,12 @@ vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
   useReturnUrl: () => ({ getAndClear: () => null }),
 }));
 
+const signOutMock = vi.hoisted(() => ({ signOutUrl: vi.fn() }));
+vi.mock('@postmill-ai/frontend/lib/return-url', () => ({
+  signOutUrl: signOutMock.signOutUrl,
+  sameOriginPath: () => null,
+}));
+
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://localhost:3000/api',
@@ -54,7 +60,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     },
 }));
 
-import LayoutContext from './layout.context';
+import LayoutContext, { setClientCookie } from './layout.context';
 
 const makeResponse = (
   status: number,
@@ -202,6 +208,62 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 });
 
+describe('LayoutContext afterRequest — session expiry keeps the page', () => {
+  // window.location is not writable in jsdom; swap in a stub so the navigation
+  // the 401 handler performs can be asserted.
+  const location = {
+    pathname: '/posts/post/post-123',
+    search: '?from=calendar',
+    href: '',
+    origin: 'https://app.example.com',
+    reload: vi.fn(),
+  };
+  const originalLocation = window.location;
+
+  beforeEach(() => {
+    signOutMock.signOutUrl.mockReset().mockReturnValue('/auth/logout?returnUrl=stub');
+    Object.defineProperty(window, 'location', {
+      value: location,
+      writable: true,
+      configurable: true,
+    });
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  it('signs out through a URL that remembers the current page', async () => {
+    const result = await capturedAfterRequest('/user/self', {}, makeResponse(401));
+
+    expect(result).toBe(true);
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
+  });
+
+  it('keeps the same destination when clearing the cookie forces a re-login', () => {
+    setClientCookie('auth', '', -10);
+
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
+  });
+});
+
 // Social sign-in popup: a `reload` / `onboarding` header arriving inside the
 // popup must be handed to the opener (sso-popup handshake) instead of
 // reloading / navigating the popup itself. window.location is not writable
@@ -341,5 +403,82 @@ describe('LayoutContext afterRequest — background preflight feedback', () => {
       'Too many requests. Please try again in 42 seconds.',
       'warning'
     );
+  });
+});
+
+// The public-preview exemption is a route check. It used to be a raw
+// `window.location.href.includes('/p/')`, so a preview returnUrl in the auth
+// page's query disabled every global handler there — sign-in completed on the
+// backend but the page stayed on its loading state.
+describe('LayoutContext afterRequest — public preview exemption', () => {
+  beforeEach(() => {
+    ssoMock.isPopup = false;
+    ssoMock.completeSsoPopup.mockClear();
+    ssoMock.navigateAfterAuth.mockClear();
+    mockShow.mockClear();
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    window.history.pushState({}, '', '/');
+    vi.restoreAllMocks();
+  });
+
+  it('completes auth on the auth page when only the returnUrl query points at /p/', async () => {
+    // CommentsComponents builds this URL by interpolating the preview's full
+    // href, so the slashes stay literal in the query.
+    window.history.pushState({}, '', '/auth?returnUrl=https://app.example.com/p/post-id');
+
+    const result = await capturedAfterRequest(
+      '/auth/login',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).toHaveBeenCalledWith('reload', expect.any(Function));
+  });
+
+  it('keeps global handlers active when an unrelated route carries /p/ in its query', async () => {
+    // The 429 toast window is module state and an earlier block toasts on the
+    // real clock: step past that window.
+    const later = Date.now() + 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    window.history.pushState({}, '', '/dashboard?next=/p/post-id');
+
+    await capturedAfterRequest('/user/self', {}, makeResponse(429));
+
+    expect(mockShow).toHaveBeenCalledTimes(1);
+  });
+
+  it('still exempts the real public preview route, query string included', async () => {
+    window.history.pushState({}, '', '/p/post-id?share=true');
+
+    const result = await capturedAfterRequest(
+      '/public/posts/post-id',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
+    expect(ssoMock.completeSsoPopup).not.toHaveBeenCalled();
+  });
+
+  it('still exempts the provider bridge route', async () => {
+    window.history.pushState({}, '', '/provider/github/callback');
+
+    const result = await capturedAfterRequest(
+      '/provider/github/callback',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
   });
 });

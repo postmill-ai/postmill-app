@@ -15,6 +15,7 @@ import {
   MediaOperation,
   MediaCredentialField,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   ProviderModule,
   mediaUpstreamFromUnknown,
@@ -85,8 +86,9 @@ export class GatewayMediaAdapter extends AiSdkMediaAdapter {
 
     const gw = createGateway({ apiKey, fetch: videoFetch });
     const input = options?.input || {};
-    // Image-to-video: the resolved source image rides as the structured prompt.
-    const image = typeof input.image === 'string' ? input.image : undefined;
+    // Image-to-video: the resolved source image rides as the structured prompt. The
+    // defaults path supplies it as `sourceUrl`, so prefer that over a saved input.
+    const image = resolveSourceUrl(options, ['image']);
     let result: Awaited<ReturnType<typeof generateVideo>>;
     try {
       result = await generateVideo({

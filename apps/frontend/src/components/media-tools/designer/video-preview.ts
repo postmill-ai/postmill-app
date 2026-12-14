@@ -245,7 +245,7 @@ export class VideoPreviewEngine {
 
   play(opts: PlayOptions) {
     const state = this.store.getState();
-    const vo = state.doc.outputs[state.currentOutput] as VideoOutput | undefined;
+    const vo = this.activeVideoOutput();
     if (!vo) return;
 
     this.startWallMs = performance.now();
@@ -257,19 +257,31 @@ export class VideoPreviewEngine {
     this.seekMediaElements(this.startPlayheadMs, vo);
 
     const tick = () => {
+      // The document, the active output, and every clip are live editor state:
+      // a format switch, undo, clip deletion, source swap, trim, volume/mute
+      // change or duration edit can all land mid-play. Re-read the active
+      // output here instead of driving the snapshot captured at play() — the
+      // old capture kept old-output audio behind the newly visible canvas and
+      // clamped playback to the old format's duration.
+      const active = this.activeVideoOutput();
+      if (!active) {
+        this.pause();
+        opts.onEnd();
+        return;
+      }
       const elapsed = performance.now() - this.startWallMs;
-      const ms = Math.min(vo.durationMs, this.startPlayheadMs + elapsed);
+      const ms = Math.min(active.durationMs, this.startPlayheadMs + elapsed);
 
-      this.seekMediaElements(ms, vo);
+      this.seekMediaElements(ms, active);
       opts.onTick(ms);
 
-      if (ms >= vo.durationMs) {
+      if (ms >= active.durationMs) {
         if (opts.loop) {
           // Loop: rewind the wall-clock baseline and the media elements, then
           // keep the rAF chain alive instead of ending.
           this.startWallMs = performance.now();
           this.startPlayheadMs = 0;
-          this.seekMediaElements(0, vo);
+          this.seekMediaElements(0, active);
           opts.onTick(0);
           this.rafId = requestAnimationFrame(tick);
           return;
@@ -283,6 +295,13 @@ export class VideoPreviewEngine {
     };
 
     this.rafId = requestAnimationFrame(tick);
+  }
+
+  private activeVideoOutput(): VideoOutput | undefined {
+    const state = this.store.getState();
+    if (state.doc.mode !== 'video') return undefined;
+    const output = state.doc.outputs[state.currentOutput];
+    return output && 'tracks' in output ? output : undefined;
   }
 
   pause() {

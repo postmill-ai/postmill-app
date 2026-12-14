@@ -8,6 +8,7 @@ import {
   MediaJobSubmission,
   MediaPollResult,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   isTransientStatus,
   SafeFetchPort,
@@ -60,7 +61,10 @@ export class LumaAdapter implements MediaProviderAdapter {
     // Native Luma params (model, resolution, duration, loop, aspect_ratio) ride
     // `options.input` straight into the body. `start_image_url`/`end_image_url` are
     // flattened convenience fields the adapter folds into the nested `keyframes`.
-    const input = (options?.input || {}) as Record<string, unknown>;
+    // A request source (`sourceUrl`) is the current image and wins over a saved input.
+    const input = { ...(options?.input || {}) } as Record<string, unknown>;
+    const source = resolveSourceUrl(options, ['start_image_url']);
+    if (source) input.start_image_url = source;
     const { start_image_url, end_image_url, ...rest } = input;
     const keyframes: Record<string, unknown> = {};
     if (typeof start_image_url === 'string') keyframes.frame0 = { type: 'image', url: start_image_url };

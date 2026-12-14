@@ -63,6 +63,7 @@ import {
 import { HistoryIcon, VersionsIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import { useMediaPicker } from '../use-media-picker';
 import { StartDialog } from './start-dialog';
+import { beginDesignImport, settleDesignImport } from './design-import-guard';
 import { useGuidedTourRegistration } from '@postmill-ai/frontend/components/guided-tour/registration';
 import { DESIGNER_START_TOUR } from '@postmill-ai/frontend/components/guided-tour/definitions';
 import { aiRemoveBackground, applyAiRemoveBackground, aiUpscale, aiDetectSubject } from './ai-image-actions';
@@ -74,6 +75,7 @@ import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
+import { runPdesignExport } from './pdesign-export';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
 import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
@@ -1111,6 +1113,8 @@ const DesignerContent: FC<
 
   // --- .pdesign import/export (stage 2: bundled interchange file) ---
   const importInputRef = useRef<HTMLInputElement>(null);
+  // Newer file selections supersede responses from imports still in flight.
+  const importSequenceRef = useRef(0);
   const [pdesignExporting, setPdesignExporting] = useState(false);
   const syncDesignLocation = useCallback((id: string) => {
     if (setMedia || closeModal) return;
@@ -1119,59 +1123,37 @@ const DesignerContent: FC<
 
   // Export is an async job bundling the SAVED design + all its assets (the
   // server zips the stored doc), so an unsaved canvas has nothing to export —
-  // point the user at Save first.
+  // point the user at Save first. An existing design can still be dirty
+  // (autosave debounce/retry), and exporting then would silently ship the
+  // previous revision, so the dirty check applies to it too.
   const handleExportPostmill = useCallback(async () => {
-    const s = store.getState();
-    if (!s.designId) {
-      toaster.show(
-        translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign'),
-        'warning'
-      );
-      return;
-    }
     if (pdesignExporting) return;
     setPdesignExporting(true);
     try {
-      const startRes = await fetch(`/media/designs/${s.designId}/export`, { method: 'POST' });
-      const startData = await startRes.json().catch(() => null);
-      if (!startRes.ok) {
-        throw new Error(startData?.message || translate('designer_export_pdesign_failed', 'Failed to export the design file'));
+      const result = await runPdesignExport({
+        store,
+        fetchFn: fetch,
+        download: downloadPdesignArtifact,
+        failedMessage: translate('designer_export_pdesign_failed', 'Failed to export the design file'),
+        timeoutMessage: translate('designer_export_pdesign_timeout', 'Export is taking too long — try again'),
+      });
+      if (result.status === 'blocked') {
+        toaster.show(
+          result.reason === 'no-design'
+            ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
+            : translate(
+                'designer_export_pdesign_unsaved',
+                'Save your changes first, then export the design file'
+              ),
+          'warning'
+        );
+        return;
       }
-      const jobId = startData.id;
-
-      // Poll the job every 2s (the render-video polling idiom) until the
-      // artifact lands or the job reports its own failure.
-      const deadline = Date.now() + 10 * 60 * 1000;
-      let artifactUrl: string | undefined;
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const res = await fetch(`/media/designs/export/${jobId}`);
-        const data = await res.json().catch(() => null);
-        if (!res.ok) {
-          throw new Error(data?.message || translate('designer_export_pdesign_failed', 'Failed to export the design file'));
-        }
-        if (data.status === 'completed') {
-          artifactUrl = data.artifactUrl;
-          break;
-        }
-        if (data.status === 'failed') {
-          throw new Error(data.errorMessage || translate('designer_export_pdesign_failed', 'Failed to export the design file'));
-        }
-        if (Date.now() > deadline) {
-          throw new Error(translate('designer_export_pdesign_timeout', 'Export is taking too long — try again'));
-        }
+      if (result.status === 'failed') {
+        toaster.show(result.message, 'warning');
+        return;
       }
-      if (!artifactUrl) {
-        throw new Error(translate('designer_export_pdesign_failed', 'Failed to export the design file'));
-      }
-
-      await downloadPdesignArtifact(artifactUrl, s.designName || 'design');
       toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
-    } catch (err) {
-      toaster.show(
-        (err as Error)?.message || translate('designer_export_pdesign_failed', 'Failed to export the design file'),
-        'warning'
-      );
     } finally {
       setPdesignExporting(false);
     }
@@ -1190,7 +1172,11 @@ const DesignerContent: FC<
         );
         return;
       }
+      const importSequence = ++importSequenceRef.current;
       if (!(await confirmDiscardIfDirty())) return;
+      // A newer selection may have started while the discard dialog was open.
+      if (importSequence !== importSequenceRef.current) return;
+      const importToken = beginDesignImport(store, importSequence);
       try {
         const form = new FormData();
         form.append('file', file, file.name);
@@ -1198,6 +1184,24 @@ const DesignerContent: FC<
         const data = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
+        }
+        const outcome = await settleDesignImport(
+          store,
+          importToken,
+          () => importSequenceRef.current,
+          confirmDiscardIfDirty
+        );
+        if (outcome !== 'adopt') {
+          if (outcome === 'session-changed' || outcome === 'document-changed') {
+            toaster.show(
+              translate(
+                'designer_import_stale',
+                'Import finished, but the editor moved on. The imported design was not opened.'
+              ),
+              'warning'
+            );
+          }
+          return;
         }
         store.getState().loadDesign(data.doc, data.id, data.name, null, null, {
           folder: data.folder,

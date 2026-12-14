@@ -9,6 +9,7 @@ import {
   MediaPollResult,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   SafeFetchPort,
   ProviderModule,
   mediaUpstreamError,
@@ -127,11 +128,16 @@ export class QwenMediaAdapter implements MediaProviderAdapter {
   // presence of `input.img_url` (resolved server-side from the studio media picker)
   // select the mode. No webhook → completion comes from pollJob via the poll cron.
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
-    const model = options?.model || 'wan2.2-t2v-plus';
+    // A request source arrives as `sourceUrl` on the defaults path; DashScope reads
+    // the native `img_url` input. Without a saved i2v model, pick the i2v default so
+    // a source-driven call is never submitted to a text-to-video model.
+    const source = resolveSourceUrl(options, ['img_url']);
+    const model = options?.model || (source ? 'wan2.2-i2v-plus' : 'wan2.2-t2v-plus');
+    const input = source ? { ...options?.input, img_url: source } : options?.input || {};
     const res = await this._fetch(`${BASE}/services/aigc/video-generation/video-synthesis`, {
       method: 'POST',
       headers: this._headers(options, true),
-      body: JSON.stringify(this._body(model, prompt, options?.input || {})),
+      body: JSON.stringify(this._body(model, prompt, input)),
     });
     if (!res.ok) throw await mediaUpstreamError(this, res, 'video');
     const taskId = ((await res.json()) as DashScopeTaskCreate).output?.task_id;

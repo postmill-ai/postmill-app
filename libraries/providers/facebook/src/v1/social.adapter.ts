@@ -916,7 +916,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${accessToken}&fields=id,message,from{{id,name,picture}},created_time,like_count,comment_count,user_likes&limit=50`;
+      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${accessToken}&fields=id,message,from{id,name,picture},created_time,like_count,comment_count,user_likes&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -958,8 +958,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ) {
     try {
+      // Both post-level and comment-level replies are created through the
+      // target object's /comments edge. The /replies edge is read-only.
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${accessToken}`,
+        `https://graph.facebook.com/v20.0/${parentCommentId}/comments?access_token=${accessToken}`,
         {
           method: 'POST',
           headers: {

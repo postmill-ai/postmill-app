@@ -2580,6 +2580,7 @@ export const createDesignerStore = (
         const trackIndex = vo.tracks.findIndex((track) => track.id === target.trackId);
         if (trackIndex < 0 || vo.tracks.length >= MAX_TRACKS) return false;
         const track = vo.tracks[trackIndex];
+        if (track.locked) return false;
         const clipIndex = track.clips.findIndex((clip) => clip.id === target.clipId);
         if (clipIndex < 0) return false;
         const subjectId = subject.id || genId();
@@ -2657,7 +2658,14 @@ export const createDesignerStore = (
           // Same-type only — canDropClipOnTrack lives in clip-geometry.ts and
           // is inlined here to keep the store free of a module cycle.
           if (from.type !== to.type) return false;
-          if (m.startMs < 0 || m.endMs <= m.startMs || m.endMs > vo.durationMs) return false;
+          const freezeAtMs = Math.max(0, clip.freezeAtMs ?? 0);
+          if (
+            m.startMs < 0 ||
+            m.endMs <= m.startMs ||
+            m.endMs + freezeAtMs > vo.durationMs
+          ) {
+            return false;
+          }
           pending.push({ clip, from, to, startMs: m.startMs, endMs: m.endMs });
         }
 
@@ -2790,6 +2798,11 @@ export const createDesignerStore = (
         const track = vo.tracks.find((t) => t.id === trackId);
         const clip = track?.clips.find((c) => c.id === clipId);
         if (!clip) return false;
+        // A locked track protects its clips from every mutation path, not just
+        // the timeline drag/trim gesture. The Inspector keeps rendering values
+        // but its writes funnel through here, so reject them without touching
+        // the doc (and therefore without history or autosave).
+        if (track.locked) return false;
         let patched = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
@@ -2799,8 +2812,27 @@ export const createDesignerStore = (
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
         if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
-          const nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          const freezeAtMs = Math.max(0, patched.freezeAtMs ?? clip.freezeAtMs ?? 0);
+          // The freeze tail is visible content: the BASE end must leave room
+          // for it inside the composition. A move that would overflow is
+          // shifted back as a whole (keeping its duration); an edge trim is
+          // clamped at the last base position the tail still fits.
+          const maxBaseEnd = vo.durationMs - freezeAtMs;
+          let nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
+          let nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          if (nextEnd > maxBaseEnd) {
+            const movesBaseInterval =
+              updates.startMs !== undefined &&
+              updates.endMs !== undefined &&
+              updates.endMs - updates.startMs === clip.endMs - clip.startMs;
+            if (movesBaseInterval) {
+              const baseDuration = clip.endMs - clip.startMs;
+              nextStart = Math.max(0, Math.min(nextStart, maxBaseEnd - baseDuration));
+              nextEnd = Math.min(nextStart + baseDuration, maxBaseEnd);
+            } else {
+              nextEnd = maxBaseEnd;
+            }
+          }
           // A zero/negative-length clip is the one timing state still rejected.
           if (nextEnd <= nextStart) return false;
           // Both ends are written back clamped: editing the timing of a clip
@@ -2918,6 +2950,11 @@ export const createDesignerStore = (
               ...original,
               id: genId(),
               endMs: splitPoint,
+              // The freeze tail hangs off the clip's end, so it belongs to the
+              // SECOND half only. Copying it onto the first half would extend
+              // its effective end past the cut and overlap the two halves with
+              // a duplicated hold (one authored hold becomes two).
+              freezeAtMs: undefined,
               motionPath: motionSplit.first,
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
             };

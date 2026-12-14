@@ -8,6 +8,7 @@ import {
   MediaPollResult,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   validateModelId,
   isTransientStatus,
@@ -156,7 +157,9 @@ export class KlingMediaAdapter extends BearerTokenMediaAdapter {
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = validateModelId(options?.model || DEFAULT_VIDEO_MODEL);
     const input = this._clean(options?.input);
-    const image = (input.image || input.first_frame) as string | undefined;
+    // The defaults path carries the request image as `sourceUrl`; it must choose the
+    // image-to-video endpoint and land in `first_frame` rather than silently running t2v.
+    const image = resolveSourceUrl(options, ['image', 'first_frame']);
     const imageTail = (input.image_tail || input.last_frame) as string | undefined;
     const kind: KlingVideoKind = image ? 'i2v' : 't2v';
 

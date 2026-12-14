@@ -271,6 +271,7 @@ export const EditorWrapper: FC<{
       const newValue = value.map((p, index) => {
         return {
           id: makeId(10),
+          key: makeId(10),
           delay: 0,
           ...(items?.[index]?.media
             ? { media: items[index].media }
@@ -314,24 +315,25 @@ export const EditorWrapper: FC<{
   );
 
   const appendImages = useCallback(
-    (index: number) => (value: any[]) => {
+    (valueKey: string) => (value: any[]) => {
       if (internal) {
-        return appendInternalValueMedia(current, index, value);
+        return appendInternalValueMedia(current, valueKey, value);
       }
 
-      return appendGlobalValueMedia(index, value);
+      return appendGlobalValueMedia(valueKey, value);
     },
     [current, internal, appendInternalValueMedia, appendGlobalValueMedia]
   );
 
   const changeOrder = useCallback(
     (index: number) => (direction: 'up' | 'down') => {
+      // Reordering swaps the content between slots but each item's key travels
+      // with it, so the editors keep their in-flight uploads; no remount needed.
       if (internal) {
         changeOrderInternal(current, index, direction);
       } else {
         changeOrderGlobal(index, direction);
       }
-      setMountKey((k) => k + 1);
     },
     [changeOrderInternal, changeOrderGlobal, current, internal]
   );
@@ -364,6 +366,7 @@ export const EditorWrapper: FC<{
             delay: 0,
             content: '',
             id: makeId(10),
+            key: makeId(10),
             media: [],
           },
         ]);
@@ -374,6 +377,7 @@ export const EditorWrapper: FC<{
           delay: 0,
           content: '',
           id: makeId(10),
+          key: makeId(10),
           media: [],
         },
       ]);
@@ -423,12 +427,13 @@ export const EditorWrapper: FC<{
         return;
       }
 
+      // Deleting removes the item's key, so its editor unmounts and cancels any
+      // in-flight upload; surviving editors keep their own identity and content.
       if (internal) {
         deleteInternalValue(current, index);
       } else {
         deleteGlobalValue(index);
       }
-      setMountKey((k) => k + 1);
     },
     [
       current,
@@ -482,7 +487,7 @@ export const EditorWrapper: FC<{
       )}
       {items.map((g, index) => (
         <div
-          key={g.id}
+          key={g.key}
           className={clsx(
             'relative flex flex-col gap-[20px] flex-1 min-w-0 min-h-0 bg-newSettings',
             index === 0 && 'rounded-t-[12px]',
@@ -505,7 +510,7 @@ export const EditorWrapper: FC<{
                 editorType={editor}
                 allValues={items}
                 onChange={changeValue(index)}
-                key={g.id}
+                key={g.key}
                 num={index}
                 totalPosts={global.length}
                 value={g.content}
@@ -518,7 +523,7 @@ export const EditorWrapper: FC<{
                   selectedIntegration
                 )}
                 totalChars={totalChars}
-                appendImages={appendImages(index)}
+                appendImages={appendImages(g.key)}
                 dummy={dummy}
                 selectedIntegration={selectedIntegration}
                 chars={chars}
@@ -650,7 +655,7 @@ export const Editor: FC<{
   allValues?: any[];
   onChange: (value: string) => void;
   setImages?: (value: any[]) => void;
-  appendImages?: (value: any[]) => void;
+  appendImages?: (value: any[]) => boolean | void;
   editable?: boolean;
   validateChars?: boolean;
   comments: boolean | 'no-media';
@@ -729,8 +734,20 @@ export const Editor: FC<{
 
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
-      appendImages(result);
+      // Resolve by the thread item's client key, never by the slot index: a
+      // reorder or delete can put a different item in the original slot before
+      // a slow upload finishes.
+      const attached = appendImages?.(result) !== false;
       uppy.clear();
+      if (!attached) {
+        toaster.show(
+          t(
+            'upload_target_removed',
+            'The post this upload belonged to was removed, so the attachment was not added to another post.'
+          ),
+          'warning'
+        );
+      }
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},

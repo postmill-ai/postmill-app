@@ -156,7 +156,9 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   writes). Dry runs make no files or writes. Apply atomically saves each old document as mode-`0600`
   JSON before updating it, logs the recovery path, and defaults to `$TMPDIR/postmill-template-reseed`
   (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Reseed results include before/after consistency
-  counts. `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
+  counts. The command exits nonzero when any matched template fails validation, write, or preview
+  regeneration, after processing the remaining matches; a fully successful run exits zero.
+  `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
   system templates, plus an exact organization when supplied, and atomically writes a sanitized
   mode-`0600` JSON report of rotated off-canvas text geometry, visible content intersecting blocking
   safe-zone obstructions (excluding full-bleed backgrounds), visible primary origins missing from

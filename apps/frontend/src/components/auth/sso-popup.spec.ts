@@ -3,12 +3,13 @@ import { act, renderHook } from '@testing-library/react';
 
 const fetchMock = vi.fn();
 const getAndClear = vi.fn();
+const getAttemptId = vi.fn();
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
-  useReturnUrl: () => ({ getAndClear }),
+  useReturnUrl: () => ({ getAndClear, getAttemptId }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -42,6 +43,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   fetchMock.mockReset();
   getAndClear.mockReset().mockReturnValue(null);
+  getAttemptId.mockReset().mockReturnValue(null);
   location.href = 'https://app.example.com/auth/login';
   location.reload.mockReset();
   Object.defineProperty(window, 'location', { value: location, writable: true, configurable: true });
@@ -60,7 +62,7 @@ describe('navigateAfterAuth', () => {
   it('honours a stored same-origin return URL first', () => {
     getAndClear.mockReturnValue('https://app.example.com/launches?x=1');
     navigateAfterAuth('onboarding', getAndClear);
-    expect(location.href).toBe('https://app.example.com/launches?x=1');
+    expect(location.href).toBe('/launches?x=1');
   });
 
   it('resolves a stored relative return URL against the public browser origin', () => {
@@ -71,6 +73,21 @@ describe('navigateAfterAuth', () => {
 
   it('refuses a cross-origin return URL', () => {
     getAndClear.mockReturnValue('https://evil.example.com/');
+    navigateAfterAuth('reload', getAndClear);
+    expect(location.href).toBe('/');
+  });
+
+  it.each(['//evil.example.com/', '/\\evil.example.com/'])(
+    'refuses the ambiguous same-site return URL %s',
+    (value) => {
+      getAndClear.mockReturnValue(value);
+      navigateAfterAuth('reload', getAndClear);
+      expect(location.href).toBe('/');
+    }
+  );
+
+  it('never sends an authenticated user back to an auth page', () => {
+    getAndClear.mockReturnValue('/auth/login?returnUrl=%2Fdashboard');
     navigateAfterAuth('reload', getAndClear);
     expect(location.href).toBe('/');
   });
@@ -148,6 +165,43 @@ describe('useSsoPopup (opener side)', () => {
       );
     });
     expect(location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes only the return URL parked when this attempt started', async () => {
+    getAttemptId.mockReturnValue('attempt-1');
+    fetchMock.mockResolvedValue(linkResponse('https://provider.example.com/oauth'));
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+    const { result } = renderHook(() => useSsoPopup());
+    await act(() => result.current.start('/auth/oauth/FACEBOOK'));
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://app.example.com',
+          data: { type: SSO_COMPLETE_MESSAGE_TYPE, action: 'reload', ts: Date.now() },
+        })
+      );
+    });
+
+    expect(getAndClear).toHaveBeenCalledWith('attempt-1');
+  });
+
+  it("does not consume a newer flow's destination when this attempt started without one", async () => {
+    fetchMock.mockResolvedValue(linkResponse('https://provider.example.com/oauth'));
+    vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
+    const { result } = renderHook(() => useSsoPopup());
+    await act(() => result.current.start('/auth/oauth/FACEBOOK'));
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://app.example.com',
+          data: { type: SSO_COMPLETE_MESSAGE_TYPE, action: 'reload', ts: Date.now() },
+        })
+      );
+    });
+
+    expect(getAndClear).toHaveBeenCalledWith(null);
   });
 
   it('finishes on the localStorage signal (COOP-severed opener) — but only one written after this attempt started', async () => {

@@ -36,6 +36,19 @@ describe('deepinfra media adapter (native per-model inference)', () => {
     expect(out.images).toEqual(['https://cdn.deepinfra/out.png']);
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ images: ['https://cdn.deepinfra/out.png'] }));
+    const adapter: any = deepinfraMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'di-key',
+        model: 'black-forest-labs/FLUX-1-schnell',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('DeepInfra does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('wraps a bare base64 image payload into a data: URL', async () => {
     const { ctx } = makeCtx(() => res({ image: 'QUJD' }));
     const adapter: any = deepinfraMediaModule.create(ctx as any);

@@ -279,6 +279,174 @@ describe('VideoPreviewEngine — muted tracks and looping', () => {
   });
 });
 
+describe('VideoPreviewEngine — follows live document state during playback', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const stubMediaPlayback = () => {
+    const play = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+      value: play,
+      configurable: true,
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, 'pause', {
+      value: vi.fn(),
+      configurable: true,
+    });
+    return play;
+  };
+
+  const videoOutput = (
+    id: string,
+    durationMs: number,
+    clips: VideoClip[],
+  ): VideoOutput =>
+    ({
+      id,
+      formatId: 'square',
+      name: id,
+      width: 1080,
+      height: 1080,
+      fps: 30,
+      durationMs,
+      tracks: [{ id: `track-${id}`, type: 'video', clips }],
+    }) as VideoOutput;
+
+  const storeWithOutputs = (outputs: VideoOutput[]) => {
+    const store = createDesignerStore();
+    store.setState((state) => ({
+      doc: { ...state.doc, mode: 'video', outputs },
+      currentOutput: 0,
+      playheadMs: 0,
+    }));
+    return store;
+  };
+
+  const audioStore = () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addTrack(0, 'audio');
+    const vo = store.getState().doc.outputs[0] as VideoOutput;
+    const track = vo.tracks.find((t) => t.type === 'audio')!;
+    store.getState().addClip(0, track.id, {
+      id: 'a1',
+      startMs: 0,
+      endMs: 4000,
+      src: 'a.mp3',
+      volume: 1,
+    } as VideoClip);
+    return { store, trackId: track.id };
+  };
+
+  it('follows a format switch and the newly visible output duration', async () => {
+    vi.useFakeTimers();
+    stubMediaPlayback();
+    const first = videoOutput('a', 1000, [
+      clip({ id: 'a1', startMs: 0, endMs: 1000, src: 'a.mp4' }),
+    ]);
+    const second = videoOutput('b', 5000, [
+      clip({ id: 'b1', startMs: 0, endMs: 5000, src: 'b.mp4' }),
+    ]);
+    const store = storeWithOutputs([first, second]);
+    const engine = new VideoPreviewEngine(store);
+    const ticks: number[] = [];
+    let ended = 0;
+
+    engine.play({ onTick: (ms) => ticks.push(ms), onEnd: () => ended++ });
+    await vi.advanceTimersByTimeAsync(600);
+    store.getState().setCurrentOutput(1);
+    await vi.advanceTimersByTimeAsync(1400);
+
+    // The old output's 1000 ms duration must not end playback after the
+    // switch: the engine is now driving the 5000 ms output.
+    expect(ended).toBe(0);
+    expect(ticks[ticks.length - 1]).toBeGreaterThan(first.durationMs);
+    expect((engine as any).videoElements.has('b1')).toBe(true);
+    engine.destroy();
+  });
+
+  it('stops at the shorter duration of the output switched to', async () => {
+    vi.useFakeTimers();
+    stubMediaPlayback();
+    const first = videoOutput('a', 5000, [
+      clip({ id: 'a1', startMs: 0, endMs: 5000, src: 'a.mp4' }),
+    ]);
+    const second = videoOutput('b', 700, [
+      clip({ id: 'b1', startMs: 0, endMs: 700, src: 'b.mp4' }),
+    ]);
+    const store = storeWithOutputs([first, second]);
+    const engine = new VideoPreviewEngine(store);
+    const ticks: number[] = [];
+    let ended = 0;
+
+    engine.play({ onTick: (ms) => ticks.push(ms), onEnd: () => ended++ });
+    await vi.advanceTimersByTimeAsync(500);
+    store.getState().setCurrentOutput(1);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(ended).toBe(1);
+    expect(Math.max(...ticks)).toBe(second.durationMs);
+    engine.destroy();
+  });
+
+  it('applies clip volume edits made during playback', async () => {
+    vi.useFakeTimers();
+    stubMediaPlayback();
+    const { store, trackId } = audioStore();
+    const engine = new VideoPreviewEngine(store);
+
+    engine.play({ onTick: () => {}, onEnd: () => {} });
+    await vi.advanceTimersByTimeAsync(100);
+    const el = (engine as any).audioElements.get('a1') as HTMLAudioElement;
+    expect(el).toBeTruthy();
+    expect(el.volume).toBeCloseTo(1);
+
+    store.getState().updateClipSilent(0, trackId, 'a1', { volume: 0.2 });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(el.volume).toBeCloseTo(0.2);
+    engine.destroy();
+  });
+
+  it('follows a clip source replacement made during playback', async () => {
+    vi.useFakeTimers();
+    stubMediaPlayback();
+    const { store, trackId } = audioStore();
+    const engine = new VideoPreviewEngine(store);
+
+    engine.play({ onTick: () => {}, onEnd: () => {} });
+    await vi.advanceTimersByTimeAsync(100);
+    const el = (engine as any).audioElements.get('a1') as HTMLAudioElement;
+    expect(el.getAttribute('src')).toBe('a.mp3');
+
+    store.getState().updateClipSilent(0, trackId, 'a1', { src: 'b.mp3' });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(el.getAttribute('src')).toBe('b.mp3');
+    engine.destroy();
+  });
+
+  it('stops driving a clip deleted during playback', async () => {
+    vi.useFakeTimers();
+    const play = stubMediaPlayback();
+    const { store, trackId } = audioStore();
+    const engine = new VideoPreviewEngine(store);
+
+    engine.play({ onTick: () => {}, onEnd: () => {} });
+    await vi.advanceTimersByTimeAsync(100);
+    expect((engine as any).audioElements.has('a1')).toBe(true);
+    const callsBeforeDelete = play.mock.calls.length;
+
+    store.getState().removeClip(0, trackId, 'a1');
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(play.mock.calls.length).toBe(callsBeforeDelete);
+    engine.destroy();
+  });
+});
+
 describe('VideoPreviewEngine — keyframed volume and pitch', () => {
   const stubMedia = () => {
     Object.defineProperty(HTMLMediaElement.prototype, 'play', {
