@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { SaveVersionDialog, VersionsPanel } from './versions-panel';
-import { createDesignerStore } from '../designer.store';
-import { createAutosaveSubscription } from '../designer-autosave';
+import { createDesignerStore, type DesignerDoc } from '../designer.store';
+import { createAutosaveSubscription, createDesignAutosave, type PreviewUpload } from '../designer-autosave';
 
 const fetchMock = vi.hoisted(() => vi.fn());
 const openModal = vi.hoisted(() => vi.fn());
@@ -29,12 +29,16 @@ const version = {
   createdAt: '2026-11-08T12:00:00.000Z',
 };
 
-const setup = (designId: string | null = 'design-1') => {
-  const store = createDesignerStore();
+const setup = (
+  designId: string | null = 'design-1',
+  designAutosave?: ReturnType<typeof createDesignAutosave>,
+  existingStore?: ReturnType<typeof createDesignerStore>,
+) => {
+  const store = existingStore ?? createDesignerStore();
   store.setState({ designId });
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <VersionsPanel store={store} onSaveVersion={saveVersion} />
+      <VersionsPanel store={store} onSaveVersion={saveVersion} designAutosave={designAutosave} />
     </SWRConfig>
   );
   return store;
@@ -116,14 +120,130 @@ describe('VersionsPanel', () => {
     expect(decisionOpen).toHaveBeenCalledWith(expect.objectContaining({ title: 'Restore this version?' }));
     expect(store.getState().historyIndex).toBe(before + 1);
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/versions/v1/restore'))).toBe(true);
-    expect(store.getState().savedHistoryIndex).toBe(store.getState().historyIndex);
-    expect(store.getState().isDirty).toBe(false);
+    // Without an autosave pipeline attached the restored doc stays dirty: it
+    // must not be shown as Saved before it is persisted.
+    expect(store.getState().savedHistoryIndex).not.toBe(store.getState().historyIndex);
+    expect(store.getState().isDirty).toBe(true);
 
     store.getState().undo();
-    expect(store.getState().isDirty).toBe(true);
-    store.getState().redo();
     expect(store.getState().isDirty).toBe(false);
+    store.getState().redo();
+    expect(store.getState().isDirty).toBe(true);
     expect(store.getState().historyLabels.at(-1)).toBe('restore_version');
+  });
+
+  it('re-persists the restored document after a pending save and only then marks it saved', async () => {
+    const store = createDesignerStore();
+    store.setState({ designId: 'design-1' });
+    store.getState().setDesignName('Working name');
+    const oldDoc = store.getState().doc;
+    let resolvePreview!: (preview: PreviewUpload) => void;
+    const oldPreview = new Promise<PreviewUpload>((resolve) => {
+      resolvePreview = resolve;
+    });
+    const uploadPreview = vi.fn((doc: DesignerDoc) =>
+      doc === oldDoc ? oldPreview : Promise.resolve({ previewFileId: 'restored-preview' }));
+    const autosave = createDesignAutosave({ store, fetchFn: fetchMock, uploadPreview });
+    autosave.save(oldDoc);
+    // Let the pre-restore write reach the preview upload and park there.
+    await waitFor(() => expect(uploadPreview).toHaveBeenCalled());
+
+    const nextDoc = JSON.parse(JSON.stringify(oldDoc));
+    nextDoc.outputs[0].name = 'Restored output';
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/versions/v1/restore')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ doc: nextDoc, name: store.getState().designName }),
+        });
+      }
+      if ((init as RequestInit | undefined)?.method === 'PUT') {
+        return Promise.resolve({ ok: true, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, json: async () => [version] });
+    });
+
+    setup('design-1', autosave, store);
+    await screen.findByRole('button', { name: 'Restore' });
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+
+    await waitFor(() => expect(store.getState().doc.outputs[0].name).toBe('Restored output'));
+    // The pre-restore write is still parked on its preview, so the restored
+    // document is not durable yet.
+    expect(store.getState().isDirty).toBe(true);
+    expect(store.getState().savedHistoryIndex).not.toBe(store.getState().historyIndex);
+
+    resolvePreview({ previewFileId: 'stale-preview' });
+
+    await waitFor(() => expect(store.getState().isDirty).toBe(false));
+    expect(store.getState().savedHistoryIndex).toBe(store.getState().historyIndex);
+    const puts = fetchMock.mock.calls.filter(([url, init]) =>
+      String(url) === '/media/designs/design-1' &&
+      (init as RequestInit | undefined)?.method === 'PUT');
+    expect(puts).toHaveLength(1);
+    const body = JSON.parse((puts[0][1] as RequestInit).body as string);
+    expect(body.doc.outputs[0].name).toBe('Restored output');
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/files/stale-preview/trash')).toBe(true);
+  });
+
+  it('re-saves the current document when the restore request fails over a pending save', async () => {
+    const store = createDesignerStore();
+    store.setState({ designId: 'design-1' });
+    store.getState().addElement({
+      id: '',
+      type: 'text',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 30,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+      text: 'Pending edit',
+    });
+    const pendingDoc = store.getState().doc;
+    let resolvePreview!: (preview: PreviewUpload) => void;
+    const parkedPreview = new Promise<PreviewUpload>((resolve) => {
+      resolvePreview = resolve;
+    });
+    const uploadPreview = vi
+      .fn()
+      .mockReturnValueOnce(parkedPreview)
+      .mockResolvedValue({ previewFileId: 'recovery-preview' });
+    const autosave = createDesignAutosave({ store, fetchFn: fetchMock, uploadPreview });
+    autosave.save(pendingDoc);
+    // Let the pending write reach the preview upload and park there.
+    await waitFor(() => expect(uploadPreview).toHaveBeenCalled());
+
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/versions/v1/restore')) {
+        return Promise.resolve({ ok: false, json: async () => ({}) });
+      }
+      if ((init as RequestInit | undefined)?.method === 'PUT') {
+        return Promise.resolve({ ok: true, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, json: async () => [version] });
+    });
+
+    setup('design-1', autosave, store);
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
+
+    await waitFor(() => expect(toasterShow).toHaveBeenCalledWith('Failed to restore version', 'warning'));
+    expect(store.getState().isDirty).toBe(true);
+    const puts = () => fetchMock.mock.calls.filter(([url, init]) =>
+      String(url) === '/media/designs/design-1' &&
+      (init as RequestInit | undefined)?.method === 'PUT');
+    // The invalidated pre-restore write is still parked, so nothing has been
+    // written for the pending document yet.
+    expect(puts()).toHaveLength(0);
+
+    resolvePreview({ previewFileId: 'stale-preview' });
+
+    await waitFor(() => expect(store.getState().isDirty).toBe(false));
+    expect(puts()).toHaveLength(1);
+    const body = JSON.parse((puts()[0][1] as RequestInit).body as string);
+    expect(body.doc).toEqual(pendingDoc);
   });
 
   it('keeps a pending rename dirty so restore does not cancel its autosave', async () => {

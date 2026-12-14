@@ -412,8 +412,24 @@ describe('DesignerCanvas gesture wiring', () => {
 
     expect(store.getState().doc.outputs[0].children[0].x).toBe(0);
     expect(store.getState().history).toHaveLength(historyDepth + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('move_layer');
     expect(store.getState().gestureDepth).toBe(0);
     expect(frames.size).toBe(0);
+  });
+
+  it('stores the plural move key for a multi-selection drag', async () => {
+    const store = groupedStore();
+    const stage = await renderCanvas(store);
+    const node = stage.findOne('#moving')!;
+    const layer = node.getLayer()!;
+
+    await act(async () => {
+      layer.fire('dragstart', { target: node });
+      node.position({ x: 40, y: 50 });
+      layer.fire('dragend', { target: node });
+    });
+
+    expect(store.getState().historyLabels.at(-1)).toBe('move_layers');
   });
 
   it('selects an unselected element when its drag starts', async () => {
@@ -455,7 +471,27 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(node.scaleX()).toBe(1);
     expect(node.scaleY()).toBe(1);
     expect(store.getState().history).toHaveLength(historyDepth + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('resize_layer');
     expect(store.getState().gestureDepth).toBe(0);
+  });
+
+  it('labels a rotation-only transform as rotate_layer', async () => {
+    const store = shapeStore();
+    const stage = await renderCanvas(store);
+    const node = stage.findOne('#moving')!;
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+
+    await act(async () => {
+      transformer.fire('transformstart');
+      node.rotation(35);
+      transformer.fire('transform');
+      transformer.fire('transformend');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0].rotation).toBe(35);
+    expect(store.getState().historyLabels.at(-1)).toBe('rotate_layer');
   });
 
   it('binds a selected group to its leaf Transformer nodes', async () => {

@@ -1943,7 +1943,7 @@ const DesignerContent: FC<
             onPositionChange={versionsPanel.setPosition}
             width={320}
           >
-            <VersionsPanel store={store as any} onSaveVersion={openSaveVersion} />
+            <VersionsPanel store={store as any} onSaveVersion={openSaveVersion} designAutosave={designAutosave} />
           </FloatingPanel>
         )}
 

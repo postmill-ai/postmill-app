@@ -34,6 +34,7 @@ import { reconcileCaptionWords } from './captions';
 import { VideoCanvasOverlay } from './video-canvas-overlay';
 import { sharedStageRef } from './stage-ref';
 import { bakeElementTransform, buildResizePatch } from './transform-resize';
+import { elementPatchHistoryLabel } from './history-labels';
 import { useGeometryNonce } from './use-geometry-nonce';
 import { runGestureCommit } from './gesture-lifecycle';
 import { getTool, resolveToolShortcut } from './tools';
@@ -1521,7 +1522,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return id ? [{ id, updates: { x: node.x(), y: node.y() } }] : [];
         });
         if (patches.length) {
-          commitElementGesture(patches, patches.length === 1 ? 'Move layer' : 'Move layers');
+          commitElementGesture(patches, patches.length === 1 ? 'move_layer' : 'move_layers');
           // Gesture committed: rebuild the cached wrappers around the moved
           // nodes exactly once (see useGeometryNonce). Other commit paths (a
           // direct-select anchor drag ends here with no element id) are caught
@@ -1703,7 +1704,22 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             maskEnabled: true,
           });
         });
-        pushHistory('edit_mask');
+        // Name the operation the baked geometry actually performed. The full
+        // resize patch always carries x/y/width/height/rotation, and
+        // elementPatchHistoryLabel checks position first, so diff against the
+        // pre-gesture element and pass only the fields that changed. A mask
+        // remap keeps its own label (one entry per gesture).
+        const first = patches[0];
+        const original = originals.get(first.id);
+        const geometry: Record<string, unknown> = {};
+        if (!original || first.patch.width !== original.width || first.patch.height !== original.height) {
+          geometry.width = first.patch.width;
+          geometry.height = first.patch.height;
+        }
+        if (!original || first.patch.rotation !== original.rotation) {
+          geometry.rotation = first.patch.rotation;
+        }
+        pushHistory(remapped.length ? 'edit_mask' : elementPatchHistoryLabel(geometry));
         // Same commit-time cache rebuild as dragEnd (see useGeometryNonce).
         bumpGeometryNow();
       }, noteGestureEnd);
