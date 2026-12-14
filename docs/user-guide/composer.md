@@ -150,7 +150,9 @@ The first-comment textarea only appears when all selected channels support the f
 ### Behavior
 
 - **Idempotent**: Once a first comment is posted, the `firstCommentPostedAt` timestamp is
-  recorded. Retries or workflow replays will not double-post.
+  recorded. Retries or workflow replays of that occurrence will not double-post. A recurring post
+  posts its first comment on **each** occurrence; a marker from an earlier occurrence does not
+  suppress a later one.
 - **Non-fatal**: If the first comment fails to post, the main post remains published. You receive
   an in-app notification about the failure.
 - The first comment is posted only after the main post publishes successfully.
