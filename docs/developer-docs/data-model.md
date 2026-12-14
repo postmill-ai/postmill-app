@@ -168,7 +168,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 |---|---|---|
 | `OAuthApp` | OAuth 2.0 application registration (client credentials, redirect URL) | FK → `Organization`, `File` (picture) |
 | `OAuthAuthorization` | OAuth authorization grant — PKCE, scopes, encrypted tokens, expiry, revocation | FK → `OAuthApp`, `User`, `Organization` |
-| `InstanceIdentity` | The instance's Postmill ID RS256 signing key — `kid`, public JWK, encrypted private key; generated on first use | Unique on `kid` |
+| `InstanceIdentity` | The instance's Postmill ID RS256 signing key — `kid`, public JWK, encrypted private key; generated on first use | Unique on `kid`; deployment-wide singleton via the fixed `singletonKey` (nullable for rows that predate it) |
 | `FederationGrant` | Postmill ID ("Sign in with Postmill") grant — hashed one-time code + PKCE S256 challenge, nonce, scopes, exact redirect URI, hashed `posf_` access token, expiry, revocation | FK → `User`, `Organization` (cascade); unique on `(userId, organizationId)` |
 
 ---

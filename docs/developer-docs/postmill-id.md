@@ -22,7 +22,9 @@ separate API host remains supported and advertises its configured issuer and end
    stored encrypted at rest (`EncryptionService`, AES-256-GCM) in the
    `InstanceIdentity` table; the public key is published at the JWKS endpoint. No
    operator configuration is required — this is what makes self-hosted instances
-   work out of the box.
+   work out of the box. The row is a deployment-wide singleton: all replicas that
+   serve a first request at the same moment converge on one persisted key, so any
+   replica's JWKS verifies any replica's `id_token`.
 2. The store asks the user for their instance URL, fetches the instance's discovery
    document, and starts an authorization-code + PKCE (S256) flow in the browser.
 3. The user logs in (if needed) and approves a consent screen on **their own
@@ -147,10 +149,13 @@ hour.
 | `FEDERATION_TRUSTED_REDIRECT_URIS` | `https://templates.postmill.ai/auth/callback/postmill` | Comma-separated allow-list of redirect URIs codes may be sent to. Exact match. **Setting it REPLACES the default rather than extending it**, so listing a staging or dev URL means re-listing production too. |
 | `FEDERATION_ISSUER` | `BACKEND_URL` / `NEXT_PUBLIC_BACKEND_URL` | Explicit `iss` override (e.g. behind a path-rewriting proxy). |
 
-To rotate the signing key, delete the `InstanceIdentity` row **and restart the
-backend** — the keypair is memoised in-process for the lifetime of the process, so
-deleting the row alone has no effect until then. The JWKS publishes a single key
-with no overlap window, so rotation invalidates outstanding `id_token`s
-immediately (they expire within an hour anyway).
+To rotate the signing key, delete every `InstanceIdentity` row
+(`DELETE FROM "InstanceIdentity";`) **and restart every backend replica** — each
+replica memoises the keypair in-process, so deleting the rows alone has no effect
+until then. A deployment that once diverged can hold more than one row; deleting
+only one makes the replicas adopt the oldest remaining key instead of generating a
+new one. The JWKS publishes a single key with no overlap window, so rotation
+invalidates outstanding `id_token`s immediately (they expire within an hour
+anyway).
 
 > Verified against v1.7.0
