@@ -65,11 +65,10 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
     if (!res.ok) throw new Error(translate('transform_failed', 'Transform failed'));
     const { id } = await res.json();
     if (isArtifactPath(id)) {
-      state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
+      if (state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
         src: id,
         fileId: undefined,
-      });
-      state.pushHistory();
+      })) state.pushHistory();
     } else {
       let polls = 0;
       while (polls < JOB_MAX_POLLS) {
@@ -79,11 +78,10 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
         const job = await jobRes.json();
         if (job.status === 'completed') {
           if (!job.artifactUrl) throw new Error(translate('no_artifact', 'No artifact'));
-          state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
+          if (state.updateClipSilent(target.outputIndex, target.trackId, target.clipId, {
             src: job.artifactUrl,
             fileId: undefined,
-          });
-          state.pushHistory();
+          })) state.pushHistory();
           break;
         }
         if (job.status === 'failed') {

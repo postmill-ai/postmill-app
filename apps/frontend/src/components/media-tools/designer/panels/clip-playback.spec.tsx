@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ClipInspector } from './clip-inspector';
 import { createDesignerStore } from '../designer.store';
 import { matchTextAnimationPresets } from '../text-animation-presets';
@@ -114,6 +114,25 @@ describe('ClipInspector playback controls', () => {
     render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
 
     expect(screen.queryByRole('switch', { name: 'Original audio' })).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
+    expect(store.getState().doc.outputs[0].tracks[0].clips[0].reverse).toBe(true);
+  });
+
+  it('leaves Inspector values untouched on a locked track and restores editing after unlock', () => {
+    const store = makeStore();
+    act(() => store.getState().setTrackLocked(0, 'track-1', true));
+    const historyBefore = store.getState().history.length;
+    render(<ClipInspector store={store} outputIndex={0} trackId="track-1" clipId="clip-1" />);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Original audio' }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'X', exact: true }), { target: { value: '120' } });
+
+    const lockedClip = store.getState().doc.outputs[0].tracks[0].clips[0];
+    expect(lockedClip).toMatchObject({ reverse: false, volume: 0.4, x: 100 });
+    expect(store.getState().history).toHaveLength(historyBefore);
+
+    act(() => store.getState().setTrackLocked(0, 'track-1', false));
     fireEvent.click(screen.getByRole('switch', { name: 'Reverse' }));
     expect(store.getState().doc.outputs[0].tracks[0].clips[0].reverse).toBe(true);
   });
