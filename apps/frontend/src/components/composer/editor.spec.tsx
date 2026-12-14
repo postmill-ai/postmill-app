@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -48,7 +49,9 @@ import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
-  deleteDialog: deleteDialogMock,
+  // `vi.mock` factories are hoisted above top-level declarations, so reference
+  // the `vi.hoisted` object directly instead of the `deleteDialogMock` alias.
+  deleteDialog: h.deleteDialog,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -420,7 +423,23 @@ describe('EditorWrapper follow-up deletion', () => {
   });
 });
 
-const renderStandaloneEditor = (appendImages = vi.fn()) => {
+const seedGlobalDraft = (postId = 'post-1') =>
+  useLaunchStore.setState({
+    current: 'global',
+    global: [{ id: postId, content: '', delay: 0, media: [] }],
+    internal: [],
+    submissionPending: false,
+  });
+
+const renderStandaloneEditor = ({
+  appendImages = vi.fn(),
+  postId = 'post-1',
+  draftIntegrationId,
+}: {
+  appendImages?: ReturnType<typeof vi.fn>;
+  postId?: string;
+  draftIntegrationId?: string;
+} = {}) => {
   const view = render(
     <Editor
       comments
@@ -431,6 +450,8 @@ const renderStandaloneEditor = (appendImages = vi.fn()) => {
       selectedIntegration={[]}
       dummy={false}
       chars={{}}
+      postId={postId}
+      draftIntegrationId={draftIntegrationId}
     />
   );
   return { ...view, appendImages };
@@ -443,19 +464,25 @@ describe('composer upload completion', () => {
   });
 
   it('attaches a batch that finishes while the composer is still editable', () => {
+    seedGlobalDraft();
     const { appendImages } = renderStandaloneEditor();
 
     const uploaded = [{ id: 'media-a', name: 'a.png' }];
     latestUploader().onUploadSuccess(uploaded);
 
-    expect(appendImages).toHaveBeenCalledWith(uploaded);
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(appendImages).not.toHaveBeenCalled();
     expect(h.toaster.showPersistent).not.toHaveBeenCalled();
   });
 
   it('keeps a persistent notice when the batch finishes after the composer closes', () => {
+    seedGlobalDraft();
     const { unmount, appendImages } = renderStandaloneEditor();
 
     unmount();
+    // Closing the composer unmounts it and resets the launch store, so the
+    // draft this uploader owned no longer exists.
+    useLaunchStore.getState().reset();
 
     const uploaded = [
       { id: 'media-a', name: 'a.png' },
@@ -464,6 +491,7 @@ describe('composer upload completion', () => {
     latestUploader().onUploadSuccess(uploaded);
 
     expect(appendImages).not.toHaveBeenCalled();
+    expect(useLaunchStore.getState().global).toEqual([]);
     expect(h.toaster.showPersistent).toHaveBeenCalledWith(
       expect.stringContaining('could not be attached to your post'),
       'warning',
@@ -473,6 +501,7 @@ describe('composer upload completion', () => {
   });
 
   it('keeps a persistent notice when the batch finishes after the payload was frozen', () => {
+    seedGlobalDraft();
     const { appendImages } = renderStandaloneEditor();
     useLaunchStore.getState().setSubmissionPending(true);
 
@@ -480,12 +509,15 @@ describe('composer upload completion', () => {
     latestUploader().onUploadSuccess(uploaded);
 
     expect(appendImages).not.toHaveBeenCalled();
+    expect(useLaunchStore.getState().global[0].media).toEqual([]);
     expect(h.toaster.showPersistent).toHaveBeenCalledTimes(1);
   });
 
   it('does not claim a file was saved when the completion carried no saved row', () => {
+    seedGlobalDraft();
     const { unmount, appendImages } = renderStandaloneEditor();
     unmount();
+    useLaunchStore.getState().reset();
 
     latestUploader().onUploadSuccess([{ message: 'Payment required' }]);
 
@@ -518,5 +550,28 @@ describe('composer upload completion', () => {
     expect(append).toHaveBeenCalledWith(0, uploaded);
     expect(h.toaster.showPersistent).not.toHaveBeenCalled();
     append.mockRestore();
+  });
+
+  // KAN-1810 review — switching to a per-channel editor unmounts the global
+  // Editor, but the composer is still open and the global post still exists.
+  // The upload must attach to that post rather than produce a false late-save
+  // notice.
+  it('attaches an in-flight global upload after switching to a per-channel editor', () => {
+    renderEditor(PostComment.ALL);
+    // The uploader that belonged to the global "main" post before the switch.
+    const inFlight = h.uploaderOptions[0];
+    expect(inFlight).toBeTruthy();
+
+    act(() => {
+      useLaunchStore.getState().addRemoveInternal(channel.id);
+      useLaunchStore.getState().setCurrent(channel.id);
+    });
+    expect(useLaunchStore.getState().current).toBe(channel.id);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    inFlight.onUploadSuccess(uploaded);
+
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
   });
 });

@@ -507,6 +507,8 @@ export const EditorWrapper: FC<{
                 onChange={changeValue(index)}
                 refreshKey={mountKey}
                 key={g.id}
+                postId={g.id}
+                draftIntegrationId={internal ? current : undefined}
                 num={index}
                 totalPosts={global.length}
                 value={g.content}
@@ -671,6 +673,15 @@ export const Editor: FC<{
    * can still attach to the slot instead of being reported as a late submit.
    */
   refreshKey?: number;
+  /**
+   * Stable identity of the post row this editor owns. A completed upload
+   * resolves the row from the live store by id instead of trusting this
+   * editor's mount state or its numeric position (which shifts on reorder and
+   * delete, and changes when the composer switches to a per-channel editor).
+   */
+  postId?: string;
+  /** Channel id when this editor edits that channel's internal draft. */
+  draftIntegrationId?: string;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -685,6 +696,8 @@ export const Editor: FC<{
     childButton,
     comments,
     refreshKey,
+    postId,
+    draftIntegrationId,
   } = props;
   const [id] = useState(makeId(10));
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -736,15 +749,45 @@ export const Editor: FC<{
   );
   const [loading, setLoading] = useState(false);
 
-  // The uppy instance outlives this editor: a completion can arrive after the
-  // composer was submitted or closed, when its media can no longer be attached.
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  /**
+   * The uppy instance outlives this editor: a completion can arrive after the
+   * editor remounted (reorder/delete, global↔per-channel switch) or after the
+   * whole composer closed. Resolve the owning row from the live store by its
+   * stable id, so a surviving draft still receives the media and only a
+   * genuinely gone draft is reported as a late save. The numeric index alone
+   * would attach to the wrong post after a reorder/delete.
+   */
+  const attachToLiveDraft = useCallback(
+    (files: any[]) => {
+      if (!postId) {
+        // Standalone editors (e.g. the thread finisher) have no store row;
+        // fall back to the caller's append callback when one exists.
+        if (!appendImages) return false;
+        appendImages(files);
+        return true;
+      }
+
+      const state = useLaunchStore.getState();
+      if (draftIntegrationId) {
+        const integration = state.internal.find(
+          (item) => item.integration.id === draftIntegrationId
+        );
+        const index =
+          integration?.integrationValue.findIndex(
+            (value) => value.id === postId
+          ) ?? -1;
+        if (index < 0) return false;
+        state.appendInternalValueMedia(draftIntegrationId, index, files);
+        return true;
+      }
+
+      const index = state.global.findIndex((value) => value.id === postId);
+      if (index < 0) return false;
+      state.appendGlobalValueMedia(index, files);
+      return true;
+    },
+    [appendImages, draftIntegrationId, postId]
+  );
 
   /**
    * A late save is already durable in Files, but the composer it belonged to is
@@ -772,13 +815,17 @@ export const Editor: FC<{
     onUploadSuccess: (result: any) => {
       const files = Array.isArray(result) ? result : [];
       const saved = files.filter((file: any) => file?.id);
-      // The payload snapshot has already been taken (submit) or the editor is
-      // unmounted (closed): appending now would silently lose the media.
-      if (!mountedRef.current || useLaunchStore.getState().submissionPending) {
+      // The payload snapshot has already been taken (submit) or the owning row
+      // is gone (composer closed/deleted): appending now would silently lose
+      // the media. A remount or global↔per-channel switch does not lose the
+      // row, so it still attaches.
+      if (
+        useLaunchStore.getState().submissionPending ||
+        !attachToLiveDraft(saved)
+      ) {
         notifyLateUpload(saved);
         return;
       }
-      appendImages?.(files);
       uppy.clear();
     },
     allowedFileTypes: 'image/*,video/mp4',
