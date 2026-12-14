@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { OrgImportService } from './org-import.service';
 import { orgPortabilityTablesWithoutOrganizationForeignKey } from './org-portability.domains';
@@ -60,9 +61,16 @@ describe('OrgImportService._assertDestinationAtCommit', () => {
 describe('orgPortabilityTablesWithoutOrganizationForeignKey', () => {
   it('locks only tables whose rows can exist without a required parent', () => {
     const tables = orgPortabilityTablesWithoutOrganizationForeignKey();
-
-    expect(tables).toEqual(expect.arrayContaining(['AnalyticsAlertRule', 'AnalyticsShare']));
-    for (const parented of [
+    const models = Prisma.dmmf.datamodel.models;
+    const hasOrganizationForeignKey = (modelName: string) => {
+      const model = models.find((candidate) => candidate.name === modelName);
+      return Boolean(model?.fields.some(
+        (field) => field.type === 'Organization' && field.relationFromFields?.length,
+      ));
+    };
+    const parented = [
+      'AnalyticsAlertRule',
+      'AnalyticsShare',
       'AnalyticsSnapshot',
       'PostAnalyticsSnapshot',
       'AnalyticsAnomaly',
@@ -70,8 +78,16 @@ describe('orgPortabilityTablesWithoutOrganizationForeignKey', () => {
       'CampaignNote',
       'CampaignNoteReaction',
       'CampaignItem',
-    ]) {
-      expect(tables).not.toContain(parented);
+    ];
+    // KAN-1074 adds a required Organization foreign key to the two analytics
+    // tables. Accept either schema so this spec is valid before and after that
+    // migration regardless of merge order.
+    const analytics = ['AnalyticsAlertRule', 'AnalyticsShare'];
+    const expectedLocked = analytics.filter((model) => !hasOrganizationForeignKey(model));
+    expect(tables).toEqual(expect.arrayContaining(expectedLocked));
+    for (const model of parented) {
+      if (expectedLocked.includes(model)) continue;
+      expect(tables).not.toContain(model);
     }
   });
 });
