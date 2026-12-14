@@ -199,59 +199,70 @@ export class RetentionRepository {
    * CAS actually deleted, in one transaction per batch (all-or-nothing; a
    * failure leaves the rows for the next cron tick). The returned count is the
    * number of rows deleted, not the size of the stale candidate snapshot.
+   *
+   * The preview trash is driven by the rows the CAS actually returned, never by
+   * matching the sweep's `now` timestamp: another writer's concurrent delete can
+   * land in the same millisecond and must not make its design look like one this
+   * sweep deleted.
    */
   private async _softDeleteBlankCandidates(
     candidates: { id: string; doc: unknown; previewFileId: string | null }[],
     cutoff: Date
   ): Promise<number> {
     const now = new Date();
-    const previewFileIds = candidates
-      .map((row) => row.previewFileId)
-      .filter((id): id is string => !!id);
-
-    const results = await this._prisma.$transaction([
-      ...candidates.map((row) =>
-        this._prisma.design.updateMany({
-          where: {
-            id: row.id,
-            deletedAt: null,
-            updatedAt: { lt: cutoff },
+    return this._prisma.$transaction(async (tx) => {
+      const deleted = await tx.design.updateManyAndReturn({
+        where: {
+          deletedAt: null,
+          updatedAt: { lt: cutoff },
+          AND: [
             // Same eligibility the candidate read used: a rename through the
             // API sets isUserNamed and must also exclude the row atomically.
-            OR: [{ isUserNamed: false }, { name: 'Untitled Design' }],
-            // The doc is the blankness input. Requiring it to be unchanged
-            // makes the classification atomic: a save that replaced the doc
-            // drops out here even if its timestamp were to fall behind the
-            // cutoff (clock skew between app servers).
-            doc: { equals: row.doc as any },
+            { OR: [{ isUserNamed: false }, { name: 'Untitled Design' }] },
+            {
+              OR: candidates.map((row) => ({
+                id: row.id,
+                // The doc is the blankness input. Requiring it to be unchanged
+                // makes the classification atomic: a save that replaced the doc
+                // drops out here even if its timestamp were to fall behind the
+                // cutoff (clock skew between app servers).
+                doc: { equals: row.doc as any },
+                // Keep the classified preview association part of the CAS: if
+                // the row was repointed between the read and the write, leave
+                // it for the next sweep instead of trashing a stale preview.
+                previewFileId: row.previewFileId,
+              })),
+            },
+          ],
+        },
+        data: { deletedAt: now },
+        select: { id: true, previewFileId: true },
+      });
+      if (!deleted.length) return 0;
+
+      const deletedIds = deleted.map((row) => row.id);
+      const previewFileIds = deleted
+        .map((row) => row.previewFileId)
+        .filter((id): id is string => !!id);
+
+      if (previewFileIds.length) {
+        await tx.file.updateMany({
+          where: {
+            id: { in: previewFileIds },
+            deletedAt: null,
+            // Only previews still referenced by a design THIS sweep actually
+            // deleted, and only while no live design uses the file.
+            designPreviews: {
+              some: { id: { in: deletedIds } },
+              every: { deletedAt: { not: null } },
+            },
           },
           data: { deletedAt: now },
-        })
-      ),
-      ...(previewFileIds.length
-        ? [
-            this._prisma.file.updateMany({
-              where: {
-                id: { in: previewFileIds },
-                deletedAt: null,
-                // At least one referring design was soft-deleted by THIS
-                // sweep (the shared `now` stamp), and no live design still
-                // uses the file as its preview. A save that repointed the
-                // preview in the meantime no longer matches either clause.
-                designPreviews: {
-                  some: { deletedAt: now },
-                  every: { deletedAt: { not: null } },
-                },
-              },
-              data: { deletedAt: now },
-            }),
-          ]
-        : []),
-    ]);
+        });
+      }
 
-    return results
-      .slice(0, candidates.length)
-      .reduce((sum, result) => sum + result.count, 0);
+      return deleted.length;
+    });
   }
 
   async purgeAiDesignerSessionsOlderThan(cutoff: Date): Promise<number> {
