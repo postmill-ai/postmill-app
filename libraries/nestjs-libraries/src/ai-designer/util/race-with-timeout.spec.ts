@@ -29,6 +29,27 @@ describe('raceWithTimeout', () => {
     ).rejects.toThrow('Cancelled');
   });
 
+  it('observes the already-started promise when the abort signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // The caller constructs the operation before calling raceWithTimeout, so
+      // it is already in flight when the aborted-signal check rejects.
+      const promise = Promise.reject(new Error('late provider failure'));
+      await expect(
+        raceWithTimeout(promise, 1000, { signal: controller.signal })
+      ).rejects.toThrow('Cancelled');
+      // Give Node a turn to emit an unhandled-rejection event for `promise`.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('rejects when the abort signal aborts while the promise is pending', async () => {
     const controller = new AbortController();
     const promise = new Promise<string>(() => {
