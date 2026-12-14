@@ -485,9 +485,10 @@ export class PostsRepository {
             },
           };
 
-    // Published and draft lists include past rows, so show the newest first.
+    // Only the scheduled view is upcoming; draft, published and all-states
+    // lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' || stateFilter === 'draft' ? 'desc' : 'asc';
+      stateFilter === 'scheduled' ? 'asc' : 'desc';
 
     const where = {
       AND: [
@@ -500,11 +501,11 @@ export class PostsRepository {
         },
       ],
       ...stateAndDate,
-      // Drafts and published posts remain visible after their date passes;
-      // queued and combined views stay upcoming. Ordering handles the rest.
-      ...(['published', 'draft'].includes(stateFilter)
-        ? {}
-        : { publishDate: { gte: dayjs.utc().toDate() } }),
+      // Only scheduled work is upcoming. Drafts, published posts and the
+      // all-states view remain visible after their date passes.
+      ...(stateFilter === 'scheduled'
+        ? { publishDate: { gte: dayjs.utc().toDate() } }
+        : {}),
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
       intervalInDays: null as number | null,

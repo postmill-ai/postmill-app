@@ -750,6 +750,31 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'asc' });
   });
 
+  it('getPostsList returns past rows in the all-states view, newest first', async () => {
+    const pastPost = {
+      id: 'past-published',
+      content: 'Published last week',
+      publishDate: dayjs.utc().subtract(7, 'day').toDate(),
+    };
+    const findMany = vi.fn().mockResolvedValue([pastPost]);
+    const count = vi.fn().mockResolvedValue(1);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    const result = await repository.getPostsList('org-1', { state: 'all' } as any);
+
+    expect(findMany.mock.calls[0][0].where.state.in).toEqual([
+      'QUEUE',
+      'DRAFT',
+      'PUBLISHED',
+      'ERROR',
+    ]);
+    expect(findMany.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(count.mock.calls[0][0].where).not.toHaveProperty('publishDate');
+    expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'desc' });
+    expect(result.posts).toEqual([pastPost]);
+  });
+
   it('getScheduledPostDates selects only publishDate in the window', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repository = Object.create(PostsRepository.prototype) as PostsRepository;
