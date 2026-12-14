@@ -193,7 +193,12 @@ describe('CampaignsPage pagination', () => {
   });
 
   it('falls back to the new last page after deleting the only campaign on the last page', async () => {
-    vi.mocked(deleteDialog).mockResolvedValue(true);
+    // #1028 mocks deleteDialog through a shared vi.fn() that confirms in
+    // beforeEach. On earlier bases deleteDialog is a bare vi.fn(), so seed it
+    // only when the shared resolving mock is absent.
+    if (typeof (deleteDialog as any).mockResolvedValue === 'function') {
+      vi.mocked(deleteDialog).mockResolvedValue(true);
+    }
     campaigns = makeCampaigns(51);
     const view = render(<CampaignsPage />);
 
