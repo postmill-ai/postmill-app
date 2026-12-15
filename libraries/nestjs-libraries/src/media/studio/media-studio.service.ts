@@ -235,6 +235,7 @@ export class MediaStudioService {
         // Multi-image generations bill for the whole batch (Higgsfield Soul, Ideogram/Recraft
         // n>1, OpenAI-compatible hubs, …): land every extra image as its own sibling completed
         // job — primary-first, exactly like the async poll path's extraArtifactUrls fan-out.
+        // A sibling that cannot be stored is reported to the user in one media notification.
         if (result.images && result.images.length > 1) {
           await this._lifecycle.landExtraArtifacts(job, result.images.slice(1), result.metadata);
         }

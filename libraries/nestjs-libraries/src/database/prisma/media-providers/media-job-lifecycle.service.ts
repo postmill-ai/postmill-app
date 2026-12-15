@@ -90,6 +90,43 @@ function canonicalTerminalMessage(error: string): string {
     .replace(/((?<!invalid\s)(?<!\.)\b(?:prompt|request body)\s*[:=]\s*)[\s\S]*/gi, '$1[REDACTED]');
 }
 
+// User-facing noun for a generation's artifacts, pluralized for the dropped-artifact notice.
+function artifactsNoun(operation: string, count: number): string {
+  const singular =
+    operation === 'image'
+      ? 'image'
+      : operation === 'audio'
+        ? 'audio clip'
+        : operation === 'video' || operation === 'avatar'
+          ? 'video'
+          : 'file';
+  return count === 1 ? singular : `${singular}s`;
+}
+
+// Turn a stored job error (plain text, or the structured `{ message, kind, settingsUrl }`
+// envelope from a quota failure) into a short sentence safe to show in a notification.
+function userFacingFailureReason(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return 'an unexpected storage error';
+  let message = trimmed;
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: unknown };
+    if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+      message = parsed.message;
+    }
+  } catch {
+    // Plain-text error, use as-is.
+  }
+  // Reuse the terminal-failure canonicalizer: it redacts credentials/URL signatures and
+  // strips provider JSON or prompts before the text reaches a notification.
+  const canonical = canonicalTerminalMessage(
+    message.replace(/^Failed to store generated artifact:\s*/i, ''),
+  )
+    .slice(0, 200)
+    .trim();
+  return canonical || 'an unexpected storage error';
+}
+
 // 'stt' jobs are created already-complete (transcript stored inline via
 // completeJobWithBuffer), so they never enter the async poll path — but the type must
 // admit them so the Deepgram studio can record transcript history as media jobs.
@@ -428,13 +465,19 @@ export class MediaJobLifecycleService {
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
   // takes) as independent sibling jobs, each already completed, so every clip becomes its own
   // File row + render-queue card. Best-effort: a failed sibling is logged and never fails the
-  // primary job's completion.
+  // primary job's completion — but the whole batch was billed, so a dropped sibling is reported
+  // to the user through one persistent media notification naming how many artifacts were lost
+  // and why (§6.2).
   private async _landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
   ): Promise<number> {
+    // Every sibling counts as saved only when its completion returned true. Never derive
+    // saved from `attempted - dropped`: a sibling that failed completion but could not be
+    // re-read would otherwise be counted as saved.
     let saved = 0;
+    const dropped: string[] = [];
     for (const url of urls) {
       try {
         const sibling = await this.createPendingJob({
@@ -447,10 +490,40 @@ export class MediaJobLifecycleService {
           version: primary.version,
           inputJson: primary.inputJson,
         });
-        if (await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false })) {
+        const ok = await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false });
+        if (ok) {
           saved++;
+          continue;
         }
+        // completeJob swallows the failure and records it on the sibling row. Only a row that
+        // reached the terminal `failed` state is a dropped artifact — a row left pending or
+        // processing is still retryable (e.g. the transient-artifact retry path). A re-read
+        // that rejects or finds no row cannot prove retryability, so retry once and then count
+        // the artifact as dropped: completeJob already returned false, so silence would hide
+        // a paid image the user never received.
+        let failed: AIMediaJob | null = null;
+        try {
+          failed = await this.getJob(sibling.id, primary.organizationId);
+        } catch {
+          failed = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
+        }
+        if (
+          failed?.status === 'pending' ||
+          failed?.status === 'processing' ||
+          failed?.status === 'landing'
+        ) {
+          continue;
+        }
+        const reason =
+          failed?.status === 'failed'
+            ? userFacingFailureReason(failed.error)
+            : userFacingFailureReason(null);
+        dropped.push(reason);
+        this._logger.warn(
+          `Dropped extra artifact for job ${primary.id} (sibling ${sibling.id}): ${reason}`,
+        );
       } catch (err) {
+        dropped.push(userFacingFailureReason((err as Error).message));
         this._logger.warn(
           `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
         );
@@ -470,7 +543,54 @@ export class MediaJobLifecycleService {
         } saved to the media library.`,
       );
     }
+
+    if (dropped.length > 0) {
+      // Attempted covers the primary plus every extra the provider returned, so the notice
+      // reads as a batch outcome ("2 of 3 images …") rather than an opaque extras fraction.
+      await this._notifyDroppedArtifacts(primary, urls.length + 1, saved + 1, dropped);
+    }
     return saved;
+  }
+
+  // The generation already charged the user for every artifact the provider returned; a
+  // storage refusal or other storage error must not leave the extra ones silently missing.
+  // One aggregated in-app notice per generation (not per artifact) names what was lost.
+  private async _notifyDroppedArtifacts(
+    primary: AIMediaJob,
+    attempted: number,
+    saved: number,
+    dropped: string[],
+  ): Promise<void> {
+    const lost = dropped.length;
+    const reason = dropped[0];
+    const title = lost === 1
+      ? `1 generated ${artifactsNoun(primary.operation, 1)} was not saved`
+      : `${lost} generated ${artifactsNoun(primary.operation, lost)} were not saved`;
+    try {
+      await this._notificationService.notify({
+        orgId: primary.organizationId,
+        category: 'media',
+        title,
+        message:
+          `${saved} of ${attempted} ${artifactsNoun(primary.operation, attempted)} from ` +
+          `${primary.provider} made it to your media library. ${lost} could not be stored: ` +
+          `${reason} The provider may still charge for the full batch.`,
+        link: `/media/queue?job=${primary.id}`,
+        metadata: {
+          mediaJobId: primary.id,
+          operation: primary.operation,
+          provider: primary.provider,
+          attemptedArtifacts: attempted,
+          savedArtifacts: saved,
+          droppedArtifacts: lost,
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Media dropped-artifact notification failed job=${primary.id}: ${(err as Error).message}`,
+      );
+    }
   }
 
   // Download the artifact (provider URLs expire), land it in tenant storage under the
