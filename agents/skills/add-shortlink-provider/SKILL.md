@@ -15,7 +15,7 @@ Scaffold one workspace package implementing `ShortLinkCapability`, register it w
 
 1. Study the contract in `libraries/providers/kernel/src/domains/shortlink.ts` (detail: `agents/providers/shortlink.md` §1). `ShortLinkCapability` requires `resolveDomain`, `validateCredentials`, `createShortLink`; optional `expandShortLink`, `linkStatistics`, `listLinks`, `oauth`. `authType` is `'none' | 'apiKey' | 'oauth2'`. Note: `ShortLinkStat.clicks` is a **string**.
 
-2. Extend `BaseShortLinkAdapter` (same file, line 64) — do not implement the interface from scratch. The base already owns `validateCredentials` (GET `_validateUrl`, non-2xx ⇒ error) and `linkStatistics` (per-link loop, `'0'` fallback). Fill the abstract hooks:
+2. Extend `BaseShortLinkAdapter` (same file, line 64) — do not implement the interface from scratch. The base already owns `validateCredentials` (GET `_validateUrl`, non-2xx ⇒ error) and `linkStatistics` (per-link loop; a link whose request fails is omitted, never reported as `'0'`). Fill the abstract hooks:
    - `protected _headers(ctx)` — auth header set (`Bearer`, `Api-Key`, …).
    - `protected _validateUrl(ctx)` — endpoint whose 2xx proves credentials.
    - `protected _clicksFor(ctx, shortUrl): Promise<number>` — per-link click count.
