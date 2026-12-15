@@ -95,6 +95,13 @@ export interface ImageModelHandle {
 
 const MAX_RETRIES = 3;
 
+// Internal handshake between the deferred stream wrapper (which owns provider
+// accounting) and the governance wrapper (which buffers output for guardrails).
+// A guarded stream must not record provider success until its guardrail check
+// allows the buffered response.
+const DEFER_STREAM_SUCCESS = Symbol('deferStreamSuccess');
+const STREAM_SUCCESS_CALLBACK = Symbol('streamSuccessCallback');
+
 // Upstream (the org's OpenAI / Gemini / … account) failures must reach the
 // HTTP layer as a typed ProviderUpstreamError, never as the SDK's raw
 // APICallError: that one carries `statusCode` + `message`, which Nest's
@@ -969,6 +976,7 @@ export class AIModelProvider {
     };
 
     const streamWith = async (attempt: ResolvedConfig, opts: any) => {
+      const { [DEFER_STREAM_SUCCESS]: deferSuccess = false, ...streamOpts } = opts ?? {};
       const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
@@ -976,7 +984,7 @@ export class AIModelProvider {
       let response: any;
       try {
         response = await (modelFor(attempt) as any).doStream({
-          ...opts,
+          ...streamOpts,
           prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
         });
       } catch (err) {
@@ -990,9 +998,19 @@ export class AIModelProvider {
       // `streamText` (CopilotKit's BuiltInAgent on /copilot/chat) reads `stream`
       // directly and never calls it, so watch the stream's own `finish` part.
       let settled = false;
+      let outcome: 'success' | 'failure' | 'released' | null = null;
+      let deferredSuccessRecorded = false;
+      if (deferSuccess) {
+        response[STREAM_SUCCESS_CALLBACK] = () => {
+          if (outcome !== 'success' || deferredSuccessRecorded) return;
+          deferredSuccessRecorded = true;
+          this._recordDeferredSuccess(attempt, orgId);
+        };
+      }
       const settleSuccess = async (usage: any) => {
         if (settled) return;
         settled = true;
+        outcome = 'success';
         await this._recordUsage({
           usage,
           span,
@@ -1002,7 +1020,9 @@ export class AIModelProvider {
           scope,
           reservationId: budgetCheck.reservationId,
         });
-        this._recordDeferredSuccess(attempt, orgId);
+        if (!deferSuccess) {
+          this._recordDeferredSuccess(attempt, orgId);
+        }
       };
       // A stream that errors or is cancelled never reaches a clean finish part.
       // Free the lease in that case rather than holding the cap for its TTL,
@@ -1010,6 +1030,7 @@ export class AIModelProvider {
       const settleFailure = async (err: unknown) => {
         if (settled) return;
         settled = true;
+        outcome = 'failure';
         await this._budget.releaseReservation(budgetCheck.reservationId);
         if (!isCallerCancellation(err)) {
           this._recordDeferredFailure(err, attempt, orgId);
@@ -1018,6 +1039,7 @@ export class AIModelProvider {
       const releaseLease = async () => {
         if (settled) return;
         settled = true;
+        outcome = 'released';
         await this._budget.releaseReservation(budgetCheck.reservationId);
       };
       const originalConsume = response?.consumeStream?.bind(response);
@@ -2301,9 +2323,28 @@ export class AIModelProvider {
           span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
-          const response = await (raw as any).doStream({ ...opts, prompt: guardedPrompt });
-          if (await this._guardrails.hasActiveOutputGuardrails()) {
-            this._guardStreamOutput(response, orgId, () => {});
+          const guardrailsActive = await this._guardrails.hasActiveOutputGuardrails();
+          const response = await (raw as any).doStream({
+            ...opts,
+            prompt: guardedPrompt,
+            ...(guardrailsActive ? { [DEFER_STREAM_SUCCESS]: true } : {}),
+          });
+          if (guardrailsActive) {
+            let successSettled = false;
+            const settleSuccess = () => {
+              if (successSettled) return;
+              successSettled = true;
+              response?.[STREAM_SUCCESS_CALLBACK]?.();
+            };
+            this._guardStreamOutput(response, orgId, settleSuccess);
+            const originalConsume = response?.consumeStream?.bind(response);
+            if (originalConsume) {
+              response.consumeStream = async (...args: any[]) => {
+                const consumed = await originalConsume(...args);
+                settleSuccess();
+                return consumed;
+              };
+            }
           }
           return response;
         },
