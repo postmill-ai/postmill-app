@@ -118,6 +118,18 @@ export class IntegrationTriggerTool implements AgentToolInterface {
           getIntegration
         );
 
+        // Resolve credentials from the channel's bound OrgProviderConfiguration
+        // — the same funnel posting uses — so tools such as Discord's channel
+        // list authenticate as the bot bound to this channel, not the org's
+        // primary app. A missing credential must not abort the tool call.
+        const clientInformation = await this._integrationManager
+          .requireClientInformation(
+            getIntegration.providerIdentifier,
+            organizationId,
+            getIntegration.providerConfigId
+          )
+          .catch(() => undefined);
+
         for (
           let attempt = 1;
           attempt <= IntegrationTriggerTool.MAX_REFRESH_ATTEMPTS;
@@ -138,7 +150,8 @@ export class IntegrationTriggerTool implements AgentToolInterface {
                     {} as Record<string, string>
                   ),
                   getIntegration.internalId,
-                  getIntegration
+                  getIntegration,
+                  clientInformation
                 );
               }
             );
