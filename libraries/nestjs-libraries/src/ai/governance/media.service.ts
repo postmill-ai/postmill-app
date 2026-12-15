@@ -1211,6 +1211,19 @@ export class AiMediaService {
     return { artifactUrl: params.artifactUrl, provenance, costUsd };
   }
 
+  // The job-history row is internal bookkeeping. Once a provider has produced output,
+  // a failed write must never discard that output or fail over to another provider —
+  // the next provider is a second paid call for work already done. Log and continue.
+  private async _persistJobNonFatal(
+    params: Parameters<AiMediaService['_persistJob']>[0],
+  ): Promise<void> {
+    try {
+      await this._persistJob(params);
+    } catch (err) {
+      this._logger.warn(`Media job history write failed (non-fatal): ${(err as Error)?.message}`);
+    }
+  }
+
   // ── Image (synchronous, §10.3/§11.2) ──
 
   // Aspect hint → gpt-image size token, used only on the AI-facade fallback
@@ -1681,7 +1694,7 @@ export class AiMediaService {
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        await this._persistJob({
+        await this._persistJobNonFatal({
           operation: 'stt',
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
