@@ -128,7 +128,11 @@ The archive domain inventory is shared by export and import in `org-portability.
 Before the import transaction may write, it locks the destination `Organization` row, rechecks the
 importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
 ordinary write or membership change that committed during staging fails the import instead of
-merging with it, and writes that arrive after the lock wait until the import commits.
+merging with it, and writes that arrive after the lock wait until the import commits. Every
+user reference is remapped to the destination organization owner, so `_importModel` deduplicates mapped rows on each
+model's Prisma unique keys before insert (user-keyed rows such as note reactions and recent opens
+collapse to one). `CommsUserLink` is deliberately never imported: per-user external chat identities
+cannot be safely collapsed onto the owner, so members re-link after import.
 Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
 check before any role rows are written.
 
