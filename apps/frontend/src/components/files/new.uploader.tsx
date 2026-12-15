@@ -190,9 +190,17 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   }
 }
 
+export type UploadFailure = { name: string; message: string };
+
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
   onUploadSuccess: (result: any[]) => void;
+  /**
+   * Transloadit completion with the saved rows and the files the server
+   * refused. When set, the host owns failure messaging so it can combine the
+   * destination and the refused files in one notice instead of racing toasts.
+   */
+  onUploadFinished?: (savedFiles: any[], failures: UploadFailure[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
@@ -204,6 +212,7 @@ export function useUppyUploader(props: {
 }) {
   const {
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     allowedFileTypes,
@@ -229,6 +238,7 @@ export function useUppyUploader(props: {
   const folderIdRef = useRef(folderId);
   const callbacksRef = useRef({
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -248,6 +258,7 @@ export function useUppyUploader(props: {
   folderIdRef.current = folderId;
   callbacksRef.current = {
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -548,6 +559,15 @@ export function useUppyUploader(props: {
           allRes,
           folderIdRef.current || undefined
         );
+        const refusedMessageFor = (file: string) =>
+          tRef.current(
+            'upload_save_failed',
+            'Could not save the uploaded media "{{file}}".',
+            {
+              file,
+              interpolation: { escapeValue: false },
+            }
+          );
 
         // Each result is saved on its own. A handled refusal (a 402 whose
         // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
@@ -574,17 +594,19 @@ export function useUppyUploader(props: {
             });
 
             if (!response.ok) {
-              return { name, order, file: null };
+              // Leave the response body unread: a settled 402/406/403 is a
+              // handled refusal dialog, not media to parse.
+              return { name, order, file: null, error: refusedMessageFor(name) };
             }
 
             const file = await response.json();
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { name, order, file: null };
+              return { name, order, file: null, error: refusedMessageFor(name) };
             }
 
-            return { name, order, file };
+            return { name, order, file, error: null };
           })
         );
 
@@ -593,7 +615,12 @@ export function useUppyUploader(props: {
         const saveResults = settledResults.map((result, index) =>
           result.status === 'fulfilled'
             ? result.value
-            : { name: toSave[index].name, order: toSave[index].order, file: null }
+            : {
+                name: toSave[index].name,
+                order: toSave[index].order,
+                file: null,
+                error: refusedMessageFor(toSave[index].name),
+              }
         );
 
         const savedRows = saveResults
@@ -609,10 +636,18 @@ export function useUppyUploader(props: {
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
+        const failures: UploadFailure[] = saveResults.flatMap((result) =>
+          result.file
+            ? []
+            : [{ name: result.name, message: result.error ?? '' }]
+        );
+        const canCombineNotice = Boolean(callbacksRef.current.onUploadFinished);
 
         // Warn before invoking host callbacks so a throwing callback cannot
-        // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
+        // suppress the only signal that part of the batch was not saved. When
+        // the host takes the combined completion it owns failure messaging so
+        // a success toast cannot erase the refusal.
+        if (!canCombineNotice && refusedNames.length > 0) {
           const refused = refusedNames.join(', ');
           toastRef.current.show(
             toSave.length > 1
@@ -644,6 +679,10 @@ export function useUppyUploader(props: {
           for (const savedFile of savedRows) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile);
           }
+        }
+        if (canCombineNotice) {
+          callbacksRef.current.onUploadFinished?.(savedRows, failures);
+        } else if (savedRows.length > 0) {
           callbacksRef.current.onUploadSuccess(savedRows);
         }
         return;

@@ -3,7 +3,10 @@
 import React, { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import {
+  useUppyUploader,
+  type UploadFailure,
+} from '@postmill-ai/frontend/components/files/new.uploader';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
@@ -15,10 +18,11 @@ export type UploadedFile = { id?: string; folderId?: string | null };
 export const FileUploader: FC<{
   folderId: string | null;
   /**
-   * Called with the saved rows so the host can say where the batch landed —
-   * the upload can finish after the browser has moved to another folder.
+   * Called with the saved rows and any files the server refused, so the host
+   * can say where the batch landed — the upload can finish after the browser
+   * has moved to another folder — and can combine both outcomes in one notice.
    */
-  onUploadComplete: (files: UploadedFile[]) => void;
+  onUploadComplete: (files: UploadedFile[], failures?: UploadFailure[]) => void;
   variant?: 'default' | 'header';
   label?: string;
 }> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
@@ -31,6 +35,9 @@ export const FileUploader: FC<{
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async (files) => {
       onUploadComplete((files ?? []) as UploadedFile[]);
+    },
+    onUploadFinished: async (files, failures) => {
+      onUploadComplete((files ?? []) as UploadedFile[], failures);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),

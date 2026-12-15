@@ -10,13 +10,23 @@ let mockPermissionAllowed = true;
 let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files', search: '' };
-const uploaderProps = vi.hoisted(() => ({ current: null as any, empty: null as any }));
+const toasterShow = vi.hoisted(() => vi.fn());
+const uploaderProps = vi.hoisted(() => ({
+  current: null as any,
+  header: null as any,
+  empty: null as any,
+}));
+const translationCalls = vi.hoisted(
+  () => [] as { key: string; fallback: string; vars?: Record<string, unknown> }[]
+);
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-    vars
+  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) => {
+    translationCalls.push({ key: _key, fallback, vars });
+    return vars
       ? Object.entries(vars).reduce((s, [k, v]) => s.replace(`{{${k}}}`, String(v)), fallback)
-      : fallback,
+      : fallback;
+  },
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
@@ -35,7 +45,7 @@ vi.mock('@postmill-ai/react/translation/i18next', () => ({
   default: { resolvedLanguage: 'en' },
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: toasterShow }),
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),
@@ -47,13 +57,13 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(false) }),
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here. Keep the
-// latest props so a test can emit a completed batch.
+// latest props for each mount so a test can emit completion from either the
+// page-header uploader or the empty-state "Upload your first file" uploader.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: (props: { label?: string }) => {
+  FileUploader: (props: any) => {
     uploaderProps.current = props;
-    // The empty-state uploader unmounts after a folder switch, so keep its
-    // props separately to emulate a batch that finishes after it is gone.
     if (props.label) uploaderProps.empty = props;
+    else uploaderProps.header = props;
     return <div data-testid={props.label ? 'empty-uploader' : 'uploader'}>{props.label}</div>;
   },
 }));
@@ -136,8 +146,11 @@ beforeEach(() => {
   mockPushState.mockImplementation((_state, _title, url) => {
     navigation.pathname = String(url);
   });
+  toasterShow.mockReset();
   uploaderProps.current = null;
+  uploaderProps.header = null;
   uploaderProps.empty = null;
+  translationCalls.length = 0;
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
   navigation.search = '';
@@ -312,6 +325,80 @@ describe('FileManager sidebar', () => {
     expect(document.getElementById('files-folder-sidebar')).toBeNull();
     expect(screen.queryByText('Hide folders')).toBeNull();
     expect(screen.queryByText('Show folders')).toBeNull();
+  });
+});
+
+describe('FileManager upload failure notice', () => {
+  const completeUploadWithFailures = (
+    files: { id?: string; folderId: string | null }[],
+    failures: { name: string; message: string }[]
+  ) => {
+    act(() => uploaderProps.current.onUploadComplete(files, failures));
+  };
+
+  const openBrandAssetsThenRoot = async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
+    const trail = await screen.findByLabelText('Folder path');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  };
+
+  it('names the destination and the refused files in one warning for a partial batch', async () => {
+    await openBrandAssetsThenRoot();
+    completeUploadWithFailures(
+      [{ id: 'f1', folderId: 'd1' }],
+      [{ name: 'refused.png', message: 'Payment required' }]
+    );
+
+    await waitFor(() =>
+      expect(toasterShow).toHaveBeenCalledWith(
+        'Files uploaded to "Brand assets"; could not save refused.png',
+        'warning',
+        '/files/Brand%20assets',
+        'Open folder'
+      )
+    );
+    // The combined warning replaces a separate success toast, so the refusal
+    // cannot be erased from the single-message toaster.
+    expect(toasterShow).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('combines the multi-folder destination with the refused files', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    completeUploadWithFailures(
+      [
+        { id: 'f1', folderId: 'd1' },
+        { id: 'f2', folderId: null },
+      ],
+      [{ name: 'refused.png', message: 'Payment required' }]
+    );
+
+    await waitFor(() =>
+      expect(toasterShow).toHaveBeenCalledWith(
+        'Files uploaded to multiple folders; could not save refused.png',
+        'warning',
+        undefined,
+        undefined
+      )
+    );
+  });
+
+  it('keeps the per-file reason when nothing was saved', async () => {
+    renderManager();
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    completeUploadWithFailures([], [{ name: 'refused.png', message: 'Payment required' }]);
+
+    await waitFor(() =>
+      expect(toasterShow).toHaveBeenCalledWith('Payment required', 'warning')
+    );
   });
 });
 
