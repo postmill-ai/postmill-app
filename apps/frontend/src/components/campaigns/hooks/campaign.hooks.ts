@@ -12,6 +12,8 @@ import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/
 
 dayjs.extend(utc);
 
+dayjs.extend(utc);
+
 export interface OrgEntityOption {
   id: string;
   name: string;
