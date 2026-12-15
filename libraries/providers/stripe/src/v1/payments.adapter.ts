@@ -452,7 +452,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: 'all',
       ...(expand.length ? { expand } : {}),
     });
-    return list.data;
+    // One Stripe account/customer can carry another application's subscriptions.
+    // Only Postmill-tagged ones may be selected as this org's base or add-on
+    // subscription — the same ownership check the webhook path applies.
+    return list.data.filter((f) => f.metadata?.service === SERVICE_TAG);
   }
 
   private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
@@ -758,7 +761,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   async cancelNow(customerRef: string): Promise<void> {
     const subscriptions = (
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled' && f.status !== 'incomplete_expired');
+    ).data.filter(
+      (f) =>
+        f.status !== 'canceled' &&
+        f.status !== 'incomplete_expired' &&
+        f.metadata?.service === SERVICE_TAG,
+    );
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
     }
@@ -766,13 +774,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async finishTrial(customerRef: string): Promise<void> {
-    const baseSub = (
-      await this.stripe.subscriptions.list({ customer: customerRef })
-    ).data.find((f) => f.status === 'trialing' && !f.metadata?.addon);
-    if (!baseSub) {
+    const trialing = (await this._activeSubscriptions(customerRef)).filter(
+      (f) => f.status === 'trialing' && !f.metadata?.addon,
+    );
+    if (!trialing.length) {
       throw new Error('No trialing base subscription found');
     }
-    await this.stripe.subscriptions.update(baseSub.id, { trial_end: 'now' });
+    await this.stripe.subscriptions.update(trialing[0].id, { trial_end: 'now' });
   }
 
   async checkDiscount(customerRef: string): Promise<boolean> {
@@ -857,6 +865,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
     ).data.filter(
       (s) =>
+        s.metadata?.service === SERVICE_TAG &&
         !!s.metadata?.addon &&
         s.status !== 'canceled' &&
         s.status !== 'incomplete_expired',
