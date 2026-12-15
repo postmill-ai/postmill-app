@@ -699,6 +699,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async textToSpeech(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('text') text: string,
     @Body('voice') voice?: string,
     @Body('instructions') instructions?: string,
@@ -707,7 +708,13 @@ export class MediaController {
     if (!text?.trim()) {
       throw new BadRequestException('Text is required');
     }
-    return this._aiMediaService.textToSpeechAndSave(text, { orgId: org.id, voice, instructions, provider });
+    return this._aiMediaService.textToSpeechAndSave(text, {
+      orgId: org.id,
+      userId: user.id,
+      voice,
+      instructions,
+      provider,
+    });
   }
 
   /**
@@ -742,13 +749,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToText(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    const text = await this._aiMediaService.speechToText(audio, { orgId: org.id });
+    const text = await this._aiMediaService.speechToText(audio, { orgId: org.id, userId: user.id });
     return { text };
   }
 
@@ -757,13 +765,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToTextWords(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id });
+    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id, userId: user.id });
   }
 
   private async _downloadSpeechAudio(audioUrl: string): Promise<Buffer> {

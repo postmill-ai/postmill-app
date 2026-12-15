@@ -906,6 +906,7 @@ export class MediaJobLifecycleService {
     provider: string;
     text: string;
     segments?: { start: number; end: number; text: string }[];
+    userId?: string;
   }): Promise<StoredArtifact> {
     const metadata: Record<string, unknown> = {
       provider: params.provider,
@@ -924,23 +925,29 @@ export class MediaJobLifecycleService {
     });
 
     // Best-effort: a failed notice must never lose an already-stored transcript.
-    try {
-      await this._notificationService.notify({
-        orgId: params.organizationId,
-        category: 'media',
-        title: 'Transcript ready',
-        message: 'Your transcript is ready in Files.',
-        link: '/files',
-        metadata: {
-          mediaId: stored.mediaId,
-          path: stored.path,
-          provider: params.provider,
-          operation: 'stt',
-        },
-        channels: { email: false, push: false, inApp: true },
-      });
-    } catch (err) {
-      this._logger.warn(`Transcript notification failed: ${(err as Error).message}`);
+    // Personal artifact notices are addressed to the requester only — never the
+    // whole organization; system-triggered stores without a requester stay silent.
+    if (params.userId) {
+      try {
+        await this._notificationService.notify({
+          orgId: params.organizationId,
+          category: 'media',
+          title: 'Transcript ready',
+          message: 'Your transcript is ready in Files.',
+          link: '/files',
+          metadata: {
+            mediaId: stored.mediaId,
+            path: stored.path,
+            provider: params.provider,
+            operation: 'stt',
+          },
+          targetUserIds: [params.userId],
+          inAppTargetUserId: params.userId,
+          channels: { email: false, push: false, inApp: true },
+        });
+      } catch (err) {
+        this._logger.warn(`Transcript notification failed: ${(err as Error).message}`);
+      }
     }
 
     return stored;
@@ -1119,6 +1126,10 @@ export class MediaJobLifecycleService {
     subject: string,
     message: string,
   ): Promise<void> {
+    // Personal job notices belong to the initiating member only. Never fall back
+    // to an org-wide row for system-triggered jobs without an initiator.
+    const userId = job.userId;
+    if (!userId) return;
     try {
       await this._notificationService.notify({
         orgId: job.organizationId,
@@ -1126,6 +1137,8 @@ export class MediaJobLifecycleService {
         title: subject,
         message,
         metadata: { mediaJobId: job.id, operation: job.operation },
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
         channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {

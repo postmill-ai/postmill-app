@@ -491,14 +491,15 @@ describe('MediaController — Designer AI-media routes', () => {
   });
 
   describe('text-to-speech', () => {
-    it('threads voice and instructions through to the service', async () => {
+    it('threads the requesting user, voice and instructions through to the service', async () => {
       const { controller, aiMediaService } = build();
       aiMediaService.textToSpeechAndSave = vi.fn().mockResolvedValue({ id: 'f1', path: '/u/f1.mp3', name: 'voiceover-1.mp3' });
 
-      const res = await controller.textToSpeech(org, 'hello world', 'coral', 'warm and slow');
+      const res = await controller.textToSpeech(org, user, 'hello world', 'coral', 'warm and slow');
 
       expect(aiMediaService.textToSpeechAndSave).toHaveBeenCalledWith('hello world', {
         orgId: 'org-1',
+        userId: 'user-1',
         voice: 'coral',
         instructions: 'warm and slow',
       });
@@ -509,10 +510,11 @@ describe('MediaController — Designer AI-media routes', () => {
       const { controller, aiMediaService } = build();
       aiMediaService.textToSpeechAndSave = vi.fn().mockResolvedValue({ id: 'f1', path: '/u/f1.mp3', name: 'voiceover-1.mp3' });
 
-      await controller.textToSpeech(org, 'hello world', 'coral', undefined, 'elevenlabs');
+      await controller.textToSpeech(org, user, 'hello world', 'coral', undefined, 'elevenlabs');
 
       expect(aiMediaService.textToSpeechAndSave).toHaveBeenCalledWith('hello world', {
         orgId: 'org-1',
+        userId: 'user-1',
         voice: 'coral',
         instructions: undefined,
         provider: 'elevenlabs',
@@ -521,7 +523,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('rejects an empty script', async () => {
       const { controller } = build();
-      await expect(controller.textToSpeech(org, '   ')).rejects.toMatchObject({
+      await expect(controller.textToSpeech(org, user, '   ')).rejects.toMatchObject({
         status: HttpStatus.BAD_REQUEST,
       });
     });

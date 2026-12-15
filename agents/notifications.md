@@ -78,8 +78,13 @@ calling it, including when the ordinary failure notification is suppressed with 
 Redis and notification errors are best-effort and must not change job completion or failure
 behavior.
 
-Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
-generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
+Media-job lifecycle notices (ready/failure and the `AI <operation> batch ready` aggregate) are
+in-app only (`email: false`, `push: false`) and addressed to the initiating member via both
+`targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
+skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
+(`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
+for the requesting user and likewise skip when no requester is known. A multi-artifact generation
+keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
 `landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
 `{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
 `completeJob` returned true; a fan-out that stores nothing sends no notice.

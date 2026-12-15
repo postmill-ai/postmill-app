@@ -843,7 +843,7 @@ export class AiMediaService {
 
   async textToSpeechAndSave(
     text: string,
-    options: { orgId: string; voice?: string; instructions?: string; provider?: string },
+    options: { orgId: string; userId?: string; voice?: string; instructions?: string; provider?: string },
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
@@ -860,19 +860,24 @@ export class AiMediaService {
     // unlike an async media job there is no later lifecycle completion to notify
     // the user. The Designer can be unmounted (or switched away) by then, which
     // suppresses its toast, so record a persistent in-app notice here — the one
-    // point where the file is known to be in Files.
-    try {
-      await this._notificationService?.notify({
-        orgId: options.orgId,
-        category: 'media',
-        title: 'Voiceover ready',
-        message: 'Your generated voiceover is ready in Files.',
-        link: '/files',
-        metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
-        channels: { email: false, push: false, inApp: true },
-      });
-    } catch (err) {
-      this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+    // point where the file is known to be in Files. Address it to the requesting
+    // member only; never create an org-wide row when no initiator is known.
+    if (options.userId) {
+      try {
+        await this._notificationService?.notify({
+          orgId: options.orgId,
+          category: 'media',
+          title: 'Voiceover ready',
+          message: 'Your generated voiceover is ready in Files.',
+          link: '/files',
+          metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
+          targetUserIds: [options.userId],
+          inAppTargetUserId: options.userId,
+          channels: { email: false, push: false, inApp: true },
+        });
+      } catch (err) {
+        this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+      }
     }
     return { id: saved.id, path: saved.path, name: saved.name };
   }
@@ -1498,6 +1503,7 @@ export class AiMediaService {
               organizationId: options.orgId,
               provider: candidate.adapter.identifier,
               text,
+              ...(options.userId ? { userId: options.userId } : {}),
             });
             transcriptPath = stored.path;
           } catch (err) {

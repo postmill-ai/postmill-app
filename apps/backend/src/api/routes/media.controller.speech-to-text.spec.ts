@@ -21,6 +21,7 @@ import {
 } from './media.controller';
 
 const org = { id: 'org-1' } as any;
+const user = { id: 'user-1' } as any;
 const audioUrl = 'https://cdn.example.test/audio.mp3';
 
 function build() {
@@ -84,12 +85,12 @@ describe('MediaController — speech-to-text audio download cap', () => {
     );
     const { controller, aiMediaService } = build();
 
-    await expect(controller.speechToText(org, audioUrl)).resolves.toEqual({
+    await expect(controller.speechToText(org, user, audioUrl)).resolves.toEqual({
       text: 'transcribed text',
     });
     expect(aiMediaService.speechToText).toHaveBeenCalledWith(
       Buffer.from('audio-bytes'),
-      { orgId: 'org-1' },
+      { orgId: 'org-1', userId: 'user-1' },
     );
   });
 
@@ -99,7 +100,7 @@ describe('MediaController — speech-to-text audio download cap', () => {
     );
     const { controller, aiMediaService } = build();
 
-    const result = await controller.speechToTextWords(org, audioUrl);
+    const result = await controller.speechToTextWords(org, user, audioUrl);
 
     expect(result).toEqual({
       text: 'transcribed text',
@@ -107,15 +108,15 @@ describe('MediaController — speech-to-text audio download cap', () => {
     });
     expect(aiMediaService.speechToTextWords).toHaveBeenCalledWith(
       Buffer.from('audio-bytes'),
-      { orgId: 'org-1' },
+      { orgId: 'org-1', userId: 'user-1' },
     );
   });
 
   it.each([
-    ['speech-to-text', (controller: MediaController) => controller.speechToText(org, audioUrl)],
+    ['speech-to-text', (controller: MediaController) => controller.speechToText(org, user, audioUrl)],
     [
       'speech-to-text-words',
-      (controller: MediaController) => controller.speechToTextWords(org, audioUrl),
+      (controller: MediaController) => controller.speechToTextWords(org, user, audioUrl),
     ],
   ])('%s aborts an endless chunked body at the cap with 413', async (_name, call) => {
     const chunkSize = 16 * 1024 * 1024;
@@ -152,7 +153,7 @@ describe('MediaController — speech-to-text audio download cap', () => {
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
     try {
-      await expect(controller.speechToText(org, audioUrl)).rejects.toMatchObject({
+      await expect(controller.speechToText(org, user, audioUrl)).rejects.toMatchObject({
         status: HttpStatus.PAYLOAD_TOO_LARGE,
         message: SPEECH_AUDIO_TOO_LARGE_MESSAGE,
       });
@@ -175,7 +176,7 @@ describe('MediaController — speech-to-text audio download cap', () => {
     );
     const { controller } = build();
 
-    await expect(controller.speechToText(org, audioUrl)).rejects.toMatchObject({
+    await expect(controller.speechToText(org, user, audioUrl)).rejects.toMatchObject({
       status: HttpStatus.PAYLOAD_TOO_LARGE,
       message: SPEECH_AUDIO_TOO_LARGE_MESSAGE,
     });
@@ -186,7 +187,7 @@ describe('MediaController — speech-to-text audio download cap', () => {
     safeFetchMock.mockResolvedValue({ ok: false, status: 404 } as Response);
     const { controller, aiMediaService } = build();
 
-    await expect(controller.speechToText(org, audioUrl)).rejects.toMatchObject({
+    await expect(controller.speechToText(org, user, audioUrl)).rejects.toMatchObject({
       status: HttpStatus.BAD_REQUEST,
     });
     expect(aiMediaService.speechToText).not.toHaveBeenCalled();
