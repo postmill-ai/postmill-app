@@ -15,6 +15,7 @@ import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
+import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
@@ -743,7 +744,14 @@ export class NotificationService {
   // be re-batched. Deep-links to /analytics. Modeled on notifyAnalyticsAnomaly.
   async notifyWeeklyAnalyticsSummary(params: {
     orgId: string;
-    metrics: { label: string; thisWeek: number; changePct: number | null }[];
+    // `format` mirrors the Analytics UI: percent metrics render as `60%` and
+    // their change as percentage points (`+10 pp`); counts render `+20%`.
+    metrics: {
+      label: string;
+      thisWeek: number;
+      changePct: number | null;
+      format?: MetricFormat;
+    }[];
     topPostTitle?: string;
     bestChannelName?: string;
     anomalyRecap?: string;
@@ -754,11 +762,15 @@ export class NotificationService {
     const title = 'Your week in numbers';
 
     const metricParts = metrics.map((m) => {
+      const format = m.format ?? 'count';
       const change =
         m.changePct === null
           ? ''
-          : ` (${m.changePct >= 0 ? '+' : ''}${m.changePct}%)`;
-      return `${m.label} ${m.thisWeek.toLocaleString()}${change}`;
+          : ` (${this._formatWeeklyMetricChange(m.changePct, format)})`;
+      return `${m.label} ${this._formatWeeklyMetricValue(
+        m.thisWeek,
+        format
+      )}${change}`;
     });
 
     let message = metricParts.length
@@ -778,6 +790,7 @@ export class NotificationService {
         metrics: metrics.map((m) => ({
           label: m.label,
           value: m.thisWeek,
+          format: m.format ?? 'count',
           changePct: m.changePct,
         })),
         bestChannel: bestChannelName,
@@ -849,6 +862,44 @@ export class NotificationService {
       message,
       channels: { email: true, push: false, inApp: true },
     });
+  }
+
+  // Weekly digest formatting stays consistent with the Analytics UI: percent
+  // values keep their `%` suffix and percent changes are point differences (`pp`).
+  private _formatWeeklyMetricValue(
+    value: number,
+    format: MetricFormat
+  ): string {
+    if (format === 'percent') {
+      return `${value.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })}%`;
+    }
+    if (format === 'currency') {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+      }).format(value);
+    }
+    return value.toLocaleString();
+  }
+
+  private _formatWeeklyMetricChange(
+    change: number,
+    format: MetricFormat
+  ): string {
+    const sign = change >= 0 ? '+' : '';
+    if (format === 'percent') {
+      return `${sign}${change.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })} pp`;
+    }
+    if (format === 'currency') {
+      return `${sign}${change.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })}%`;
+    }
+    return `${sign}${Math.round(change)}%`;
   }
 
   hasEmailProvider() {
