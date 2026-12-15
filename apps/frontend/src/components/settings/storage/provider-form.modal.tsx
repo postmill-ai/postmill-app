@@ -233,8 +233,9 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       setTestResult({
         ok: false,
         error: translate(
-          'missing_required_fields',
-          `Missing required fields: ${missing.join(', ')}`
+          'missing_required_fields_note',
+          'Missing required fields: {{fields}}',
+          { fields: missing.join(', ') }
         ),
       });
       return;
@@ -275,8 +276,9 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       setTestResult({
         ok: false,
         error: translate(
-          'missing_required_fields',
-          `Missing required fields: ${missing.join(', ')}`
+          'missing_required_fields_note',
+          'Missing required fields: {{fields}}',
+          { fields: missing.join(', ') }
         ),
       });
       return;
