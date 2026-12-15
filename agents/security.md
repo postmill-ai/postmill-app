@@ -763,6 +763,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - The channels env path is **live, per-request, presence-based, never persisted** to a
   tenant row — and **channels only**. AI, short-link, and other provider domains get NO
   env fallback (their creds come from encrypted org config rows via the kernel).
+- Direct-channel (`customFields`) and browser-extension credentials are submitted in a
+  POST body to `/integrations/social/<identifier>/credentials`, validated against the
+  provider descriptor, and staged encrypted in Redis under the one-time OAuth state
+  (`custom:<state>:<identifier>`, 1h TTL). The callback URL/body carries only that
+  opaque state — never passwords, API keys, or cookies — and the staged payload is
+  consumed once by `social-connect`. Do not reintroduce base64 credentials in URLs.
 - **Comms platform apps are the explicit, opt-in exception to "channels-only" — not an
   implicit env fallback.** When the operator configures a comms provider's platform app
   (`COMMS_PLATFORM_ENV_MAPPINGS`, `libraries/nestjs-libraries/src/comms/comms-platform-env.ts`),
