@@ -526,7 +526,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `SENSITIVE_FIELDS` set redacts header, cookie, body, extra and breadcrumb-data keys,
   matched case-insensitively (`isSensitiveField`) because Sentry stores Node's lowercased
   header names, and covers `authorization`, `x-csrf-token`, `x-api-key`,
-  `proxy-authorization`, `set-cookie` and `client_secret`; the `referer` header URL is
+  `proxy-authorization`, `set-cookie` and `client_secret`; credential-name variants
+  also match by suffix (`password`, `token`, `secret`, `apikey`) so `repeatPassword`,
+  `newPassword`, `providerToken` and `clientSecret` are covered while `tokenUrl`,
+  `publicKey` and `tokenCount` stay visible; the `secretSettings` and provider-config
+  `credentials` containers are redacted whole; the `referer` header URL is
   query-scrubbed too, and `scrubUrl` also redacts the token path segment of
   `/auth/activate/<jwt>` and `/auth/forgot/<token>` in every URL it scrubs, including that
   `referer`; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
