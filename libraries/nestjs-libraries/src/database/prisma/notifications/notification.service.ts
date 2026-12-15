@@ -21,6 +21,7 @@ import {
   DigestFrequency,
   NotificationCategory,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 
 export interface NotifyOptions {
   orgId: string;
@@ -816,11 +817,6 @@ export class NotificationService {
 
   // NOTIF-01: escape user-controlled strings before interpolating into email HTML.
   private _escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return escapeHtml(text);
   }
 }
