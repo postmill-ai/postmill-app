@@ -355,7 +355,10 @@ export class VideoRenderService {
       sourceDesignName?: string;
       templateStoreSubmissionId?: string;
       idempotencyKey?: string;
+      /** Optional internal requester attribution; controllers pass the authenticated user explicitly. */
+      userId?: string;
     },
+    userId?: string,
   ) {
     const inputComposition = body.composition || {};
     const scale = body.scale || 1;
@@ -390,6 +393,7 @@ export class VideoRenderService {
 
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
+      userId: userId ?? body.userId,
       provider: 'chromium-ffmpeg',
       operation: 'video',
       costUsd: 0,

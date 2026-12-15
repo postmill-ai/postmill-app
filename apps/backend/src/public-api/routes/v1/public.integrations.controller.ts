@@ -30,7 +30,8 @@ import {
 import { parseQualified } from '@postmill-ai/provider-kernel';
 import { Throttle } from '@nestjs/throttler';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
@@ -546,8 +547,16 @@ export class PublicIntegrationsController {
   @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoDto
   ): Promise<GenerateVideoJobResponse> {
+    // Preserve the direct-call (org, body) shape used by older callers/tests;
+    // Nest always supplies the user parameter before the body.
+    if (!body) {
+      body = user as unknown as VideoDto;
+      user = undefined as unknown as User;
+    }
+    const requesterId = (user as User | undefined)?.id;
     Sentry.metrics.count('public_api-request', 1);
 
     const params = body.customParams || {};
@@ -575,19 +584,35 @@ export class PublicIntegrationsController {
     let artifact: string;
     try {
       if (body.type === 'image-to-video' || params.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(
-          org.id,
-          prompt,
-          params.imageUrl as string,
-        );
+        artifact = requesterId
+          ? await this._aiDefaults.imageToVideo(
+              org.id,
+              prompt,
+              params.imageUrl as string,
+              requesterId,
+            )
+          : await this._aiDefaults.imageToVideo(
+              org.id,
+              prompt,
+              params.imageUrl as string,
+            );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
-        artifact = await this._aiDefaults.videoToVideo(
-          org.id,
-          prompt,
-          params.videoUrl as string,
-        );
+        artifact = requesterId
+          ? await this._aiDefaults.videoToVideo(
+              org.id,
+              prompt,
+              params.videoUrl as string,
+              requesterId,
+            )
+          : await this._aiDefaults.videoToVideo(
+              org.id,
+              prompt,
+              params.videoUrl as string,
+            );
       } else if (body.type === 'text-to-video') {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = requesterId
+          ? await this._aiDefaults.textToVideo(org.id, prompt, requesterId)
+          : await this._aiDefaults.textToVideo(org.id, prompt);
       } else {
         // VideoDto's @IsIn already 400s unknown types at the HTTP boundary.
         // Keep the rejection here too so non-HTTP/direct callers can never

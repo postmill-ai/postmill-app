@@ -394,6 +394,108 @@ describe('AiDefaultsService', () => {
       });
     });
 
+    it('threads the requesting user through media delegates', async () => {
+      vi.mocked(mockMediaService.generateImage).mockResolvedValue('url');
+      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      vi.mocked(mockMediaService.textToSpeech).mockResolvedValue(Buffer.from('audio'));
+      vi.mocked(mockMediaService.generateAudio).mockResolvedValue('id');
+      vi.mocked(mockMediaService.upscaleImage).mockResolvedValue('url');
+      vi.mocked(mockMediaService.removeBackground).mockResolvedValue('url');
+      vi.mocked(mockMediaService.inpaintImage).mockResolvedValue('url');
+      vi.mocked(mockMediaService.detectFocalPoint).mockResolvedValue({ x: 0.5, y: 0.5, source: 'fallback' });
+      vi.mocked(mockMediaService.generateSlide).mockResolvedValue('id');
+      vi.mocked(mockMediaService.generateAvatar).mockResolvedValue('id');
+      vi.mocked(mockMediaService.captionVideo).mockResolvedValue('id');
+      vi.mocked(mockMediaService.removeVideoBackground).mockResolvedValue('url');
+      vi.mocked(mockMediaService.upscaleVideo).mockResolvedValue('url');
+
+      await service.textToImage('org-1', 'p', { aspect: 'tall', userId: 'user-1' });
+      expect(mockMediaService.generateImage).toHaveBeenLastCalledWith(
+        'p',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', aspect: 'tall' }),
+      );
+      await service.imageToImage('org-1', 'p', 'https://img', 'user-1');
+      expect(mockMediaService.generateImage).toHaveBeenLastCalledWith(
+        'p',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', sourceUrl: 'https://img' }),
+      );
+      await service.textToVideo('org-1', 'p', 'user-1');
+      expect(mockMediaService.generateVideo).toHaveBeenLastCalledWith(
+        'p',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.imageToVideo('org-1', 'p', 'https://img', 'user-1');
+      expect(mockMediaService.generateVideo).toHaveBeenLastCalledWith(
+        'p',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', sourceUrl: 'https://img' }),
+      );
+      await service.videoToVideo('org-1', 'p', 'https://video', 'user-1');
+      expect(mockMediaService.generateVideo).toHaveBeenLastCalledWith(
+        'p',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', category: 'video-to-video' }),
+      );
+      await service.textToSpeech('org-1', 'hi', { voice: 'alloy', userId: 'user-1' });
+      expect(mockMediaService.textToSpeech).toHaveBeenLastCalledWith(
+        'hi',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', voice: 'alloy' }),
+      );
+      await service.textToMusic('org-1', 'p', 'user-1');
+      expect(mockMediaService.generateAudio).toHaveBeenLastCalledWith(
+        'p',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.imageUpscale('org-1', 'https://img', 'user-1');
+      expect(mockMediaService.upscaleImage).toHaveBeenLastCalledWith(
+        'https://img',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.imageBgRemove('org-1', 'https://img', 'user-1');
+      expect(mockMediaService.removeBackground).toHaveBeenLastCalledWith(
+        'https://img',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.imageInpaint('org-1', 'https://img', 'https://mask', 'fix', 'user-1');
+      expect(mockMediaService.inpaintImage).toHaveBeenLastCalledWith(
+        'https://img',
+        'https://mask',
+        'fix',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.imageFocalPoint('org-1', 'https://img', 'user-1');
+      expect(mockMediaService.detectFocalPoint).toHaveBeenLastCalledWith(
+        'https://img',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.imageSlide('org-1', 'p', ['https://img'], { userId: 'user-1' });
+      expect(mockMediaService.generateSlide).toHaveBeenLastCalledWith(
+        'org-1',
+        'p',
+        ['https://img'],
+        expect.objectContaining({ userId: 'user-1' }),
+      );
+      await service.videoAvatar('org-1', 'script', { imageUrl: 'https://img', userId: 'user-1' });
+      expect(mockMediaService.generateAvatar).toHaveBeenLastCalledWith(
+        'script',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1', sourceUrl: 'https://img' }),
+      );
+      await service.videoCaption('org-1', 'https://video', 'user-1');
+      expect(mockMediaService.captionVideo).toHaveBeenLastCalledWith(
+        'org-1',
+        'https://video',
+        { userId: 'user-1' },
+      );
+      await service.videoBackground('org-1', 'https://video', { model: undefined, userId: 'user-1' });
+      expect(mockMediaService.removeVideoBackground).toHaveBeenLastCalledWith(
+        'https://video',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+      await service.videoUpscale('org-1', 'https://video', 'user-1');
+      expect(mockMediaService.upscaleVideo).toHaveBeenLastCalledWith(
+        'https://video',
+        expect.objectContaining({ orgId: 'org-1', userId: 'user-1' }),
+      );
+    });
+
     describe('null default → throws DefaultNotConfiguredError (F-3)', () => {
       beforeEach(() => {
         vi.mocked(mockResolution.resolve).mockResolvedValue(null);

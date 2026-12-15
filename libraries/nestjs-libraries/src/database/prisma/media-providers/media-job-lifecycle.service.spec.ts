@@ -347,9 +347,26 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           category: 'media',
           title: expect.stringContaining('failed'),
           message: expect.stringContaining('failed'),
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         })
       );
+    });
+
+    it('skips personal job notices instead of creating an org-wide row when there is no initiator', async () => {
+      const { service, jobs, pollJob, notificationService } = makeService();
+      jobs.set('job-1', makeJob({ userId: null }));
+      pollJob.mockResolvedValue({ status: 'failed', error: 'NSFW rejected' });
+
+      expect(await service.processJob('job-1')).toBe('failed');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      await service.failJob(
+        makeJob({ id: 'job-2', userId: null }),
+        'storage failed',
+      );
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('stores the structured envelope (kind + settingsUrl) for a provider-attributed poll failure', async () => {
@@ -430,6 +447,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           category: 'media',
           title: expect.stringContaining('ready'),
           message: expect.stringContaining('ready'),
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         })
       );
@@ -1016,6 +1035,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         title: 'AI audio batch ready',
         message: '1 extra file from this audio batch was saved to the media library.',
         metadata: { mediaJobId: 'job-1', operation: 'audio' },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
       });
     });
@@ -1062,6 +1083,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         title: 'AI image batch ready',
         message: '1 extra file from this image batch was saved to the media library.',
         metadata: { mediaJobId: 'job-1', operation: 'image' },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
       });
     });
@@ -1362,7 +1385,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(result.mediaId).toBe('media-1');
     });
 
-    it('sends a persistent in-app notice linking to Files', async () => {
+    it('sends a persistent in-app notice linking to Files addressed to the requester', async () => {
       // The synchronous STT caller may have navigated away before the response,
       // so the stored transcript must not be left as a silent Files row.
       const { service, orgSettings, notificationService } = makeService();
@@ -1377,6 +1400,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'hello world',
+        userId: 'user-1',
       });
 
       expect(notificationService.notify).toHaveBeenCalledWith({
@@ -1391,8 +1415,29 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           provider: 'deepgram',
           operation: 'stt',
         },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
       });
+    });
+
+    it('skips the transcript notice rather than creating an org-wide row when no requester is known', async () => {
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+
+      const result = await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
+      expect(result.mediaId).toBe('media-1');
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('keeps the stored transcript when the notice cannot be sent', async () => {
@@ -1409,6 +1454,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'hello world',
+        userId: 'user-1',
       });
 
       expect(result.mediaId).toBe('media-1');

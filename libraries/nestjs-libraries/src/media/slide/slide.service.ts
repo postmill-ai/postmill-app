@@ -103,7 +103,7 @@ export class SlideService {
         : undefined);
     try {
       // 3. Generate assets for each slide in parallel.
-      const slideAssets = await this._generateSlideAssets(orgId, slides, tmpDir, aspect);
+      const slideAssets = await this._generateSlideAssets(orgId, slides, tmpDir, aspect, userId);
 
       // 4. Assemble into a slideshow video.
       const videoPath = path.join(tmpDir, 'output.mp4');
@@ -169,6 +169,7 @@ export class SlideService {
     slides: Slide[],
     tmpDir: string,
     aspect?: SlideAspect,
+    userId?: string,
   ): Promise<Array<{ imagePath: string; audioPath: string; durationSeconds: number }>> {
     const assets: Array<{ imagePath: string; audioPath: string; durationSeconds: number }> = [];
 
@@ -177,11 +178,18 @@ export class SlideService {
       // Narration goes through the exact call POST /media/text-to-speech makes —
       // no defaults-catalog pre-gate (the availability check above already ran
       // through the same resolution), so the two endpoints can never disagree.
+      const imageOpts = {
+        ...(aspect ? { aspect } : {}),
+        ...(userId ? { userId } : {}),
+      };
       const [imageUrl, audioBuffer] = await Promise.all([
-        aspect
-          ? this._aiDefaults.textToImage(orgId, slide.imagePrompt, { aspect })
+        Object.keys(imageOpts).length
+          ? this._aiDefaults.textToImage(orgId, slide.imagePrompt, imageOpts)
           : this._aiDefaults.textToImage(orgId, slide.imagePrompt),
-        this._aiMediaService.textToSpeech(slide.script, { orgId }),
+        this._aiMediaService.textToSpeech(slide.script, {
+          orgId,
+          ...(userId ? { userId } : {}),
+        }),
       ]);
 
       const imagePath = path.join(tmpDir, `slide-${i}.jpg`);

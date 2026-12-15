@@ -97,15 +97,16 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateVideoDto
   ) {
     try {
       let artifact: string;
       const prompt = body.prompt || '';
       if (body.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl);
+        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl, user.id);
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, user.id);
       }
       return { id: artifact, status: 'pending' };
     } catch (err) {
@@ -272,6 +273,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateImage(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Req() req: Request,
     @Body('prompt') prompt: string,
     isPicturePrompt = false
@@ -301,7 +303,7 @@ export class MediaController {
           );
         }
       }
-      const url = await this._aiDefaults.textToImage(org.id, finalPrompt);
+      const url = await this._aiDefaults.textToImage(org.id, finalPrompt, { userId: user.id });
       const dataUrl = await this._aiMediaService.urlToBase64Image(url);
       return { output: dataUrl };
     } catch (err) {
@@ -328,7 +330,7 @@ export class MediaController {
     @Req() req: Request,
     @Body('prompt') prompt: string
   ) {
-    const image = await this.generateImage(org, req, prompt, true);
+    const image = await this.generateImage(org, user, req, prompt, true);
     if (!image) {
       return false;
     }
@@ -479,10 +481,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async imageToImage(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: ImageToImageDto
   ) {
     try {
-      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl) };
+      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl, user.id) };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -496,10 +499,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async upscaleVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: UpscaleVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl);
+      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl, user.id);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -514,10 +518,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async removeVideoBackground(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: RemoveVideoBackgroundDto
   ) {
     try {
-      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, { model: body.model });
+      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, {
+        model: body.model,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -532,10 +540,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoToVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoToVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl);
+      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl, user.id);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -557,10 +566,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoSegmentTransform(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoSegmentTransformDto
   ) {
     try {
-      const result = await this._videoSegmentTransform.transformSegment(org.id, body);
+      const result = await this._videoSegmentTransform.transformSegment(org.id, {
+        ...body,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -575,10 +588,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateMusic(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateMusicDto
   ) {
     try {
-      const result = await this._aiDefaults.textToMusic(org.id, body.prompt);
+      const result = await this._aiDefaults.textToMusic(org.id, body.prompt, user.id);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -593,10 +607,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateAvatar(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateAvatarDto
   ) {
     try {
-      const result = await this._aiDefaults.videoAvatar(org.id, body.script, { imageUrl: body.imageUrl });
+      const result = await this._aiDefaults.videoAvatar(org.id, body.script, {
+        imageUrl: body.imageUrl,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -611,6 +629,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateSlide(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateSlideDto
   ) {
     try {
@@ -630,6 +649,7 @@ export class MediaController {
         aspect: body.aspect,
         width: body.width,
         height: body.height,
+        userId: user.id,
       });
       return { id: result, status: 'pending' };
     } catch (err) {
@@ -699,6 +719,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async textToSpeech(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('text') text: string,
     @Body('voice') voice?: string,
     @Body('instructions') instructions?: string,
@@ -707,7 +728,13 @@ export class MediaController {
     if (!text?.trim()) {
       throw new BadRequestException('Text is required');
     }
-    return this._aiMediaService.textToSpeechAndSave(text, { orgId: org.id, voice, instructions, provider });
+    return this._aiMediaService.textToSpeechAndSave(text, {
+      orgId: org.id,
+      userId: user.id,
+      voice,
+      instructions,
+      provider,
+    });
   }
 
   /**
@@ -742,13 +769,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToText(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    const text = await this._aiMediaService.speechToText(audio, { orgId: org.id });
+    const text = await this._aiMediaService.speechToText(audio, { orgId: org.id, userId: user.id });
     return { text };
   }
 
@@ -757,13 +785,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToTextWords(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id });
+    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id, userId: user.id });
   }
 
   private async _downloadSpeechAudio(audioUrl: string): Promise<Buffer> {
