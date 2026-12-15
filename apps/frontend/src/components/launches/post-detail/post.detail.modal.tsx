@@ -1990,6 +1990,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
                 postContent={activePost?.content || ''}
+                channel={activePost?.integration}
+                onReconnect={reconnectChannel}
+                reconnecting={
+                  !!activePost?.integration?.id &&
+                  reconnectingChannelId === activePost.integration.id
+                }
               />
             )}
           </div>
