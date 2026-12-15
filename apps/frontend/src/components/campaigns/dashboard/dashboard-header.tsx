@@ -221,7 +221,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
           items={[
             ...(canUpdate ? [{ label: t('edit', 'Edit'), onClick: openEditModal }] : []),
             ...(canCreate ? [{ label: t('copy', 'Copy'), onClick: openCopyModal }] : []),
-            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
+            { label: t('inbox', 'Inbox'), href: `/replies?campaignId=${campaign.id}` },
             ...(canUpdate
               ? [{ label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign }]
               : []),

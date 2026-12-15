@@ -114,6 +114,12 @@ describe('DashboardKpis', () => {
     expect(screen.queryByText('5 of 6')).toBeNull();
   });
 
+  it('keeps the comments metric labelled Replies', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    render(<DashboardKpis dashboard={{ ...baseDashboard, goals: [] }} />);
+    expect(screen.getByText('Replies')).toBeTruthy();
+  });
+
   it('links status counts to the matching Posts filters', () => {
     mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
     const onSelectPosts = vi.fn();
