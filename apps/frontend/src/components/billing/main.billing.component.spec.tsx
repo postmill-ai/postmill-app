@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -11,6 +11,8 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockCloseAll: vi.fn(),
   mockBillingConfig: vi.fn(),
   mockTranslations: {} as Record<string, string>,
+  mockHasPermission: vi.fn(),
+  mockSearchParam: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -27,6 +29,9 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => mockBillingConfig(),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: mockHasPermission }),
+}));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
 }));
@@ -35,7 +40,7 @@ vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ useUtmUrl: () => ({}) }
 vi.mock('@postmill-ai/react/helpers/use.track', () => ({ useTrack: () => vi.fn() }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => ({ get: vi.fn().mockReturnValue(null) }),
+  useSearchParams: () => ({ get: mockSearchParam }),
 }));
 vi.mock('swr', () => ({ useSWRConfig: () => ({ mutate: vi.fn() }) }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
@@ -82,6 +87,8 @@ beforeEach(() => {
       periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
     } } },
   });
+  mockHasPermission.mockReturnValue(true);
+  mockSearchParam.mockReturnValue(null);
 });
 
 describe('MainBillingComponent cancellation actions', () => {
@@ -361,5 +368,34 @@ describe('MainBillingComponent retention discount', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('50% discount applied successfully'));
     expect(mockCloseAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MainBillingComponent billing permissions', () => {
+  it('hides billing management actions from roles without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(mockHasPermission).toHaveBeenCalledWith('billing', 'manage');
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    expect(screen.getByText('Billing')).toBeTruthy();
+  });
+
+  it('shows a manager-required notice instead of charging a non-manager who opens the finish-trial link', () => {
+    mockSearchParam.mockReturnValue('true');
+    mockHasPermission.mockImplementation(
+      (resource: string, action: string) => resource === 'billing' && action === 'read'
+    );
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(
+      screen.getByText('Only an owner or billing manager can finish the trial.')
+    ).toBeTruthy();
+    expect(mockFetch).not.toHaveBeenCalledWith(
+      '/billing/finish-trial',
+      expect.anything()
+    );
   });
 });

@@ -8946,5 +8946,6 @@
   "designer_submenu_pixelate": "Pixelisation",
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
-  "designer_submenu_video": "Vidéo"
+  "designer_submenu_video": "Vidéo",
+"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
 }

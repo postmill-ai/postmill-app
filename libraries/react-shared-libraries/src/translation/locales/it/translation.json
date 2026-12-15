@@ -8946,5 +8946,6 @@
   "designer_submenu_pixelate": "Pixelizzazione",
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
-  "designer_submenu_video": "Video"
+  "designer_submenu_video": "Video",
+"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova."
 }

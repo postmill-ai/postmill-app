@@ -3,7 +3,7 @@ import { SubscriptionPanel } from './subscription.panel';
 
 const {
   mockFetch, mockDecisionOpen, mockOpenFeedback, mockToast, mockSearchGet,
-  mockReplace, mockRefresh, mockState, mockTranslations,
+  mockReplace, mockRefresh, mockState, mockTranslations, mockHasPermission,
 } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockDecisionOpen: vi.fn(),
@@ -22,6 +22,7 @@ const {
     pendingTier: null as string | null,
   },
   mockTranslations: {} as Record<string, string>,
+  mockHasPermission: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -30,6 +31,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: mockToast }) }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: mockHasPermission }),
+}));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: mockDecisionOpen }),
 }));
@@ -82,6 +86,7 @@ beforeEach(() => {
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
+  mockHasPermission.mockReturnValue(true);
 });
 
 describe('SubscriptionPanel add-ons', () => {
@@ -260,6 +265,27 @@ describe('SubscriptionPanel cancellation actions', () => {
     expect(mockOpenFeedback).toHaveBeenCalledWith('feedback');
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/cancel', expect.anything());
     expect(mockReplace).toHaveBeenCalledWith('/settings/subscription');
+  });
+
+  it('keeps billing state visible while hiding management sections without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    render(<SubscriptionPanel />);
+
+    expect(mockHasPermission).toHaveBeenCalledWith('billing', 'manage');
+    expect(screen.getByText('Current plan')).toBeTruthy();
+    expect(screen.getByText('Usage')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByText('Change plan')).toBeNull();
+    expect(screen.queryByText('Add-ons')).toBeNull();
+  });
+
+  it('does not submit cancellation feedback from a deep link without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    mockSearchGet.mockImplementation((key: string) => key === 'cancellationFeedback' ? '1' : null);
+    render(<SubscriptionPanel />);
+
+    expect(mockOpenFeedback).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 

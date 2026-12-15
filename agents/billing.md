@@ -176,8 +176,11 @@ super-admin branch to the billing path.
   (`PaymentsUnsupportedOperationFilter`). `POST /finish-trial` returns `{ finish: true }` only
   after the provider update succeeds, or at once, without a provider call, when the org is no
   longer trialing; missing configuration/customer, unsupported providers and provider failures
-  propagate as 4xx/5xx instead of being acknowledged. See
-  `billing.controller.plan-change.spec.ts` for the deferred-downgrade (`pendingTier`) contract.
+  propagate as 4xx/5xx instead of being acknowledged. Every mutation requires `billing:manage`;
+  billing-state reads require `billing:read`, while charge history and the payment portal
+  (`GET /portal`) remain `billing:manage` — the portal session can cancel the plan, change the
+  card, and list invoices. See `billing.controller.plan-change.spec.ts` for the deferred-downgrade
+  (`pendingTier`) contract and `billing.controller.rbac.spec.ts` for route-permission coverage.
 - **Operator-only billing actions:** `POST /billing/add-subscription` (manual plan grant) and
   `POST /billing/refund-charges` are **not tenant self-service**. Both carry `SuperAdminGuard`
   plus an explicit `isSuperAdmin` check in the handler, on top of `billing:manage` RBAC.
@@ -206,7 +209,9 @@ super-admin branch to the billing path.
   `apps/frontend/src/components/settings/subscription/` (`subscription.panel.tsx`,
   `use-subscription.ts`).
 - Gating UI: `useVariables().billingEnabled`; `top.menu.tsx` hides `requireBilling` items
-  when billing is off. The 402 body `{section, action}` is what upgrade prompts key on.
+  when billing is off. Management controls use `usePermissions()` and hide after permissions resolve
+  without `billing:manage`, while billing-state reads remain visible to `billing:read` roles. The 402
+  body `{section, action}` is what upgrade prompts key on.
 
 ## Key rules
 

@@ -8940,5 +8940,6 @@
   "designer_submenu_pixelate": "Pixelen",
   "designer_submenu_sharpen": "Verscherpen",
   "designer_submenu_stylize": "Stileren",
-  "designer_submenu_video": "Video"
+  "designer_submenu_video": "Video",
+"billing_finish_trial_manager_required": "Alleen een eigenaar of factuurbeheerder kan de proefperiode beëindigen."
 }

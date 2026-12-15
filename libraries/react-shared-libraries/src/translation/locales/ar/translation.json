@@ -9268,5 +9268,6 @@
   "designer_submenu_pixelate": "بكسلة",
   "designer_submenu_sharpen": "حدة",
   "designer_submenu_stylize": "تنميط",
-  "designer_submenu_video": "فيديو"
+  "designer_submenu_video": "فيديو",
+"billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية."
 }

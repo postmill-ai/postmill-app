@@ -8940,5 +8940,6 @@
   "designer_submenu_pixelate": "Pikselasi",
   "designer_submenu_sharpen": "Penajaman",
   "designer_submenu_stylize": "Stilisasi",
-  "designer_submenu_video": "Video"
+  "designer_submenu_video": "Video",
+"billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba."
 }

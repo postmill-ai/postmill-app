@@ -8940,5 +8940,6 @@
   "designer_submenu_pixelate": "Pikselleştirme",
   "designer_submenu_sharpen": "Keskinleştirme",
   "designer_submenu_stylize": "Stilize",
-  "designer_submenu_video": "Video"
+  "designer_submenu_video": "Video",
+"billing_finish_trial_manager_required": "Deneme sürecini yalnızca bir sahip veya faturalandırma yöneticisi tamamlayabilir."
 }

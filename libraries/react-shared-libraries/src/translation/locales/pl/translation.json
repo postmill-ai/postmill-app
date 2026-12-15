@@ -9112,5 +9112,6 @@
   "designer_submenu_pixelate": "Pikselizacja",
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
-  "designer_submenu_video": "Wideo"
+  "designer_submenu_video": "Wideo",
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
 }

@@ -9104,5 +9104,6 @@
   "designer_submenu_pixelate": "Пикселизация",
   "designer_submenu_sharpen": "Резкость",
   "designer_submenu_stylize": "Стилизация",
-  "designer_submenu_video": "Видео"
+  "designer_submenu_video": "Видео",
+"billing_finish_trial_manager_required": "Завершить пробный период может только владелец или менеджер по выставлению счетов."
 }

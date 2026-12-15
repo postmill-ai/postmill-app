@@ -8940,5 +8940,6 @@
   "designer_submenu_pixelate": "Pixelate",
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
-  "designer_submenu_video": "Video"
+  "designer_submenu_video": "Video",
+"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial."
 }
