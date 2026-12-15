@@ -103,33 +103,44 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
       { type: 'custom-domain', key: 'customDomain' },
     ],
     credentialFieldsFromMeta: (m) => m?.credentialFields ?? [],
-    buildBody: (state) => ({
-      name: state.name || undefined,
-      // Stored secrets are never sent to the form, so a blank credential input
-      // is indistinguishable from an untouched one: blank means "keep". Send the
-      // map only when the user entered at least one value; the backend merges the
-      // supplied keys into the stored map.
-      credentials: Object.values(state.credentials).some((v) => v)
-        ? state.credentials
-        : undefined,
-      // `customDomain` is the one saved extra field seeded back into the form, so
-      // an empty value is an explicit clear; leaving it untouched omits the key.
-      ...(state.extra.customDomain !== undefined
-        ? { customDomain: state.extra.customDomain }
-        : {}),
-      // Same merge contract for OAuth client settings: send only non-empty
-      // values, so rotating clientId keeps clientSecret intact.
-      extraConfig:
-        state.extra.clientId || state.extra.clientSecret
-          ? {
-              ...(state.extra.clientId ? { clientId: state.extra.clientId } : {}),
-              ...(state.extra.clientSecret
-                ? { clientSecret: state.extra.clientSecret }
-                : {}),
-            }
+    buildBody: (state, meta) => {
+      const savedClientId =
+        typeof (meta as any)?.oauthClientId === 'string'
+          ? (meta as any).oauthClientId
+          : '';
+      const clientId =
+        typeof state.extra.clientId === 'string' ? state.extra.clientId : '';
+      const clientSecret =
+        typeof state.extra.clientSecret === 'string'
+          ? state.extra.clientSecret
+          : '';
+      // Only send client settings the user actually changed: re-saving an
+      // untouched form must not rewrite extraConfig, so resending a seeded
+      // clientId would drop the stored client secret.
+      const clientIdChanged = clientId !== savedClientId;
+      const extraConfig = {
+        ...(clientIdChanged ? { clientId } : {}),
+        ...(clientSecret ? { clientSecret } : {}),
+      };
+      return {
+        name: state.name || undefined,
+        // Stored secrets are never sent to the form, so a blank credential input
+        // is indistinguishable from an untouched one: blank means "keep". Send the
+        // map only when the user entered at least one value; the backend merges the
+        // supplied keys into the stored map.
+        credentials: Object.values(state.credentials).some((v) => v)
+          ? state.credentials
           : undefined,
-      version: state.version || undefined,
-    }),
+        // `customDomain` is the one saved extra field seeded back into the form, so
+        // an empty value is an explicit clear; leaving it untouched omits the key.
+        ...(state.extra.customDomain !== undefined
+          ? { customDomain: state.extra.customDomain }
+          : {}),
+        extraConfig:
+          Object.keys(extraConfig).length > 0 ? extraConfig : undefined,
+        version: state.version || undefined,
+      };
+    },
     buildTestBody: (state) => ({
       // An untouched edit form starts with `{}`. Omit the key entirely so the
       // backend validates the decrypted stored credentials + saved domain,
@@ -139,7 +150,16 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
         : {}),
       customDomain: state.extra.customDomain || undefined,
     }),
-    seedState: (meta) =>
-      meta?.customDomain ? { extra: { customDomain: meta.customDomain } } : {},
+    seedState: (meta) => {
+      const extra: Record<string, string> = {};
+      if (meta?.customDomain) extra.customDomain = meta.customDomain;
+      // Client id is not a secret; seeding it lets the form recognise a saved
+      // OAuth setup across openings (the secret stays blank, placeholder only).
+      const oauthClientId = (meta as any)?.oauthClientId;
+      if (typeof oauthClientId === 'string' && oauthClientId) {
+        extra.clientId = oauthClientId;
+      }
+      return Object.keys(extra).length > 0 ? { extra } : {};
+    },
   },
 };
