@@ -14,10 +14,6 @@ import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { Textarea } from '@postmill-ai/react/form/textarea';
 import { Checkbox } from '@postmill-ai/react/form/checkbox';
-import {
-  CalendarWeekProvider,
-  useCalendar,
-} from '@postmill-ai/frontend/components/launches/calendar.context';
 import dayjs from 'dayjs';
 import { Select } from '@postmill-ai/react/form/select';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -25,7 +21,6 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 
 const FirstStep: FC = (props) => {
   const router = useRouter();
-  const { integrations, reloadCalendarView } = useCalendar();
   const fetch = useFetch();
   const toaster = useToaster();
   const [loading, setLoading] = useState(false);
@@ -319,7 +314,6 @@ export const GeneratorComponent = () => {
   const user = useUser();
   const router = useRouter();
   const modal = useModals();
-  const all = useCalendar();
   const generate = useCallback(async () => {
     if (!user?.tier?.mcp) {
       if (
@@ -340,13 +334,9 @@ export const GeneratorComponent = () => {
         modal: 'bg-transparent text-textColor',
       },
       size: 'xl',
-      children: (
-        <CalendarWeekProvider {...all}>
-          <GeneratorPopup />
-        </CalendarWeekProvider>
-      ),
+      children: <GeneratorPopup />,
     });
-  }, [user, all, modal, router, t]);
+  }, [user, modal, router, t]);
   return (
     <div
       className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer"
