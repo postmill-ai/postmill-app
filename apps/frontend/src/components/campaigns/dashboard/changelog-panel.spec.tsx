@@ -77,7 +77,10 @@ describe('ChangelogPanel full date localization', () => {
   });
 
   it('renders the tooltip date in the selected UI language', () => {
-    render(<ChangelogPanel logs={[log({ createdAt: '2026-03-07T12:00:00Z' })]} />);
+    // Use a local wall time so the activity date is March 7 in every host zone;
+    // the tooltip intentionally renders true instants in local time.
+    const createdAt = new Date(2026, 2, 7, 12).toISOString();
+    render(<ChangelogPanel logs={[log({ createdAt })]} />);
 
     expect(screen.getByTitle(/7\. März 2026/)).toBeTruthy();
     expect(screen.queryByTitle(/Mar 7, 2026/)).toBeNull();
