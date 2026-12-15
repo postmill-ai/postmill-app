@@ -41,6 +41,7 @@ function build() {
     {} as any, // _brandsService
     {} as any, // _videoSegmentTransform
     {} as any, // _designerAssistant
+    { notify: vi.fn().mockResolvedValue(undefined) } as any, // _notificationService
   );
   return { controller, aiMediaService };
 }
