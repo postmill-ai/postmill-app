@@ -134,6 +134,8 @@ Model on `libraries/providers/openai/src/v1/ai.adapter.ts` (`OpenAIAdapter`). Sa
 
 Adding a scope means updating `SURFACE_DEFAULTS` and every exhaustive `AiScope` switch (comment at `ai.ts` line 56). Resolution itself (`AIModelProvider._resolveConfig`) is org-first: active `AIOrgProviderConfig` → `OrgDefaultModel` category defaults → `SURFACE_DEFAULTS`.
 
+Image generation can be served by the configured `fallbackImageProvider` when the active provider cannot create an image model. `imageModel()` therefore returns an `ImageModelHandle`: callers that persist attribution (media job row, cost ledger, C2PA provenance) must use `generateWithMetadata()` and take its `providerId`/`modelId` from the serving provider. Never re-resolve the org's active config after generation — that names the provider that did not serve the artifact.
+
 ## Credentials & security invariants
 
 - **Per-org storage only:** `AIOrgProviderConfig` (schema `libraries/nestjs-libraries/src/database/prisma/schema.prisma`, `@@unique([organizationId, identifier, version])`, `isActive` singleton per org). `credentials` is encrypted at rest via `EncryptionService` (AES-GCM, `v2:` prefix); the adapter receives decrypted creds through the runtime context and must never persist or log them.

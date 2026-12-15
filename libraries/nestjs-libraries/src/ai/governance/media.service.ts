@@ -1244,25 +1244,25 @@ export class AiMediaService {
     if (!model) {
       throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
     }
-    const url = await model.generate(prompt, {
+    const generated = await model.generateWithMetadata(prompt, {
       size: size || (options?.aspect ? AiMediaService.FACADE_ASPECT_SIZE[options.aspect] : undefined),
       signal: options?.signal,
     });
 
-    const aiConfig = await this._aiModelProvider.resolveConfigForScope('utility', options?.orgId);
-    if (!aiConfig) {
-      throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
-    }
+    // Attribute the job (and the cost-ledger/provenance built from it) to the
+    // provider/model that actually generated the image — the facade may have
+    // served it from the configured image fallback rather than the org's
+    // active provider, so re-resolving the active config here would mislabel it.
     await this._persistJob({
       operation: 'image',
-      provider: aiConfig.providerId,
-      model: aiConfig.modelId,
+      provider: generated.providerId,
+      model: generated.modelId,
       orgId: options?.orgId,
       userId: options?.userId,
-      artifactUrl: url,
+      artifactUrl: generated.image,
     });
 
-    return { multi: false, image: url, images: [url] };
+    return { multi: false, image: generated.image, images: [generated.image] };
   }
 
   async generateImage(

@@ -612,6 +612,53 @@ describe('AIModelProvider', () => {
       );
     });
 
+    it('reports the fallback provider/model in generateWithMetadata so callers never misattribute the artifact', async () => {
+      const createFallbackImageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({ images: ['fallback-image'] }),
+      });
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey' }],
+        createLanguageModel: vi.fn(),
+        createLangchainModel: vi.fn(),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey' }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o' }
+          : null,
+      );
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const generated = await model.generateWithMetadata('test prompt');
+
+      expect(generated).toEqual({
+        image: 'fallback-image',
+        providerId: 'openai',
+        modelId: 'chatgpt-image-latest',
+      });
+    });
+
     it('normalizes an upstream failure from the fallback image provider', async () => {
       const upstreamError: any = new Error('No credits');
       upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;

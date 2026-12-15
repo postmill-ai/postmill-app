@@ -70,6 +70,24 @@ export interface ResolvedConfig {
   settings?: any;
 }
 
+// The provider/model a facade image call actually served with. Construction can
+// select the configured image fallback for a text-only active provider, so
+// callers that persist cost/provenance must use this instead of re-resolving
+// the org's active config (which names the provider that did not serve).
+export interface ImageGenerationResult {
+  image: string;
+  providerId: string;
+  modelId: string;
+}
+
+export interface ImageModelHandle {
+  generate(prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }): Promise<string>;
+  generateWithMetadata(
+    prompt: string,
+    opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal },
+  ): Promise<ImageGenerationResult>;
+}
+
 const MAX_RETRIES = 3;
 
 // Upstream (the org's OpenAI / Gemini / … account) failures must reach the
@@ -579,7 +597,7 @@ export class AIModelProvider {
     );
   }
 
-  async imageModel(scope: AIScope, orgId?: string): Promise<{ generate(prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }): Promise<string> }> {
+  async imageModel(scope: AIScope, orgId?: string): Promise<ImageModelHandle> {
     return this._withFallback(async (config) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
       if (!budgetCheck.allowed) {
@@ -615,18 +633,30 @@ export class AIModelProvider {
               imageModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
               if (imageModel) {
                 this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
-                return {
-                  generate: this._createImageGenerator(imageModel, span, scope, orgId, fallbackRef.providerId, fallbackModelId, fallbackAdapter.name),
-                };
+                return this._createImageGenerator(
+                  imageModel,
+                  span,
+                  scope,
+                  orgId,
+                  fallbackRef.providerId,
+                  fallbackModelId,
+                  fallbackAdapter.name,
+                );
               }
             }
           }
           throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
         }
         this._health.recordSuccess(config.providerId);
-        return {
-          generate: this._createImageGenerator(imageModel, span, scope, orgId, config.providerId, imageModelId, config.adapter.name),
-        };
+        return this._createImageGenerator(
+          imageModel,
+          span,
+          scope,
+          orgId,
+          config.providerId,
+          imageModelId,
+          config.adapter.name,
+        );
       }, { 'ai.scope': scope });
     }, scope, orgId);
   }
@@ -639,8 +669,11 @@ export class AIModelProvider {
     providerId: string,
     modelId: string,
     providerName?: string,
-  ): (prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => Promise<string> {
-    return async (prompt: string, _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => {
+  ): ImageModelHandle {
+    const generateWithMetadata = async (
+      prompt: string,
+      _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal },
+    ): Promise<ImageGenerationResult> => {
       let result: any;
       try {
         result = await (imageModel as any).doGenerate({
@@ -662,7 +695,12 @@ export class AIModelProvider {
         modelId,
         scope,
       });
-      return images?.[0] || '';
+      return { image: images?.[0] || '', providerId, modelId };
+    };
+
+    return {
+      generateWithMetadata,
+      generate: async (prompt, opts) => (await generateWithMetadata(prompt, opts)).image,
     };
   }
 
