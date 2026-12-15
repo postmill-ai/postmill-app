@@ -67,12 +67,7 @@ export class CollaborationGateway {
 
     this.upgradeServer = server;
     this.upgradeHandler = (req, socket, head) => {
-      let pathname: string;
-      try {
-        pathname = new URL(req.url || '/', `http://${req.headers.host}`).pathname;
-      } catch {
-        return;
-      }
+      const pathname = this._parseHandshakeUrl(req).pathname;
       if (pathname !== '/collaboration') return;
       wss.handleUpgrade(req, socket, head, (client) => {
         wss.emit('connection', client, req);
@@ -93,7 +88,7 @@ export class CollaborationGateway {
         return;
       }
 
-      const url = new URL(req.url || '/', `http://${req.headers.host}`);
+      const url = this._parseHandshakeUrl(req);
       const cookies = this._parseCookies(req);
       const token = url.searchParams.get('token') || cookies.auth;
 
@@ -384,6 +379,22 @@ export class CollaborationGateway {
     return Array.from(room.clients).filter(
       (c) => c.readyState === WebSocket.OPEN
     ).length;
+  }
+
+  private _parseHandshakeUrl(req: http.IncomingMessage): URL {
+    // Only the path/query string of the handshake request matters here
+    // (routing, room, and token). Resolve it against a constant origin: the
+    // Host header is client-controlled and may be malformed or empty, and
+    // interpolating it into `new URL` threw an uncaught ERR_INVALID_URL after
+    // the 101 upgrade (KAN-1702). `req.url` is client input too, so a failed
+    // parse falls back to `/` with an empty query instead of escaping the
+    // upgrade/connection listeners.
+    try {
+      return new URL(req.url || '/', 'http://localhost');
+    } catch {
+      this.logger.warn('Collaboration: malformed handshake URL; ignoring query string');
+      return new URL('http://localhost/');
+    }
   }
 
   private _parseCookies(req: http.IncomingMessage): Record<string, string> {
