@@ -32,7 +32,7 @@ export class SocialCommentsController {
     @Query() query: GetInboxDto,
   ) {
     const filters = this._socialCommentsService.parseInboxFilters(query);
-    return this._socialCommentsService.getInbox(org.id, user.id, filters);
+    return this._socialCommentsService.getInbox(org.id, user.id, filters, !!user.isSuperAdmin);
   }
 
   /**

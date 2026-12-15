@@ -397,4 +397,12 @@ export class RolesService {
       ),
     };
   }
+
+  async canReadTeam(orgId: string, userId: string, isSuperAdmin = false) {
+    if (isSuperAdmin) return true;
+    const effective = await this.getEffectivePermissions(orgId, userId);
+    return !!effective?.permissions.some(
+      (permission) => permission === 'members:read' || permission === 'members:manage'
+    );
+  }
 }

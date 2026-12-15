@@ -21,6 +21,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
   let repository: any;
   let postsService: any;
   let integrationManager: any;
+  let rolesService: any;
 
   const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
   const mockUser = { id: 'user-1', name: 'Test User' } as any;
@@ -44,6 +45,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
     integrationManager = {
       getSocialProviderName: vi.fn().mockReturnValue('X'),
     };
+    rolesService = {
+      canReadTeam: vi.fn().mockResolvedValue(false),
+    };
 
     service = new SocialCommentsService(
       repository,
@@ -56,7 +60,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
       guardrails as any,
       { getBrand: vi.fn() } as any,
       undefined,
-      undefined
+      undefined,
+      rolesService
     );
   });
 
@@ -82,6 +87,53 @@ describe('SocialCommentsService — controller-moved logic', () => {
         providerIdentifier: 'x',
         providerName: 'X',
       });
+    });
+
+    it('omits handledBy email for callers without team-read permission', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            handledBy: {
+              id: 'user-2',
+              email: 'private@example.com',
+              profile: { name: null },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(repository.getInbox).toHaveBeenCalledWith('org-1', 'user-1', {}, false);
+      expect(result.comments[0].handledBy).toEqual({
+        id: 'user-2',
+        profile: { name: null },
+      });
+      expect(JSON.stringify(result)).not.toContain('private@example.com');
+    });
+
+    it('retains handledBy email for callers with team-read permission', async () => {
+      rolesService.canReadTeam.mockResolvedValue(true);
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            handledBy: {
+              id: 'user-2',
+              email: 'team@example.com',
+              profile: { name: null },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(repository.getInbox).toHaveBeenCalledWith('org-1', 'user-1', {}, true);
+      expect(result.comments[0].handledBy).toHaveProperty('email', 'team@example.com');
     });
   });
 

@@ -35,7 +35,7 @@ function makeService(overrides: any = {}) {
     org as any,
     notifications as any
   );
-  return { service, notes, campaigns, org, notifications };
+  return { service, notes, campaigns, users, org, notifications };
 }
 
 describe('CampaignNoteService', () => {
@@ -125,6 +125,39 @@ describe('CampaignNoteService', () => {
       mentions: ['outsider'],
     });
     expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('returns null author names without email keys or email fallbacks', async () => {
+    const { service, users } = makeService({
+      notes: {
+        listForCampaign: vi.fn().mockResolvedValue([
+          {
+            id: 'n1',
+            content: '<p>Hello</p>',
+            createdById: 'u2',
+            parentId: null,
+            pinned: false,
+            resolvedAt: null,
+            resolvedById: null,
+            editedAt: null,
+            createdAt: new Date('2026-01-01'),
+            reactions: [],
+            replies: [],
+          },
+        ]),
+      },
+    });
+    users.getPublicProfilesByIds.mockResolvedValue(
+      new Map([
+        ['u2', { id: 'u2', name: null, email: 'private@example.com', avatarUrl: null }],
+      ])
+    );
+
+    const result = await service.list('c1', 'org1', 'u1');
+
+    expect(result[0].author).toEqual({ id: 'u2', name: null, avatarUrl: null });
+    expect(result[0].author).not.toHaveProperty('email');
+    expect(JSON.stringify(result)).not.toContain('private@example.com');
   });
 
   it('blocks editing a note you do not own (non-super-admin)', async () => {
