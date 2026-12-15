@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the frontend, so a new image cannot answer requests against the previous schema. If a migration
   fails, the container exits instead of serving. An unattended boot never auto-baselines an unknown
   database with no migration history (`--no-baseline`); it exits for operator review instead.
+- **Runway studio duration:** Image → Video renders now send `duration` to Runway as the integer its 2024-11-06 schema requires. The Duration select's string (`'5'`/`'10'`) is normalized instead of overriding the numeric default through the input pass-through, and a fractional `durationSeconds` is rounded.
 
 ### Removed
 
