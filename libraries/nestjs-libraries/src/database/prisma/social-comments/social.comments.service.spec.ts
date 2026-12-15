@@ -767,6 +767,132 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('comment.reply webhooks', () => {
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'linkedin',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    const postedReply = {
+      platformCommentId: 'platform-reply-1',
+      content: 'Thanks for the feedback!',
+      author: {
+        id: 'author-1',
+        name: 'Test Org',
+        username: 'test-org',
+        picture: null,
+      },
+      likeCount: 0,
+      replyCount: 0,
+      likedByMe: false,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    } as any;
+
+    let provider: any;
+    let webhooks: { dispatchEvent: ReturnType<typeof vi.fn> };
+
+    beforeEach(() => {
+      provider = {
+        replyToComment: vi.fn().mockResolvedValue(postedReply),
+      };
+      webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      service = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        webhooks,
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined
+      );
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-parent-1',
+      });
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi
+        .fn()
+        .mockResolvedValue(undefined);
+    });
+
+    it('dispatches comment.reply for a reply to an existing comment', async () => {
+      await service.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'Thanks for the feedback!'
+      );
+
+      expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.reply',
+        {
+          postId: 'post-1',
+          commentId: 'platform-reply-1',
+          content: 'Thanks for the feedback!',
+          authorName: 'Test Org',
+        }
+      );
+    });
+
+    it('still dispatches comment.reply for a top-level reply', async () => {
+      await service.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'Thanks for the feedback!'
+      );
+
+      expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.reply',
+        {
+          postId: 'post-1',
+          commentId: 'platform-reply-1',
+          content: 'Thanks for the feedback!',
+          authorName: 'Test Org',
+        }
+      );
+    });
+
+    it('keeps the reply successful when the webhook dispatch throws', async () => {
+      webhooks.dispatchEvent.mockRejectedValueOnce(new Error('webhook down'));
+
+      await expect(
+        service.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'Thanks for the feedback!'
+        )
+      ).resolves.toBe(postedReply);
+    });
+  });
+
   describe('classifyPostComments', () => {
     let classifyRepo: any;
     let classifyService: SocialCommentsService;
