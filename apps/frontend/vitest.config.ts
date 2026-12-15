@@ -187,6 +187,7 @@ export default defineConfig({
       'src/app/**/*.spec.{ts,tsx}',
       'src/components/auth/**/*.spec.{ts,tsx}',
       'src/components/launches/launch-filter-select-rtl.spec.{ts,tsx}',
+      'src/components/launches/channel-filter-select.dropdown.spec.{ts,tsx}',
     ],
     coverage: {
       provider: 'v8',
