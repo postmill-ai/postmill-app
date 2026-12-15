@@ -44,11 +44,21 @@ export const freezeFrameAt = (
   const frozenAppearance = original.keyframes?.length || original.motionPath
     ? interpolateClipWithMotionPath(original, splitPoint - original.startMs)
     : undefined;
+  // Near the clip end no resumed half is created, so the first (only
+  // composable) part keeps the original outgoing edge.
+  const hasResumedHalf = splitPoint + freezeDuration < original.endMs;
 
   const first: VideoClip = {
     ...original,
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
+    // The original outgoing edge belongs to the final resumed part, not to
+    // this one. Keeping it would pair with the resumed part's inherited
+    // incoming edge and render a transition at the internal cut once the hold
+    // between them is deleted.
+    ...(hasResumedHalf
+      ? { fadeOutMs: undefined, transitionOut: undefined }
+      : {}),
     trimInMs: sourceSplit.first.trimInMs,
     ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
   };
@@ -85,6 +95,13 @@ export const freezeFrameAt = (
       ...original,
       id: `el-${Date.now()}-${counter + 2}`,
       startMs: resumePoint,
+      // Mirror image: the incoming edge stays on the first resumed part. Only
+      // the original outgoing edge survives on this one. A resumed part only
+      // exists when it has positive duration, and its inherited incoming edge
+      // would pair with the first part's outgoing edge at the seam left when
+      // the hold is deleted.
+      fadeInMs: undefined,
+      transitionIn: undefined,
       trimInMs: resumeSourceSplit.second.trimInMs,
       ...(resumeCurveSplit ? { speedCurve: resumeCurveSplit.second.speedCurve } : {}),
     });

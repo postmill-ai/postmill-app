@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { commitCaptionClips, freezeFrameAt } from './video-output-actions';
+import { findTransitionWindows, getClipVisualState } from './video-preview';
 import {
   sourceTimeForClipTime,
   splitSpeedCurveForClip,
@@ -16,6 +17,42 @@ const videoStore = (patch: Partial<VideoClip> = {}) => {
     ...patch,
   });
   return { store, trackId };
+};
+
+// A → B → C, with B carrying both edges. Freezing B at 2500 into it splits it;
+// the inserted hold sits between the two resumed parts.
+const transitionedStore = () => {
+  const store = createDesignerStore();
+  store.getState().setMode('video');
+  store.getState().setVideoDuration(0, 16000);
+  const trackId = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].id;
+  const base = {
+    trimInMs: 0, src: 'https://example.com/video.mp4', x: 0, y: 0, width: 640, height: 360,
+  };
+  const fade = { type: 'fade' as const, durationMs: 400 };
+  const dissolve = { type: 'dissolve' as const, durationMs: 400 };
+  store.getState().addClip(0, trackId, {
+    ...base, id: 'a', startMs: 0, endMs: 4000, transitionOut: dissolve,
+  });
+  store.getState().addClip(0, trackId, {
+    ...base, id: 'b', startMs: 4000, endMs: 10000,
+    transitionIn: fade, transitionOut: dissolve,
+  });
+  store.getState().addClip(0, trackId, {
+    ...base, id: 'c', startMs: 10000, endMs: 14000, transitionIn: fade,
+  });
+  return { store, trackId };
+};
+
+const clipsOf = (store: ReturnType<typeof createDesignerStore>) =>
+  (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+
+const freezeAndFindParts = (store: ReturnType<typeof createDesignerStore>, trackId: string) => {
+  store.getState().setPlayhead(6500);
+  expect(freezeFrameAt(store, 0, trackId, 'b')).toBe(true);
+  const [before, first, hold, resumed, after] = clipsOf(store);
+  expect(hold).toMatchObject({ startMs: 6500, endMs: 8500, speed: 0 });
+  return { before, first, hold, resumed, after };
 };
 
 describe('video output actions', () => {
@@ -38,6 +75,52 @@ describe('video output actions', () => {
 
     store.getState().undo();
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(1);
+  });
+
+  it('keeps only the external transition on each resumed Freeze Frame part', () => {
+    const { store, trackId } = transitionedStore();
+    const { first, resumed } = freezeAndFindParts(store, trackId);
+
+    expect(first.transitionIn).toEqual({ type: 'fade', durationMs: 400 });
+    expect(first.transitionOut).toBeUndefined();
+    expect(resumed.transitionIn).toBeUndefined();
+    expect(resumed.transitionOut).toEqual({ type: 'dissolve', durationMs: 400 });
+  });
+
+  it('leaves a plain cut at the Freeze Frame seam after deleting the hold', () => {
+    const { store, trackId } = transitionedStore();
+    const { before, first, hold, resumed, after } = freezeAndFindParts(store, trackId);
+
+    store.getState().removeClip(0, trackId, hold.id);
+
+    expect(clipsOf(store).map((clip) => clip.id)).toEqual([
+      before.id, first.id, resumed.id, after.id,
+    ]);
+    expect(findTransitionWindows(
+      (store.getState().doc.outputs[0] as VideoOutput).tracks[0]
+    ).map((window) => [window.fromClip.id, window.toClip.id])).toEqual([
+      [before.id, first.id],
+      [resumed.id, after.id],
+    ]);
+  });
+
+  it('leaves a plain cut at the Freeze Frame seam after ripple-deleting the hold', () => {
+    const { store, trackId } = transitionedStore();
+    const { before, first, hold, resumed, after } = freezeAndFindParts(store, trackId);
+
+    store.getState().rippleDeleteClip(0, trackId, hold.id);
+
+    const clips = clipsOf(store);
+    expect(clips.map((clip) => clip.id)).toEqual([
+      before.id, first.id, resumed.id, after.id,
+    ]);
+    expect(clips[2]).toMatchObject({ startMs: 6500, endMs: 8000 });
+    expect(findTransitionWindows(
+      (store.getState().doc.outputs[0] as VideoOutput).tracks[0]
+    ).map((window) => [window.fromClip.id, window.toClip.id])).toEqual([
+      [before.id, first.id],
+      [resumed.id, after.id],
+    ]);
   });
 
   it('uses constant speed for the frozen source and resumed segment', () => {
@@ -179,6 +262,63 @@ describe('video output actions', () => {
     expect(output.tracks[0].clips[1]).toMatchObject({
       startMs: 3900, endMs: 4000, speed: 0, trimInMs: 4150,
     });
+  });
+
+  it('keeps the outgoing fade on the first part when no resumed half remains', () => {
+    const { store, trackId } = videoStore();
+    const transitionOut = { type: 'dissolve' as const, durationMs: 400 };
+    store.getState().updateClip(0, trackId, 'source', { fadeOutMs: 400, transitionOut });
+    store.getState().setPlayhead(3900);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const clips = clipsOf(store);
+    expect(clips).toHaveLength(2);
+    const [first, hold] = clips;
+    expect(first).toMatchObject({
+      startMs: 0, endMs: 3900, fadeOutMs: 400, transitionOut,
+    });
+    expect(hold).toMatchObject({ startMs: 3900, endMs: 4000, speed: 0 });
+    expect(getClipVisualState(first, 3800)?.props.opacity).toBeCloseTo(0.25);
+  });
+
+  it('leaves no seam transition when a both-edge clip near its end loses the hold', () => {
+    const transitionIn = { type: 'fade' as const, durationMs: 400 };
+    const transitionOut = { type: 'dissolve' as const, durationMs: 400 };
+
+    for (const deleteHold of ['remove', 'ripple'] as const) {
+      const { store, trackId } = videoStore();
+      store.getState().updateClip(0, trackId, 'source', {
+        fadeInMs: 400, fadeOutMs: 400, transitionIn, transitionOut,
+      });
+      store.getState().setPlayhead(3900);
+
+      expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+      const clips = clipsOf(store);
+      expect(clips).toHaveLength(2);
+      const [first, hold] = clips;
+      // The first part keeps the outgoing edge — no resumed half remains to carry it.
+      expect(first).toMatchObject({
+        startMs: 0, endMs: 3900, fadeOutMs: 400, transitionOut,
+      });
+      expect(hold).toMatchObject({ startMs: 3900, endMs: 4000, speed: 0 });
+
+      if (deleteHold === 'ripple') {
+        store.getState().rippleDeleteClip(0, trackId, hold.id);
+      } else {
+        store.getState().removeClip(0, trackId, hold.id);
+      }
+
+      expect(clipsOf(store).map((clip) => clip.id)).toEqual([first.id]);
+      const windows = findTransitionWindows(
+        (store.getState().doc.outputs[0] as VideoOutput).tracks[0]
+      );
+      expect(windows).toEqual([]);
+
+      // The surviving external outgoing edge still fades the first part out.
+      expect(getClipVisualState(first, 3800)?.props.opacity).toBeCloseTo(0.25);
+    }
   });
 
   it('rejects Freeze Frame on a frozen output without history changes', () => {
