@@ -2478,6 +2478,44 @@ describe('DesignService', () => {
         }
       );
 
+      it('validates the doc before re-uploading bundled assets', async () => {
+        const adapter = mockLocalAdapter();
+        const invalidDoc = { version: DESIGNER_DOC_VERSION, mode: 'image', outputs: [] };
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle({ doc: invalidDoc })),
+            originalname: 'invalid-doc.pdesign',
+          })
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        // The doc fails validation first, so nothing is stored and no media
+        // row exists to clean up.
+        expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+        expect(adapter.writeBuffer).not.toHaveBeenCalled();
+        expect(fileService.saveFile).not.toHaveBeenCalled();
+        expect(fileService.hardDeleteFileRecord).not.toHaveBeenCalled();
+        expect(repository.create).not.toHaveBeenCalled();
+      });
+
+      it('rolls back re-uploaded assets when the design save fails after the re-upload', async () => {
+        const adapter = mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockRejectedValue(new BadRequestException('Design save failed'));
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'save-fails.pdesign',
+          })
+        ).rejects.toThrow('Design save failed');
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/newpath.png'
+        );
+      });
+
       it('restores bundled fonts through the deduped addCustomFont path', async () => {
         mockLocalAdapter();
         fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
