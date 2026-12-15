@@ -96,31 +96,6 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
 const KNOWN_EXTENSIONS = new Set([...Object.values(MIME_EXTENSIONS).flat(), 'svg']);
 
 /**
- * True only when the provider has told us the object is already absent, so
- * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
- * idempotent and reports success for a missing key; local storage rejects with
- * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
- * failure (outage, auth, unknown) is NOT absence and must stay retryable.
- */
-function isStorageObjectAlreadyAbsent(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as {
-    code?: unknown;
-    Code?: unknown;
-    name?: unknown;
-    message?: unknown;
-  };
-  return (
-    e.code === 'ENOENT' ||
-    e.code === 'NoSuchKey' ||
-    e.Code === 'NoSuchKey' ||
-    e.name === 'NoSuchKey' ||
-    (typeof e.message === 'string' &&
-      e.message.startsWith('MediaLocker object not found for key '))
-  );
-}
-
-/**
  * Keep the display name's extension truthful about what was stored: when the
  * name ends in a known media extension that disagrees with the stored MIME
  * (e.g. `x.jpg` for a rasterized SVG stored as PNG), swap it. Unknown or
@@ -742,8 +717,9 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only because the row
-   * already points at the destination — the stale source copy is only a leak.
+   * in place. A failed row repoint removes the untracked destination copy; a
+   * failed source cleanup afterwards is warn-only because the row already
+   * points at the destination — the stale source copy is only a leak.
    */
   async #migrateFileBytes(
     org: string,
@@ -783,7 +759,24 @@ export class FileService {
       );
     }
 
-    const moved = await this._fileRepository.moveFileWithPath(org, file.id, folderId, newPath);
+    let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+    try {
+      moved = await this._fileRepository.moveFileWithPath(
+        org,
+        file.id,
+        folderId,
+        newPath
+      );
+    } catch (err) {
+      // The destination copy is not tracked by any row until this update
+      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
+      await this.#removeUntrackedDestination(
+        destination.adapter,
+        newPath,
+        file.id
+      );
+      throw err;
+    }
 
     try {
       await source.adapter.removeFile(file.path);
@@ -794,6 +787,25 @@ export class FileService {
     }
 
     return moved;
+  }
+
+  /**
+   * Best-effort cleanup for a destination object that never became the row's
+   * tracked path. A cleanup failure must not mask the original error — the
+   * caller rethrows that, and the orphan is logged for follow-up.
+   */
+  async #removeUntrackedDestination(
+    adapter: IStorageAdapter,
+    path: string,
+    fileId: string
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not remove untracked destination storage object ${path} for file ${fileId}: ${(err as Error).message}`
+      );
+    }
   }
 
   async bulkDelete(org: string, ids: string[]) {
