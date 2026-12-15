@@ -1020,6 +1020,95 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('dispatches comment.new once per comment across repeated syncs', async () => {
+      const comment = {
+        platformCommentId: 'platform-existing',
+        author: { id: 'author-1', name: 'Author', username: 'author' },
+        content: 'hello',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      };
+      provider.fetchComments.mockResolvedValue({ comments: [comment] });
+      // First sync: the comment is unknown. Second sync: the first sync inserted it.
+      syncRepository.getKnownCommentIds
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ platformCommentId: 'platform-existing' }]);
+
+      await syncService.syncComments('org-1', post);
+      await syncService.syncComments('org-1', post);
+
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        {
+          postId: 'post-1',
+          commentId: 'platform-existing',
+          content: 'hello',
+          authorName: 'Author',
+          integrationId: 'integration-1',
+        },
+      );
+      expect(syncRepository.getKnownCommentIds).toHaveBeenCalledWith(
+        'integration-1',
+        ['platform-existing'],
+        'org-1',
+      );
+    });
+
+    it('keys novelty by integration so a reply fetched by a sibling thread post does not re-fire', async () => {
+      const postWithoutReply = { ...post, id: 'post-2' };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-reply',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'thread reply',
+          },
+        ],
+      });
+      // The reply row belongs to whichever thread post synced first; the sibling
+      // post must still recognise it through the integration-keyed lookup.
+      syncRepository.getKnownCommentIds
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ platformCommentId: 'platform-reply' }]);
+
+      await syncService.syncComments('org-1', post);
+      await syncService.syncComments('org-1', postWithoutReply);
+
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncRepository.getKnownCommentIds).toHaveBeenNthCalledWith(
+        1,
+        'integration-1',
+        ['platform-reply'],
+        'org-1',
+      );
+      expect(syncRepository.getKnownCommentIds).toHaveBeenNthCalledWith(
+        2,
+        'integration-1',
+        ['platform-reply'],
+        'org-1',
+      );
+    });
+
+    it('does not dispatch comment.new for known or previously soft-deleted rows', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-old',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'already reported',
+          },
+        ],
+      });
+      syncRepository.getKnownCommentIds.mockResolvedValue([
+        { platformCommentId: 'platform-old' },
+      ]);
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
     it('skips providers without comment read support', async () => {
       provider.commentsCapabilities.read = false;
 
