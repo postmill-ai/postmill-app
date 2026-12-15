@@ -3,6 +3,10 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
 import { OrgShortLinkSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.repository';
 import { type ShortLinkContext } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
+import {
+  sanitizeFailureForLog,
+  sanitizeUrlForLog,
+} from '@postmill-ai/nestjs-libraries/short-linking/url-log-sanitizer';
 import { uniq } from 'lodash';
 import striptags from 'striptags';
 import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
@@ -182,10 +186,14 @@ export class ShortLinkService {
                   providerVersion: resolved.version,
                   postId: undefined,
                 }).catch((err) => {
-                  this._logger.warn(`Failed to record short link in ledger: ${(err as Error).message}`);
+                  this._logger.warn(
+                    `Failed to record short link in ledger: ${sanitizeFailureForLog(err)}`
+                  );
                 });
               } catch (err) {
-                this._logger.warn(`Failed to shorten URL ${url}: ${(err as Error).message}`);
+                this._logger.warn(
+                  `Failed to shorten URL ${sanitizeUrlForLog(url)}: ${sanitizeFailureForLog(err)}`
+                );
                 replacementMap[url] = url;
               }
             } else {
@@ -290,7 +298,7 @@ export class ShortLinkService {
       }
       return allLinks;
     } catch (err) {
-      this._logger.warn(`Failed to list links: ${(err as Error).message}`);
+      this._logger.warn(`Failed to list links: ${sanitizeFailureForLog(err)}`);
       return [];
     }
   }

@@ -474,6 +474,10 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
+- Short-link failure diagnostics reduce destination URLs — and any URLs echoed in provider
+  error bodies — to scheme + host before logging (`short-linking/url-log-sanitizer.ts`).
+  Never log the original path, query, fragment or userinfo; they can carry reset tokens,
+  signed asset parameters, or invitation secrets (KAN-1187).
 
 ## System role keys and custom roles
 
