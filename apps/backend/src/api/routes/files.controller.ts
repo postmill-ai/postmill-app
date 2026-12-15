@@ -552,7 +552,7 @@ export class FilesController {
         // Attribution disclosed by the provider on the download response (e.g.
         // Vecteezy's requires_attribution/required_attribution_url) is persisted
         // on the imported file and overrides any client-supplied value.
-        return this._fileService.importFromUrl(org.id, {
+        return await this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
           ...(attribution ? { attribution: { ...body.attribution, ...attribution } } : {}),
@@ -561,6 +561,11 @@ export class FilesController {
       } catch (err) {
         if (err instanceof ContentPackDailyCapError) {
           throw new HttpException(err.message, 402);
+        }
+        // The org's own storage limits (402 hosted quota, 413 size or BYO
+        // quota) carry fixed messages with nothing from the provider in them.
+        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+          throw err;
         }
         if (
           err instanceof Error &&
