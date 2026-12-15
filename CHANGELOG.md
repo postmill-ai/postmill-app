@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Tool shortcuts no longer switch to AI-only tools, such as Object Selection, when the organization has no active AI provider (#702).
   - The mobile Layers panel stays inside the viewport (#631).
 - **Channels and providers:**
+  - Runway Image → Video renders send the studio's 5/10-second duration as the integer its API requires instead of a JSON string.
   - Pinterest shows business/account names instead of generated IDs; existing channels repair on their next token refresh.
   - Dribbble team lookups settle on failure.
   - Social image dimension checks are cached.
