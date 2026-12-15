@@ -11,7 +11,12 @@ type Tx = {
     update: ReturnType<typeof vi.fn>;
   };
   aIBrandProfile: { updateMany: ReturnType<typeof vi.fn> };
-  storageProviderConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+  storageProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  fileFolder: { updateMany: ReturnType<typeof vi.fn> };
   orgShortLinkConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
@@ -57,7 +62,12 @@ const makeTx = (): Tx => ({
     update: vi.fn(),
   },
   aIBrandProfile: { updateMany: vi.fn() },
-  storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
+  storageProviderConfig: {
+    findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn(),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
+  fileFolder: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
   orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
@@ -715,5 +725,23 @@ describe('BackfillService — agent design preview visibility', () => {
 
     await expect(runStep(tx)).resolves.toBeUndefined();
     expect(tx.file.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — LOCAL storage mount repair (KAN-1442)', () => {
+  it('detaches folders bound to LOCAL configs and clears the bogus mounted flag', async () => {
+    const tx = makeTx();
+
+    await makeService(tx).backfill();
+
+    expect(tx.fileFolder.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.fileFolder.updateMany).toHaveBeenCalledWith({
+      where: { storageProvider: { is: { type: 'LOCAL' } } },
+      data: { storageProviderId: null },
+    });
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { type: 'LOCAL', mounted: true },
+      data: { mounted: false },
+    });
   });
 });
