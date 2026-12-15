@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AIMediaJob } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
@@ -592,7 +592,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string,
     metadata?: MediaArtifactMetadata,
     folderId?: string | null,
-    options?: { notify?: boolean; retryable?: boolean },
+    options?: { notify?: boolean; retryable?: boolean; rethrowStorageQuota?: boolean },
   ): Promise<boolean> {
     try {
       const stored = await this.storeArtifact({
@@ -618,7 +618,7 @@ export class MediaJobLifecycleService {
   private async _handleCompletionFailure(
     job: AIMediaJob,
     err: unknown,
-    options?: { notify?: boolean; retryable?: boolean },
+    options?: { notify?: boolean; retryable?: boolean; rethrowStorageQuota?: boolean },
   ): Promise<boolean> {
     const message = `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`;
     if (
@@ -630,6 +630,17 @@ export class MediaJobLifecycleService {
       return false;
     }
     await this.failJob(job, message, { notify: options?.notify });
+    // The sync studio path has a live HTTP request to answer. A storage-quota
+    // refusal there must reach the caller as the same storage-specific 402
+    // (the billing dialog), not collapse into `false` → a generic 500. Async
+    // poll/webhook callers keep the boolean contract.
+    if (
+      options?.rethrowStorageQuota &&
+      err instanceof HttpException &&
+      err.getStatus() === HttpStatus.PAYMENT_REQUIRED
+    ) {
+      throw err;
+    }
     return false;
   }
 

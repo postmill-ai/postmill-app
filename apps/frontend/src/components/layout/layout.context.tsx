@@ -157,6 +157,9 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
+        // Read a clone: this handler only renders the billing dialog, and the
+        // caller still needs the 402 body to show the storage-specific reason
+        // inline (e.g. the Designer AI panel) after the dialog is dismissed.
         const paymentMessage = (await response.clone().json()).message;
         if (
           await deleteDialog(

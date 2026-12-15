@@ -39,6 +39,7 @@ vi.mock('@postmill-ai/nestjs-libraries/media/reelfarm-slideshow-completion', () 
     mockReelFarmSlideshowOptions(inputJson),
 }));
 
+import { HttpException } from '@nestjs/common';
 import { MediaJobLifecycleService } from './media-job-lifecycle.service';
 import { AIMediaJob } from '@prisma/client';
 
@@ -1439,6 +1440,51 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       // Reclaim cutoff is in the past (only rows stuck since before it are reset).
       const cutoff = aiSettings.reclaimStaleLandingJobs.mock.calls[0][0] as Date;
       expect(cutoff.getTime()).toBeLessThan(Date.now());
+    });
+  });
+
+  describe('completeJob storage-quota propagation', () => {
+    it('rethrows the 402 for the sync studio path and marks the job failed', async () => {
+      const { service, jobs, mediaRepository } = makeService();
+      const job = makeJob({ operation: 'image' });
+      jobs.set(job.id, job);
+      const quota = new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      );
+      mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(quota);
+
+      await expect(
+        service.completeJob(
+          job,
+          `data:image/png;base64,${tinyJpeg.toString('base64')}`,
+          undefined,
+          null,
+          { rethrowStorageQuota: true }
+        )
+      ).rejects.toBe(quota);
+
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('Hosted storage limit reached');
+    });
+
+    it('keeps the boolean contract for async callers that do not opt in', async () => {
+      const { service, jobs, mediaRepository } = makeService();
+      const job = makeJob({ operation: 'image' });
+      jobs.set(job.id, job);
+      mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(
+        new HttpException('Hosted storage limit reached.', 402)
+      );
+
+      const ok = await service.completeJob(
+        job,
+        `data:image/png;base64,${tinyJpeg.toString('base64')}`,
+        undefined,
+        null
+      );
+
+      expect(ok).toBe(false);
+      expect(jobs.get('job-1')!.status).toBe('failed');
     });
   });
 
