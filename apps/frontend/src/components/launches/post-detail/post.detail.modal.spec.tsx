@@ -493,12 +493,12 @@ describe('PostDetailModal', () => {
       />
     );
 
-    const occurrenceDate = dayjs('2024-02-15T12:00:00.000Z').format(
-      'MMM D, YYYY HH:mm'
-    );
-    const rootDate = dayjs('2024-01-15T12:00:00.000Z').format(
-      'MMM D, YYYY HH:mm'
-    );
+    const occurrenceDate = dayjs
+      .utc('2024-02-15T12:00:00.000Z')
+      .format('MMM D, YYYY HH:mm');
+    const rootDate = dayjs
+      .utc('2024-01-15T12:00:00.000Z')
+      .format('MMM D, YYYY HH:mm');
 
     expect(screen.getAllByText(occurrenceDate).length).toBeGreaterThan(0);
     expect(screen.queryByText(rootDate)).toBeNull();
@@ -1332,12 +1332,12 @@ describe('PostDetailModal', () => {
         />
       );
 
-      const rootDate = dayjs('2024-01-15T12:00:00.000Z').format(
-        'MMM D, YYYY HH:mm'
-      );
-      const occurrenceDate = dayjs('2024-02-15T12:00:00.000Z').format(
-        'MMM D, YYYY HH:mm'
-      );
+      const rootDate = dayjs
+        .utc('2024-01-15T12:00:00.000Z')
+        .format('MMM D, YYYY HH:mm');
+      const occurrenceDate = dayjs
+        .utc('2024-02-15T12:00:00.000Z')
+        .format('MMM D, YYYY HH:mm');
 
       const rail = screen.getByTestId('draft-task-rail');
       expect(rail.textContent).toContain(rootDate);
