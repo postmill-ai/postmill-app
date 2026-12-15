@@ -614,7 +614,7 @@ describe('plan changes', () => {
   it('upgrade swaps the price with always_invoice and falls back to the portal on failure', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: {} }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: { service: 'postmill' } }] });
 
     const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
     expect(await adapter.changePlan(req)).toEqual({ kind: 'applied' });
@@ -624,13 +624,29 @@ describe('plan changes', () => {
     expect(await adapter.changePlan(req)).toEqual({ kind: 'portal', url: 'https://portal' });
   });
 
+  it('upgrade ignores a foreign subscription that sorts first on a shared customer', async () => {
+    mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
+    mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_foreign', status: 'active', items: { data: [{ id: 'si_foreign' }] }, metadata: { service: 'other-app' } },
+        { id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1' }] }, metadata: { service: 'postmill' } },
+      ],
+    });
+
+    const req = { customerRef: 'cus_shared', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
+    expect(await adapter.changePlan(req)).toEqual({ kind: 'applied' });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ items: [{ id: 'si_1', price: 'price_m', quantity: 1 }] }));
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_foreign', expect.anything());
+  });
+
   it('upgrades the base subscription when an add-on is listed first', async () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
-        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: {} },
+        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { service: 'postmill', addon: 'channels' } },
+        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: { service: 'postmill' } },
       ],
     });
 
@@ -646,7 +662,7 @@ describe('plan changes', () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
-      data: [{ id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } }],
+      data: [{ id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { service: 'postmill', addon: 'channels' } }],
     });
     const req = { customerRef: 'cus_1', currentTier: 'STARTER' as const, plan: PLAN, period: 'MONTHLY' as const, direction: 'upgrade' as const, identifier: 'id-1', userId: 'u', metadata: {} };
 
@@ -661,8 +677,8 @@ describe('plan changes', () => {
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_m', unit_amount: 2900, recurring: { interval: 'month' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { addon: 'channels' } },
-        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: {} },
+        { id: 'sub_addon', status: 'active', items: { data: [{ id: 'si_addon' }] }, metadata: { service: 'postmill', addon: 'channels' } },
+        { id: 'sub_base', status: 'active', items: { data: [{ id: 'si_base' }] }, metadata: { service: 'postmill' } },
       ],
     });
     mockStripe.invoices.createPreview.mockResolvedValue({ amount_remaining: 1200 });
@@ -680,7 +696,7 @@ describe('plan changes', () => {
     mockStripe.products.list.mockResolvedValue({ data: [{ id: 'prod_1', name: 'PRO' }] });
     mockStripe.prices.list.mockResolvedValue({ data: [{ id: 'price_y', unit_amount: 29000, recurring: { interval: 'year' } }] });
     mockStripe.subscriptions.list.mockResolvedValue({
-      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { uniqueId: 'orig' } }],
+      data: [{ id: 'sub_1', status: 'active', items: { data: [{ id: 'si_1', price: { recurring: { interval: 'year' } } }] }, metadata: { service: 'postmill', uniqueId: 'orig' } }],
     });
     const r = await adapter.changePlan({ customerRef: 'cus_1', currentTier: 'TEAM', plan: PLAN, period: 'MONTHLY', direction: 'downgrade', identifier: 'id-1', userId: 'u', metadata: {} });
     expect(r).toEqual({ kind: 'pending', tier: 'PRO' });
@@ -700,10 +716,35 @@ describe('plan changes', () => {
 });
 
 describe('cancel', () => {
-  const base = (extra: any = {}) => ({ id: 'sub_1', status: 'active', cancel_at_period_end: false, latest_invoice: null, items: { data: [{ id: 'si' }] }, metadata: {}, ...extra });
+  const base = (extra: any = {}) => ({ id: 'sub_1', status: 'active', cancel_at_period_end: false, latest_invoice: null, items: { data: [{ id: 'si' }] }, metadata: { service: 'postmill' }, ...extra });
+
+  it('never selects a foreign subscription on a shared customer', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_foreign', status: 'active', cancel_at_period_end: false, latest_invoice: null, items: { data: [{ id: 'si_foreign' }] }, metadata: { service: 'other-app' } },
+        base(),
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    await adapter.setCancelAtPeriodEnd('cus_shared', true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { cancel_at_period_end: true, metadata: { service: 'postmill' } });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_foreign', expect.anything());
+  });
+
+  it('cancelNow cancels the Postmill subscription, not a foreign one', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_foreign', status: 'active', metadata: { service: 'other-app' } },
+        base(),
+      ],
+    });
+    await adapter.cancelNow('cus_shared');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_foreign');
+  });
 
   it('toggle schedules a period-end cancel for base and add-ons', async () => {
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [base(), { id: 'sub_a', status: 'active', metadata: { addon: 'storage' } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base(), { id: 'sub_a', status: 'active', metadata: { service: 'postmill', addon: 'storage' } }] });
     mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
     const r = await adapter.setCancelAtPeriodEnd('cus_1', 'toggle');
     expect(r).toEqual({ cancelAt: new Date(1_800_000_000 * 1000), cancelAtPeriodEnd: true, canceledNow: false });
@@ -856,9 +897,9 @@ describe('cancel', () => {
   it('cancelNow cancels the base and every related add-on, regardless of list order', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
+        { id: 'sub_addon', status: 'active', metadata: { service: 'postmill', addon: 'channels' } },
         base({ id: 'sub_base' }),
-        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
+        { id: 'sub_canceled', status: 'canceled', metadata: { service: 'postmill', addon: 'storage' } },
       ],
     });
 
@@ -873,8 +914,8 @@ describe('cancel', () => {
   it('cancelNow tears down remaining add-ons without a base and skips terminal subscriptions', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' } },
-        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'storage' } },
+        { id: 'sub_addon', status: 'active', metadata: { service: 'postmill', addon: 'channels' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { service: 'postmill', addon: 'storage' } },
       ],
     });
 
@@ -912,7 +953,7 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 
     mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] }, metadata: { service: 'postmill' } }] });
     expect(await adapter.applyDiscount('cus_1')).toBe(true);
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { discounts: [{ coupon: 'coupon_1' }] });
   });
@@ -922,8 +963,8 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_addon', status: 'active', metadata: { addon: 'channels' }, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
-        { id: 'sub_base', status: 'active', metadata: {}, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
+        { id: 'sub_addon', status: 'active', metadata: { service: 'postmill', addon: 'channels' }, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
+        { id: 'sub_base', status: 'active', metadata: { service: 'postmill' }, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
       ],
     });
 
@@ -933,12 +974,26 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_addon', expect.anything());
   });
 
+  it('applyDiscount ignores a foreign subscription on a shared customer', async () => {
+    process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_foreign', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] }, metadata: { service: 'other-app' } },
+        { id: 'sub_1', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] }, metadata: { service: 'postmill' } },
+      ],
+    });
+    expect(await adapter.applyDiscount('cus_shared')).toBe(true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { discounts: [{ coupon: 'coupon_1' }] });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_foreign', expect.anything());
+  });
+
   it('listAddonQuantities sums packs per type and upsertAddon updates or creates', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'a1', status: 'active', metadata: { addon: 'storage' }, items: { data: [{ id: 'si_a1', quantity: 2 }] } },
-        { id: 'a2', status: 'trialing', metadata: { addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
-        { id: 'b', status: 'active', metadata: {}, items: { data: [{ quantity: 1 }] } },
+        { id: 'a1', status: 'active', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ id: 'si_a1', quantity: 2 }] } },
+        { id: 'a2', status: 'trialing', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'b', status: 'active', metadata: { service: 'postmill' }, items: { data: [{ quantity: 1 }] } },
       ],
     });
     expect(await adapter.listAddonQuantities('cus_1')).toEqual({ storage: 3 });
@@ -959,11 +1014,11 @@ describe('discounts, add-ons, charges', () => {
   it('cancelAddons cancels active add-ons and skips terminal ones', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_active', status: 'active', metadata: { addon: 'channels' } },
-        { id: 'sub_past_due', status: 'past_due', metadata: { addon: 'posts' } },
-        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
-        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'team_seats' } },
-        { id: 'sub_base', status: 'canceled', metadata: {} },
+        { id: 'sub_active', status: 'active', metadata: { service: 'postmill', addon: 'channels' } },
+        { id: 'sub_past_due', status: 'past_due', metadata: { service: 'postmill', addon: 'posts' } },
+        { id: 'sub_canceled', status: 'canceled', metadata: { service: 'postmill', addon: 'storage' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { service: 'postmill', addon: 'team_seats' } },
+        { id: 'sub_base', status: 'canceled', metadata: { service: 'postmill' } },
       ],
     });
 
@@ -978,11 +1033,25 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_base');
   });
 
+  it('cancelAddons ignores a foreign subscription on a shared customer', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_foreign', status: 'active', metadata: { service: 'other-app', addon: 'channels' } },
+        { id: 'sub_own', status: 'active', metadata: { service: 'postmill', addon: 'channels' } },
+      ],
+    });
+
+    await adapter.cancelAddons('cus_shared');
+
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_own');
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_foreign');
+  });
+
   it('cancelAddons is idempotent when every remaining add-on is terminal', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_canceled', status: 'canceled', metadata: { addon: 'storage' } },
-        { id: 'sub_expired', status: 'incomplete_expired', metadata: { addon: 'posts' } },
+        { id: 'sub_canceled', status: 'canceled', metadata: { service: 'postmill', addon: 'storage' } },
+        { id: 'sub_expired', status: 'incomplete_expired', metadata: { service: 'postmill', addon: 'posts' } },
       ],
     });
 
@@ -1107,6 +1176,18 @@ describe('orchestrator hooks', () => {
     mockStripe.paymentIntents.create.mockResolvedValue({ id: 'pi_2', status: 'requires_payment_method' });
     expect(await adapter.verifyPaymentMethod({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toBe(false);
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('finishTrial updates the Postmill trialing subscription, not a foreign one', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'sub_foreign', status: 'trialing', metadata: { service: 'other-app' } },
+        { id: 'sub_1', status: 'trialing', metadata: { service: 'postmill' } },
+      ],
+    });
+    await adapter.finishTrial('cus_shared');
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { trial_end: 'now' });
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('sub_foreign', expect.anything());
   });
 
   it('verifyPaymentMethod treats an issuer decline as definitive and cancels the trial', async () => {
