@@ -1032,3 +1032,290 @@ describe('FileService — folder storage binding (KAN-1435)', () => {
     expect(model.fileFolder.create).toHaveBeenCalled();
   });
 });
+
+describe('FileService — importFromPath cross-provider saves', () => {
+  function adapter() {
+    return {
+      getFileUrl: vi.fn(),
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+      writeBuffer: vi.fn().mockResolvedValue('https://media.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+  }
+
+  function makeHarness({
+    sourceConfigId = null as string | null,
+    destinationConfigId = 'r2-1' as string | null,
+  } = {}) {
+    const { fileRepo, model } = makeRepo();
+    const source = adapter();
+    const destination = adapter();
+    const notifications = {
+      notifyMediaSaveFallback: vi.fn().mockResolvedValue(undefined),
+    };
+    const storage = {
+      resolveAdapterForPath: vi
+        .fn()
+        .mockResolvedValue({ adapter: source, configId: sourceConfigId }),
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter: destination, configId: destinationConfigId }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(destination),
+      // Present so the pre-fix folder-adapter probe can run in the regression
+      // reproduction; the fixed path deliberately does not consult it.
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://postmill.example.com/']),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org: string, _bytes: number, write: () => Promise<unknown>) =>
+          write(),
+        ),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    return {
+      service: new FileService(
+        fileRepo,
+        storage as any,
+        undefined,
+        notifications as any,
+      ),
+      model,
+      source,
+      destination,
+      storage,
+      notifications,
+    };
+  }
+
+  it('reads through the path owner and copies a platform export into the folder provider', async () => {
+    const { service, source, destination, storage } = makeHarness();
+    const url = 'https://postmill.example.com/assembly/export.mp4';
+    // The folder's provider cannot read the platform bucket's URL — the old
+    // folder-adapter probe answered 404 here.
+    destination.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    const result = await service.importFromPath('org-1', url, 'folder-1');
+
+    expect(source.readFile).toHaveBeenCalledWith(url);
+    expect(storage.assertWithinProviderQuota).toHaveBeenCalledWith(
+      destination,
+      'org-1',
+      5,
+      'r2-1',
+    );
+    expect(destination.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(result).toMatchObject({
+      fileSize: 5,
+      path: 'https://media.example.com/copied.png',
+    });
+
+    await result.cleanup?.();
+    expect(destination.removeFile).toHaveBeenCalledWith(
+      'https://media.example.com/copied.png',
+    );
+    // The source object may back another row, so it is never removed.
+    expect(source.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original path when the owner and folder use the same provider', async () => {
+    const { service, destination } = makeHarness({
+      sourceConfigId: 'r2-1',
+      destinationConfigId: 'r2-1',
+    });
+    const url = 'https://media.example.com/assembly/export.mp4';
+
+    const result = await service.importFromPath('org-1', url, 'folder-1');
+
+    expect(result.path).toBe(url);
+    expect(result.cleanup).toBeUndefined();
+    expect(destination.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('keeps a platform export at the library root without copying', async () => {
+    const { service, destination } = makeHarness({
+      sourceConfigId: null,
+      destinationConfigId: null,
+    });
+    const url = 'https://postmill.example.com/assembly/export.mp4';
+
+    const result = await service.importFromPath('org-1', url);
+
+    expect(result.path).toBe(url);
+    expect(result.cleanup).toBeUndefined();
+    expect(destination.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('rejects a path no org storage owns before resolving the folder', async () => {
+    const { service, storage } = makeHarness();
+    storage.resolveAdapterForPath.mockResolvedValue(null);
+
+    await expect(
+      service.importFromPath('org-1', 'https://evil.example.com/x.png', 'folder-1'),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+
+  it('still reports an unreadable owned object as 404', async () => {
+    const { service, source, destination } = makeHarness();
+    source.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    await expect(
+      service.importFromPath('org-1', 'https://postmill.example.com/missing.png'),
+    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+    expect(destination.writeBuffer).not.toHaveBeenCalled();
+  });
+
+  it('keeps the source at the library root when the destination provider quota rejects the copy', async () => {
+    const { service, destination, storage, notifications } = makeHarness();
+    storage.assertWithinProviderQuota.mockRejectedValue(
+      new HttpException('Storage quota exceeded', 413),
+    );
+
+    const result = await service.importFromPath(
+      'org-1',
+      'https://postmill.example.com/export.png',
+      'folder-1',
+    );
+
+    expect(result).toMatchObject({
+      path: 'https://postmill.example.com/export.png',
+      fallback: { reason: expect.stringContaining('Storage quota exceeded') },
+    });
+    expect(destination.writeBuffer).not.toHaveBeenCalled();
+    // The notice is written only after the File row exists; the controller
+    // (or bulkSave) owns that ordering.
+    expect(notifications.notifyMediaSaveFallback).not.toHaveBeenCalled();
+  });
+
+  it('rejects a path the destination provider cannot store, keeping a platform export at the library root', async () => {
+    const { service, destination, notifications } = makeHarness();
+    // Reproduces the reviewed head: the kernel S3-family writeBuffer sniffs the
+    // bytes and refuses a PDF that the media library accepts.
+    destination.writeBuffer.mockRejectedValue(
+      new Error('Unsupported stored artifact type: application/pdf'),
+    );
+
+    const result = await service.importFromPath(
+      'org-1',
+      'https://postmill.example.com/export.pdf',
+      'folder-1',
+    );
+
+    expect(result).toMatchObject({
+      path: 'https://postmill.example.com/export.pdf',
+      fallback: {
+        reason: expect.stringContaining(
+          'Unsupported stored artifact type: application/pdf',
+        ),
+      },
+    });
+    expect(result.cleanup).toBeUndefined();
+    expect(notifications.notifyMediaSaveFallback).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mount-owned source whose destination copy fails instead of filing it at the root', async () => {
+    const { service, destination, notifications } = makeHarness({
+      sourceConfigId: 'r2-1',
+      destinationConfigId: 's3-2',
+    });
+    destination.writeBuffer.mockRejectedValue(
+      new Error('Unsupported stored artifact type: application/pdf'),
+    );
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://media.example.com/export.pdf',
+        'folder-1',
+      ),
+    ).rejects.toMatchObject({
+      status: 502,
+      message: expect.stringContaining(
+        'Could not copy the file to the selected folder\'s storage',
+      ),
+    });
+    expect(notifications.notifyMediaSaveFallback).not.toHaveBeenCalled();
+  });
+
+  it('records the root fallback notice only after the fallback File row is written', async () => {
+    const { service, model, notifications } = makeHarness();
+    model.file.create.mockResolvedValue({
+      id: 'file-1',
+      path: 'https://postmill.example.com/export.pdf',
+    });
+
+    await service.bulkSave('org-1', [
+      {
+        name: 'export.pdf',
+        path: 'https://postmill.example.com/export.pdf',
+        fileSize: 5,
+        fallback: { reason: 'Unsupported stored artifact type: application/pdf' },
+      },
+    ]);
+
+    expect(model.file.create).toHaveBeenCalled();
+    expect(notifications.notifyMediaSaveFallback).toHaveBeenCalledWith(
+      'org-1',
+      'export.pdf',
+      expect.stringContaining('Unsupported stored artifact type'),
+    );
+  });
+
+  it('does not record a root fallback notice when the File row is rejected', async () => {
+    const { service, model, notifications } = makeHarness();
+    model.file.create.mockRejectedValue(new Error('row failed'));
+
+    await expect(
+      service.bulkSave('org-1', [
+        {
+          name: 'export.pdf',
+          path: 'https://postmill.example.com/export.pdf',
+          fileSize: 5,
+          fallback: { reason: 'Unsupported stored artifact type: application/pdf' },
+        },
+      ]),
+    ).rejects.toThrow('row failed');
+
+    expect(notifications.notifyMediaSaveFallback).not.toHaveBeenCalled();
+  });
+
+  it('keeps the fallback save when the notice cannot be recorded', async () => {
+    const { service, model, notifications } = makeHarness();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    notifications.notifyMediaSaveFallback.mockRejectedValue(
+      new Error('notification store down'),
+    );
+
+    await expect(
+      service.bulkSave('org-1', [
+        {
+          name: 'export.pdf',
+          path: 'https://postmill.example.com/export.pdf',
+          fileSize: 5,
+          fallback: { reason: 'destination rejected the copy' },
+        },
+      ]),
+    ).resolves.toEqual([{ id: 'file-1' }]);
+    expect(model.file.create).toHaveBeenCalled();
+  });
+
+  it('cleans up a cross-provider copy when the File row cannot be saved', async () => {
+    const { service, model } = makeHarness();
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    model.file.create.mockRejectedValue(new Error('row failed'));
+
+    await expect(
+      service.bulkSave('org-1', [
+        {
+          name: 'export.png',
+          path: 'https://media.example.com/copied.png',
+          fileSize: 5,
+          cleanup,
+        },
+      ]),
+    ).rejects.toThrow('row failed');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+});

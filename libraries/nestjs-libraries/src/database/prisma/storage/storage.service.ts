@@ -1071,9 +1071,11 @@ export class StorageService {
   }
 
   /**
-   * Return the set of public URL prefixes that storage objects for this org may
-   * have. Used by /files/save-media and /files/bulk/save to validate that a
-   * client-supplied path actually belongs to the org's storage.
+   * The org's storage public URL prefixes, each paired with the storage config
+   * that owns it (`null` = the operator-selected platform base). Path ownership
+   * is not the same thing as the folder a file is being saved into: a cloud
+   * export can sit on the platform base while the destination folder is mounted
+   * on another provider.
    *
    * Platform storage is tenant-partitioned (`<publicUrl>/<orgId>/...`), so the
    * shared platform base must be scoped to this org's directory here — a bare
@@ -1081,24 +1083,35 @@ export class StorageService {
    * provider configs stay as configured; their public URL is already scoped to
    * the org.
    */
-  async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
-    const prefixes: string[] = [];
+  async #getOrgStoragePathTargets(
+    orgId: string
+  ): Promise<Array<{ prefix: string; configId: string | null }>> {
+    const targets: Array<{ prefix: string; configId: string | null }> = [];
     const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
-      prefixes.push(`${frontendUrl}/uploads/${orgId}/`);
+      targets.push({ prefix: `${frontendUrl}/uploads/${orgId}/`, configId: null });
     }
 
     const platform = getPlatformStorageConfig();
     if (platform.provider === 's3') {
-      prefixes.push(`${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`);
+      targets.push({
+        prefix: `${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`,
+        configId: null,
+      });
     } else if (process.env.S3_PUBLIC_URL) {
-      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`);
+      targets.push({
+        prefix: `${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`,
+        configId: null,
+      });
     }
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
       if (config.publicUrl) {
-        prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
+        targets.push({
+          prefix: config.publicUrl.replace(/\/$/, '') + '/',
+          configId: config.id,
+        });
       } else if (
         config.bucket &&
         config.region &&
@@ -1108,13 +1121,67 @@ export class StorageService {
         // Default S3 virtual-hosted URL when no custom publicUrl/CDN is set.
         // Only do this for true S3-compatible provider types; R2/Wasabi/B2/etc.
         // have their own endpoint shapes and should rely on publicUrl.
-        prefixes.push(
-          `https://${config.bucket}.s3.${config.region}.amazonaws.com/`
-        );
+        targets.push({
+          prefix: `https://${config.bucket}.s3.${config.region}.amazonaws.com/`,
+          configId: config.id,
+        });
       }
     }
 
-    return [...new Set(prefixes)];
+    return targets;
+  }
+
+  /**
+   * Return the set of public URL prefixes that storage objects for this org may
+   * have. Used by /files/save-media and /files/bulk/save to validate that a
+   * client-supplied path actually belongs to the org's storage.
+   *
+   * Platform storage is tenant-partitioned (`<publicUrl>/<orgId>/...`), so the
+   * shared platform base must be scoped to this org's directory here — a bare
+   * `/uploads/` prefix would accept every other tenant's object URLs. Org-owned
+   * provider configs stay as configured; their public URL is already scoped to
+   * the org.
+   *
+   * The provider that owns a prefix is resolved by `resolveAdapterForPath`.
+   */
+  async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
+    const targets = await this.#getOrgStoragePathTargets(orgId);
+    return [...new Set(targets.map((target) => target.prefix))];
+  }
+
+  /**
+   * Resolve the adapter that owns a client-supplied storage public path. The
+   * longest matching prefix wins so a more specific mounted-provider CDN beats
+   * a broader deployment prefix. Returns `null` when no org storage owns the
+   * path.
+   */
+  async resolveAdapterForPath(
+    orgId: string,
+    filePath: string
+  ): Promise<{ adapter: IStorageAdapter; configId: string | null } | null> {
+    const targets = await this.#getOrgStoragePathTargets(orgId);
+    const match = targets
+      .filter((target) => filePath.startsWith(target.prefix))
+      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    if (!match) {
+      return null;
+    }
+
+    if (!match.configId) {
+      return {
+        adapter: await this.getBaseAdapterForOrg(orgId, true),
+        configId: null,
+      };
+    }
+
+    const config = await this._storageRepository.findById(orgId, match.configId);
+    if (!config || config.organizationId !== orgId) {
+      return null;
+    }
+    return {
+      adapter: this.#buildAdapter(config as StorageConfigRow),
+      configId: config.id,
+    };
   }
 
   // Resolve the storage adapter for a given folder by walking the parentId

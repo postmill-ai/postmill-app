@@ -966,4 +966,34 @@ describe('NotificationService', () => {
       );
     });
   });
+
+  describe('notifyMediaSaveFallback', () => {
+    it('records a durable in-app notice naming the file and reason', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+
+      await service.notifyMediaSaveFallback(
+        'org-1',
+        'report.pdf',
+        'Unsupported stored artifact type: application/pdf'
+      );
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          type: 'media',
+          title: 'File saved to the library root',
+          content: expect.stringContaining('report.pdf'),
+          link: '/files',
+          metadata: expect.objectContaining({
+            fileName: 'report.pdf',
+            reason: 'Unsupported stored artifact type: application/pdf',
+          }),
+        })
+      );
+      // In-app only: a routine media save must not email the whole team.
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
+  });
 });

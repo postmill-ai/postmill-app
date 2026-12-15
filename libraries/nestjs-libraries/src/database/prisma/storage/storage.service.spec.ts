@@ -1798,6 +1798,74 @@ describe('StorageService — operator-selected S3 base', () => {
     ).toBe(false);
   });
 
+  it('resolves the platform base adapter for a platform-owned export path', async () => {
+    const service = makeStorageService(makeRepo());
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/assembly/export.mp4',
+    );
+
+    expect(result?.configId).toBeNull();
+    expect(result?.adapter).toBe(adapterMock);
+  });
+
+  it('resolves the mounted provider that owns a path, not the destination folder', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      publicUrl: 'https://media.example.com/assets',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+      findById: vi.fn().mockResolvedValue(cloud),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://media.example.com/assets/exports/clip.mp4',
+    );
+
+    expect(result?.configId).toBe('r2-1');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' }),
+    );
+  });
+
+  it('prefers the longest matching prefix when a mount shares the deployment host', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      publicUrl: 'https://app.postmill.ai/uploads/org-1/mounted',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+      findById: vi.fn().mockResolvedValue(cloud),
+    });
+    const service = makeStorageService(repo);
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://app.postmill.ai/uploads/org-1/mounted/export.png',
+    );
+
+    expect(result?.configId).toBe('r2-1');
+  });
+
+  it('returns null for a path no org storage owns', async () => {
+    const service = makeStorageService(makeRepo());
+    await expect(
+      service.resolveAdapterForPath('org-1', 'https://evil.example.com/uploads/x.png'),
+    ).resolves.toBeNull();
+  });
+
   it('reports only tenant-scoped platform usage for the base card', async () => {
     adapterMock.getUsageBytes.mockResolvedValue(BigInt(42));
     const repo = makeRepo({

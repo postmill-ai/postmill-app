@@ -1,6 +1,7 @@
 import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -19,6 +20,18 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Path to persist: the original path, or the destination provider's copy. */
+  path: string;
+  /** Best-effort removal of a copied object when the File row cannot be saved. */
+  cleanup?: () => Promise<void>;
+  /**
+   * Set when the bytes could not be copied to the destination folder's
+   * provider and the source path belongs to the library-root provider. The
+   * caller must persist `path` at the library root (no folder) instead of
+   * filing it under the requested folder, then record the notice via
+   * `notifyImportFallback` after the row is written.
+   */
+  fallback?: { reason: string };
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -112,7 +125,8 @@ export class FileService {
   constructor(
     private _fileRepository: FileRepository,
     private _storageService: StorageService,
-    @Optional() private _fileUsageRepository?: FileUsageRepository
+    @Optional() private _fileUsageRepository?: FileUsageRepository,
+    @Optional() private _notificationService?: NotificationService
   ) {}
 
   async recordUsage(
@@ -741,23 +755,49 @@ export class FileService {
 
   async bulkSave(
     org: string,
-    items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
+    items: Array<{
+      name: string;
+      path: string;
+      originalName?: string;
+      fileSize?: number;
+      folderId?: string;
+      /** Remove a cross-provider copy if this item's row cannot be saved. */
+      cleanup?: () => Promise<void>;
+      /**
+       * Set when the import fell back to the library root. The durable notice
+       * is written only after this item's File row exists, so a rejected batch
+       * never claims a save that did not happen.
+       */
+      fallback?: { reason: string };
+    }>
   ) {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
     // lock, so Promise.all would just queue N transactions on that lock while
     // holding N pool connections. Save in order and fail fast.
     const saved = [];
     for (const item of items) {
-      saved.push(
-        await this.saveFile(
+      try {
+        const file = await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
           item.folderId,
           item.fileSize
-        )
-      );
+        );
+        if (item.fallback) {
+          await this.notifyImportFallback(
+            org,
+            item.path,
+            item.name,
+            item.fallback.reason
+          );
+        }
+        saved.push(file);
+      } catch (err) {
+        await item.cleanup?.();
+        throw err;
+      }
     }
     return saved;
   }
@@ -783,34 +823,130 @@ export class FileService {
   }
 
   /**
-   * Validate a client-supplied storage path belongs to the org and read the object.
-   * Throws HttpException(400) when the path does not match an org-owned prefix and
-   * HttpException(404) when the object cannot be read.
+   * Validate a client-supplied storage path belongs to the org, read the object
+   * through the adapter that owns that path, and — when the destination folder
+   * is mounted on a different provider — copy the bytes into the folder's
+   * provider. Throws HttpException(400) when the path does not match an
+   * org-owned prefix and HttpException(404) when the object cannot be read.
+   *
+   * A cross-provider copy of a platform-owned export is best-effort: when the
+   * destination provider refuses the bytes (for example its stored-artifact
+   * allowlist rejects a PDF) or the copy otherwise fails, the source path is
+   * returned with `fallback` set, so the caller saves it at the library root
+   * rather than losing an often paid result. That fallback is only safe when
+   * the library-root provider owns the source path; a mount-owned source must
+   * keep its prior rejection, because the root adapter cannot read or delete it
+   * and the row would be unmanageable. The caller records the durable notice
+   * after the File row is written (`notifyImportFallback`).
+   *
+   * The copy deliberately leaves the source object in place: save-media can be
+   * handed the path of an object another File row already references, so
+   * deleting it would corrupt that row.
    */
   async importFromPath(
     orgId: string,
     filePath: string,
     folderId?: string | null,
   ): Promise<ImportFromPathResult> {
-    const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
-    const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
-    if (!matchesPrefix) {
+    const source = await this._storageService.resolveAdapterForPath(orgId, filePath);
+    if (!source) {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
-      orgId,
-    );
+    const destination =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
+
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
+      buffer = await source.adapter.readFile(filePath);
       await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
+    }
+
+    let filePathToPersist = filePath;
+    let cleanup: (() => Promise<void>) | undefined;
+    if (source.configId !== destination.configId) {
+      // Cross-provider save: the export lives on the provider that owns its
+      // URL, but the row will be filed under a folder mounted on another
+      // provider. Every later read resolves the folder's adapter, so persist a
+      // copy in the destination provider rather than a path it cannot serve.
+      try {
+        await this._storageService.assertWithinProviderQuota(
+          destination.adapter,
+          orgId,
+          buffer.length,
+          destination.configId
+        );
+        filePathToPersist = await destination.adapter.writeBuffer(buffer);
+      } catch (err) {
+        // Only the library-root provider can serve a path persisted with
+        // `folderId: null`. A mount-owned source stays rejected: keeping it at
+        // the root would point the row at a provider the root adapter cannot
+        // read, move, or delete.
+        if (source.configId !== null) {
+          if (err instanceof HttpException) throw err;
+          throw new HttpException(
+            `Could not copy the file to the selected folder's storage: ${(err as Error)?.message}`,
+            502
+          );
+        }
+        const reason = (err as Error)?.message || 'unknown error';
+        this._logger.warn(
+          `save-media copy to the folder provider failed for org=${orgId}; keeping the source at the library root: ${reason}`
+        );
+        return {
+          buffer,
+          fileSize: buffer.length,
+          path: filePath,
+          fallback: { reason },
+        };
+      }
+      cleanup = async () => {
+        try {
+          await destination.adapter.removeFile(filePathToPersist);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not discard copied object for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      };
+    }
+
+    return { buffer, fileSize: buffer.length, path: filePathToPersist, cleanup };
+  }
+
+  /**
+   * Record a library-root fallback durably. Call this only after the fallback
+   * File row is written, so a rejected request never leaves a notice claiming
+   * the file was saved. A notification failure must never turn a kept file into
+   * a rejected save, so it is logged and swallowed.
+   */
+  async notifyImportFallback(
+    orgId: string,
+    filePath: string,
+    fileName: string | undefined,
+    reason: string
+  ) {
+    if (!this._notificationService) return;
+    const displayName =
+      fileName?.trim() || filePath.split('/').pop() || filePath;
+    try {
+      await this._notificationService.notifyMediaSaveFallback(
+        orgId,
+        displayName,
+        reason
+      );
+    } catch (err) {
+      this._logger.warn(
+        `save-media could not record the library-root fallback for org=${orgId}: ${(err as Error)?.message}`
+      );
     }
   }
 

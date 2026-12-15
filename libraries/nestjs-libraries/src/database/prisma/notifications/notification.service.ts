@@ -600,6 +600,25 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A cross-provider save could not copy the object into the destination
+   * folder's storage (for example, the destination provider refuses the stored
+   * artifact type). The object is kept at the library root so an often paid
+   * result is not lost; this durable notice records the file and the reason it
+   * is not in the folder the user picked.
+   */
+  async notifyMediaSaveFallback(orgId: string, fileName: string, reason: string) {
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'File saved to the library root',
+      message: `"${fileName}" could not be copied to the selected folder's storage (${reason}). It was saved to the library root instead.`,
+      link: '/files',
+      metadata: { fileName, reason },
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;

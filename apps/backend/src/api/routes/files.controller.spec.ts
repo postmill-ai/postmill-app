@@ -7,6 +7,7 @@ import { FilesController } from './files.controller';
 const mockImportFromPath = vi.fn();
 const mockSaveFile = vi.fn();
 const mockBulkSave = vi.fn();
+const mockNotifyImportFallback = vi.fn();
 const mockGetByIds = vi.fn();
 const mockGetFolder = vi.fn();
 const mockGetFolderContents = vi.fn();
@@ -36,6 +37,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     importFromPath = mockImportFromPath;
     saveFile = mockSaveFile;
     bulkSave = mockBulkSave;
+    notifyImportFallback = mockNotifyImportFallback;
     getByIds = mockGetByIds;
     getFolder = mockGetFolder;
     getFolderContents = mockGetFolderContents;
@@ -380,6 +382,111 @@ describe('FilesController', () => {
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
+
+    it('persists a cross-provider copy path instead of the unreadable source path', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      await controller.saveMedia(org, {
+        name: 'asset.png',
+        path: 'https://platform.example.com/assembly/asset.png',
+        folderId: 'folder-1',
+      } as any);
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://byo.example.com/copied.png',
+        undefined,
+        'folder-1',
+        4,
+      );
+      expect(cleanup).not.toHaveBeenCalled();
+    });
+
+    it('files an uncopyable cross-provider import at the library root', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://platform.example.com/export.pdf',
+        fallback: {
+          reason: 'Unsupported stored artifact type: application/pdf',
+        },
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      await controller.saveMedia(org, {
+        name: 'export.pdf',
+        path: 'https://platform.example.com/export.pdf',
+        folderId: 'folder-1',
+      } as any);
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'export.pdf',
+        'https://platform.example.com/export.pdf',
+        undefined,
+        undefined,
+        4,
+      );
+      // The durable notice follows the row, not the import.
+      expect(mockNotifyImportFallback).toHaveBeenCalledWith(
+        'org-1',
+        'https://platform.example.com/export.pdf',
+        'export.pdf',
+        'Unsupported stored artifact type: application/pdf',
+      );
+    });
+
+    it('does not record a root notice when the fallback File row is rejected', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://platform.example.com/export.pdf',
+        fallback: { reason: 'destination rejected the copy' },
+      });
+      mockSaveFile.mockRejectedValue(new Error('row failed'));
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'export.pdf',
+          path: 'https://platform.example.com/export.pdf',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toThrow('row failed');
+
+      expect(mockNotifyImportFallback).not.toHaveBeenCalled();
+    });
+
+    it('discards a cross-provider copy when the File row cannot be saved', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new Error('row failed'));
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://platform.example.com/assembly/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toThrow('row failed');
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -416,6 +523,120 @@ describe('FilesController', () => {
         expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
       ]);
       expect(result).toHaveLength(2);
+    });
+
+    it('forwards each imported copy path and cleanup', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockBulkSave.mockResolvedValue([{ id: 'file-1' }]);
+
+      await controller.bulkSaveFiles(org, {
+        items: [{ name: 'a.png', path: 'https://platform.example.com/a.png', folderId: 'f-1' }],
+      } as any);
+
+      expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
+        expect.objectContaining({
+          path: 'https://byo.example.com/copied.png',
+          folderId: 'f-1',
+          fileSize: 1,
+          cleanup,
+        }),
+      ]);
+    });
+
+    it('files fallback imports at the library root', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('x'),
+        fileSize: 1,
+        path: 'https://platform.example.com/export.pdf',
+        fallback: {
+          reason: 'Unsupported stored artifact type: application/pdf',
+        },
+      });
+      mockBulkSave.mockResolvedValue([{ id: 'file-1' }]);
+
+      await controller.bulkSaveFiles(org, {
+        items: [
+          {
+            name: 'export.pdf',
+            path: 'https://platform.example.com/export.pdf',
+            folderId: 'f-1',
+          },
+        ],
+      } as any);
+
+      const savedItems = mockBulkSave.mock.calls[0][1];
+      expect(savedItems[0]).toMatchObject({
+        path: 'https://platform.example.com/export.pdf',
+        fileSize: 1,
+        fallback: {
+          reason: 'Unsupported stored artifact type: application/pdf',
+        },
+      });
+      expect(savedItems[0].folderId).toBeUndefined();
+      // bulkSave writes the notice after the row; it is not written by import.
+      expect(mockNotifyImportFallback).not.toHaveBeenCalled();
+    });
+
+    it('rejects a batch containing a fallback item without recording a root notice', async () => {
+      const controller = makeController();
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://platform.example.com/export.pdf',
+          fallback: { reason: 'destination rejected the copy' },
+        })
+        .mockRejectedValueOnce(new HttpException('Storage object not found', 404));
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            {
+              name: 'export.pdf',
+              path: 'https://platform.example.com/export.pdf',
+              folderId: 'f-1',
+            },
+            { name: 'b.png', path: 'https://platform.example.com/b.png', folderId: 'f-1' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+
+      expect(mockBulkSave).not.toHaveBeenCalled();
+      expect(mockNotifyImportFallback).not.toHaveBeenCalled();
+    });
+
+    it('discards copies made by fulfilled imports when a sibling import fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://byo.example.com/a.png',
+          cleanup,
+        })
+        .mockRejectedValueOnce(new HttpException('Storage object not found', 404));
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://platform.example.com/a.png', folderId: 'f-1' },
+            { name: 'b.png', path: 'https://platform.example.com/b.png', folderId: 'f-1' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockBulkSave).not.toHaveBeenCalled();
+      expect(mockNotifyImportFallback).not.toHaveBeenCalled();
     });
   });
 

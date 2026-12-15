@@ -57,6 +57,15 @@ import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limit
 const TMP_UPLOAD_DIR = path.join(tmpdir(), 'postmill-uploads');
 try { mkdirSync(TMP_UPLOAD_DIR, { recursive: true }); } catch {}
 
+/** A bulk-save item after its storage import resolved the persisted path. */
+type BulkSaveMediaItem = BulkSaveMediaDto['items'][number] & {
+  fileSize: number;
+  /** Remove a cross-provider copy if the batch or row save fails. */
+  cleanup?: () => Promise<void>;
+  /** Write the library-root notice only after the File row exists. */
+  fallback?: { reason: string };
+};
+
 @ApiTags('Files')
 @Controller('/files')
 export class FilesController {
@@ -264,15 +273,43 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-    return this._fileService.saveFile(
+    const imported = await this._fileService.importFromPath(
       org.id,
-      body.name,
       body.path,
-      body.originalName || undefined,
-      body.folderId,
-      fileSize
+      body.folderId
     );
+    // A cross-provider copy can be impossible (for example the folder's
+    // provider rejects the artifact type). importFromPath then keeps the
+    // source-owned path, so file it at the library root instead of under a
+    // folder whose provider cannot serve it.
+    const folderId = imported.fallback ? undefined : body.folderId;
+    let saved: Awaited<ReturnType<FileService['saveFile']>>;
+    try {
+      saved = await this._fileService.saveFile(
+        org.id,
+        body.name,
+        imported.path ?? body.path,
+        body.originalName || undefined,
+        folderId,
+        imported.fileSize
+      );
+    } catch (err) {
+      // A cross-provider import copied the bytes into the folder's provider;
+      // if the row cannot be written, do not leave the copy behind.
+      await imported.cleanup?.();
+      throw err;
+    }
+    // The durable fallback notice must follow the File row: a rejected save
+    // must not leave a claim that the file is in the library.
+    if (imported.fallback) {
+      await this._fileService.notifyImportFallback(
+        org.id,
+        imported.path,
+        body.name,
+        imported.fallback.reason
+      );
+    }
+    return saved;
   }
 
   @Delete('/:id')
@@ -466,13 +503,53 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
+    // Imports run concurrently and a cross-provider one copies bytes into the
+    // destination provider. Track the first failure in completion order (the
+    // error Promise.all used to surface) and clean up copies made by siblings
+    // before rejecting, so a refused batch leaves no orphaned objects.
+    let firstFailure: { error: unknown } | undefined;
+    const settled = await Promise.allSettled(
       body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
+        try {
+          const imported = await this._fileService.importFromPath(
+            org.id,
+            item.path,
+            item.folderId
+          );
+          return {
+            ...item,
+            path: imported.path ?? item.path,
+            // A fallback keeps the source-owned bytes at the library root; the
+            // folder's provider cannot read them.
+            folderId: imported.fallback ? undefined : item.folderId,
+            fileSize: imported.fileSize,
+            ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+            // bulkSave records the notice per item after that row is written,
+            // so a rejected batch leaves no root-save claim behind.
+            ...(imported.fallback ? { fallback: imported.fallback } : {}),
+          };
+        } catch (err) {
+          firstFailure ??= { error: err };
+          throw err;
+        }
       })
     );
-    return this._fileService.bulkSave(org.id, items);
+
+    const fulfilled: BulkSaveMediaItem[] = [];
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        fulfilled.push(result.value);
+      }
+    }
+
+    if (firstFailure) {
+      await Promise.all(
+        fulfilled.map((item) => item.cleanup?.().catch(() => undefined))
+      );
+      throw firstFailure.error;
+    }
+
+    return this._fileService.bulkSave(org.id, fulfilled);
   }
 
   @Post('/:id/usage')

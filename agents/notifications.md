@@ -66,6 +66,13 @@ Convenience senders already on the service — use them when they fit instead of
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
+`notifyMediaSaveFallback(orgId, fileName, reason)` records the durable in-app notice when a
+platform-owned cross-provider export cannot be copied into the destination folder's storage and the
+file is kept at the library root instead (`media` category, in-app only). `FileService` calls it only
+after the fallback `File` row is written (single save directly, bulk save per item), so a rejected
+batch never claims a save that did not happen; file-saving never fails because the notice could not
+be written.
+
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
 (no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
