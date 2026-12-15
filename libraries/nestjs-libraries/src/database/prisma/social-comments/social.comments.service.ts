@@ -927,6 +927,10 @@ export class SocialCommentsService {
         );
 
         for (const comment of comments) {
+          // Adapters that can prove ownership on their own (e.g. a Bluesky
+          // thread follow-up carrying the connected account's DID) mark the
+          // DTO. Own comments are stored but are not incoming work, so they
+          // must not fire `comment.new`.
           const isOwn =
             comment.isOwn === true || this._isOwnComment(comment, post.integration);
           syncedIds.add(comment.platformCommentId);

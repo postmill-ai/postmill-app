@@ -1635,6 +1635,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           isOwn: true,
         }),
       );
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
 
     it('matches a LinkedIn page actor URN against the bare internal id', async () => {
@@ -1857,6 +1858,57 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'reddit-own-comment',
           isOwn: true,
         }),
+      );
+    });
+
+    it('stores a comment the adapter marks own as isOwn without firing comment.new', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-follow-up',
+            author: { id: 'did:plc:abc', name: 'Connected account' },
+            content: 'Part 2 of the thread',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-follow-up',
+          isOwn: true,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('leaves a third-party comment unchanged and fires comment.new', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'customer-comment',
+            author: { id: 'did:plc:customer', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({ commentId: 'customer-comment' }),
       );
     });
   });
