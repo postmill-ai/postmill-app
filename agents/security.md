@@ -551,6 +551,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `PUT /settings/team/:id/role` requires the actor's membership to hold the system `owner`
   role (compared by role id, not key). A platform super-admin keeps the RBAC bypass. The
   last-enabled-owner guard still applies unconditionally.
+- **Last-enabled-Owner invariant:** member removal and role changes reject demoting/removing
+  the sole enabled Owner. Self-service `DELETE /user/me` applies the same rule to shared
+  organizations: it returns **409** and changes nothing when the caller is the only enabled
+  Owner, so ownership must be transferred first. Sole-member organizations are still erased
+  with the account.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
