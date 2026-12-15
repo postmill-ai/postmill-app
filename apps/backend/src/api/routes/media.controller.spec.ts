@@ -375,6 +375,7 @@ describe('MediaController — Designer AI-media routes', () => {
             operation: 'image',
           },
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true, comms: false },
         })
       );

@@ -359,6 +359,7 @@ export class MediaController {
         link: '/files',
         metadata: { fileId: saved.id, path: saved.path, operation: 'image' },
         targetUserIds: [userId],
+        inAppTargetUserId: userId,
         channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
