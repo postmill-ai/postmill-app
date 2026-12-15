@@ -71,12 +71,31 @@ function normalizeUrlPath(pathname: string): string {
   return joined ? `${joined}${trailingSlash ? '/' : ''}` : '';
 }
 
+function isUrlSchemeChar(char: string, first: boolean): boolean {
+  const code = char.charCodeAt(0);
+  const isAlpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  if (first) return isAlpha;
+  return isAlpha || (code >= 48 && code <= 57) || char === '+' || char === '-' || char === '.';
+}
+
 function splitStorageUrl(filePath: string): { origin: string; pathname: string } {
-  const urlMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*)(.*)$/.exec(filePath);
-  if (!urlMatch) {
+  // Parse linearly instead of with a backtracking regex: filePath is
+  // caller-controlled, so this must stay O(n) even for long dot/scheme-like
+  // inputs.
+  const schemeEnd = filePath.indexOf('://');
+  if (schemeEnd <= 0) {
     return { origin: '', pathname: filePath };
   }
-  return { origin: urlMatch[1], pathname: urlMatch[2] || '/' };
+  for (let i = 0; i < schemeEnd; i++) {
+    if (!isUrlSchemeChar(filePath[i], i === 0)) {
+      return { origin: '', pathname: filePath };
+    }
+  }
+  const pathStart = filePath.indexOf('/', schemeEnd + 3);
+  if (pathStart === -1) {
+    return { origin: filePath, pathname: '/' };
+  }
+  return { origin: filePath.slice(0, pathStart), pathname: filePath.slice(pathStart) };
 }
 
 /**
