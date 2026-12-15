@@ -244,6 +244,9 @@ Invariants:
   `globalEnabled && Organization.ragEnabled !== false`. NULL preserves inheritance. `PUT /rag/enabled`
   changes only the current org and requires `ai-config:update`; deployment vector configuration, its
   secrets, and its read/write/test endpoints are super-admin only.
+- External vector-store resolution probes once per settings signature: a healthy store stays cached,
+  a failed probe is retried after a bounded window, and an admin backfill forces a fresh probe, so a
+  recovered store resumes indexing without a restart or a settings change.
 - `AIContentIndex.brandProfileId` associates brand-owned Knowledge. Indexing, replacement, vector
   and text search, item lists, delete, and backfill all scope by org + requested brand; legacy null
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
