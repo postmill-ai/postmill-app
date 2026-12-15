@@ -17,6 +17,7 @@ import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
@@ -280,7 +281,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         attachments: firstPost.media?.map((p, index) => ({
           id: index,
           description: `Picture ${index}`,
-          filename: p.path.split('/').pop(),
+          filename: stripUrlQuery(p.path).split('/').pop(),
         })),
       })
     );
@@ -292,7 +293,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       form.append(
         `files[${index}]`,
         await loadMedia.blob(),
-        media.path.split('/').pop()
+        stripUrlQuery(media.path).split('/').pop()
       );
       index++;
     }
@@ -377,7 +378,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         attachments: firstPost.media?.map((p, index) => ({
           id: index,
           description: `Picture ${index}`,
-          filename: p.path.split('/').pop(),
+          filename: stripUrlQuery(p.path).split('/').pop(),
         })),
       })
     );
@@ -389,7 +390,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       form.append(
         `files[${index}]`,
         await loadMedia.blob(),
-        media.path.split('/').pop()
+        stripUrlQuery(media.path).split('/').pop()
       );
       index++;
     }
