@@ -1,6 +1,6 @@
 import React from 'react';
 import dayjs from 'dayjs';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ComposerLibraryModal } from './composer-library.modal';
@@ -108,5 +108,29 @@ describe('ComposerLibraryModal templates', () => {
       delay: 15,
       media: [],
     });
+  });
+
+  // Regression (KAN-748 review): applyTemplate calls reset(), which now also
+  // clears `repeater`. Applying a template must keep the repeat interval that
+  // was already chosen in this composer, or saving an edited repeating post
+  // after applying a template would end its series.
+  it('keeps the repeat interval chosen before applying a template', async () => {
+    useLaunchStore.getState().setRepeater(7);
+
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ComposerLibraryModal onLoadDraft={vi.fn()} onClose={vi.fn()} />
+      </SWRConfig>
+    );
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Post Templates' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global[0]).toEqual(
+        expect.objectContaining({ content: '<p>Template body</p>' })
+      )
+    );
+    expect(useLaunchStore.getState().repeater).toBe(7);
   });
 });
