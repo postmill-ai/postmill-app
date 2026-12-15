@@ -148,6 +148,10 @@ const uploadValidationError = (
       fileSize: formatBytes(file.size || 0),
       category: categoryLabel,
       maxSize: formatBytes(uploadMaxBytesFor(fileType, limits)),
+      // File names are user text and the info banner renders them as text,
+      // so i18next escaping would only show entities (a&amp;b) instead of
+      // the literal name.
+      interpolation: { escapeValue: false },
     }
   );
 };
