@@ -158,6 +158,9 @@ describe('plan change + cancel', () => {
     f.routes.set('POST /v1/billing/subscriptions/I-ABC/revise', () => ({ body: { links: [] } }));
     expect(await adapter.changePlan(req)).toEqual({ kind: 'pending', tier: 'STARTER' });
     expect(await adapter.changePlan({ ...req, direction: 'upgrade' })).toEqual({ kind: 'applied' });
+    f.routes.set('GET /v1/catalogs/products', () => ({ body: { products: [{ id: 'PROD-P', name: 'Postmill PRO' }] } }));
+    f.routes.set('GET /v1/billing/plans', () => ({ body: { plans: [{ id: 'P-P', name: 'Postmill PRO MONTHLY 29.00 USD' }] } }));
+    expect(await adapter.changePlan({ ...req, plan: PLAN, direction: 'undo' })).toEqual({ kind: 'applied' });
   });
 
   it('never cancels blind: a live subscription without a next billing time is refused, a never-active one tears down now', async () => {

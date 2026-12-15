@@ -19,6 +19,7 @@ const {
     isLifetime: false,
     checkoutMode: 'embedded',
     manageUrl: null as string | null,
+    pendingTier: null as string | null,
   },
   mockTranslations: {} as Record<string, string>,
 }));
@@ -44,7 +45,7 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
     data: {
       id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
       totalChannels: 10, isLifetime: mockState.isLifetime, cancelAt: mockState.cancelAt,
-      provider: mockState.provider,
+      provider: mockState.provider, pendingTier: mockState.pendingTier,
     },
     isLoading: false,
   }),
@@ -57,7 +58,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
     data: { org: { checkoutMode: mockState.checkoutMode, manageUrl: mockState.manageUrl, capabilities: {
-      periodEndCancel: true, planChange: false, addons: mockState.addons,
+      periodEndCancel: true, planChange: true, addons: mockState.addons,
     } } },
   }),
 }));
@@ -75,6 +76,8 @@ beforeEach(() => {
   mockState.isLifetime = false;
   mockState.checkoutMode = 'embedded';
   mockState.manageUrl = null;
+  mockState.pendingTier = null;
+  mockRefresh.mockResolvedValue([{ pendingTier: null }, undefined]);
   for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
@@ -257,5 +260,33 @@ describe('SubscriptionPanel cancellation actions', () => {
     expect(mockOpenFeedback).toHaveBeenCalledWith('feedback');
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/cancel', expect.anything());
     expect(mockReplace).toHaveBeenCalledWith('/settings/subscription');
+  });
+});
+
+describe('SubscriptionPanel pending downgrade undo', () => {
+  it('undoes at the provider, refreshes, and only then reports success', async () => {
+    mockState.pendingTier = 'PRO';
+    mockFetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) });
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/billing/change-plan', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ tier: 'TEAM' }),
+    })));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+    expect(mockToast).toHaveBeenCalledWith('Pending change cleared', 'success');
+  });
+
+  it('does not report success when the refreshed subscription still has a pending tier', async () => {
+    mockState.pendingTier = 'PRO';
+    mockRefresh.mockResolvedValue([{ pendingTier: 'PRO' }, undefined]);
+    mockFetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) });
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to undo pending change', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith('Pending change cleared', 'success');
   });
 });
