@@ -777,6 +777,41 @@ describe('SocialCommentsService — controller-moved logic', () => {
         service.assignComment('org-1', 'user-1', 'post-1', 'comment-1', null),
       ).rejects.toThrow('Post not found');
     });
+
+    it('action-driven reply and like upserts do not opt in to restoring a pruned row', async () => {
+      const provider = {
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: 'new-comment',
+          parentPlatformCommentId: 'pc1',
+          author: { id: 'author-1', name: 'Author' },
+          content: 'reply',
+          createdAt: new Date().toISOString(),
+        }),
+        likeComment: vi.fn().mockResolvedValue({ liked: true, likeCount: 1 }),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi.fn().mockResolvedValue(undefined);
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'pc1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        content: 'hello',
+        platformCreatedAt: new Date(),
+      });
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply');
+      await service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true);
+
+      expect(repository.upsertComment).toHaveBeenCalledTimes(2);
+      for (const call of repository.upsertComment.mock.calls) {
+        expect(call).toHaveLength(1);
+        expect(call[1]).toBeUndefined();
+      }
+    });
   });
 
   describe('classifyPostComments', () => {
