@@ -139,7 +139,11 @@ interface TestSetup {
 function setup(
   adapters: MediaProviderAdapter[],
   enabledIdentifiers?: string[],
-  defaultsResolution?: { resolve: ReturnType<typeof vi.fn> },
+  defaultsResolution?: {
+    resolve: ReturnType<typeof vi.fn>;
+    candidates?: ReturnType<typeof vi.fn>;
+    resolveCategoryModel?: ReturnType<typeof vi.fn>;
+  },
   budget = new (BudgetService as never)(),
   storage?: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> },
   fileService?: { saveFile: ReturnType<typeof vi.fn> },
@@ -613,7 +617,14 @@ describe('AiMediaService', () => {
       const adapter = makeAdapter('kling', { video: true }, {
         videoOrientationApplies: applies,
       });
-      const { service, lifecycle } = setup([adapter]);
+      const defaultsResolution = {
+        resolve: vi.fn().mockResolvedValue(null),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video' ? [{ providerId: 'kling', version: 'v1' }] : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service, lifecycle } = setup([adapter], undefined, defaultsResolution);
 
       const result = await service.generateVideoResult('a sunset', {
         orgId: 'org-1',
