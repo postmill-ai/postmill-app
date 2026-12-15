@@ -10,11 +10,11 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
 import { useClickAway } from '@uidotdev/usehooks';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
-import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 dayjs.extend(relativeTime);
 dayjs.extend(localizedFormat);
@@ -113,7 +113,7 @@ export const NotificationRow: FC<{
         className="text-[11px] mt-[4px] opacity-60 font-normal"
         title={isWithin24h ? fullDate : undefined}
       >
-        {isWithin24h ? createdAt.fromNow() : fullDate}
+        {isWithin24h ? dayjsForLanguage(createdAt, language).fromNow() : fullDate}
       </div>
     </div>
   );

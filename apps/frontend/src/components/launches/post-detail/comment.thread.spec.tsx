@@ -20,8 +20,11 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('dayjs', () => {
   const fromNow = vi.fn(() => '2 days ago');
-  const dayjsMock = vi.fn(() => ({ fromNow })) as any;
+  const instance = { fromNow, locale: vi.fn() } as any;
+  instance.locale.mockReturnValue(instance);
+  const dayjsMock = vi.fn(() => instance) as any;
   dayjsMock.extend = vi.fn();
+  dayjsMock.locale = vi.fn();
   return { default: dayjsMock };
 });
 
