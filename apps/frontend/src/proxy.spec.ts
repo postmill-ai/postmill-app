@@ -6,8 +6,9 @@ const internalFetchMock = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/helpers/utils/internal.fetch', () => ({
   internalFetch: internalFetchMock,
 }));
-
 import { proxy } from './proxy';
+
+const mockedInternalFetch = internalFetchMock;
 
 const savedEnv = { ...process.env };
 
@@ -17,6 +18,7 @@ beforeEach(() => {
   internalFetchMock.mockResolvedValue({
     json: async () => ({ id: 'org-9' }),
   });
+  process.env.FRONTEND_URL = 'https://app.example.com';
 });
 
 afterEach(() => {
@@ -370,5 +372,94 @@ describe('proxy invite join', () => {
     expect(location.pathname).toBe('/');
     expect(location.searchParams.get('added')).toBe('true');
     expect(response.cookies.get('showorg')?.value).toBe('org-9');
+  });
+});
+
+describe('proxy NOT_SECURED cookie hardening', () => {
+  const setEnv = (nodeEnv: string, notSecured: string) => {
+    process.env.NODE_ENV = nodeEnv;
+    process.env.NOT_SECURED = notSecured;
+  };
+
+  it('keeps Secure/HttpOnly on the logout cookie in production even when NOT_SECURED is set', async () => {
+    setEnv('production', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth/logout')
+    );
+    const cookie = response.cookies.get('auth');
+
+    expect(cookie?.secure).toBe(true);
+    expect(cookie?.httpOnly).toBe(true);
+  });
+
+  it('relaxes the logout cookie only in development with NOT_SECURED', async () => {
+    setEnv('development', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth/logout')
+    );
+    const cookie = response.cookies.get('auth');
+
+    expect(cookie?.secure).toBeFalsy();
+    expect(cookie?.httpOnly).toBeFalsy();
+  });
+
+  it('keeps Secure/HttpOnly on the invite org cookie in production even when NOT_SECURED is set', async () => {
+    setEnv('production', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth?org=invite-org')
+    );
+    const cookie = response.cookies.get('org');
+
+    expect(cookie?.secure).toBe(true);
+    expect(cookie?.httpOnly).toBe(true);
+  });
+
+  it('relaxes the invite org cookie only in development with NOT_SECURED', async () => {
+    setEnv('development', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth?org=invite-org')
+    );
+    const cookie = response.cookies.get('org');
+
+    expect(cookie?.secure).toBeFalsy();
+    expect(cookie?.httpOnly).toBeFalsy();
+  });
+
+  it('keeps Secure/HttpOnly on the showorg cookie in production even when NOT_SECURED is set', async () => {
+    setEnv('production', 'true');
+    mockedInternalFetch.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'org-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const request = new NextRequest(
+      'https://app.example.com/dashboard?org=invite-org'
+    );
+    request.cookies.set('auth', 'session');
+    const response = await proxy(request);
+    const cookie = response.cookies.get('showorg');
+
+    expect(cookie?.secure).toBe(true);
+    expect(cookie?.httpOnly).toBe(true);
+  });
+
+  it('relaxes the showorg cookie only in development with NOT_SECURED', async () => {
+    setEnv('development', 'true');
+    mockedInternalFetch.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'org-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const request = new NextRequest(
+      'https://app.example.com/dashboard?org=invite-org'
+    );
+    request.cookies.set('auth', 'session');
+    const response = await proxy(request);
+    const cookie = response.cookies.get('showorg');
+
+    expect(cookie?.secure).toBeFalsy();
+    expect(cookie?.httpOnly).toBeFalsy();
   });
 });

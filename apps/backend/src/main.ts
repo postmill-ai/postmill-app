@@ -26,6 +26,7 @@ import { HttpExceptionFilter } from '@postmill-ai/nestjs-libraries/services/exce
 import { ConfigurationChecker } from '@postmill-ai/helpers/configuration/configuration.checker';
 import { startMcp } from '@postmill-ai/nestjs-libraries/chat/start.mcp';
 import { isDev } from '@postmill-ai/helpers/utils/is.dev';
+import { shouldFailFastOnFatalConfiguration } from '@postmill-ai/helpers/utils/not.secured';
 import { CollaborationGateway } from './services/collaboration/collaboration.gateway';
 import { AiDesignerGateway } from './api/gateways/ai-designer.gateway';
 import { createGracefulShutdown } from './services/graceful-shutdown';
@@ -238,11 +239,10 @@ function checkConfiguration() {
   checker.check();
 
   // Fail-fast (A1): refuse to boot on a fatal-missing secret in production, or anywhere
-  // CONFIG_CHECK_STRICT is set. NOT_SECURED (the universal dev toggle) bypasses the exit.
+  // CONFIG_CHECK_STRICT is set. NOT_SECURED never bypasses the exit, so a stray
+  // production NOT_SECURED cannot make a broken deployment listen.
   if (checker.hasFatalIssues()) {
-    const failFast =
-      !!process.env.CONFIG_CHECK_STRICT ||
-      (process.env.NODE_ENV === 'production' && !process.env.NOT_SECURED);
+    const failFast = shouldFailFastOnFatalConfiguration(process.env);
 
     for (const issue of checker.getFatalIssues()) {
       Logger.error(issue, 'Fatal configuration issue');
@@ -252,7 +252,7 @@ function checkConfiguration() {
       Logger.error(
         'Refusing to start: ' +
           checker.getFatalIssues().length +
-          ' fatal configuration issue(s). Fix them or set NOT_SECURED for local dev.'
+          ' fatal configuration issue(s). Fix them; NOT_SECURED does not bypass this check.'
       );
       process.exit(1);
     }
