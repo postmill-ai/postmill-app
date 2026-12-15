@@ -405,6 +405,25 @@ export class NotificationService {
     });
   }
 
+  async notifyPostPublishOutcomeUnknown(
+    orgId: string,
+    integrationName: string,
+    postId: string,
+    errMessage?: string
+  ) {
+    const detail = errMessage ? ` ${errMessage}` : '';
+    await this.notify({
+      orgId,
+      category: 'post_failed',
+      title: 'Post publish status needs verification',
+      message:
+        `The publish outcome for your post on ${integrationName} is unknown. ` +
+        `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
+      metadata: { postId, integrationName, errMessage },
+      channels: { email: true, push: true, inApp: true },
+    });
+  }
+
   async notifyPostPublished(
     orgId: string,
     integrationName: string,
