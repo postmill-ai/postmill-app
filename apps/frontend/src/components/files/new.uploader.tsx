@@ -11,7 +11,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { uniqBy } from 'lodash';
+import { collectTransloaditSaves } from './transloadit-results';
 import {
   checkUploadLimit,
   UPLOAD_ALLOWED_MIME_TYPES,
@@ -510,39 +510,9 @@ export function useUppyUploader(props: {
           );
           return;
         }
-        // The uploader stamps the folder that was open when each file was
-        // added onto its metadata. Transloadit echoes it back per result, so
-        // use that rather than the folder that happens to be open when the
-        // batch completes.
-        const currentFolderId = folderIdRef.current || undefined;
-        const toSave = uniqBy<{
-          name: string;
-          originalName: string;
-          path: string;
-          order: number;
-          folderId?: string;
-        }>(
-          // @ts-ignore
-          Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => {
-              const metaFolderId = item.user_meta?.folderId;
-              return {
-                name: item.url.split('/').pop(),
-                originalName: item.name || '',
-                path: item.url,
-                // Transloadit documents `user_meta` as optional: a derived
-                // result may omit it or send an empty object. Read it
-                // defensively so one unannotated result cannot reject the whole
-                // completion before the other rows are saved.
-                order: +(item.user_meta?.addedOrder ?? 0),
-                folderId:
-                  typeof metaFolderId === 'string'
-                    ? metaFolderId || undefined
-                    : currentFolderId,
-              };
-            });
-          }),
-          (item) => item.name
+        const toSave = collectTransloaditSaves(
+          allRes,
+          folderIdRef.current || undefined
         );
 
         // Each result is saved on its own. A handled refusal (a 402 whose
