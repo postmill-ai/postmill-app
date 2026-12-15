@@ -50,12 +50,17 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   incompatible with Node's built-in undici (comment :93-98).
 - **Channel-aware provider transports** (`SocialAbstract.fetch` in
   `@postmill-ai/provider-kernel`) apply the SSRF-safe dispatcher plus per-channel
-  VPN egress, but by default do not require HTTPS or re-validate redirect hops. A
-  user-influenced URL routed through that transport (e.g. Bluesky post image/video
-  downloads) must first pass `isSafePublicHttpsUrl` (exported by the kernel) and
-  set `validateRedirects` so every manually followed hop is validated through the
-  same channel dispatcher and strips credential headers when a hop leaves the
-  original origin. `safeFetch` remains the requirement for other user URLs.
+  VPN egress. When a VPN dispatcher is active the transport **always** follows
+  redirects manually and re-validates every hop with `isSafePublicHttpsUrl`
+  (even without `validateRedirects`): the proxy resolves the destination, so the
+  connect-time DNS pin does not apply. `buildVpnDispatcher` additionally resolves
+  and pins both the proxy host and the request destination through the same
+  `isBlockedIp` gate before the proxy's CONNECT/SOCKS destination step, so a
+  private, loopback, link-local, or disallowed resolved destination fails closed.
+  A user-influenced URL routed through that transport (e.g. Bluesky post
+  image/video downloads) must still first pass `isSafePublicHttpsUrl` (exported by
+  the kernel) and set `validateRedirects`; `safeFetch` remains the requirement for
+  other user URLs.
 - IPv6 literals are normalized before classification: IPv4-mapped (`::ffff:0:0/96`,
   including the hexadecimal spelling WHATWG URL normalization produces),
   IPv4-compatible (`::/96`), IPv4-translated (`::ffff:0:0:0/96`), 6to4
