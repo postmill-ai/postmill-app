@@ -8579,5 +8579,9 @@
   "transcript_empty": "Konuşma algılanmadı",
   "telegram_bot_webhook_conflict": "Bu bot zaten başka bir çalışma alanında veya dağıtımda sohbet mesajları alıyor. Telegram bir botun ya sohbet güncellemelerini almasına ya da bir kanala gönderi paylaşmasına izin verir, ikisine birden değil. Bu kanal için @BotFather ile ayrı bir bot oluşturun.",
   "telegram_bot_in_use_by_channel": "Bu bot zaten başka bir çalışma alanında veya dağıtımda gönderi kanalı olarak bağlı. Sohbetin kendi botuna ihtiyacı var. Sohbet için @BotFather ile ayrı bir bot oluşturun.",
-  "telegram_bot_in_use_by_comms": "Bu bot zaten bu çalışma alanında veya başka bir çalışma alanında sohbet mesajları alıyor. Bu kanalın kendi botuna ihtiyacı var. Bu kanal için @BotFather ile ayrı bir bot oluşturun."
+  "telegram_bot_in_use_by_comms": "Bu bot zaten bu çalışma alanında veya başka bir çalışma alanında sohbet mesajları alıyor. Bu kanalın kendi botuna ihtiyacı var. Bu kanal için @BotFather ile ayrı bir bot oluşturun.",
+  "failed_to_invite_member": "Üye davet edilemedi",
+  "failed_to_save_description": "Açıklama kaydedilemedi",
+  "failed_to_add_tag": "Etiket eklenemedi",
+  "failed_to_remove_tag": "Etiket kaldırılamadı"
 }
