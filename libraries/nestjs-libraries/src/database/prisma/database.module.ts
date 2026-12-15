@@ -321,34 +321,34 @@ import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/pris
         backfill: BackfillService,
         featured: FeaturedProviderSeeder,
         designTemplates: DesignTemplateSeeder,
-      ) =>
-        startDatabaseSeedOnInit({
-          rbac: seeder,
-          backfill,
-          featured,
-          designTemplates,
-        }) !== false,
-      inject: [RbacSeeder, BackfillService, FeaturedProviderSeeder, DesignTemplateSeeder],
-    },
-    {
-      // Dev-only demo fixtures. Opt-in via DEV_SEED_DEMO=true (and NODE_ENV=
-      // development — DemoSeeder hard-gates on this too). Ledger-idempotent, so
-      // it seeds once; set DEV_SEED_DEMO_RESET=true to wipe + reseed. Never runs
-      // in prod. Runs after RBAC/backfill so the target org's roles exist.
-      provide: 'DEMO_SEED_ON_INIT',
-      useFactory: (demo: DemoSeeder) => {
-        if (
+        demo: DemoSeeder,
+      ) => {
+        // Dev-only demo fixtures. Opt-in via DEV_SEED_DEMO=true (and NODE_ENV=
+        // development — DemoSeeder hard-gates on this too). Ledger-idempotent,
+        // so it seeds once; set DEV_SEED_DEMO_RESET=true to wipe + reseed.
+        // Never runs in prod. It runs as part of the seed orchestration so the
+        // system roles the RBAC step seeds exist before its memberships are
+        // written; a standalone provider would race the RBAC seed.
+        const demoSeedEnabled =
           process.env.NODE_ENV === 'development' &&
-          process.env.DEV_SEED_DEMO === 'true'
-        ) {
-          demo.seed().catch((e: unknown) => {
-            const msg = e instanceof Error ? e.message : String(e);
-            new Logger('DatabaseModule').error(`Demo seed failed: ${msg}`);
-          });
-        }
-        return true;
+          process.env.DEV_SEED_DEMO === 'true';
+        return (
+          startDatabaseSeedOnInit({
+            rbac: seeder,
+            backfill,
+            featured,
+            designTemplates,
+            demo: demoSeedEnabled ? demo : undefined,
+          }) !== false
+        );
       },
-      inject: [DemoSeeder],
+      inject: [
+        RbacSeeder,
+        BackfillService,
+        FeaturedProviderSeeder,
+        DesignTemplateSeeder,
+        DemoSeeder,
+      ],
     },
   ],
   get exports() {
