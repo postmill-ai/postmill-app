@@ -527,7 +527,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   matched case-insensitively (`isSensitiveField`) because Sentry stores Node's lowercased
   header names, and covers `authorization`, `x-csrf-token`, `x-api-key`,
   `proxy-authorization`, `set-cookie` and `client_secret`; the `referer` header URL is
-  query-scrubbed too; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
+  query-scrubbed too, and `scrubUrl` also redacts the token path segment of
+  `/auth/activate/<jwt>` and `/auth/forgot/<token>` in every URL it scrubs, including that
+  `referer`; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
   credential names) redacts secrets in `request.url`, `query_string` (string, object and
   tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
   `CREDENTIAL_PATH_PATTERNS` redacts credentials carried in the path itself (MCP
@@ -536,6 +538,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `event.transaction`, transaction `contexts.trace.data` (`url`, `url.full`, `url.path`,
   `http.url`, `http.target`, `http.route`), span descriptions and span data, breadcrumb
   URLs and messages, plus any Postmill token prefix in a path;
+  handshake request bodies are narrower: `code`/`state` are scrubbed only when the
+  event route is an OAuth handshake or the account activation submission
+  (`/integrations/social*`, `/integrations/(public/)provider/*/connect`,
+  `/auth/oauth*`, `/oauth/*`, the comms/shortlink OAuth callbacks and
+  `/auth/activate`), so a generic `code` on any other route is kept;
   `scrubLog` applies the same text and attribute scrubbing to Sentry Logs, which bypass
   `beforeSend`; `user.email`/`user.username` are always `[REDACTED]`; Inngest request
   bodies are dropped.

@@ -121,6 +121,166 @@ describe('shared Sentry scrubber', () => {
     });
   });
 
+  it.each([
+    '/integrations/social/x/connect',
+    '/integrations/social-connect/x',
+    '/integrations/provider/x/connect',
+    '/integrations/public/provider/x/connect',
+    '/auth/oauth/x',
+    '/auth/oauth/x/exists',
+    '/auth/oauth-mobile-callback',
+    '/oauth/authorize',
+    '/oauth/token',
+    '/settings/comms/oauth/slack/callback',
+    '/settings/shortlinks/config/bitly/oauth/callback',
+  ])('redacts code and state from the OAuth request body on %s', (url) => {
+    const event = scrubEvent({
+      request: {
+        url,
+        data: JSON.stringify({
+          code: 'oauth-code',
+          state: 'oauth-state',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('oauth-code');
+    expect(event.request.data).not.toContain('oauth-state');
+  });
+
+  it.each([
+    '/auth/activate',
+    'https://app.example.test/api/auth/activate',
+  ])('redacts the account activation code on %s', (url) => {
+    const event = scrubEvent({
+      request: {
+        url,
+        data: JSON.stringify({
+          code: 'activation-token',
+          datafast_visitor_id: 'visitor-1',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      datafast_visitor_id: 'visitor-1',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('activation-token');
+  });
+
+  it('redacts the password-reset token on /auth/forgot-return', () => {
+    const event = scrubEvent({
+      request: {
+        url: '/auth/forgot-return',
+        data: JSON.stringify({ token: 'reset-token', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      token: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('reset-token');
+  });
+
+  it('redacts the activation and reset tokens in link paths', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/auth/activate/activation-jwt',
+        headers: {
+          referer: 'https://app.example.test/auth/forgot/reset-token?x=1',
+        },
+      },
+    });
+    const breadcrumb = scrubBreadcrumb({
+      data: {
+        from: '/auth/forgot/reset-token',
+        to: '/auth/activate/activation-jwt',
+      },
+    });
+
+    expect(event.request.url).toBe(
+      'https://app.example.test/auth/activate/[REDACTED]'
+    );
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/auth/forgot/[REDACTED]?x=1'
+    );
+    expect(breadcrumb.data).toEqual({
+      from: '/auth/forgot/[REDACTED]',
+      to: '/auth/activate/[REDACTED]',
+    });
+    expect(scrubUrl('https://app.example.test/api/auth/forgot-return')).toBe(
+      'https://app.example.test/api/auth/forgot-return'
+    );
+    expect(JSON.stringify(event)).not.toContain('activation-jwt');
+    expect(JSON.stringify(event)).not.toContain('reset-token');
+    expect(JSON.stringify(breadcrumb)).not.toContain('activation-jwt');
+    expect(JSON.stringify(breadcrumb)).not.toContain('reset-token');
+  });
+
+  it('keeps a body field named code on non-OAuth routes', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/integrations/provider/x/settings?keep=visible',
+        data: JSON.stringify({ code: 'validation_error', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: 'validation_error',
+      keep: 'visible',
+    });
+  });
+
+  it('redacts OAuth body fields in absolute URLs and object bodies', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/api/integrations/social/x/connect?keep=visible',
+        data: {
+          code: 'oauth-code',
+          state: 'oauth-state',
+          nested: { code: 'nested-oauth-code', keep: 'visible' },
+        },
+      },
+    });
+
+    expect(event.request.data).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      nested: { code: '[REDACTED]', keep: 'visible' },
+    });
+    expect(JSON.stringify(event)).not.toContain('oauth-code');
+    expect(JSON.stringify(event)).not.toContain('oauth-state');
+  });
+
+  it('keeps code in extra and breadcrumb bodies on OAuth routes', () => {
+    const event = scrubEvent({
+      request: { url: '/integrations/social/x/connect' },
+      extra: { code: 'provider_error_code', state: 'machine-state' },
+    });
+    const breadcrumb = scrubBreadcrumb({
+      data: { code: 'provider_error_code', state: 'machine-state' },
+    });
+
+    expect(event.extra).toEqual({
+      code: 'provider_error_code',
+      state: 'machine-state',
+    });
+    expect(breadcrumb.data).toEqual({
+      code: 'provider_error_code',
+      state: 'machine-state',
+    });
+  });
+
   it('redacts user email and username', () => {
     const event = scrubEvent({
       user: { id: '42', email: 'person@example.test', username: 'person' },
