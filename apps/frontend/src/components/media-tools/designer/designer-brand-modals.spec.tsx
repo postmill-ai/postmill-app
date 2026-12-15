@@ -467,4 +467,51 @@ describe('Designer app-root behavior', () => {
       }
     );
   });
+
+  describe('move-to-folder messages', () => {
+    const RATE_LIMITED = 'Too many requests. Please slow down and try again in a moment.';
+    const jsonResponse = (body: unknown, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    });
+    const folder = {
+      id: 'folder-1', name: 'Campaigns', parentId: null, children: [],
+      _count: { files: 2, designs: 1, children: 0 },
+    };
+
+    const moveToCampaigns = async (putResponse: () => Promise<unknown>) => {
+      renderDesigner();
+      const store = mocks.store!;
+      act(() => store.getState().loadDesign(store.getState().doc, 'design-1', 'My design'));
+      mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url === '/files/folders') return jsonResponse([folder]);
+        if (url === '/media/designs/design-1' && init?.method === 'PUT') return putResponse();
+        return jsonResponse([]);
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Move to folder' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Campaigns 3/ }));
+    };
+
+    it('replaces the throttled move body with the rate-limit notice', async () => {
+      await moveToCampaigns(async () => jsonResponse(
+        { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+        429
+      ));
+
+      await waitFor(() => expect(mocks.toastShow).toHaveBeenCalledWith(RATE_LIMITED, 'warning'));
+      expect(mocks.toastShow).not.toHaveBeenCalledWith(
+        expect.stringContaining('ThrottlerException'),
+        expect.anything()
+      );
+    });
+
+    it('still surfaces a specific move failure reason', async () => {
+      await moveToCampaigns(async () => jsonResponse({ message: 'Folder is full' }, 409));
+
+      await waitFor(() => expect(mocks.toastShow).toHaveBeenCalledWith('Folder is full', 'warning'));
+    });
+  });
 });
