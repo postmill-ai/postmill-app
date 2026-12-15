@@ -262,7 +262,13 @@ export const PostsTab: FC<PostsTabProps> = ({
           </button>
           {showMetrics && (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setShowMetrics(false)} />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden="true"
+                className="fixed inset-0 z-40 cursor-default"
+                onClick={() => setShowMetrics(false)}
+              />
               <div className="absolute right-0 top-full mt-[4px] z-50 bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg overflow-hidden min-w-[200px] max-h-[320px] overflow-y-auto">
                 {METRICS_LIST.map((m) => {
                   const checked = selectedColumns.includes(m.key);
