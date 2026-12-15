@@ -9,6 +9,7 @@ dayjs.extend(utc);
 const fetchMock = vi.fn();
 const showMock = vi.fn();
 const pushMock = vi.fn();
+const openModalMock = vi.fn();
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
@@ -24,16 +25,16 @@ vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   useCalendar: () => ({ integrations: [], reloadCalendarView: vi.fn() }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ closeAll: vi.fn(), openModal: vi.fn() }),
+  useModals: () => ({ closeAll: vi.fn(), openModal: openModalMock }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ tier: { ai: true } }),
+  useUser: () => ({ tier: { ai: true, mcp: true } }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, def: string) => def,
 }));
 
-import { GeneratorPopup } from './generator';
+import { GeneratorComponent, GeneratorPopup } from './generator';
 
 // A ReadableStream-like reader that emits the given NDJSON lines then closes.
 function makeReader(lines: string[]) {
@@ -58,6 +59,28 @@ async function submit() {
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
   fireEvent.click(button);
 }
+
+describe('Generator trigger', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('is a focusable button that opens the Generator', () => {
+    render(<GeneratorComponent />);
+
+    const trigger = screen.getByRole('button', { name: 'Generate Posts' });
+    expect(trigger).toBeInstanceOf(HTMLButtonElement);
+    expect((trigger as HTMLButtonElement).type).toBe('button');
+
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    expect(openModalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Generate Posts' })
+    );
+  });
+});
 
 describe('Generator wizard (1.3 — no infinite hang on error)', () => {
   beforeEach(() => {
