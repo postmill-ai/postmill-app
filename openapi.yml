@@ -4954,6 +4954,26 @@ paths:
           description: ""
       tags:
         - Notifications
+  /notifications/upload-complete:
+    post:
+      operationId: NotificationsController_uploadComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadCompleteNotificationDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        Record a finished upload as a persistent, per-user notification. The
+        uploader is the only recipient: this is their activity, not an org event.
+        Folder ids are resolved through the org-scoped files service, so a caller
+        can never attach someone else's folder name to their notice.
+      tags:
+        - Notifications
   /notifications/preferences:
     get:
       operationId: NotificationsController_getPreferences
@@ -13433,6 +13453,30 @@ components:
           maximum: 1000
       required:
         - count
+    UploadCompleteDestinationDto:
+      type: object
+      properties:
+        folderId:
+          type: string
+          description: Null/absent when the batch was filed at the library root (All Files).
+          maxLength: 64
+        fileCount:
+          type: number
+          minimum: 1
+          maximum: 10000
+      required:
+        - fileCount
+    UploadCompleteNotificationDto:
+      type: object
+      properties:
+        destinations:
+          minItems: 1
+          maxItems: 20
+          type: array
+          items:
+            $ref: "#/components/schemas/UploadCompleteDestinationDto"
+      required:
+        - destinations
     ChannelTogglesDto:
       type: object
       properties:
