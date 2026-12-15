@@ -397,11 +397,22 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     textToVideo?: string;
     imageToVideo?: string;
     videoToVideo?: string;
+    orientationApplied?: boolean;
   } = {}) => {
+    const applied = overrides.orientationApplied ?? true;
     const aiDefaults = {
-      textToVideo: vi.fn().mockResolvedValue(overrides.textToVideo ?? 'job-tts'),
-      imageToVideo: vi.fn().mockResolvedValue(overrides.imageToVideo ?? 'job-i2v'),
-      videoToVideo: vi.fn().mockResolvedValue(overrides.videoToVideo ?? 'job-v2v'),
+      textToVideoResult: vi.fn().mockResolvedValue({
+        artifact: overrides.textToVideo ?? 'job-tts',
+        orientationApplied: applied,
+      }),
+      imageToVideoResult: vi.fn().mockResolvedValue({
+        artifact: overrides.imageToVideo ?? 'job-i2v',
+        orientationApplied: applied,
+      }),
+      videoToVideoResult: vi.fn().mockResolvedValue({
+        artifact: overrides.videoToVideo ?? 'job-v2v',
+        orientationApplied: applied,
+      }),
     };
     const aiMediaService = {};
     const campaignsService = {};
@@ -430,8 +441,15 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null, // never a URL while pending
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat');
+    expect(aiDefaults.textToVideoResult).toHaveBeenCalledWith(
+      'org-1',
+      'a cat',
+      {
+        orientation: 'vertical',
+      },
+    );
   });
 
   it('COMPLETED: synchronous URL fallback returns artifactUrl=URL, status=completed, null id', async () => {
@@ -447,6 +465,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: 'https://cdn/fallback.png',
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
   });
 
@@ -463,11 +482,13 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
+    expect(aiDefaults.imageToVideoResult).toHaveBeenCalledWith(
       'org-1',
       'a cat',
       'https://cdn/frame.png',
+      { orientation: 'vertical' },
     );
   });
 
@@ -484,11 +505,13 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
+    expect(aiDefaults.imageToVideoResult).toHaveBeenCalledWith(
       'org-1',
       'a cat',
       'https://cdn/frame.png',
+      { orientation: 'vertical' },
     );
   });
 
@@ -502,9 +525,9 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       }),
     ).rejects.toThrow(expect.objectContaining({ status: 400 }));
 
-    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
-    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
-    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
   });
 
   it('rejects video-to-video without a videoUrl before invoking any provider', async () => {
@@ -517,9 +540,9 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       }),
     ).rejects.toThrow(expect.objectContaining({ status: 400 }));
 
-    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
-    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
-    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
   });
 
   it('treats a whitespace-only source URL as missing', async () => {
@@ -531,7 +554,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
         customParams: { prompt: 'Animate this', imageUrl: '   ' },
       }),
     ).rejects.toThrow(expect.objectContaining({ status: 400 }));
-    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
   });
 
   it('routes videoUrl to video-to-video (pending contract)', async () => {
@@ -547,12 +570,42 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.videoToVideo).toHaveBeenCalledWith(
+    expect(aiDefaults.videoToVideoResult).toHaveBeenCalledWith(
       'org-1',
       'make it cinematic',
       'https://cdn/src.mp4',
+      { orientation: 'horizontal' },
     );
+  });
+
+  it('forwards vertical and horizontal as distinct downstream orientations', async () => {
+    const { ctrl, aiDefaults } = make();
+    const run = (output: 'vertical' | 'horizontal') =>
+      ctrl.generateVideo(org, {
+        type: 'text-to-video',
+        output,
+        customParams: { prompt: 'a cat' },
+      });
+
+    await run('vertical');
+    await run('horizontal');
+
+    expect(aiDefaults.textToVideoResult.mock.calls).toEqual([
+      ['org-1', 'a cat', { orientation: 'vertical' }],
+      ['org-1', 'a cat', { orientation: 'horizontal' }],
+    ]);
+  });
+
+  it('reports outputOrientationApplied=false when the provider cannot set the frame', async () => {
+    const { ctrl } = make({ orientationApplied: false });
+    const res = await ctrl.generateVideo(org, {
+      type: 'image-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'avatar', imageUrl: 'https://cdn/frame.png' },
+    });
+    expect(res.outputOrientationApplied).toBe(false);
   });
 
   // The API-key-reachable poll route for the async job above — same contract.
@@ -580,6 +633,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: 'mock-video',
       error: null,
+      outputOrientationApplied: null,
     });
   });
 
@@ -613,6 +667,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: 'https://cdn/out.mp4',
       provider: 'mock-video',
       error: null,
+      outputOrientationApplied: null,
     });
   });
 
@@ -643,24 +698,48 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     await expect(ctrl.getGenerateVideoJob(org, 'job-x')).rejects.toThrow();
   });
 
-  it('rejects an unsupported type with a 400 before invoking any provider', async () => {
-    const { ctrl, aiDefaults } = make();
-    await expect(
-      ctrl.generateVideo(org, {
-        type: 'text-to-vidoe',
-        output: 'vertical',
-        customParams: { prompt: 'Launch announcement' },
-      } as any),
-    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
-
-    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
-    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
-    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  it('POLL returns the recorded orientation decision', async () => {
+    const { ctrl } = makePoll({
+      id: 'job-123',
+      status: 'completed',
+      artifactUrl: 'https://cdn/out.mp4',
+      provider: 'mock-video',
+      error: null,
+      organizationId: 'org-1',
+      inputJson: JSON.stringify({
+        orientation: 'vertical',
+        orientationApplied: false,
+      }),
+    });
+    const res = await ctrl.getGenerateVideoJob(org, 'job-123');
+    expect(res.outputOrientationApplied).toBe(false);
   });
+
+  it.each([
+    ['prompt only', { prompt: 'Launch announcement' }],
+    ['imageUrl', { prompt: 'Launch announcement', imageUrl: 'https://cdn/frame.png' }],
+    ['videoUrl', { prompt: 'Launch announcement', videoUrl: 'https://cdn/source.mp4' }],
+  ])(
+    'rejects an unsupported type with a 400 before invoking any provider (%s)',
+    async (_label, customParams) => {
+      const { ctrl, aiDefaults } = make();
+      await expect(
+        ctrl.generateVideo(org, {
+          type: 'text-to-vidoe',
+          output: 'vertical',
+          customParams,
+        } as any),
+      ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+      expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+      expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+      expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
+    },
+  );
 
   it('maps DefaultNotConfiguredError to a 409 conflict', async () => {
     const { ctrl, aiDefaults } = make();
-    aiDefaults.textToVideo.mockRejectedValueOnce(
+    aiDefaults.textToVideoResult.mockRejectedValueOnce(
       new DefaultNotConfiguredError('text-to-video'),
     );
     await expect(

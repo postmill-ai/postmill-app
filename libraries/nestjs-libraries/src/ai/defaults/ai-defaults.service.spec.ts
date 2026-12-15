@@ -31,6 +31,7 @@ describe('AiDefaultsService', () => {
   const mockMediaService = {
     generateImage: vi.fn(),
     generateVideo: vi.fn(),
+    generateVideoResult: vi.fn(),
     textToSpeech: vi.fn(),
     generateAudio: vi.fn(),
     upscaleImage: vi.fn(),
@@ -250,28 +251,85 @@ describe('AiDefaultsService', () => {
       });
     });
 
-    it('textToVideo delegates to generateVideo', async () => {
-      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+    it('textToVideo delegates to generateVideoResult and returns the artifact', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: null,
+      });
       await service.textToVideo('org-1', 'prompt');
-      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', { orgId: 'org-1' });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+      });
     });
 
+    it.each(['vertical', 'horizontal'] as const)(
+      'textToVideo forwards the %s orientation',
+      async (orientation) => {
+        vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+        await service.textToVideo('org-1', 'prompt', { orientation });
+        expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+          orgId: 'org-1',
+          orientation,
+        });
+      },
+    );
+
     it('imageToVideo passes sourceUrl', async () => {
-      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
       await service.imageToVideo('org-1', 'prompt', 'https://img');
-      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://img',
       });
     });
 
+    it('imageToVideo forwards the requested orientation', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+      await service.imageToVideo('org-1', 'prompt', 'https://img', {
+        orientation: 'horizontal',
+      });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://img',
+        orientation: 'horizontal',
+      });
+    });
+
     it('videoToVideo passes category video-to-video so resolver prefers it over image-to-video', async () => {
-      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
       await service.videoToVideo('org-1', 'prompt', 'https://video');
-      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://video',
         category: 'video-to-video',
+      });
+    });
+
+    it('videoToVideo forwards the requested orientation', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+      await service.videoToVideo('org-1', 'prompt', 'https://video', {
+        orientation: 'vertical',
+      });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://video',
+        category: 'video-to-video',
+        orientation: 'vertical',
       });
     });
 
