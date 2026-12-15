@@ -141,6 +141,24 @@ describe('SocialCommentsService — controller-moved logic', () => {
         channelName: 'X',
       });
     });
+
+    it('reports unsupported while comment sync is paused for missing scopes', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue({
+        ...post,
+        integration: { ...post.integration, commentsRefreshNeeded: true },
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'X',
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: true, like: true },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('X');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: false,
+        channelName: 'X',
+      });
+    });
   });
 
   describe('reply dispatch capability', () => {
@@ -336,6 +354,33 @@ describe('SocialCommentsService — controller-moved logic', () => {
       const result = await service.getInbox('org-1', 'user-1', {});
 
       expect(result.comments[0].canLike).toBe(false);
+      expect(result.comments[0].canReply).toBe(false);
+    });
+
+    it('marks inbox comments unreplyable while comment sync is paused for missing scopes', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            post: {
+              id: 'post-1',
+              integration: {
+                name: 'Slack',
+                providerIdentifier: 'slack',
+                providerVersion: 'v1',
+                commentsRefreshNeeded: true,
+              },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
       expect(result.comments[0].canReply).toBe(false);
     });
   });
@@ -1365,6 +1410,21 @@ describe('SocialCommentsService — controller-moved logic', () => {
       await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
         canReply: true,
       });
+    });
+
+    it('disables replies while comment sync is paused for missing scopes', async () => {
+      post.integration.commentsRefreshNeeded = true;
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
+
+      try {
+        await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+          canReply: false,
+        });
+      } finally {
+        delete (post.integration as any).commentsRefreshNeeded;
+      }
     });
 
     it('rejects a reply request when the provider turns replies off', async () => {

@@ -392,7 +392,9 @@ export class SocialCommentsService {
     );
 
     return {
-      canReply: this._canReplyWithProvider(provider),
+      canReply:
+        !post.integration.commentsRefreshNeeded &&
+        this._canReplyWithProvider(provider),
       channelName: this._integrationManager.getSocialProviderName(
         post.integration.providerIdentifier,
         { provider, fallback: post.integration.name ?? undefined }
@@ -1193,8 +1195,13 @@ Return valid JSON matching the requested schema.`,
   private canReplyToComments(integration?: {
     providerIdentifier?: string;
     providerVersion?: string | null;
+    commentsRefreshNeeded?: boolean;
   } | null): boolean {
     if (!integration?.providerIdentifier) return false;
+    // Comment sync is paused until reconnect: hide reply actions on the
+    // surfaces that derive capability from the API, matching the endpoint
+    // guard in replyToComment/replyToPost.
+    if (integration.commentsRefreshNeeded) return false;
     const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
       integration.providerIdentifier,
       integration.providerVersion ?? undefined,
