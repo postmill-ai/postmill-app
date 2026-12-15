@@ -107,6 +107,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     !!existingData?.posts?.[0]?.state &&
     existingData.posts[0].state !== 'DRAFT';
   const [loading, setLoading] = useState(false);
+  const saveSent = useRef(false);
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
@@ -807,7 +808,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
-  const schedule = useCallback(
+  const submit = useCallback(
     (type: SubmitType) => async () => {
       // The footer sits outside the channel picker, so a submit click must not
       // silently discard the picker's uncommitted draft and save the previous
@@ -1080,6 +1081,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           if (!submitIdempotencyKey.current) {
             submitIdempotencyKey.current = makeId(20);
           }
+          saveSent.current = true;
           const res = await fetch(url, {
             method: 'POST',
             body: JSON.stringify(data),
@@ -1173,6 +1175,33 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       t,
       toaster,
     ]
+  );
+
+  const schedule = useCallback(
+    (type: SubmitType) => async () => {
+      // 3.8: claim the loading lock at the very top so a second click during the
+      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
+      setLoading(true);
+      saveSent.current = false;
+      try {
+        await submit(type)();
+      } catch {
+        if (saveSent.current) {
+          mutate();
+          toaster.show(
+            t(
+              'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+              'We are experiencing some difficulty, try to refresh the page'
+            ),
+            'warning'
+          );
+          return;
+        }
+        toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
+        setLoading(false);
+      }
+    },
+    [mutate, submit, t, toaster]
   );
 
   const renderTags = useCallback(
