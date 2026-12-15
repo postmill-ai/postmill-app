@@ -285,6 +285,7 @@ describe('useUppyUploader — Transloadit saves', () => {
     expect(onFileUploadSuccess).toHaveBeenCalledWith({
       id: 'id-saved.png',
       name: 'saved.png',
+      path: '/uploads/saved.png',
     });
     expect(toastShow).toHaveBeenCalledTimes(1);
     expect(toastShow.mock.calls[0][0]).toContain('missing.png');
@@ -362,6 +363,7 @@ describe('useUppyUploader — Transloadit saves', () => {
     expect(onFileUploadSuccess).toHaveBeenNthCalledWith(1, {
       id: 'id-first.png',
       name: 'first.png',
+      path: '/uploads/first.png',
     });
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
     expect(onUploadSuccess.mock.calls[0][0]).toEqual([
