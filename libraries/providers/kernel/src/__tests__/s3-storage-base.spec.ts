@@ -757,7 +757,11 @@ describe('makeS3StorageModule credential mapping', () => {
   const runtime = (credentials: Record<string, string>) =>
     ({
       credentials,
-      extras: { bucket: 'bucket', region: 'us-west-004' },
+      extras: {
+        bucket: 'bucket',
+        region: 'us-west-004',
+        endpoint: 'https://s3.us-west-004.backblazeb2.com',
+      },
       fetch: fetchStub,
       logger,
     }) as any;
