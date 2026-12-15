@@ -489,4 +489,21 @@ describe('Composer existing-data initialization', () => {
       )
     ).toBe(false);
   });
+
+  it.each([-3, 0])(
+    'loads a stored interval of %i days as no repeat',
+    async (intervalInDays) => {
+      renderComposer(intervalInDays);
+
+      await expectLoadedPost();
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
+
+  it('preserves a positive stored repeat interval', async () => {
+    renderComposer(7);
+
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
+  });
 });

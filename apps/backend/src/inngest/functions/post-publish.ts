@@ -600,13 +600,14 @@ const runPostPublish = (postActivity: PostActivity) =>
     // values) so the plug list's step ids stay identical to v1.6.0/release.
     // The send below is gated on a positive interval (KAN-635): a stored zero
     // or negative value publishes once and stops, like null.
-    const repeatPost = !post.intervalInDays
+    const intervalInDays = post.intervalInDays ?? 0;
+    const repeatPost = !intervalInDays
       ? []
       : [
           {
             type: 'repeat-post' as const,
             delay:
-              post.intervalInDays * 24 * 60 * 60 * 1000 -
+              intervalInDays * 24 * 60 * 60 * 1000 -
               (new Date().getTime() - startTime.getTime()),
           },
         ];
@@ -706,9 +707,9 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
       }
 
-      if (todo.type === 'repeat-post' && post.intervalInDays > 0) {
+      if (todo.type === 'repeat-post' && intervalInDays > 0) {
         const nextOccurrence = dayjs(currentOccurrenceDate).add(
-          post.intervalInDays,
+          intervalInDays,
           'day'
         );
         const nextOccurrenceDate = nextOccurrence.toISOString();

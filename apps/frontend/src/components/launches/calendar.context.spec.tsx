@@ -107,6 +107,9 @@ const Consumer = () => {
     <div>
       <span data-testid="timezone">{calendar.timezone}</span>
       <span data-testid="brand">{calendar.activeBrandId}</span>
+      <span data-testid="posts">
+        {calendar.posts.map((post) => post.id).join(',')}
+      </span>
       <span data-testid="undated-posts">
         {calendar.undatedPosts.map((post) => post.id).join(',')}
       </span>
@@ -320,4 +323,29 @@ describe('CalendarWeekProvider undated draft shared filters', () => {
       'higher,lower',
     );
   });
+});
+
+describe('CalendarWeekProvider recurring filter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([-3, 0])(
+    'excludes a stored interval of %i days and keeps positive intervals',
+    (intervalInDays) => {
+      mocks.posts = [
+        { id: 'nonpositive', intervalInDays, campaignId: null, tags: [] },
+        { id: 'positive', intervalInDays: 7, campaignId: null, tags: [] },
+      ];
+      render(
+        <CalendarWeekProvider integrations={[]}>
+          <Consumer />
+        </CalendarWeekProvider>
+      );
+
+      fireEvent.click(screen.getByText('Recurring only'));
+
+      expect(screen.getByTestId('posts').textContent).toBe('positive');
+    }
+  );
 });

@@ -682,7 +682,7 @@ export const CalendarWeekProvider: FC<{
 
     // Recurring only.
     if (recurringOnly) {
-      base = base.filter((post: any) => post.intervalInDays != null);
+      base = base.filter((post: any) => (post.intervalInDays ?? 0) > 0);
     }
 
     // Unread comments only.
