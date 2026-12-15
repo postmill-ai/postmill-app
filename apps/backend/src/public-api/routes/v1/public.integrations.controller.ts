@@ -105,6 +105,7 @@ import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/upd
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { TriggerIntegrationToolDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/trigger-integration-tool.dto';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 @ApiTags('Public API')
 @ApiSecurity('api-key')
@@ -921,7 +922,7 @@ export class PublicIntegrationsController {
     // the same funnel posting uses — so tools such as Discord's channel list
     // authenticate as the bot bound to this channel, not the org's primary app.
     const clientInformation = await this._integrationManager
-      .requireClientInformation(
+      .requireClientInformation?.(
         getIntegration.providerIdentifier,
         org.id,
         getIntegration.providerConfigId
@@ -938,13 +939,20 @@ export class PublicIntegrationsController {
       throw new HttpException({ msg: 'Tool not found' }, 400);
     }
 
+    // Dynamic tool dispatch is an out-of-publish provider call, so scope it to
+    // the channel's VPN exit (undefined = direct egress). The retry after a
+    // token refresh re-enters the same dispatcher.
+    const vpnDispatcher = await this._channelEgressService?.resolve(
+      getIntegration
+    );
+
     // 4.2c — cap the token-refresh retries. A provider that keeps throwing
     // RefreshToken (or a refresh that keeps returning a token that still fails)
     // must not spin forever; give up and 502 after a bounded number of attempts.
     const MAX_REFRESH_RETRIES = 2;
     for (let attempt = 0; attempt <= MAX_REFRESH_RETRIES; attempt++) {
       try {
-        const result = await this._runWithChannelEgress(getIntegration, () =>
+        const result = await runWithVpnDispatcher(vpnDispatcher, () =>
           method.call(
             integrationProvider,
             getIntegration.token,
@@ -967,7 +975,7 @@ export class PublicIntegrationsController {
             );
           }
 
-          const data = await this._runWithChannelEgress(getIntegration, () =>
+          const data = await runWithVpnDispatcher(vpnDispatcher, () =>
             this._refreshIntegrationService.refresh(getIntegration)
           );
 
