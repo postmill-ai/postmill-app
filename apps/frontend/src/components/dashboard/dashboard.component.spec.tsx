@@ -140,9 +140,11 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
 
 let mockOverview: any = { data: undefined, isLoading: false };
 const overviewCalls = vi.hoisted(() => [] as any[]);
+let mockOverviewParams: any = undefined;
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
-  useOverview: (args: any) => {
-    overviewCalls.push(args);
+  useOverview: (params: any) => {
+    overviewCalls.push(params);
+    mockOverviewParams = params;
     return mockOverview;
   },
 }));
@@ -388,5 +390,31 @@ describe('DashboardComponent shell', () => {
     render(<DashboardComponent />);
 
     expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      localStorage.setItem('timezone', 'Pacific/Auckland');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+    });
+
+    it('ends the 7-day tile on the configured-zone today', () => {
+      mockOverviewParams = undefined;
+
+      render(<DashboardComponent />);
+
+      expect(mockOverviewParams?.to).toBe('2026-12-11');
+      expect(mockOverviewParams?.from).toBe('2026-12-05');
+    });
   });
 });

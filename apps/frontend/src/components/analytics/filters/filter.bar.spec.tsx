@@ -1,5 +1,5 @@
 import React from 'react';
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
 import i18next from 'i18next';
@@ -166,5 +166,81 @@ describe('AnalyticsFilterBar', () => {
     expect(track?.className).toContain('peer-focus-visible:ring-2');
     expect(track?.className).toContain('peer-focus-visible:ring-btnPrimary');
     expect(track?.className).not.toContain('peer-focus:outline-hidden');
+  });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      localStorage.setItem('timezone', 'Pacific/Auckland');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+      localStorage.clear();
+    });
+
+    it('uses the configured-zone today for the default range reset', () => {
+      const view = render(
+        <AnalyticsFilterBar
+          {...props}
+          from="2026-11-12"
+          to="2026-12-11"
+        />
+      );
+
+      // The configured-zone default range is the last 30 days ending today, so
+      // the date filter is not marked as applied.
+      expect(
+        view.getByRole('button', { name: 'Filter' })
+      ).toBeTruthy();
+      expect(view.queryByRole('button', { name: 'Filter (1 applied)' })).toBeNull();
+    });
+
+    it('jumps Today to the configured-zone today', () => {
+      const onRangeChange = vi.fn();
+      const view = render(
+        <AnalyticsFilterBar
+          {...props}
+          from="2026-11-01"
+          to="2026-11-20"
+          onRangeChange={onRangeChange}
+        />
+      );
+
+      fireEvent.click(view.getByRole('button', { name: 'Filter (1 applied)' }));
+      fireEvent.click(view.getByRole('button', { name: 'Day' }));
+      fireEvent.click(view.getByRole('button', { name: 'Today' }));
+
+      expect(onRangeChange.mock.calls.at(-1)?.[0]).toEqual({
+        from: '2026-12-11',
+        to: '2026-12-11',
+        compare: false,
+      });
+    });
+
+    it('clears all filters atomically without resetting the range directly', () => {
+      const onRangeChange = vi.fn();
+      const onClearAll = vi.fn();
+      const view = render(
+        <AnalyticsFilterBar
+          {...props}
+          from="2026-11-01"
+          to="2026-11-20"
+          onRangeChange={onRangeChange}
+          onClearAll={onClearAll}
+        />
+      );
+
+      fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
+
+      expect(onClearAll).toHaveBeenCalledTimes(1);
+      expect(onRangeChange).not.toHaveBeenCalled();
+    });
   });
 });

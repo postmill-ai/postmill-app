@@ -560,4 +560,36 @@ describe('AnalyticsDashboard', () => {
     expect(tab.getAttribute('data-error')).toBe('true');
     expect(tab.textContent).toContain('Overview error');
   });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      vi.stubGlobal('localStorage', {
+        getItem: vi.fn((key: string) =>
+          key === 'timezone' ? 'Pacific/Auckland' : null
+        ),
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      });
+      mockSearchParams = new URLSearchParams('');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+    });
+
+    it('ends the default analytics range on the configured-zone today', () => {
+      render(<AnalyticsDashboard />);
+
+      expect(mockUseOverview).toHaveBeenCalledWith(
+        expect.objectContaining({ from: '2026-11-12', to: '2026-12-11' })
+      );
+    });
+  });
 });
