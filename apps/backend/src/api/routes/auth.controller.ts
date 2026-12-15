@@ -355,13 +355,15 @@ export class AuthController {
       clearInviteCookie(response);
     }
 
-    const { jwt, token, userId, emailRequired, addedOrg } =
+    const { jwt, token, refreshToken, userId, emailRequired, addedOrg } =
       await this._authService.checkExists(
         provider,
         code,
         redirect_uri,
         state,
-        invite
+        invite,
+        ip,
+        userAgent
       );
 
     if (token) {
@@ -382,8 +384,7 @@ export class AuthController {
       expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
     });
 
-    if (userId) {
-      const refreshToken = await this._authService.createSession(userId, ip, userAgent);
+    if (userId && refreshToken) {
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'

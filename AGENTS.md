@@ -223,8 +223,11 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   `ioRedis.duplicate()`.
 - **Inngest idempotency ids must be event-unique** — a constant id black-holes reschedules.
 - **Imported posts:** `CreationMethod.IMPORT` rows are insert-only snapshots from connected channels, unique on `(integrationId, releaseId)` for real platform ids (the legacy `'missing'` sentinel is exempt). They are excluded from monthly post quotas and never enter publishing/webhook/notification/streak flows; content, scheduling, release, color, and deletion are read-only, while campaign, tags, and internal notes remain editable. First-release import providers: X, Threads, Mastodon, Bluesky (30 days / 50 posts, provider-hosted media URLs).
-- **JWT** verification pins `algorithms: ['HS256']`; new tokens carry `exp` with sliding renewal;
-  session-auth verify sites require `exp` (legacy exp-less session tokens rejected). Invite cookies
+- **JWT** verification pins `algorithms: ['HS256']`; new browser tokens carry `exp` and
+  the backing session ID (`sid`). HTTP and collaboration auth resolution reject
+  missing/revoked/expired/wrong-user sessions; sliding renewal preserves `sid` and
+  extends active sessions. Legacy unbound tokens expire at their existing `exp`
+  without renewal; legacy exp-less session tokens are rejected. Invite cookies
   require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
   rejected. IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
