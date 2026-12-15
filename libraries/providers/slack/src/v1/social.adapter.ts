@@ -532,8 +532,11 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       }
       const messages = json?.messages || [];
 
+      // Slack threads are one level deep, so a message belongs to the polled
+      // post only when its `thread_ts` is that post's `ts`. If Slack returns the
+      // root or sibling replies for a reply's `ts`, they are dropped here.
       const comments: SocialCommentDTO[] = messages
-        .filter((m: any) => m.ts !== postId)
+        .filter((m: any) => m.ts !== postId && m.thread_ts === postId)
         .map((msg: any) => ({
           platformCommentId: msg.ts,
           // Slack threads are flat: every message here replies to the post, and
