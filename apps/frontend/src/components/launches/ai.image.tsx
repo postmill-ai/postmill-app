@@ -1,11 +1,12 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useId, useState } from 'react';
+import { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { createLockOwner } from '@postmill-ai/frontend/components/composer/lock-owner';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 const list = [
@@ -36,7 +37,7 @@ const AiImageModal: FC<{
   const toaster = useToaster();
   const acquireLock = useLaunchStore((p) => p.acquireLock);
   const releaseLock = useLaunchStore((p) => p.releaseLock);
-  const lockOwner = `ai-image:${useId()}`;
+  const lockOwner = useRef(createLockOwner('ai-image')).current;
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(list[0]);
 

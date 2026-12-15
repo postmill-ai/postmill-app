@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 // @ts-ignore
 import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
@@ -11,6 +11,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { createLockOwner } from '@postmill-ai/frontend/components/composer/lock-owner';
 import { collectTransloaditSaves } from './transloadit-results';
 import {
   checkUploadLimit,
@@ -216,10 +217,12 @@ export function useUppyUploader(props: {
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
   const releaseLock = useLaunchStore((state) => state.releaseLock);
-  // Every uploader host owns its own slice of the composer lock. A completion,
-  // failure, or unmount in one host therefore releases only that host's slice,
-  // never the lock another live uploader still holds while its media lands.
-  const lockOwner = `uploader:${useId()}`;
+  // Every mounted uploader owns its own slice of the composer lock. A
+  // completion, failure, or unmount in one host therefore releases only that
+  // host's slice, never the lock another live uploader still holds while its
+  // media lands. The owner is generated per mount (not from useId, which is
+  // tied to the tree position a replacement mount could reuse).
+  const lockOwner = useRef(createLockOwner('uploader')).current;
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =
@@ -325,7 +328,7 @@ export function useUppyUploader(props: {
     // Release the caller's loading state when a selection has nothing left to
     // upload, so it is not left spinning until an empty run finishes.
     const releaseIdle = () => {
-      setLockedRef.current(false);
+      releaseLockRef.current(lockOwner);
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
     };
@@ -529,7 +532,7 @@ export function useUppyUploader(props: {
       // reported as a successful batch or read as a Transloadit assembly.
       if (!result.successful.length && !(result.failed?.length ?? 0)) {
         if (uppy.getFiles().length === 0) {
-          setLockedRef.current(false);
+          releaseLockRef.current(lockOwner);
           fileOrderIndex = 0;
         }
         return;

@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import React, { useEffect } from 'react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -144,6 +145,29 @@ const renderUploader = () => {
   };
 };
 
+type CaptureUppy = (uppy: any) => void;
+
+const SlotUploader = ({ onUppy }: { onUppy: CaptureUppy }) => {
+  const uppy = useUppyUploader({
+    onUploadSuccess: vi.fn(),
+    onStart: vi.fn(),
+    onEnd: vi.fn(),
+    allowedFileTypes: 'image/*',
+  });
+  useEffect(() => {
+    onUppy(uppy);
+  }, [onUppy, uppy]);
+  return null;
+};
+
+const UploaderSlot = ({
+  show,
+  onUppy,
+}: {
+  show: boolean;
+  onUppy: CaptureUppy;
+}) => <div>{show ? <SlotUploader onUppy={onUppy} /> : null}</div>;
+
 const addFile = (uppy: any, name: string) => {
   let id = '';
   act(() => {
@@ -256,5 +280,26 @@ describe('composer lock ownership across uploader hosts', () => {
 
     await complete(second.uppy, secondFileId, 'b.png');
     expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('gives a remounted uploader at the same position a fresh owner', async () => {
+    let slotUppy: any = null;
+    const captureUppy = (uppy: any) => {
+      slotUppy = uppy;
+    };
+    const view = render(<UploaderSlot show onUppy={captureUppy} />);
+    await settle();
+    addFile(slotUppy, 'a.png');
+    const firstOwner = useLaunchStore.getState().lockedBy[0];
+
+    view.rerender(<UploaderSlot show={false} onUppy={captureUppy} />);
+    expect(useLaunchStore.getState().lockedBy).toEqual([]);
+
+    view.rerender(<UploaderSlot show onUppy={captureUppy} />);
+    await settle();
+    addFile(slotUppy, 'b.png');
+    const secondOwner = useLaunchStore.getState().lockedBy[0];
+
+    expect(secondOwner).not.toBe(firstOwner);
   });
 });

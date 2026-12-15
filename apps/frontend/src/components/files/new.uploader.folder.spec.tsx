@@ -5,7 +5,8 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
-  setLocked: vi.fn(),
+  acquireLock: vi.fn(),
+  releaseLock: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -106,7 +107,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({ acquireLock: h.acquireLock, releaseLock: h.releaseLock }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -191,7 +192,8 @@ const saveMediaBodies = () =>
 beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
-  h.setLocked.mockReset();
+  h.acquireLock.mockReset();
+  h.releaseLock.mockReset();
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
