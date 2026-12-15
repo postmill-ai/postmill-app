@@ -150,8 +150,11 @@ super-admin branch to the billing path.
   `POST /subscribe`, `GET /portal`, `POST /cancel`, `POST /resume`, `POST /cancellation-feedback`, `POST /prorate`, `POST /lifetime`,
   `POST /native/verify` (store purchase handover), plan-change/addon endpoints. Operations the
   org's provider cannot do answer **400 `{ code: 'PAYMENTS_UNSUPPORTED', provider, operation }`**
-  (`PaymentsUnsupportedOperationFilter`). See `billing.controller.plan-change.spec.ts` for the
-  deferred-downgrade (`pendingTier`) contract.
+  (`PaymentsUnsupportedOperationFilter`). `POST /finish-trial` returns `{ finish: true }` only
+  after the provider update succeeds, or at once, without a provider call, when the org is no
+  longer trialing; missing configuration/customer, unsupported providers and provider failures
+  propagate as 4xx/5xx instead of being acknowledged. See
+  `billing.controller.plan-change.spec.ts` for the deferred-downgrade (`pendingTier`) contract.
 - **Operator-only billing actions:** `POST /billing/add-subscription` (manual plan grant) and
   `POST /billing/refund-charges` are **not tenant self-service**. Both carry `SuperAdminGuard`
   plus an explicit `isSuperAdmin` check in the handler, on top of `billing:manage` RBAC.
