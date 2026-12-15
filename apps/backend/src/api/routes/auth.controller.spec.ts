@@ -1,4 +1,4 @@
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import jwt from 'jsonwebtoken';
 import dayjs from 'dayjs';
@@ -42,6 +42,7 @@ function makeController(overrides: {
   const authService = {
     getOrgFromCookie: vi.fn().mockReturnValue(false),
     routeAuth: vi.fn(),
+    checkExists: vi.fn(),
     refreshAccessToken: vi.fn(),
     createSession: vi.fn(),
     resendActivationEmail: vi.fn().mockResolvedValue(true),
@@ -125,6 +126,7 @@ const ORIGINAL_ENV = { ...process.env };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  process.env.FRONTEND_URL = 'https://app.example.com';
 });
 
 afterEach(() => {
@@ -199,7 +201,10 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.register(
-        { cookies: { org: 'expired-invite' } } as any,
+        {
+          cookies: { org: 'expired-invite' },
+          headers: { origin: 'https://app.example.com' },
+        } as any,
         { provider: 'LOCAL', email: 'a@b.com' } as any,
         res,
         '1.2.3.4',
@@ -210,6 +215,66 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ message: 'Invitation is invalid or expired' });
       expect(res.clearCookie).toHaveBeenCalledWith('org', expect.objectContaining({ path: '/' }));
       expect(authService.routeAuth).not.toHaveBeenCalled();
+    });
+
+    it('rejects a cross-site form POST before consuming an invite', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue({
+            id: 'invite-1',
+            orgId: 'org-1',
+            role: 'USER',
+          }),
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.register(
+          {
+            method: 'POST',
+            cookies: { org: 'pending-invite' },
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          { provider: 'LOCAL', email: 'attacker@example.com' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.getOrgFromCookie).not.toHaveBeenCalled();
+      expect(authService.routeAuth).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('accepts a same-origin Referer when Origin is absent', async () => {
+      const { controller } = makeController();
+      const res = mockResponse();
+
+      await controller.register(
+        {
+          cookies: { org: 'expired-invite' },
+          headers: { referer: 'https://app.example.com/auth/register' },
+        } as any,
+        { provider: 'LOCAL', email: 'a@b.com' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Invitation is invalid or expired',
+      });
     });
 
     it('returns an actionable invited-registration refusal as JSON, never HTML', async () => {
@@ -240,7 +305,10 @@ describe('AuthController — F1 behavioural tests', () => {
         const res = mockResponse();
 
         await controller.register(
-          { cookies: { org: signInvite() } } as any,
+          {
+            cookies: { org: signInvite() },
+            headers: { origin: 'https://app.example.com' },
+          } as any,
           makeInviteBody(),
           res,
           '1.2.3.4',
@@ -278,7 +346,10 @@ describe('AuthController — F1 behavioural tests', () => {
         const res = mockResponse();
 
         await controller.register(
-          { cookies: { org: signInvite() } } as any,
+          {
+            cookies: { org: signInvite() },
+            headers: { origin: 'https://app.example.com' },
+          } as any,
           makeInviteBody(),
           res,
           '1.2.3.4',
@@ -382,7 +453,10 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.login(
-        { cookies: { org: 'expired-invite' } } as any,
+        {
+          cookies: { org: 'expired-invite' },
+          headers: { origin: 'https://app.example.com' },
+        } as any,
         { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
         res,
         '1.2.3.4',
@@ -422,7 +496,10 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.login(
-        { cookies: { org: signInvite(invite) } } as any,
+        {
+          cookies: { org: signInvite(invite) },
+          headers: { origin: 'https://app.example.com' },
+        } as any,
         { provider: 'LOCAL', email: 'invitee@example.com', password: 'pw' } as any,
         res,
         '1.2.3.4',
@@ -442,6 +519,70 @@ describe('AuthController — F1 behavioural tests', () => {
         expect.objectContaining({ httpOnly: true })
       );
       expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
+
+    it('rejects a cross-site form POST before authenticating or consuming an invite', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue({
+            id: 'invite-1',
+            orgId: 'org-1',
+            role: 'USER',
+          }),
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.login(
+          {
+            method: 'POST',
+            cookies: { org: 'pending-invite' },
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          {
+            provider: 'LOCAL',
+            email: 'attacker@example.com',
+            password: 'attacker-password',
+          } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.getOrgFromCookie).not.toHaveBeenCalled();
+      expect(authService.routeAuth).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when an invited login has neither Origin nor Referer', async () => {
+      const { controller, authService } = makeController();
+      const res = mockResponse();
+
+      await expect(
+        controller.login(
+          { cookies: { org: 'pending-invite' }, headers: {} } as any,
+          {
+            provider: 'LOCAL',
+            email: 'attacker@example.com',
+            password: 'attacker-password',
+          } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.routeAuth).not.toHaveBeenCalled();
     });
   });
 
@@ -600,7 +741,10 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.oauthExists(
-        { cookies: { org: invite } } as any,
+        {
+          cookies: { org: invite },
+          headers: { origin: 'https://app.example.com' },
+        } as any,
         'code-1',
         '',
         undefined,
@@ -672,7 +816,10 @@ describe('AuthController — F1 behavioural tests', () => {
       const res = mockResponse();
 
       await controller.oauthExists(
-        { cookies: { org: invite } } as any,
+        {
+          cookies: { org: invite },
+          headers: { origin: 'https://app.example.com' },
+        } as any,
         'code-1',
         '',
         undefined,
@@ -698,6 +845,44 @@ describe('AuthController — F1 behavioural tests', () => {
         expect.objectContaining({ path: '/' })
       );
       expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
+
+    it('rejects a cross-site OAuth exists POST before using the code or invite', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue({
+            id: 'invite-1',
+            orgId: 'org-1',
+            role: 'USER',
+          }),
+          checkExists: vi.fn().mockResolvedValue({ token: 'provider-token' }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthExists(
+          {
+            method: 'POST',
+            cookies: { org: 'pending-invite' },
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          'attacker-oauth-code',
+          '',
+          undefined,
+          'GOOGLE',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.getOrgFromCookie).not.toHaveBeenCalled();
+      expect(authService.checkExists).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
     });
 
     it('does not issue auth cookies when the provider rejects the authorization code', async () => {
