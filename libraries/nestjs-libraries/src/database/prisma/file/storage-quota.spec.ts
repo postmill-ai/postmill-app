@@ -11,14 +11,26 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     vi.clearAllMocks();
   });
 
-  function buildFileRepository(aggregateResult: { _sum: { fileSize: number | null } }) {
+  function buildFileRepository(
+    aggregateResult: { _sum: { fileSize: number | null } },
+    folders: Array<{ id: string; parentId: string | null; storageProviderId: string | null }> = []
+  ) {
     const fileModel = {
       aggregate: vi.fn().mockResolvedValue(aggregateResult),
+    };
+    const folderModel = {
+      findMany: vi.fn().mockResolvedValue(folders),
     };
     const repository = {
       model: { file: fileModel },
     } as any;
-    return { repository: new FileRepository(repository), fileModel };
+    return {
+      repository: new FileRepository(repository, {
+        model: { fileFolder: folderModel },
+      } as any),
+      fileModel,
+      folderModel,
+    };
   }
 
   describe('FileRepository.getStorageBytes', () => {
@@ -56,6 +68,53 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       });
 
       expect(await repository.getStorageBytes('org-1')).toBe(0);
+    });
+
+    it('excludes files stored in a BYO provider folder from hosted usage', async () => {
+      const { repository, fileModel, folderModel } = buildFileRepository(
+        { _sum: { fileSize: 1024 } },
+        [
+          { id: 'platform', parentId: null, storageProviderId: null },
+          { id: 'byo-root', parentId: null, storageProviderId: 's3-1' },
+        ]
+      );
+
+      expect(await repository.getStorageBytes('org-1')).toBe(1024);
+      expect(folderModel.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1' },
+        select: { id: true, parentId: true, storageProviderId: true },
+      });
+      expect(fileModel.aggregate).toHaveBeenCalledWith({
+        _sum: { fileSize: true },
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          OR: [
+            { folderId: null },
+            { folderId: { notIn: ['byo-root'] } },
+          ],
+        },
+      });
+    });
+
+    it('excludes descendants of a BYO mount root (nested folders inherit the provider)', async () => {
+      const { repository, fileModel } = buildFileRepository(
+        { _sum: { fileSize: 10 } },
+        [
+          { id: 'byo-root', parentId: null, storageProviderId: 's3-1' },
+          { id: 'nested', parentId: 'byo-root', storageProviderId: null },
+          { id: 'deep', parentId: 'nested', storageProviderId: null },
+          { id: 'other-root', parentId: null, storageProviderId: null },
+          { id: 'unrelated-child', parentId: 'other-root', storageProviderId: null },
+        ]
+      );
+
+      await repository.getStorageBytes('org-1');
+
+      const excluded = fileModel.aggregate.mock.calls[0][0].where.OR[1].folderId.notIn;
+      expect(new Set(excluded)).toEqual(
+        new Set(['byo-root', 'nested', 'deep'])
+      );
     });
   });
 
