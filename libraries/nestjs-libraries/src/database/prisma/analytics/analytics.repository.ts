@@ -462,6 +462,7 @@ export class AnalyticsRepository {
     metric: string,
     from: Date,
     to: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -472,7 +473,13 @@ export class AnalyticsRepository {
         // Drill-down rows are clickable, and the post detail read filters
         // deletedAt — keep soft-deleted posts out of the list instead of
         // rendering links that 404. Also keeps the weekly digest top post clean.
-        post: { deletedAt: null },
+        // Campaign metric drill-downs share channels across campaigns, so a
+        // channel/window/metric read alone leaks sibling-campaign posts. Scope
+        // the rows through Post.campaignId when campaign-scoped.
+        post: {
+          deletedAt: null,
+          ...(campaignIds ? { campaignId: { in: campaignIds } } : {}),
+        },
       },
       include: {
         post: { select: { content: true, publishDate: true } },
