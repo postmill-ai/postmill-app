@@ -20,6 +20,7 @@ type Tx = {
     groupBy: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
   aIBrandProfile: { updateMany: ReturnType<typeof vi.fn> };
   storageProviderConfig: {
@@ -92,6 +93,7 @@ const makeTx = (): Tx => ({
     groupBy: vi.fn().mockResolvedValue([]),
     findMany: vi.fn().mockResolvedValue([]),
     update: vi.fn(),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
   aIBrandProfile: { updateMany: vi.fn() },
   storageProviderConfig: {
@@ -590,14 +592,13 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
   });
 
   it('rewrites a legacy CBC ciphertext to v2: GCM', async () => {
-    const delegate = makeDelegate([
-      { id: 'int-1', token: encryptLegacyCbc('secret-token') },
-    ]);
+    const ciphertext = encryptLegacyCbc('secret-token');
+    const delegate = makeDelegate([{ id: 'int-1', token: ciphertext }]);
     await runStep(makeReencryptDb({ integration: delegate }));
 
     expect(delegate.updateMany).toHaveBeenCalledTimes(1);
     const update = delegate.updateMany.mock.calls[0][0];
-    expect(update.where).toEqual({ id: 'int-1' });
+    expect(update.where).toEqual({ id: 'int-1', token: ciphertext });
     expect(update.data.token.startsWith('v2:')).toBe(true);
     expect(AuthService.fixedDecryption(update.data.token)).toBe('secret-token');
   });
@@ -2140,5 +2141,106 @@ describe('BackfillService — inline TIFF design assets', () => {
     expect(data[0].path).toBe(oldPath);
     expect(data[0].metadata).toEqual({ source: 'pixabay', mime: 'image/tiff' });
     expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('BackfillService — reconciliation writes use compare-and-set', () => {
+  let tx: Tx;
+
+  beforeEach(() => {
+    tx = makeTx();
+  });
+
+  it('only assigns a role while the membership still has roleId null', async () => {
+    tx.appRole.findMany.mockResolvedValue([
+      { key: 'owner', id: 'role-owner' },
+      { key: 'member', id: 'role-member' },
+    ]);
+    tx.userOrganization.groupBy.mockResolvedValue([{ organizationId: 'org-1' }]);
+    tx.userOrganization.findMany.mockResolvedValue([
+      { id: 'm-1', roleId: null, createdAt: new Date('2026-01-01') },
+      { id: 'm-2', roleId: null, createdAt: new Date('2026-01-02') },
+    ]);
+    // A concurrent role assignment changed the row after the scan.
+    tx.userOrganization.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillUserOrganizationRoles(tx);
+
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-1', roleId: null },
+      data: { roleId: 'role-owner' },
+    });
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-2', roleId: null },
+      data: { roleId: 'role-member' },
+    });
+  });
+
+  it('only writes a storage fingerprint while it is still null', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-1',
+        type: 'S3',
+        region: 'us-east-1',
+        bucket: 'bucket',
+        endpoint: null,
+        credentials: 'credentials',
+      },
+    ]);
+    tx.storageProviderConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillStorageProviderFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'spc-1', accountFingerprint: null },
+      data: { accountFingerprint: expect.any(String) },
+    });
+  });
+
+  it('only fills short-link fields while they are still null', async () => {
+    tx.orgShortLinkConfig.findMany.mockResolvedValue([
+      {
+        id: 'sl-1',
+        identifier: 'slug',
+        name: null,
+        accountFingerprint: null,
+        credentials: 'credentials',
+      },
+    ]);
+    tx.orgShortLinkConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillShortLinkConfigs(tx);
+
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sl-1', name: null, accountFingerprint: null },
+      data: { name: 'slug', accountFingerprint: expect.any(String) },
+    });
+  });
+
+  it('leaves a field that was already set out of the predicate and the data', async () => {
+    tx.orgShortLinkConfig.findMany.mockResolvedValue([
+      {
+        id: 'sl-2',
+        identifier: 'slug',
+        name: null,
+        accountFingerprint: 'abc123',
+        credentials: 'credentials',
+      },
+    ]);
+    tx.orgShortLinkConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillShortLinkConfigs(tx);
+
+    // Only the still-null name is a write target; the existing fingerprint is
+    // left out of both the predicate and the data.
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sl-2', name: null },
+      data: { name: 'slug' },
+    });
   });
 });
