@@ -9,6 +9,7 @@ import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import { aspectBucketForDimensions, SlideAspect, SlideFitMode } from './slide-aspect';
 import { encodeImageSequenceToMp4 } from './image-sequence-encoder';
 
@@ -212,7 +213,11 @@ export class SlideService {
     // backend (POSTMILL-APP-1D follow-up).
     const { safeFetch } = await import('../../dtos/webhooks/safe.fetch');
     const res = await safeFetch(url);
-    if (!res.ok) throw new Error(`Image download failed (${res.status}): ${url}`);
+    if (!res.ok) {
+      throw new Error(
+        `Image download failed (${res.status}) from ${redactUrlForTelemetry(url)}`,
+      );
+    }
     const buffer = Buffer.from(await res.arrayBuffer());
     fs.writeFileSync(destPath, buffer);
   }
