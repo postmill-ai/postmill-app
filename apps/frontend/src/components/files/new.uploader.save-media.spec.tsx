@@ -144,11 +144,11 @@ const completeBatch = (names: string[]) => ({
   ],
 });
 
-const renderUploader = () => {
+const renderUploader = (instanceIndex = 0) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
-  renderHook(() =>
+  const { unmount } = renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
       onFileUploadSuccess,
@@ -157,7 +157,13 @@ const renderUploader = () => {
       allowedFileTypes: 'image/*',
     })
   );
-  return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
+  return {
+    uppy: h.instances[instanceIndex],
+    onUploadSuccess,
+    onFileUploadSuccess,
+    onEnd,
+    unmount,
+  };
 };
 
 const addFiles = (uppy: any, names: string[]) => {
@@ -522,6 +528,45 @@ describe('useUppyUploader settled save-media batches (KAN-1871)', () => {
       'warning'
     );
     expect(h.locked).toBe(false);
+  });
+
+  it('does not clear a newer uploader lock when a disposed uploader settles', async () => {
+    let resolveSave!: (value: any) => void;
+    useSaveMedia(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    const first = renderUploader();
+    await act(async () => {});
+    addFiles(first.uppy, ['a.png']);
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = first.uppy.emit('complete', completeBatch(['a.png']));
+    });
+    expect(resolveSave).toBeTypeOf('function');
+
+    first.unmount();
+
+    const second = renderUploader(1);
+    await act(async () => {});
+    addFiles(second.uppy, ['b.png']);
+    h.locked = true;
+
+    resolveSave(
+      response({ ok: true, status: 200, body: savedMedia('a.png') })
+    );
+    await act(async () => {
+      await completion;
+    });
+
+    expect(h.locked).toBe(true);
+    expect(first.onUploadSuccess).not.toHaveBeenCalled();
+    expect(first.onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(second.onUploadSuccess).not.toHaveBeenCalled();
   });
 
   it('unlocks and warns when a host callback throws', async () => {
