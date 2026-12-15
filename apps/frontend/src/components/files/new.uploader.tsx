@@ -510,19 +510,37 @@ export function useUppyUploader(props: {
           );
           return;
         }
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
+        // The uploader stamps the folder that was open when each file was
+        // added onto its metadata. Transloadit echoes it back per result, so
+        // use that rather than the folder that happens to be open when the
+        // batch completes.
+        const currentFolderId = folderIdRef.current || undefined;
+        const toSave = uniqBy<{
+          name: string;
+          originalName: string;
+          path: string;
+          order: number;
+          folderId?: string;
+        }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              // Transloadit documents `user_meta` as optional: a derived
-              // result may omit it or send an empty object. Read it
-              // defensively so one unannotated result cannot reject the whole
-              // completion before the other rows are saved.
-              order: +(item.user_meta?.addedOrder ?? 0),
-            }));
+            return p.flatMap((item) => {
+              const metaFolderId = item.user_meta?.folderId;
+              return {
+                name: item.url.split('/').pop(),
+                originalName: item.name || '',
+                path: item.url,
+                // Transloadit documents `user_meta` as optional: a derived
+                // result may omit it or send an empty object. Read it
+                // defensively so one unannotated result cannot reject the whole
+                // completion before the other rows are saved.
+                order: +(item.user_meta?.addedOrder ?? 0),
+                folderId:
+                  typeof metaFolderId === 'string'
+                    ? metaFolderId || undefined
+                    : currentFolderId,
+              };
+            });
           }),
           (item) => item.name
         );
@@ -536,13 +554,18 @@ export function useUppyUploader(props: {
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
         const settledResults = await Promise.allSettled(
-          toSave.map(async ({ name, path, originalName, order }) => {
+          toSave.map(async ({ name, path, originalName, order, folderId }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
               body: JSON.stringify({
                 name,
                 originalName,
                 path,
+                // Without the folder the server files the row at the
+                // library root, so refreshing the open folder never shows
+                // the completed upload. A root upload omits the field so
+                // the server keeps its existing root behavior.
+                ...(folderId ? { folderId } : {}),
               }),
             });
 
