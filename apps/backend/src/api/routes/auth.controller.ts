@@ -79,13 +79,15 @@ export class AuthController {
         return;
       }
 
-      const { jwt, refreshToken, addedOrg } = await this._authService.routeAuth(
-        body.provider,
-        body,
-        ip,
-        userAgent,
-        getOrgFromCookie
-      );
+      const { jwt, refreshToken, addedOrg } =
+        await this._authService.routeAuth(
+          body.provider,
+          body,
+          ip,
+          userAgent,
+          getOrgFromCookie,
+          getOrgFromCookie ? req.cookies.org : undefined
+        );
 
       const activationRequired =
         body.provider === 'LOCAL' && this._emailService.hasProvider();
