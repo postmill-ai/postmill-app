@@ -412,9 +412,30 @@ export function useUppyUploader(props: {
     }
 
     // A closed Files page or picker is no longer a delivery target: its
-    // callbacks would update state nobody renders. The rows are already saved,
-    // so record the destination in a notice that survives the navigation.
-    if (!hostVisible()) {
+    // callbacks would update state nobody renders. The same is true for a
+    // mounted Files page whose user moved to another folder while the batch
+    // ran: the rows were saved to the add-time folder, which is no longer on
+    // screen, so its refresh cannot show them. Record the destination in a
+    // notice that survives either navigation instead.
+    const currentFolderId = folderIdRef.current ?? null;
+    const batchDestinationIds = new Set(
+      completedFiles.map(
+        (file) => fileDestinationsRef.current.get(file.id)?.id ?? null
+      )
+    );
+    const savedInCurrentFolder = saved.every((file) => {
+      // The save response normally carries the row's authoritative folderId.
+      // If a caller's payload omits it, fall back to the add-time destination
+      // snapshotted for the batch so a missing field cannot mask a move.
+      const destinationFolderId =
+        file.folderId !== undefined
+          ? file.folderId ?? null
+          : batchDestinationIds.size === 1
+            ? [...batchDestinationIds][0]
+            : currentFolderId;
+      return destinationFolderId === currentFolderId;
+    });
+    if (!hostVisible() || !savedInCurrentFolder) {
       notifyFinishedAfterUnmount(saved, completedFiles, failedFiles);
       return;
     }
