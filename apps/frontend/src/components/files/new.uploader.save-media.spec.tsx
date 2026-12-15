@@ -373,4 +373,37 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     expect(h.toast).not.toHaveBeenCalled();
     expect(h.locked).toBe(false);
   });
+
+  it('keeps saved rows and unlocks when another save request rejects', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'a.png') return Promise.reject(new Error('network down'));
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-b.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: a.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
 });

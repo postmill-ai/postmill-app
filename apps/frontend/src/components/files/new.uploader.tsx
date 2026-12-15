@@ -486,7 +486,7 @@ export function useUppyUploader(props: {
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
         // and name the refused files in a warning.
-        const saveResults = await Promise.all(
+        const settledResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
@@ -510,6 +510,14 @@ export function useUppyUploader(props: {
 
             return { name, order, file };
           })
+        );
+
+        // Settle every save independently: a rejected request for one file
+        // must not discard rows the server already persisted for the others.
+        const saveResults = settledResults.map((result, index) =>
+          result.status === 'fulfilled'
+            ? result.value
+            : { name: toSave[index].name, order: toSave[index].order, file: null }
         );
 
         const savedRows = saveResults
