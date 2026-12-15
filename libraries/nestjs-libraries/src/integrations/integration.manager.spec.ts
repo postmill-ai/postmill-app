@@ -1872,5 +1872,118 @@ describe('IntegrationManager', () => {
       ).rejects.toThrow('Unknown provider function: deleteEverything');
     });
   });
+
+  // ---- callTool refresh-token retry bound ----
+  describe('callTool refresh-token retry bound (KAN-2020)', () => {
+    const baseIntegration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      token: 'tok',
+      internalId: 'iid',
+      name: 'X',
+      picture: null,
+    };
+
+    afterEach(() => {
+      delete providerById.get('x')!.search;
+    });
+
+    function makeManager(
+      search: ReturnType<typeof vi.fn>,
+      refresh: ReturnType<typeof vi.fn> = vi
+        .fn()
+        .mockResolvedValue({ accessToken: 'fresh-token' }),
+      repository: { getIntegrationById: ReturnType<typeof vi.fn> } = {
+        getIntegrationById: vi.fn().mockResolvedValue({ ...baseIntegration }),
+      }
+    ) {
+      const refreshService = { refresh };
+      const m = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        repository as any,
+        refreshService as any,
+        { resolve: vi.fn().mockResolvedValue(undefined) } as any
+      );
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      providerById.get('x')!.search = search;
+      setToolMetadata('x', [
+        { methodName: 'search', description: 'Search', dataSchema: {} },
+      ]);
+      return { m, repository, refreshService };
+    }
+
+    it('caps token refreshes at the public route bound (initial + 2)', async () => {
+      // A provider keeps rejecting the token while refresh keeps handing one
+      // back. It would succeed on the 6th call, so an unbounded retry loop
+      // returns that late success instead of terminating at the cap.
+      let calls = 0;
+      const search = vi.fn(async () => {
+        calls++;
+        if (calls <= 5) {
+          throw new RefreshTokenError('x', '{}', {} as any);
+        }
+        return 'late-success';
+      });
+      const { m, refreshService } = makeManager(search);
+
+      await expect(
+        m.callTool('org-1', 'int-1', 'search', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'auth',
+        reconnect: true,
+        provider: 'x',
+      });
+
+      expect(search).toHaveBeenCalledTimes(3);
+      expect(refreshService.refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries with the token persisted by the refresh', async () => {
+      let stored = { ...baseIntegration };
+      const repository = {
+        getIntegrationById: vi.fn(async () => ({ ...stored })),
+      };
+      const refresh = vi.fn(async () => {
+        stored = { ...stored, token: 'fresh-token' };
+        return { accessToken: 'fresh-token' };
+      });
+      const search = vi.fn(async (token: string) => {
+        if (token === 'tok') {
+          throw new RefreshTokenError('x', '{}', {} as any);
+        }
+        return 'refreshed-ok';
+      });
+      const { m } = makeManager(search, refresh, repository);
+
+      await expect(
+        m.callTool('org-1', 'int-1', 'search', {})
+      ).resolves.toBe('refreshed-ok');
+
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(search.mock.calls[1][0]).toBe('fresh-token');
+    });
+
+    it('does not retry methods that fail without a RefreshToken', async () => {
+      const search = vi.fn().mockRejectedValue(new Error('provider exploded'));
+      const { m, refreshService } = makeManager(search);
+
+      await expect(
+        m.callTool('org-1', 'int-1', 'search', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'unknown',
+        retryable: true,
+        provider: 'x',
+      });
+
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(refreshService.refresh).not.toHaveBeenCalled();
+    });
+  });
 });
 
