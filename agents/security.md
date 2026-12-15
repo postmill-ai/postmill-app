@@ -321,6 +321,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
   `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
   before authentication (`CollaborationGateway.initialize`).
+- Invite-bearing public authentication is origin-checked: `/auth/login`, `/auth/register`,
+  and `/auth/oauth/:provider/exists` reject a request carrying the `org` cookie with 403
+  unless `Origin` (or `Referer` when `Origin` is absent) matches `FRONTEND_URL` or
+  `MAIN_URL`. Missing/untrusted source headers fail closed before credentials, OAuth codes,
+  or invites are processed. `apps/frontend/src/proxy.ts` sets the invite cookie
+  `SameSite=Lax`, including in development.
 
 ## Global ValidationPipe
 
