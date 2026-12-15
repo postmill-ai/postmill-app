@@ -3635,6 +3635,7 @@
   "designer_export_current_output": "تصدير المخرج الحالي",
   "designer_export_design_title": "تصدير التصميم",
   "designer_export_failed": "فشل التصدير",
+  "designer_export_pdesign_background": "لا يزال التصدير قيد التشغيل في الخلفية. سنُعلمك عند اكتماله.",
   "designer_export_pdesign_unsaved": "احفظ تغييراتك أولاً، ثم صدّر ملف التصميم",
   "designer_export_n_files": "تصدير {{count}} ملف",
   "designer_exported_n_files": "تم تصدير {{count}} ملف",

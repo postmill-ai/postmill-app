@@ -3658,6 +3658,7 @@
   "designer_export_current_output": "Export current output",
   "designer_export_design_title": "Export Design",
   "designer_export_failed": "Export failed",
+  "designer_export_pdesign_background": "Export is still running in the background. We'll notify you when it finishes.",
   "designer_export_pdesign_unsaved": "Save your changes first, then export the design file",
   "designer_export_n_files": "Export {{count}} file",
   "designer_exported_n_files": "Exported {{count}} file",

@@ -281,6 +281,12 @@ export class MediaJobsActivity {
             status: 'failed',
             error: 'Export exceeded its wall-clock budget with no live runner',
           });
+          // The initiating member's poll is long gone by now; the sweep owns
+          // the user-facing outcome for a dead runner.
+          await this._designExportService.notifyExportFailed(
+            job,
+            'Export exceeded its wall-clock budget with no live runner'
+          );
           result.processed++;
           result.failed++;
           this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
