@@ -277,6 +277,7 @@
   "clicks": "Clicks",
   "repeat_post_every": "Repeat: Never",
   "repeat": "Repeat",
+  "repeat_interval": "Repeat interval",
   "use_this_media": "Use this media",
   "create_new_post": "Create Post",
   "update_post": "Update Existing Post",

@@ -276,6 +276,7 @@
   "clicks": "클릭수",
   "repeat_post_every": "반복: 안 함",
   "repeat": "반복",
+  "repeat_interval": "반복 간격",
   "use_this_media": "이 미디어 사용",
   "create_new_post": "게시물 만들기",
   "update_post": "기존 게시물 업데이트",

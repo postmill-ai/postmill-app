@@ -276,6 +276,7 @@
   "clicks": "クリック数",
   "repeat_post_every": "繰り返し: なし",
   "repeat": "繰り返す",
+  "repeat_interval": "繰り返し間隔",
   "use_this_media": "このメディアを使用",
   "create_new_post": "投稿を作成",
   "update_post": "既存の投稿を更新",
