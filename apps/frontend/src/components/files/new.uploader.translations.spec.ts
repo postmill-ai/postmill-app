@@ -85,7 +85,11 @@ describe('Transloadit save-media notices', () => {
 
     for (const locale of locales) {
       const catalog = readCatalog(locale);
-      for (const key of ['upload_save_unconfirmed', 'upload_save_unconfirmed_single']) {
+      for (const key of [
+        'upload_save_refused_and_unconfirmed',
+        'upload_save_unconfirmed',
+        'upload_save_unconfirmed_single',
+      ]) {
         expect(catalog[key], `${locale} ${key}`).toBeTruthy();
         expect(placeholders(catalog[key]), `${locale} ${key} placeholders`).toEqual(
           placeholders(english[key])

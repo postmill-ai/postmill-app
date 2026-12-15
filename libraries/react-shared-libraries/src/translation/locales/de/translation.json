@@ -4470,6 +4470,7 @@
   "upload_save_partial": "{{saved}} von {{total}} Dateien gespeichert. Nicht gespeichert: {{files}}",
   "upload_save_unconfirmed": "{{saved}} von {{total}} Dateien gespeichert. Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
   "upload_save_unconfirmed_single": "Es konnte nicht bestätigt werden, dass {{file}} gespeichert wurde. Die Datei ist möglicherweise bereits in Ihrer Dateibibliothek; prüfen Sie dort, bevor Sie sie erneut hochladen.",
+  "upload_save_refused_and_unconfirmed": "{{saved}} von {{total}} Dateien gespeichert. Nicht gespeichert: {{refused}}. Nicht bestätigt: {{unconfirmed}}. Prüfen Sie Ihre Dateibibliothek für die nicht bestätigten Dateien, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
   "stock_import_fallback": "stock-import",
   "ai_image": "KI-Bild",
   "ai_video": "KI-Video",

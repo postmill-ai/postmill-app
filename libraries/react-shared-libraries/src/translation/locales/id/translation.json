@@ -4470,6 +4470,7 @@
   "upload_save_partial": "{{saved}} dari {{total}} file tersimpan. Tidak dapat menyimpan: {{files}}",
   "upload_save_unconfirmed": "Tersimpan {{saved}} dari {{total}} file. Tidak dapat memastikan: {{files}}. Periksa pustaka Files Anda sebelum mengunggahnya lagi — mungkin file sudah ada di sana.",
   "upload_save_unconfirmed_single": "Tidak dapat memastikan bahwa {{file}} tersimpan. File mungkin sudah ada di pustaka Files; periksa di sana sebelum mengunggahnya lagi.",
+  "upload_save_refused_and_unconfirmed": "Tersimpan {{saved}} dari {{total}} file. Tidak dapat menyimpan: {{refused}}. Tidak dapat memastikan: {{unconfirmed}}. Periksa pustaka Files untuk file yang belum dipastikan sebelum mengunggahnya lagi — mungkin file sudah ada di sana.",
   "stock_import_fallback": "impor-stok",
   "ai_image": "Gambar AI",
   "ai_video": "Video AI",

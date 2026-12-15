@@ -4470,6 +4470,7 @@
   "upload_save_partial": "已保存 {{saved}}/{{total}} 个文件。无法保存：{{files}}",
   "upload_save_unconfirmed": "已保存 {{saved}}/{{total}} 个文件。无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。",
   "upload_save_unconfirmed_single": "无法确认 {{file}} 是否已保存。它可能已在文件库中；请先在那里查看，再重新上传。",
+  "upload_save_refused_and_unconfirmed": "已保存 {{saved}}/{{total}} 个文件。无法保存：{{refused}}。无法确认：{{unconfirmed}}。请先在文件库中查看尚未确认的文件，再重新上传——它们可能已经在那里。",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI 图像",
   "ai_video": "AI 视频",

@@ -4473,6 +4473,7 @@
   "upload_save_partial": "{{saved}} sur {{total}} fichiers enregistrés. Impossible d'enregistrer : {{files}}",
   "upload_save_unconfirmed": "{{saved}} fichiers sur {{total}} enregistrés. Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà.",
   "upload_save_unconfirmed_single": "Impossible de confirmer l'enregistrement de {{file}}. Il est peut-être déjà dans votre bibliothèque de fichiers ; vérifiez-y avant de le téléverser à nouveau.",
+  "upload_save_refused_and_unconfirmed": "{{saved}} fichiers sur {{total}} enregistrés. Impossible d'enregistrer : {{refused}}. Impossible de confirmer : {{unconfirmed}}. Vérifiez votre bibliothèque de fichiers pour les fichiers non confirmés avant de les téléverser à nouveau — ils y sont peut-être déjà.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Image IA",
   "ai_video": "Vidéo IA",

@@ -4470,6 +4470,7 @@
   "upload_save_partial": "{{total}} 件中 {{saved}} 件を保存しました。保存できなかったファイル: {{files}}",
   "upload_save_unconfirmed": "{{total}} 件中 {{saved}} 件を保存しました。確認できませんでした: {{files}}。再アップロードする前に Files ライブラリを確認してください — 既に保存されている可能性があります。",
   "upload_save_unconfirmed_single": "{{file}} が保存されたことを確認できませんでした。Files ライブラリに既にある可能性があります。再アップロードする前に確認してください。",
+  "upload_save_refused_and_unconfirmed": "{{total}} 件中 {{saved}} 件を保存しました。保存できなかったファイル: {{refused}}。確認できなかったファイル: {{unconfirmed}}。確認できなかったファイルを再アップロードする前に Files ライブラリを確認してください — 既に保存されている可能性があります。",
   "stock_import_fallback": "在庫インポート",
   "ai_image": "AI 画像",
   "ai_video": "AI 動画",

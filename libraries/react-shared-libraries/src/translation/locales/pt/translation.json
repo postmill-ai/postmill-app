@@ -4473,6 +4473,7 @@
   "upload_save_partial": "{{saved}} de {{total}} ficheiros guardados. Não foi possível guardar: {{files}}",
   "upload_save_unconfirmed": "Salvos {{saved}} de {{total}} arquivos. Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá.",
   "upload_save_unconfirmed_single": "Não foi possível confirmar que {{file}} foi salvo. Ele pode já estar na biblioteca de arquivos; verifique lá antes de enviá-lo novamente.",
+  "upload_save_refused_and_unconfirmed": "Salvos {{saved}} de {{total}} arquivos. Não foi possível salvar: {{refused}}. Não foi possível confirmar: {{unconfirmed}}. Verifique sua biblioteca de arquivos para os arquivos não confirmados antes de enviá-los novamente — eles podem já estar lá.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Imagem com IA",
   "ai_video": "Vídeo com IA",

@@ -286,6 +286,40 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
     );
   });
 
+  it('composes a mixed refused and unconfirmed batch into one warning with a Files link', async () => {
+    h.fetch = saveByName(
+      (name) => {
+        if (name === 'a.png') {
+          return {
+            ok: false,
+            status: 402,
+            json: async () => ({ message: 'Payment required' }),
+          };
+        }
+        return Promise.reject(new TypeError('Failed to fetch'));
+      },
+      () => searchResponse([])
+    );
+
+    const { onUploadSuccess, onEnd } = await completeBatch([
+      { id: 'file-1', name: 'a.png', order: 0 },
+      { id: 'file-2', name: 'b.png', order: 1 },
+    ]);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalled();
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    // The Toaster has one slot: a second notice would overwrite the first, so
+    // the refused and unconfirmed outcomes must arrive in a single warning.
+    expect(h.toast).toHaveBeenCalledTimes(1);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png. Could not confirm: b.png. Check your Files library for the unconfirmed files before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
+    );
+  });
+
   it('keeps the rows that saved when a 2xx body is not JSON', async () => {
     h.fetch = saveByName((name) =>
       name === 'b.png' ? nonJsonResponse() : jsonResponse(savedMedia(name))

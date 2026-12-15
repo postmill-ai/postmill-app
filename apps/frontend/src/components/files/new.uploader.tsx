@@ -688,34 +688,33 @@ export function useUppyUploader(props: {
           }
         }
 
-            const persisted = await findPersistedMedia(name, path);
-            if (persisted.status === 'found') {
-              return { status: 'saved' as const, file: persisted.file, order };
-            }
-            return { status: 'unconfirmed' as const, name, order };
-          })
-        );
-
-        const savedRows: any[] = [];
-        const refusedNames: string[] = [];
-        const unconfirmedNames: string[] = [];
-        for (const outcome of outcomes.sort((a, b) => a.order - b.order)) {
-          if (outcome.status === 'saved') {
-            savedRows.push(outcome.file);
-          } else if (outcome.status === 'refused') {
-            refusedNames.push(outcome.name);
-          } else {
-            unconfirmedNames.push(outcome.name);
-          }
-        }
-
         if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
         // Warn before invoking host callbacks so a throwing callback cannot
-        // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
+        // suppress the only signal that part of the batch was not saved. The
+        // Toaster renders a single slot, so a mixed batch (refused + unconfirmed)
+        // must compose both outcomes into one notice instead of showing two
+        // sequential toasts where the second overwrites the first.
+        if (refusedNames.length > 0 && unconfirmedNames.length > 0) {
+          toastRef.current.show(
+            tRef.current(
+              'upload_save_refused_and_unconfirmed',
+              'Saved {{saved}} of {{total}} files. Could not save: {{refused}}. Could not confirm: {{unconfirmed}}. Check your Files library for the unconfirmed files before uploading them again — they may already be there.',
+              {
+                saved: savedRows.length,
+                total: toSave.length,
+                refused: refusedNames.join(', '),
+                unconfirmed: unconfirmedNames.join(', '),
+                interpolation: { escapeValue: false },
+              }
+            ),
+            'warning',
+            '/files',
+            tRef.current('files', 'Files')
+          );
+        } else if (refusedNames.length > 0) {
           const refused = refusedNames.join(', ');
           toastRef.current.show(
             toSave.length > 1
@@ -739,9 +738,7 @@ export function useUppyUploader(props: {
                 ),
             'warning'
           );
-        }
-
-        if (unconfirmedNames.length > 0) {
+        } else if (unconfirmedNames.length > 0) {
           // The row may already be in the library (the insert committed but
           // the response was lost). Say so instead of reporting a definite
           // failure, so the user checks Files rather than retrying into a

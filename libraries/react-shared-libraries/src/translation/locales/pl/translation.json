@@ -4482,6 +4482,7 @@
   "upload_save_partial": "Zapisano {{saved}} z {{total}} plików. Nie udało się zapisać: {{files}}",
   "upload_save_unconfirmed": "Zapisano {{saved}} z {{total}} plików. Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być.",
   "upload_save_unconfirmed_single": "Nie udało się potwierdzić zapisania {{file}}. Plik może już znajdować się w bibliotece plików; sprawdź tam przed ponownym przesłaniem.",
+  "upload_save_refused_and_unconfirmed": "Zapisano {{saved}} z {{total}} plików. Nie udało się zapisać: {{refused}}. Nie udało się potwierdzić: {{unconfirmed}}. Sprawdź bibliotekę plików dla niepotwierdzonych plików przed ponownym przesłaniem — pliki mogą już tam być.",
   "stock_import_fallback": "stock-import",
   "ai_image": "Obraz AI",
   "ai_video": "Wideo AI",

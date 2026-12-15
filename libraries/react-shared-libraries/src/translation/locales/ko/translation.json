@@ -4470,6 +4470,7 @@
   "upload_save_partial": "{{total}}개 중 {{saved}}개 저장됨. 저장하지 못한 파일: {{files}}",
   "upload_save_unconfirmed": "{{total}}개 중 {{saved}}개 저장됨. 확인할 수 없음: {{files}}. 다시 업로드하기 전에 Files 라이브러리를 확인하세요. 이미 저장되어 있을 수 있습니다.",
   "upload_save_unconfirmed_single": "{{file}}이(가) 저장되었는지 확인할 수 없습니다. Files 라이브러리에 이미 있을 수 있으니 다시 업로드하기 전에 확인하세요.",
+  "upload_save_refused_and_unconfirmed": "{{total}}개 중 {{saved}}개 저장됨. 저장하지 못한 파일: {{refused}}. 확인할 수 없는 파일: {{unconfirmed}}. 확인되지 않은 파일을 다시 업로드하기 전에 Files 라이브러리를 확인하세요. 이미 저장되어 있을 수 있습니다.",
   "stock_import_fallback": "재고 가져오기",
   "ai_image": "AI 이미지",
   "ai_video": "AI 비디오",

@@ -4486,6 +4486,7 @@
   "upload_save_partial": "Saved {{saved}} of {{total}} files. Could not save: {{files}}",
   "upload_save_unconfirmed": "Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.",
   "upload_save_unconfirmed_single": "Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.",
+  "upload_save_refused_and_unconfirmed": "Saved {{saved}} of {{total}} files. Could not save: {{refused}}. Could not confirm: {{unconfirmed}}. Check your Files library for the unconfirmed files before uploading them again — they may already be there.",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI Image",
   "ai_video": "AI Video",

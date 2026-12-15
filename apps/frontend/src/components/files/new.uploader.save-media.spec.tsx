@@ -404,8 +404,10 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       expect.objectContaining({ id: 'media-b.png' }),
     ]);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 1 of 2 files. Could not save: a.png',
-      'warning'
+      'Saved 1 of 2 files. Could not confirm: a.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
     );
     expect(h.locked).toBe(false);
   });
