@@ -34,9 +34,9 @@ const hoisted = vi.hoisted(() => {
     clear() {}
     cancelAll() {}
     emit(event: string, payload?: unknown) {
-      for (const callback of this.handlers[event] || []) {
-        callback(payload);
-      }
+      return Promise.all(
+        (this.handlers[event] || []).map((callback) => callback(payload))
+      );
     }
   }
 
@@ -159,6 +159,23 @@ describe('useUppyUploader — Transloadit saves', () => {
 
   it('leaves folderId off the body for a root upload', async () => {
     renderUploader(null);
+
+    await hoisted.FakeUppy.instance.emit(
+      'complete',
+      transloaditComplete({ folderId: '' })
+    );
+
+    expect(mockFetch.mock.calls.find(([url]) => url === '/files/save-media')?.[1].body).toBe(
+      JSON.stringify({
+        name: 'asset.jpg',
+        originalName: 'asset.jpg',
+        path: 'https://cdn.example.com/uploads/asset.jpg',
+      })
+    );
+  });
+
+  it('keeps a root upload at the root when another folder is open at completion', async () => {
+    renderUploader('folder-99');
 
     await hoisted.FakeUppy.instance.emit(
       'complete',

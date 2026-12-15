@@ -70,21 +70,24 @@ describe('collectSaveMediaItems', () => {
   });
 
   it('treats a blank metadata folder as the root and omits folderId from the body', () => {
-    const [item] = collectSaveMediaItems({
-      ':original': [
-        {
-          url: 'https://cdn.example.com/uploads/root.jpg',
-          name: 'root.jpg',
-          user_meta: { addedOrder: 0, folderId: '' },
-        },
-      ],
-    });
+    const [item] = collectSaveMediaItems(
+      {
+        ':original': [
+          {
+            url: 'https://cdn.example.com/uploads/root.jpg',
+            name: 'root.jpg',
+            user_meta: { addedOrder: 0, folderId: '' },
+          },
+        ],
+      },
+      'folder-open-at-completion'
+    );
 
     expect(item.folderId).toBeNull();
     expect(toSaveMediaBody(item)).not.toHaveProperty('folderId');
   });
 
-  it('saves a step output referenced twice once, in the order the files were added', () => {
+  it('saves a step output referenced twice once and keeps each result add order', () => {
     const items = collectSaveMediaItems({
       ':original': [
         {
@@ -108,8 +111,9 @@ describe('collectSaveMediaItems', () => {
     });
 
     expect(items.map((item) => item.path)).toEqual([
-      'https://cdn.example.com/uploads/second.jpg',
       'https://cdn.example.com/uploads/asset.jpg',
+      'https://cdn.example.com/uploads/second.jpg',
     ]);
+    expect(items.map((item) => item.order)).toEqual([1, 0]);
   });
 });

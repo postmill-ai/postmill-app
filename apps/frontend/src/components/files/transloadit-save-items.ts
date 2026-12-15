@@ -28,9 +28,10 @@ type TransloaditResult = {
  * `file-added` handler in `new.uploader.tsx`), so it comes back on each result
  * as `user_meta.folderId`. Reading it here is what keeps a folder-scoped upload
  * in that folder: the save-media DTO accepts `folderId`, and without it the
- * server files the rows at the library root. `fallbackFolderId` covers results
- * that carry no metadata (e.g. restored uploads) — the folder open at
- * completion is the best remaining guess.
+ * server files the rows at the library root. A blank echoed `folderId` is the
+ * root marker and stays at the root. `fallbackFolderId` covers results that
+ * carry no `folderId` metadata at all (e.g. restored uploads) — the folder open
+ * at completion is the best remaining guess.
  */
 export const collectSaveMediaItems = (
   results: unknown,
@@ -40,22 +41,27 @@ export const collectSaveMediaItems = (
   const items = steps.flatMap((step) =>
     (Array.isArray(step) ? (step as TransloaditResult[]) : []).map((item) => {
       const meta = item.user_meta ?? {};
-      const metaFolderId =
-        typeof meta.folderId === 'string' && meta.folderId ? meta.folderId : null;
+      // An echoed `folderId` is the add-time folder (blank means the library
+      // root). A result without the field at all (e.g. a restored or derived
+      // upload) falls back to the folder open at completion.
+      const folderId =
+        typeof meta.folderId === 'string'
+          ? meta.folderId || null
+          : fallbackFolderId ?? null;
       return {
         name: item.url.split('/').pop() as string,
         originalName: item.name || '',
         path: item.url,
         order: Number(meta.addedOrder ?? 0),
-        folderId: metaFolderId ?? fallbackFolderId ?? null,
+        folderId,
       };
     })
   );
 
   // A template can reference the same result in several steps — save each
-  // output file once — and the grid should keep the order the files were added
-  // in, not the order the steps happened to finish.
-  return uniqBy(items, (item) => item.name).sort((a, b) => a.order - b.order);
+  // output file once, keeping result order. Callers sort persisted rows by
+  // `order` when presenting them.
+  return uniqBy(items, (item) => item.name);
 };
 
 /**
