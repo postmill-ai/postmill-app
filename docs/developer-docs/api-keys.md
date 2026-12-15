@@ -23,10 +23,11 @@ Example: `pm_live_ABC123...`
 
 ## Usage
 
-Include the key in the `Authorization` header as a raw string (no `Bearer` prefix):
+Include the key in the `Authorization` header, either as a raw string or with a `Bearer` prefix:
 
 ```http
 Authorization: pm_live_abc123...
+Authorization: Bearer pm_live_abc123...
 ```
 
 This applies to:
