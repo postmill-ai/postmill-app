@@ -91,7 +91,7 @@ Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget
 that MUST change together:
 
 1. **DTO** — `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts`:
-   `NotificationCategory` union (:14-24), `NOTIFICATION_CATEGORIES` array (:26-37), and
+   `NotificationCategory` union (:15-25), `NOTIFICATION_CATEGORIES` array (:27-38), and
    an `@IsOptional @ValidateNested` field per category in
    `NotificationPreferenceCategoriesDto` (:86-136) — the global whitelist pipe rejects
    undeclared category keys.
@@ -191,7 +191,7 @@ step retries are deduplicated by providers that support idempotency (Resend).
   gated on `FCM_PROJECT_ID` + `FCM_CLIENT_EMAIL` + `FCM_PRIVATE_KEY` (`hasProvider`,
   :20-26; silently skips when unset, :137-140). Device tokens live in the `pushToken`
   Prisma model, registered via `RegisterPushTokenDto`
-  (`notification-preference.dto.ts:130-140`); a token registered to another user is
+  (`notification-preference.dto.ts:154-164`); a token registered to another user is
   never reassigned (:64-69). FCM failures with
   `messaging/invalid-registration-token` / `messaging/registration-token-not-registered`,
   plus `messaging/invalid-argument` whose message names the registration token,
