@@ -261,6 +261,31 @@ describe('CommentThread', () => {
     expect(screen.getByText('Child reply')).toBeTruthy();
   });
 
+  it('renders direct comments whose parent is the post anchor', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('c1', {
+            parentPlatformCommentId: 'pc-post',
+            platformCommentId: 'pc-c1',
+            content: 'Comment anchored to the post',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="pc-post"
+        integrationName="Telegram"
+      />
+    );
+    // The post itself is not a comment row, so this row must be re-rooted.
+    expect(screen.getByText('Comment anchored to the post')).toBeTruthy();
+    expect(commentRowFor('Comment anchored to the post').style.marginInlineStart).toBe('');
+  });
+
   it('renders replies whose parent is not in the loaded page', () => {
     stubSwr({
       data: {

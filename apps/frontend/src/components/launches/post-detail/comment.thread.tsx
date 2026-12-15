@@ -357,29 +357,30 @@ export const CommentThread: FC<CommentThreadProps> = ({
     if (!allComments.length) return { topLevel: [] as SocialComment[], childrenMap: {} as Record<string, SocialComment[]> };
     const topLevel: SocialComment[] = [];
     const childrenMap: Record<string, SocialComment[]> = {};
-    // Comments are paged newest-first, so a reply can be loaded before its
-    // parent (or outlive a pruned/deleted parent). A reply is only reachable
-    // through a rendered parent, so promote replies whose parent is not in the
-    // loaded set to top-level; when a later page brings the parent in, they
-    // nest under it again on the next render.
-    const loadedPlatformCommentIds = new Set(
-      allComments.map((c) => c.platformCommentId)
-    );
+    // Rendering starts from parentless rows and can only reach a reply through
+    // an already-rendered parent, so a reply whose parent is not part of the
+    // loaded pages would never appear. Comments are paged newest-first, and the
+    // parent can also have been pruned/deleted since it was synced. Some
+    // channels (e.g. Telegram, Slack, Bluesky) anchor every direct comment to
+    // the post's platform id, which is never a comment row at all.
+    //
+    // Treat those rows as top-level instead of dropping them; when a later page
+    // brings the real parent in, the row nests under it again on the next render.
+    const loadedPlatformCommentIds = new Set(allComments.map((c) => c.platformCommentId));
     for (const c of allComments) {
+      const parent = c.parentPlatformCommentId;
       // Replies synced before KAN-805 store the post's own platform id as their
       // parent. No comment row owns that id, so treating it as a real parent
       // would hide them — render those direct replies at top level.
-      if (
-        !c.parentPlatformCommentId ||
-        c.parentPlatformCommentId === releaseId ||
-        !loadedPlatformCommentIds.has(c.parentPlatformCommentId)
-      ) {
+      const parentIsPostAnchor = !!parent && !!releaseId && parent === releaseId;
+      const parentIsLoaded = !!parent && loadedPlatformCommentIds.has(parent);
+      if (!parent || parentIsPostAnchor || !parentIsLoaded) {
         topLevel.push(c);
       } else {
-        if (!childrenMap[c.parentPlatformCommentId]) {
-          childrenMap[c.parentPlatformCommentId] = [];
+        if (!childrenMap[parent]) {
+          childrenMap[parent] = [];
         }
-        childrenMap[c.parentPlatformCommentId].push(c);
+        childrenMap[parent].push(c);
       }
     }
     return { topLevel, childrenMap };
