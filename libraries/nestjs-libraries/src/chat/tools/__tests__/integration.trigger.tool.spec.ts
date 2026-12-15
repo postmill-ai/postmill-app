@@ -39,6 +39,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       disconnectChannel: vi.fn(),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi.fn().mockReturnValue({
         x: [{ methodName: 'search', description: 'Search', dataSchema: [] }],
@@ -79,6 +80,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       disconnectChannel: vi.fn(),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi
         .fn()
@@ -109,6 +111,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
   it('throws via parseOrg when the org context has no id (fail-closed) and never queries an integration', async () => {
     const integrationService = { getIntegrationById: vi.fn() };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn(),
       getAllTools: vi.fn(),
     };
@@ -143,6 +146,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi
         .fn()
@@ -190,6 +194,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi
         .fn()
@@ -246,6 +251,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi
         .fn()
@@ -296,6 +302,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi
         .fn()
@@ -338,6 +345,7 @@ describe('IntegrationTriggerTool (9.3)', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi
         .fn()
@@ -360,6 +368,64 @@ describe('IntegrationTriggerTool (9.3)', () => {
 
     expect(channelEgress.resolve).toHaveBeenCalledWith(integration);
     expect(observed).toBeUndefined();
+    expect(result.output).toEqual([]);
+  });
+  it('resolves the channel-bound config and forwards its credentials to a Discord tool', async () => {
+    const integration = {
+      id: 'int-1',
+      providerIdentifier: 'discord',
+      token: 'token-1',
+      internalId: 'guild-1',
+      providerConfigId: 'cfg-2',
+    };
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+    const channels = vi.fn().mockResolvedValue([]);
+    const integrationProvider = { identifier: 'discord', channels };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(clientInformation),
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
+      getAllTools: vi.fn().mockReturnValue({
+        discord: [{ methodName: 'channels', description: 'Channels', dataSchema: [] }],
+      }),
+    };
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      { refresh: vi.fn() } as any,
+      makeChannelEgress() as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: {
+        integrationId: 'int-1',
+        methodName: 'channels',
+        dataSchema: [],
+      },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(integrationManager.requireClientInformation).toHaveBeenCalledWith(
+      'discord',
+      'org-test-1',
+      'cfg-2'
+    );
+    expect(channels).toHaveBeenCalledWith(
+      'token-1',
+      {},
+      'guild-1',
+      integration,
+      clientInformation
+    );
     expect(result.output).toEqual([]);
   });
 });
