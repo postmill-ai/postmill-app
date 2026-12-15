@@ -384,6 +384,9 @@ export function useUppyUploader(props: {
     });
 
     const releaseLockIfIdle = () => {
+      // Unmount already cleared this uploader's lock. A late completion or
+      // save resolving afterwards must not clear a newer uploader's lock.
+      if (disposedRef.current) return;
       if (pendingSettlements > 0) return;
 
       // Files removed outside this hook (for example a host calling

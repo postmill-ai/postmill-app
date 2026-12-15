@@ -231,8 +231,9 @@ const renderUploader = (props: Record<string, unknown> = {}) => {
     })
   );
   return {
-    uppy: h.instances[0],
+    uppy: h.instances[h.instances.length - 1],
     rerender: view.rerender,
+    unmount: view.unmount,
     onUploadSuccess,
     onFileUploadSuccess,
     onEnd,
@@ -391,6 +392,39 @@ describe('useUppyUploader queued batch locking', () => {
       await firstCompletion;
     });
     expect(lastLock()).toBe(false);
+  });
+
+  it('does not release a newer uploader lock when a disposed uploader save finishes', async () => {
+    const oldUploader = renderUploader();
+    await act(async () => {});
+
+    const oldId = addFile(oldUploader.uppy, 'old.png');
+    let oldCompletion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      oldCompletion = oldUploader.uppy.emit(
+        'complete',
+        transloaditComplete([{ id: oldId, name: 'old.png' }])
+      );
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+
+    oldUploader.unmount();
+    expect(lastLock()).toBe(false);
+
+    const newerUploader = renderUploader();
+    await act(async () => {});
+    const newerId = addFile(newerUploader.uppy, 'newer.png');
+    expect(lastLock()).toBe(true);
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('old.png')));
+      await oldCompletion;
+    });
+
+    expect(oldUploader.onUploadSuccess).not.toHaveBeenCalled();
+    expect(newerUploader.uppy.getState().files[newerId]).toBeDefined();
+    expect(lastLock()).toBe(true);
   });
 
   it('leaves a failed file visible for retry and releases the lock for its settled batch', async () => {
