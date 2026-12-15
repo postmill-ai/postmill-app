@@ -15,6 +15,14 @@ const RANGE_PRESETS: { value: string; labelKey: string; fallback: string }[] = [
   { value: '90d', labelKey: 'share_range_90d', fallback: 'Last 90 days' },
 ];
 
+const DEFAULT_RANGE_PRESET = '30d';
+
+// A share config stored before #1149 can hold a preset the backend no longer
+// accepts (e.g. `last30`); normalise it to the default so both the select and
+// the save payload stay valid.
+const isSupportedRange = (preset?: string | null): preset is string =>
+  RANGE_PRESETS.some((r) => r.value === preset);
+
 // Org-level public share dashboard modal (7.6). Mint/rotate/disable a public
 // token + pick channels and a rolling range; copy the read-only public link.
 export const AnalyticsShareModal: FC = () => {
@@ -31,9 +39,13 @@ export const AnalyticsShareModal: FC = () => {
   const [rangePreset, setRangePreset] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Fall back to the loaded config until the user edits.
+  // Fall back to the loaded config until the user edits. An unsupported stored
+  // preset (pre-#1149 dev DBs) is normalised to the default before saving.
   const selectedChannels = selected ?? data?.config?.integrations ?? [];
-  const range = rangePreset ?? data?.config?.rangePreset ?? '30d';
+  const storedRange = rangePreset ?? data?.config?.rangePreset;
+  const range = isSupportedRange(storedRange)
+    ? storedRange
+    : DEFAULT_RANGE_PRESET;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const publicUrl =
