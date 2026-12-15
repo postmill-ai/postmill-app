@@ -416,7 +416,7 @@ describe('XProvider comment sync', () => {
       'post-1',
       undefined,
       {} as any,
-      { client_id: 'app-key', client_secret: 'app-secret' }
+      { client_id: 'app-key', client_secret: 'app-secret', instanceUrl: 'https://x.com' }
     );
 
     expect(search).toHaveBeenCalledWith(
