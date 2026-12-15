@@ -114,8 +114,8 @@ export class UsersService {
     return this._usersRepository.revokeSession(id, userId);
   }
 
-  revokeAllSessionsExcept(userId: string, currentTokenHash: string) {
-    return this._usersRepository.revokeAllSessionsExcept(userId, currentTokenHash);
+  revokeAllSessionsExcept(userId: string, currentSessionId: string) {
+    return this._usersRepository.revokeAllSessionsExcept(userId, currentSessionId);
   }
 
   revokeAllUserSessions(userId: string) {
