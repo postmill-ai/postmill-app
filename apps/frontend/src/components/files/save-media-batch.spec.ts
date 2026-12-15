@@ -113,12 +113,12 @@ describe('saveMediaBatch', () => {
     const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
       if (body.name === 'flaky.png') throw new Error('connection dropped');
-      return response({ id: `id-${body.name}` });
+      return response({ id: `id-${body.name}`, path: `/uploads/${body.name}` });
     });
 
     const result = await saveMediaBatch([item('ok.png', 0), item('flaky.png', 1)], fetchImpl);
 
-    expect(result.saved).toEqual([{ id: 'id-ok.png' }]);
+    expect(result.saved).toEqual([{ id: 'id-ok.png', path: '/uploads/ok.png' }]);
     expect(result.failed).toEqual([{ name: 'flaky.png' }]);
   });
 });

@@ -24,6 +24,7 @@ const hoisted = vi.hoisted(() => {
     }
     setOptions() {}
     removeFile() {}
+    cancelAll() {}
     log() {}
     info() {}
     clear() {}
@@ -102,7 +103,8 @@ const renderUploader = () => {
 
 const completeWith = (name: string) =>
   hoisted.FakeUppy.instance.emit('complete', {
-    successful: [],
+    successful: [{ id: 'file-0', name, meta: { addedOrder: 0 } }],
+    failed: [],
     transloadit: [
       {
         results: {
@@ -126,7 +128,7 @@ beforeEach(() => {
     if (url === '/files/limits') {
       return Promise.resolve({ ok: true, status: 200, json: async () => hoisted.limits });
     }
-    return Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'file-1' }) });
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ id: 'file-1', path: '/uploads/asset.png' }) });
   });
 });
 
@@ -178,7 +180,9 @@ describe('useUppyUploader — durable save-failure notice', () => {
 
     await completeWith('asset.png');
 
-    expect(onUploadSuccess).toHaveBeenCalledWith([{ id: 'file-1' }]);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      { id: 'file-1', path: '/uploads/asset.png' },
+    ]);
     expect(
       mockFetch.mock.calls.some(
         ([url]: [string]) => url === '/notifications/media-save-failed'
