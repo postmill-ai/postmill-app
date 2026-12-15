@@ -13,7 +13,15 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
 
   function buildFileRepository(
     aggregateResult: { _sum: { fileSize: number | null } },
-    folders: Array<{ id: string; parentId: string | null; storageProviderId: string | null }> = []
+    folders: Array<{
+      id: string;
+      parentId: string | null;
+      storageProviderId?: string | null;
+      storageProvider: {
+        type: StorageProviderType;
+        organizationId: string;
+      } | null;
+    }> = []
   ) {
     const fileModel = {
       aggregate: vi.fn().mockResolvedValue(aggregateResult),
@@ -74,15 +82,32 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       const { repository, fileModel, folderModel } = buildFileRepository(
         { _sum: { fileSize: 1024 } },
         [
-          { id: 'platform', parentId: null, storageProviderId: null },
-          { id: 'byo-root', parentId: null, storageProviderId: 's3-1' },
+          {
+            id: 'platform',
+            parentId: null,
+            storageProviderId: null,
+            storageProvider: null,
+          },
+          {
+            id: 'byo-root',
+            parentId: null,
+            storageProviderId: 's3-1',
+            storageProvider: {
+              type: StorageProviderType.S3,
+              organizationId: 'org-1',
+            },
+          },
         ]
       );
 
       expect(await repository.getStorageBytes('org-1')).toBe(1024);
       expect(folderModel.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org-1' },
-        select: { id: true, parentId: true, storageProviderId: true },
+        select: {
+          id: true,
+          parentId: true,
+          storageProvider: { select: { type: true, organizationId: true } },
+        },
       });
       expect(fileModel.aggregate).toHaveBeenCalledWith({
         _sum: { fileSize: true },
@@ -101,11 +126,39 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       const { repository, fileModel } = buildFileRepository(
         { _sum: { fileSize: 10 } },
         [
-          { id: 'byo-root', parentId: null, storageProviderId: 's3-1' },
-          { id: 'nested', parentId: 'byo-root', storageProviderId: null },
-          { id: 'deep', parentId: 'nested', storageProviderId: null },
-          { id: 'other-root', parentId: null, storageProviderId: null },
-          { id: 'unrelated-child', parentId: 'other-root', storageProviderId: null },
+          {
+            id: 'byo-root',
+            parentId: null,
+            storageProviderId: 's3-1',
+            storageProvider: {
+              type: StorageProviderType.S3,
+              organizationId: 'org-1',
+            },
+          },
+          {
+            id: 'nested',
+            parentId: 'byo-root',
+            storageProviderId: null,
+            storageProvider: null,
+          },
+          {
+            id: 'deep',
+            parentId: 'nested',
+            storageProviderId: null,
+            storageProvider: null,
+          },
+          {
+            id: 'other-root',
+            parentId: null,
+            storageProviderId: null,
+            storageProvider: null,
+          },
+          {
+            id: 'unrelated-child',
+            parentId: 'other-root',
+            storageProviderId: null,
+            storageProvider: null,
+          },
         ]
       );
 
@@ -115,6 +168,46 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(new Set(excluded)).toEqual(
         new Set(['byo-root', 'nested', 'deep'])
       );
+    });
+
+    it('keeps files in a folder mounted on the LOCAL config counted as hosted', async () => {
+      const { repository, fileModel } = buildFileRepository(
+        { _sum: { fileSize: 2048 } },
+        [
+          {
+            id: 'local-root',
+            parentId: null,
+            storageProviderId: 'local-1',
+            storageProvider: {
+              type: StorageProviderType.LOCAL,
+              organizationId: 'org-1',
+            },
+          },
+        ]
+      );
+
+      expect(await repository.getStorageBytes('org-1')).toBe(2048);
+      expect(fileModel.aggregate.mock.calls[0][0].where).not.toHaveProperty('OR');
+    });
+
+    it("keeps files in a folder bound to another org's config counted as hosted", async () => {
+      const { repository, fileModel } = buildFileRepository(
+        { _sum: { fileSize: 4096 } },
+        [
+          {
+            id: 'foreign-root',
+            parentId: null,
+            storageProviderId: 'foreign-1',
+            storageProvider: {
+              type: StorageProviderType.S3,
+              organizationId: 'org-2',
+            },
+          },
+        ]
+      );
+
+      expect(await repository.getStorageBytes('org-1')).toBe(4096);
+      expect(fileModel.aggregate.mock.calls[0][0].where).not.toHaveProperty('OR');
     });
   });
 
