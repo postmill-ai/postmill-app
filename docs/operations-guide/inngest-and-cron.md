@@ -118,7 +118,9 @@ Analytics, short-link, and email-log retention values may be fractional (for exa
 
 Rollup behaviour:
 
-- **Flow metrics** (likes, comments, views) — **summed** within each ISO week.
+- Only **complete ISO weeks** are compacted; the week containing the cutoff stays daily until all of its days are older than the cutoff.
+- **Count flow metrics** (likes, comments, views) — **summed** within each ISO week.
+- **Percent flow metrics** (`avg_view_percentage`, `pin_click_rate`) — **averaged** over the week's daily rows.
 - **Stock metrics** (follower count, reach) — keep the **latest** value in the week.
 
 ### Comment data

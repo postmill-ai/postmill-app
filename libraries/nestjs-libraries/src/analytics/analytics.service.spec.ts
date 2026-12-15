@@ -1560,10 +1560,10 @@ describe('AnalyticsService', () => {
 
   describe('pruneAndRollupSnapshots (UTC ISO-week bucketing, KAN-815)', () => {
     it('rolls a Monday snapshot into its own week in both rollups', async () => {
-      // 2026-12-07T00:00:00Z is a Monday. On a Pacific (UTC-8) host it is
+      // 2020-12-07T00:00:00Z is a Monday. On a Pacific (UTC-8) host it is
       // Sunday 16:00 local, so a local startOf('isoWeek') buckets it into the
-      // previous week (2026-11-30) instead of its own (2026-12-07).
-      const monday = new RealDate('2026-12-07T00:00:00.000Z');
+      // previous week (2020-11-30) instead of its own (2020-12-07).
+      const monday = new RealDate('2020-12-07T00:00:00.000Z');
 
       (analyticsRepository.findPostSnapshotsBefore as any).mockResolvedValueOnce([
         { postId: 'p1', integrationId: 'i1', metric: 'views', value: 42, date: monday },
@@ -1582,12 +1582,12 @@ describe('AnalyticsService', () => {
       const postWeeklyRows = (analyticsRepository.replaceRolledUpPostSnapshots as any)
         .mock.calls[0][3];
       expect(postWeeklyRows).toHaveLength(1);
-      expect(postWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+      expect(postWeeklyRows[0].date.toISOString()).toBe('2020-12-07T00:00:00.000Z');
 
       const channelWeeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any)
         .mock.calls[0][2];
       expect(channelWeeklyRows).toHaveLength(1);
-      expect(channelWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+      expect(channelWeeklyRows[0].date.toISOString()).toBe('2020-12-07T00:00:00.000Z');
     });
   });
 
