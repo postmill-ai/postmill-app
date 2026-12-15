@@ -262,18 +262,16 @@ export const CustomVariables: FC<{
           throw new Error('Could not prepare the connection');
         }
 
-        const params = new URLSearchParams({ state: url, code: url });
-        if (onboarding) {
-          params.set('onboarding', 'true');
-        }
-        // Reconnects must carry the integration ID so the callback page knows
-        // to update the existing channel instead of adding a new one.
-        if (integrationId) {
-          params.set('refresh', integrationId);
-        }
-
         modals.closeAll();
-        gotoUrl(`/integrations/social/${identifier}?${params.toString()}`);
+        gotoUrl(
+          `/integrations/social/${identifier}?state=${url}&code=${url}${
+            onboarding ? '&onboarding=true' : ''
+          }${
+            integrationId
+              ? `&refresh=${encodeURIComponent(integrationId)}`
+              : ''
+          }`
+        );
       } catch {
         url = undefined;
       }
@@ -831,12 +829,10 @@ export const AddProviderComponent: FC<{
               );
               return;
             }
-            const params = new URLSearchParams({ state: url, code: url });
-            if (onboarding) {
-              params.set('onboarding', 'true');
-            }
             modal.closeAll();
-            window.location.href = `/integrations/social/${identifier}?${params.toString()}`;
+            window.location.href = `/integrations/social/${identifier}?state=${url}&code=${url}${
+              onboarding ? '&onboarding=true' : ''
+            }`;
           } catch {
             toaster.show(
               t(

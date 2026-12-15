@@ -88,7 +88,7 @@ describe('CustomVariables', () => {
     );
     expectCredentialsInBody();
     expect(gotoUrl).toHaveBeenCalledWith(
-      '/integrations/social/bluesky?state=state-token&code=state-token&refresh=channel+1'
+      '/integrations/social/bluesky?state=state-token&code=state-token&refresh=channel%201'
     );
     expect(mockCloseAll).toHaveBeenCalled();
   });
