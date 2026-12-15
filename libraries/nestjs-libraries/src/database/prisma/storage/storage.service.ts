@@ -12,6 +12,7 @@ import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscript
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
 // explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
@@ -113,6 +114,35 @@ export class StorageService {
       throw new NotFoundException('Storage config not found');
     }
     return config as StorageConfigRow;
+  }
+
+  /**
+   * Apply the deployment's outbound SSRF policy to tenant-controlled storage
+   * endpoints before they are persisted. The S3 SDK does not go through
+   * `safeFetch`, so without this a storage admin could point the backend at
+   * loopback, link-local, or private services. Connect-time DNS pinning lives
+   * in the provider kernel (`ssrfSafeS3RequestOptions`); this save-time gate
+   * fails the request before any SDK request is made.
+   */
+  async #assertSafeStorageUrls(
+    type: StorageProviderType,
+    endpoint: string | null | undefined,
+    publicUrl: string | null | undefined
+  ) {
+    if (type === StorageProviderType.LOCAL) return;
+
+    const urls: Array<[string, string | null | undefined]> = [
+      ['Endpoint', endpoint],
+      ['Public URL', publicUrl],
+    ];
+    for (const [label, value] of urls) {
+      if (value === null || value === undefined || !value.trim()) continue;
+      if (!(await isSafePublicHttpsUrl(value.trim()))) {
+        throw new BadRequestException(
+          `${label} must be a public HTTPS URL that does not resolve to a private, loopback, or link-local address`
+        );
+      }
+    }
   }
 
   #decryptCredentials(config: Pick<StorageConfigRow, 'credentials'>) {
@@ -227,6 +257,12 @@ export class StorageService {
     },
     userId?: string
   ) {
+    await this.#assertSafeStorageUrls(
+      data.type,
+      data.endpoint,
+      data.publicUrl
+    );
+
     const encrypted = data.credentials
       ? this._encryptionService.encrypt(JSON.stringify(data.credentials))
       : undefined;
@@ -439,6 +475,12 @@ export class StorageService {
         ...submittedCredentials,
       };
     }
+
+    await this.#assertSafeStorageUrls(
+      config.type,
+      data.endpoint !== undefined ? data.endpoint : config.endpoint,
+      data.publicUrl !== undefined ? data.publicUrl : config.publicUrl
+    );
 
     const updateData: any = {};
     if (data.name !== undefined) updateData.name = data.name;
