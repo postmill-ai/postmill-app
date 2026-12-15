@@ -158,11 +158,19 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
-        // Clone before reading: afterRequest hands the response back whether or
-        // not the user moves to billing, so its body stays readable for the
-        // caller's own error handling — including the storage-specific reason
-        // inline (e.g. the Designer AI panel) after the dialog is dismissed.
-        const paymentMessage = (await response.clone().json()).message;
+        // Clone before reading so the caller can still report the server's
+        // reason after the dialog is dismissed.
+        const paymentMessage =
+          (await response
+            .clone()
+            .json()
+            .then((body) =>
+              typeof body?.message === 'string' && body.message
+                ? body.message
+                : null
+            )
+            .catch(() => null)) ||
+          t('upgrade_required', 'You need to upgrade to use this feature');
         if (
           await deleteDialog(
             t('payment_required_message', '{{message}}', {
