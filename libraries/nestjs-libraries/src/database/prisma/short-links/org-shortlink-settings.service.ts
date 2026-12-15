@@ -84,16 +84,6 @@ export class OrgShortLinkSettingsService {
   ) {
     this.requireAdapter(identifier);
 
-    // PROVIDER_REMEDIATION 6.6: compute the fingerprint SERVER-SIDE with the shared
-    // util (as Storage does) and ignore any client-supplied `body.accountFingerprint`
-    // — a client-controlled value lets an attacker mint unlimited duplicate rows /
-    // defeat dedupe.
-    const accountFingerprint = shortLinkAccountFingerprint(
-      identifier,
-      data.credentials,
-      data.customDomain,
-    );
-
     // PROVIDER_REMEDIATION_02 §0.3: when a config already exists for this
     // provider (the normal edit/rotate flow — the UI is single-config-per-
     // provider), update THAT row in place. Routing a rotation through the
@@ -103,6 +93,9 @@ export class OrgShortLinkSettingsService {
     // explicit "add another account" flow (no existing row).
     const existingId = await this.getExistingConfigId(orgId, identifier);
     if (existingId) {
+      // `updateById` merges the submitted maps into the stored ones before
+      // computing the fingerprint — a partial edit must not be fingerprinted as
+      // though the omitted fields were removed (KAN-1184).
       await this.updateById(
         orgId,
         existingId,
@@ -117,6 +110,17 @@ export class OrgShortLinkSettingsService {
       );
       return { identifier, success: true };
     }
+
+    // PROVIDER_REMEDIATION 6.6: compute the fingerprint SERVER-SIDE with the shared
+    // util (as Storage does) and ignore any client-supplied `body.accountFingerprint`
+    // — a client-controlled value lets an attacker mint unlimited duplicate rows /
+    // defeat dedupe. The create path receives the complete initial credential map,
+    // so there is nothing to merge.
+    const accountFingerprint = shortLinkAccountFingerprint(
+      identifier,
+      data.credentials,
+      data.customDomain,
+    );
 
     await this.upsert(orgId, identifier, {
       enabled: true,
@@ -133,7 +137,8 @@ export class OrgShortLinkSettingsService {
 
   /**
    * Row-id-targeted in-place update (rotation / rename / re-key of a specific
-   * account), computing the fingerprint server-side.
+   * account). Delegates to `updateById`, which merges partial maps and computes
+   * the fingerprint server-side.
    */
   async updateConfigById(
     orgId: string,
@@ -336,22 +341,50 @@ export class OrgShortLinkSettingsService {
       );
     }
 
-    const encryptedCredentials = data.credentials
-      ? this._encryption.encrypt(JSON.stringify(data.credentials))
+    // Forms never receive stored secrets, so a save carries only the fields the
+    // user touched. Merge the submitted maps into the stored ones instead of
+    // replacing them wholesale — rotating one credential must not silently drop
+    // the sibling fields (KAN-1184). The inputs start empty, so a blank value is
+    // indistinguishable from an untouched field: blank means "keep the stored
+    // value", never "delete it".
+    const mergedCredentials =
+      data.credentials !== undefined
+        ? this._mergeSecretMap(
+            this._decryptCredentials(existing.credentials),
+            data.credentials,
+          )
+        : undefined;
+    const mergedExtraConfig =
+      data.extraConfig !== undefined
+        ? this._mergeSecretMap(
+            this._parseExtraConfig(existing.extraConfig),
+            data.extraConfig,
+          )
+        : undefined;
+
+    const encryptedCredentials = mergedCredentials
+      ? this._encryption.encrypt(JSON.stringify(mergedCredentials))
       : undefined;
-    const encryptedExtraConfig = data.extraConfig
-      ? this._encryption.encrypt(JSON.stringify(data.extraConfig))
+    const encryptedExtraConfig = mergedExtraConfig
+      ? this._encryption.encrypt(JSON.stringify(mergedExtraConfig))
       : undefined;
 
+    // Fingerprint the EFFECTIVE configuration after the merge. Using only the
+    // submitted subset would pin a fingerprint for a credential set that was
+    // never stored, breaking dedupe and re-add semantics. Recompute whenever
+    // either input that makes up the fingerprint (credentials or the custom
+    // domain) is supplied.
+    const effectiveCustomDomain =
+      data.customDomain !== undefined
+        ? data.customDomain
+        : existing.customDomain ?? undefined;
     const accountFingerprint =
       data.credentials !== undefined || data.customDomain !== undefined
         ? shortLinkAccountFingerprint(
             existing.identifier,
-            data.credentials ?? this._decryptCredentials(existing.credentials),
-            data.customDomain !== undefined
-              ? data.customDomain
-              : existing.customDomain ?? undefined,
-          )
+            mergedCredentials ?? this._decryptCredentials(existing.credentials),
+            effectiveCustomDomain,
+          ) ?? null
         : undefined;
 
     let version = existing.version ?? undefined;
@@ -542,6 +575,27 @@ export class OrgShortLinkSettingsService {
       this._logger.warn('Failed to decrypt short-link provider credentials');
       return {};
     }
+  }
+
+  /**
+   * Merge a partial map submitted by the form into the stored map.
+   *
+   * Stored secrets are never sent to the client, so an edit payload contains
+   * only the fields the user typed. Keys absent from the patch keep their stored
+   * value. The inputs start empty, so a field the user typed into and then
+   * cleared is indistinguishable from one they never touched: blank (including
+   * whitespace-only) therefore means "keep", never "delete".
+   */
+  private _mergeSecretMap(
+    stored: Record<string, string>,
+    patch: Record<string, string>,
+  ): Record<string, string> {
+    const merged = { ...stored };
+    for (const [key, value] of Object.entries(patch ?? {})) {
+      if (typeof value !== 'string' || value.trim() === '') continue;
+      merged[key] = value;
+    }
+    return merged;
   }
 
   private _parseExtraConfig(extraConfig: string | null): Record<string, string> {

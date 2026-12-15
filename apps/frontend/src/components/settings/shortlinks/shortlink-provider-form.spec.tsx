@@ -43,6 +43,11 @@ describe('shortlinksDescriptor', () => {
       expect(filled.credentials).toEqual({ apiKey: 'abc' });
     });
 
+    it('omits credentials entirely when no field was touched', () => {
+      const empty = shortlinksDescriptor.form.buildBody(baseState({}), {} as any);
+      expect(empty.credentials).toBeUndefined();
+    });
+
     it('maps extra.clientId/clientSecret into extraConfig', () => {
       const body = shortlinksDescriptor.form.buildBody(
         baseState({ extra: { clientId: 'my-client-id' } }),
