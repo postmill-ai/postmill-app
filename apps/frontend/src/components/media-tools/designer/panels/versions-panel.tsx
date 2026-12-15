@@ -75,6 +75,8 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion, de
         cancelLabel: t('cancel', 'Cancel'),
       });
       if (!approved || !designId) return false;
+      const requestDoc = store.getState().doc;
+      const requestSession = store.getState().designSession;
       setBusyId(version.id);
       // Drop writes captured before the restore. One may still be waiting on a
       // preview upload; it must not PUT the pre-restore document after the
@@ -88,6 +90,15 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion, de
         });
         if (!res.ok) throw new Error('restore failed');
         const updated = await res.json();
+        const current = store.getState();
+        if (current.designId !== designId || current.designSession !== requestSession) {
+          throw new Error('restore superseded');
+        }
+        if (current.doc !== requestDoc) {
+          current.replaceDocTrusted(current.doc);
+          mutate();
+          throw new Error('restore superseded');
+        }
         // New history entry (undoable in-session), NOT loadDesign: a store
         // reset would wipe the undo stack and bypass the collab Yjs sync,
         // which watches store doc changes.
