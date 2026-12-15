@@ -163,6 +163,15 @@ export class CalendarShareService {
     const enabled = input.enabled ?? existing?.enabled ?? true;
     const approvalsEnabled = input.approvalsEnabled ?? existing?.approvalsEnabled ?? false;
     const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
+    // A settings save writes `enabled` only to disable. The update below runs
+    // only while the row read was enabled (re-enabling rotates through
+    // rotateTokenIfDisabled), so writing `true` could only resurrect a link a
+    // concurrent request just disabled, on its old token.
+    const settings = {
+      approvalsEnabled,
+      expiresAt,
+      ...(input.enabled === false ? { enabled: false } : {}),
+    };
 
     // First save: create once. A concurrent request may win the unique
     // (organizationId, scopeKey) race; we then reuse its row instead of
@@ -202,7 +211,7 @@ export class CalendarShareService {
       const updated = await this._repository.updateShare(
         organizationId,
         target.scopeKey,
-        { enabled, approvalsEnabled, expiresAt },
+        settings,
       );
       if (updated) return this._managementShare(updated as ShareRecord);
     }
