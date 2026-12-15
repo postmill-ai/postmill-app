@@ -5,9 +5,12 @@ import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
 import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
+
+dayjs.extend(utc);
 
 export interface OrgEntityOption {
   id: string;
@@ -111,11 +114,11 @@ export const resolveCampaignAnalyticsRange = (
   startDate?: string | null,
   endDate?: string | null
 ): { from: string; to: string } => {
-  const today = dayjs();
-  const end = endDate ? dayjs(endDate) : today;
+  const today = dayjs.utc();
+  const end = endDate ? dayjs.utc(endDate) : today;
   const to = end.isAfter(today) ? today : end;
   let from = startDate
-    ? dayjs(startDate)
+    ? dayjs.utc(startDate)
     : to.subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day');
   if (from.isAfter(to)) from = to;
   return {
