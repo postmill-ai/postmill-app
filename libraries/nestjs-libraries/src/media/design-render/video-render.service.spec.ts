@@ -1388,7 +1388,7 @@ describe('VideoRenderService', () => {
         }),
       );
 
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-test-'));
+      const tmpDir = makeTmpDir('postmill-test-');
       const videoPath = path.join(tmpDir, 'output.webp-animated');
       fs.writeFileSync(videoPath, Buffer.from('fake-webp'));
       vi.mocked(encoder.encode).mockResolvedValueOnce({
