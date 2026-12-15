@@ -193,6 +193,8 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
   onUploadSuccess: (result: any[]) => void;
+  /** Called when a completed save lands after this host has unmounted. */
+  onLateSavedMedia?: (savedFiles: any[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
@@ -204,6 +206,7 @@ export function useUppyUploader(props: {
 }) {
   const {
     onUploadSuccess,
+    onLateSavedMedia,
     onFileUploadSuccess,
     onFileUploadError,
     allowedFileTypes,
@@ -229,6 +232,7 @@ export function useUppyUploader(props: {
   const folderIdRef = useRef(folderId);
   const callbacksRef = useRef({
     onUploadSuccess,
+    onLateSavedMedia,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -248,6 +252,7 @@ export function useUppyUploader(props: {
   folderIdRef.current = folderId;
   callbacksRef.current = {
     onUploadSuccess,
+    onLateSavedMedia,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -475,8 +480,19 @@ export function useUppyUploader(props: {
     uppy.on('complete', async (result) => {
       // The owning editor can be gone by the time a slow upload finishes
       // (deleted item, channel switch, composer close). Never deliver media to
-      // a store entry that no longer represents this upload.
-      if (disposedRef.current) return;
+      // a store entry that no longer represents this upload, but still report
+      // rows that were already persisted to Files.
+      if (disposedRef.current) {
+        if (transloaditRef.current.length === 0) {
+          const lateRows = [...result.successful]
+            .map((p) => (p as any).response?.body)
+            .filter((row) => row?.id && row?.path);
+          if (lateRows.length > 0) {
+            callbacksRef.current.onLateSavedMedia?.(lateRows);
+          }
+        }
+        return;
+      }
       // Uppy retries every file that still carries an error when a later batch
       // starts. When that retry succeeds and the new batch has files of its
       // own, Uppy discards the retry result and `complete` only carries the new
@@ -606,7 +622,12 @@ export function useUppyUploader(props: {
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
 
-        if (disposedRef.current) return;
+        if (disposedRef.current) {
+          if (savedRows.length > 0) {
+            callbacksRef.current.onLateSavedMedia?.(savedRows);
+          }
+          return;
+        }
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
@@ -649,7 +670,15 @@ export function useUppyUploader(props: {
         return;
       }
 
-      if (disposedRef.current) return;
+      if (disposedRef.current) {
+        const lateRows = sortedSuccessful
+          .map((p) => (p as any).response?.body)
+          .filter((row) => row?.id && row?.path);
+        if (lateRows.length > 0) {
+          callbacksRef.current.onLateSavedMedia?.(lateRows);
+        }
+        return;
+      }
       setLockedRef.current(false);
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));

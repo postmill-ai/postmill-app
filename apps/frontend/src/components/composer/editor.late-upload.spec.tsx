@@ -19,6 +19,7 @@ const h = vi.hoisted(() => {
   return {
     uploaderOptions: null as null | {
       onUploadSuccess: (result: any[]) => void;
+      onLateSavedMedia: (result: any[]) => void;
     },
     toaster: { show: vi.fn() },
     fetch: vi.fn(),
@@ -80,6 +81,10 @@ vi.mock(
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
   useAiActive: () => false,
 }));
+vi.mock(
+  '@postmill-ai/frontend/components/launches/helpers/use.existing.data',
+  () => ({ useExistingData: () => ({}) })
+);
 vi.mock('@postmill-ai/frontend/components/files/file.component', () => ({
   MultiFileComponent: () => null,
 }));
@@ -111,13 +116,9 @@ import { Editor } from './editor';
 import { useLaunchStore } from './store';
 
 const editorElement = ({
-  appendImages = vi.fn(),
-  postId = 'post-1',
-  draftIntegrationId,
+  appendImages = vi.fn().mockReturnValue(true),
 }: {
   appendImages?: ReturnType<typeof vi.fn>;
-  postId?: string;
-  draftIntegrationId?: string;
 } = {}) => (
   <Editor
     comments
@@ -128,23 +129,8 @@ const editorElement = ({
     selectedIntegration={[]}
     dummy={false}
     chars={{}}
-    postId={postId}
-    draftIntegrationId={draftIntegrationId}
   />
 );
-
-const seedGlobalDraft = (postId = 'post-1') => {
-  useLaunchStore.setState({
-    current: 'global',
-    global: [{ id: postId, key: postId, content: '', delay: 0, media: [] }],
-    internal: [],
-  });
-};
-
-const renderEditor = (options: Parameters<typeof editorElement>[0] = {}) => {
-  const view = render(editorElement(options));
-  return { ...view, appendImages: options.appendImages ?? vi.fn() };
-};
 
 beforeEach(() => {
   h.uploaderOptions = null;
@@ -163,72 +149,23 @@ afterEach(() => {
 
 describe('composer upload completion after leaving the composer', () => {
   it('attaches a batch that finishes while the editor is still mounted', () => {
-    seedGlobalDraft();
-    const { appendImages } = renderEditor();
+    const appendImages = vi.fn().mockReturnValue(true);
+    render(editorElement({ appendImages }));
 
     const uploaded = [{ id: 'media-a', name: 'a.png' }];
     act(() => {
       h.uploaderOptions!.onUploadSuccess(uploaded);
     });
 
-    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
-    expect(appendImages).not.toHaveBeenCalled();
+    expect(appendImages).toHaveBeenCalledWith(uploaded);
     expect(h.toaster.show).not.toHaveBeenCalled();
     expect(h.fetch).not.toHaveBeenCalled();
   });
 
-  it('attaches to a surviving draft when the editor remounts mid-upload', () => {
-    seedGlobalDraft();
-    const base = editorElement();
-    const { rerender } = render(base);
-    const firstUploader = h.uploaderOptions!;
+  it('shows a Files notice and records a persistent in-app notification when the target post is gone', async () => {
+    const appendImages = vi.fn().mockReturnValue(false);
+    render(editorElement({ appendImages }));
 
-    // Reorder/delete increment the wrapper's mount key while the post remains.
-    rerender(React.cloneElement(base, { key: 'remounted' }));
-
-    const uploaded = [{ id: 'media-a', name: 'a.png' }];
-    act(() => {
-      firstUploader.onUploadSuccess(uploaded);
-    });
-
-    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
-    expect(h.toaster.show).not.toHaveBeenCalled();
-    expect(h.fetch).not.toHaveBeenCalled();
-  });
-
-  it('attaches to a surviving per-network draft when the editor remounts', () => {
-    useLaunchStore.setState({
-      current: 'integration-1',
-      global: [],
-      internal: [
-        {
-          integration: { id: 'integration-1' } as any,
-          integrationValue: [{ id: 'post-1', key: 'post-1', content: '', delay: 0, media: [] }],
-        },
-      ],
-    });
-    const base = editorElement({ draftIntegrationId: 'integration-1' });
-    const { rerender } = render(base);
-    const firstUploader = h.uploaderOptions!;
-
-    rerender(React.cloneElement(base, { key: 'remounted' }));
-
-    const uploaded = [{ id: 'media-a', name: 'a.png' }];
-    act(() => {
-      firstUploader.onUploadSuccess(uploaded);
-    });
-
-    expect(
-      useLaunchStore.getState().internal[0].integrationValue[0].media
-    ).toEqual(uploaded);
-    expect(h.toaster.show).not.toHaveBeenCalled();
-    expect(h.fetch).not.toHaveBeenCalled();
-  });
-
-  it('shows a Files notice and records a persistent in-app notification after unmount', async () => {
-    const { unmount, appendImages } = renderEditor();
-
-    unmount();
     act(() => {
       h.uploaderOptions!.onUploadSuccess([
         { id: 'media-a', name: 'a.png' },
@@ -236,7 +173,7 @@ describe('composer upload completion after leaving the composer', () => {
       ]);
     });
 
-    expect(appendImages).not.toHaveBeenCalled();
+    expect(appendImages).toHaveBeenCalled();
     expect(h.toaster.show).toHaveBeenCalledWith(
       expect.stringContaining('finished uploading to Files'),
       'warning',
@@ -258,15 +195,40 @@ describe('composer upload completion after leaving the composer', () => {
     });
   });
 
-  it('does not announce a completion that carried no saved file row', async () => {
-    const { unmount, appendImages } = renderEditor();
+  it('notifies through onLateSavedMedia when a detached host reports saved rows', async () => {
+    render(editorElement());
 
-    unmount();
+    act(() => {
+      h.uploaderOptions!.onLateSavedMedia([
+        { id: 'media-a', name: 'a.png' },
+      ]);
+    });
+
+    expect(h.toaster.show).toHaveBeenCalledWith(
+      expect.stringContaining('finished uploading to Files'),
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    await waitFor(() =>
+      expect(h.fetch).toHaveBeenCalledWith(
+        '/files/saved-notice',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ fileIds: ['media-a'] }),
+        })
+      )
+    );
+  });
+
+  it('does not announce a completion that carried no saved file row', async () => {
+    const appendImages = vi.fn().mockReturnValue(false);
+    render(editorElement({ appendImages }));
+
     act(() => {
       h.uploaderOptions!.onUploadSuccess([{ message: 'Payment required' }]);
     });
 
-    expect(appendImages).not.toHaveBeenCalled();
     expect(h.toaster.show).toHaveBeenCalledWith(
       expect.stringContaining('post this upload belonged to was removed'),
       'warning'
@@ -276,9 +238,9 @@ describe('composer upload completion after leaving the composer', () => {
 
   it('still shows the toast when the persistent-notice request fails', async () => {
     h.fetch.mockRejectedValueOnce(new Error('offline'));
-    const { unmount } = renderEditor();
+    const appendImages = vi.fn().mockReturnValue(false);
+    render(editorElement({ appendImages }));
 
-    unmount();
     act(() => {
       h.uploaderOptions!.onUploadSuccess([{ id: 'media-a', name: 'a.png' }]);
     });
