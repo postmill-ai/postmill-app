@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,8 +12,13 @@ import { EditorWrapper, replacePostContents } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
-const { deleteDialogMock } = vi.hoisted(() => ({
+const { deleteDialogMock, uploaderMock } = vi.hoisted(() => ({
   deleteDialogMock: vi.fn(),
+  uploaderMock: {
+    clear: vi.fn(),
+    addFile: vi.fn(),
+    options: undefined as Record<string, any> | undefined,
+  },
 }));
 
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
@@ -64,7 +70,10 @@ vi.mock(
   () => ({ useExistingData: () => ({}) })
 );
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
-  useUppyUploader: () => ({ clear: vi.fn(), addFile: vi.fn() }),
+  useUppyUploader: (options: Record<string, any>) => {
+    uploaderMock.options = options;
+    return { clear: uploaderMock.clear, addFile: uploaderMock.addFile };
+  },
 }));
 vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
 vi.mock('react-dropzone', () => ({
@@ -103,6 +112,9 @@ const dribbble = {
 
 describe('EditorWrapper inherited channel content', () => {
   beforeEach(() => {
+    uploaderMock.clear.mockClear();
+    uploaderMock.addFile.mockClear();
+    uploaderMock.options = undefined;
     useLaunchStore.getState().reset();
     useLaunchStore.getState().setAllIntegrations([dribbble]);
     useLaunchStore.getState().addOrRemoveSelectedIntegration(dribbble, {});
@@ -127,6 +139,28 @@ describe('EditorWrapper inherited channel content', () => {
     );
 
     expect(editorColumn?.className).toContain('min-h-0');
+  });
+
+  it('does not clear the uploader when a completed batch is appended', async () => {
+    render(<EditorWrapper totalPosts={1} value="" />);
+    await waitFor(() => expect(uploaderMock.options).toBeDefined());
+
+    act(() => {
+      uploaderMock.options!.onUploadSuccess([
+        {
+          id: 'saved-1',
+          name: 'saved.png',
+          originalName: 'saved.png',
+          path: '/uploads/saved.png',
+          thumbnail: null,
+          type: 'image',
+        },
+      ]);
+    });
+
+    // The uploader removes only the completed batch's own files. The composer
+    // must not clear the queue, which would drop a second uploading batch.
+    expect(uploaderMock.clear).not.toHaveBeenCalled();
   });
 
   it('keeps shared text visible and read-only until Customize forks it', async () => {

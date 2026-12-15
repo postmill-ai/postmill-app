@@ -14,13 +14,60 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 
-vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
-  useVariables: () => ({
-    backendUrl: '',
-    disableImageCompression: true,
-    transloadit: [],
-  }),
+const variablesMock = vi.hoisted(() => ({
+  backendUrl: '',
+  disableImageCompression: true,
+  transloadit: [] as string[],
 }));
+
+vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
+  useVariables: () => variablesMock,
+}));
+
+// The local XHR plugin is the real one; only the Transloadit run is replaced
+// with an uploader that stays in flight so a spec can settle a run by hand and
+// hold the save-media phase open.
+vi.mock('@postmill-ai/react/helpers/uppy.upload', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@postmill-ai/react/helpers/uppy.upload')>();
+  class HangingUploader {
+    type = 'uploader';
+    id = 'HangingUploader';
+    constructor(private uppy: any) {}
+    install() {
+      this.uppy.addUploader(() => new Promise(() => {}));
+    }
+    update() {}
+    afterUpdate() {}
+  }
+  return {
+    ...actual,
+    getUppyUploadPlugin: (provider: string, ...args: any[]) =>
+      provider === 'transloadit'
+        ? { plugin: HangingUploader, options: {} }
+        : (actual.getUppyUploadPlugin as any)(provider, ...args),
+  };
+});
+
+const readErrorMessageControl = vi.hoisted(() => ({
+  gate: null as Promise<void> | null,
+}));
+
+vi.mock(
+  '@postmill-ai/frontend/components/media-tools/designer/read-error-message',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@postmill-ai/frontend/components/media-tools/designer/read-error-message')
+      >();
+    return {
+      readErrorMessage: async (res: Response, fallback: string) => {
+        if (readErrorMessageControl.gate) await readErrorMessageControl.gate;
+        return actual.readErrorMessage(res, fallback);
+      },
+    };
+  }
+);
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: { setLocked: (locked: boolean) => void }) => unknown) =>
@@ -182,6 +229,8 @@ const setup = (props: Record<string, unknown> = {}) => {
 
 beforeEach(() => {
   FakeXMLHttpRequest.requests = [];
+  variablesMock.transloadit = [];
+  readErrorMessageControl.gate = null;
   mockToast.mockClear();
   mockSetLocked.mockClear();
   mockFetch.mockReset();
@@ -405,16 +454,178 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
   });
 
-  it('retains the existing clear-on-error behavior by default', async () => {
-    const { uppy } = setup({ validateBeforeAdd: true });
-    uppy.addFile(makeFile('first.png', 'image/png'));
+  it('removes only the failed file by default and releases the lock when idle', async () => {
+    const { uppy, onEnd } = setup({ validateBeforeAdd: true });
+    const failedId = uppy.addFile(makeFile('first.png', 'image/png'));
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
 
     await act(async () => {
       await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Upload rejected' });
     });
-    await waitFor(() => expect(uppy.getFiles()).toHaveLength(0));
+    await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
     await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    expect(onEnd).toHaveBeenCalled();
+  });
+
+  it('keeps the server-provided reason and host callback in default mode', async () => {
+    const { uppy, onFileUploadError, onEnd } = setup({ validateBeforeAdd: true });
+    const failedId = uppy.addFile(makeFile('first.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Storage is full' });
+    });
+
+    await waitFor(() =>
+      expect(onFileUploadError).toHaveBeenCalledWith(
+        expect.objectContaining({ id: failedId }),
+        'Storage is full'
+      )
+    );
+    await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
+    expect(JSON.stringify(uppy.getState().info)).toContain('Storage is full');
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    expect(onEnd).toHaveBeenCalled();
+  });
+
+  it('waits for the failure reason before completion removes the file', async () => {
+    let openGate!: () => void;
+    readErrorMessageControl.gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+
+    const { uppy, onFileUploadError, onUploadSuccess } = setup({
+      validateBeforeAdd: true,
+    });
+    const failedId = uppy.addFile(makeFile('first.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Storage is full' });
+    });
+
+    // The run has settled but the response read is still pending: the file and
+    // its reason must survive until the handler resumes.
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(uppy.getState().files[failedId]).toBeDefined();
+    expect(onFileUploadError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      openGate();
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(onFileUploadError).toHaveBeenCalledWith(
+        expect.objectContaining({ id: failedId }),
+        'Storage is full'
+      )
+    );
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([])
+    );
+    expect(uppy.getState().files[failedId]).toBeUndefined();
+  });
+
+  it('keeps a queued second batch when a file in the first batch fails', async () => {
+    const { uppy, onUploadSuccess, onEnd } = setup({
+      validateBeforeAdd: true,
+      allowedFileTypes: 'image/*',
+    });
+
+    const failedId = uppy.addFile(makeFile('first.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('first.png')).toBeDefined());
+
+    // A second batch is queued while the first batch is still in flight.
+    const survivorId = uppy.addFile(makeFile('second.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('second.png')).toBeDefined());
+
+    await act(async () => {
+      await requestNamed('first.png').fail(400, { message: 'Upload rejected' });
+    });
+
+    // Only the failing file goes away; the second batch keeps uploading and
+    // the composer stays locked until it settles.
+    await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
+    expect(uppy.getState().files[survivorId]).toBeDefined();
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await requestNamed('second.png').succeed(savedFile('saved-second', 'second.png'));
+    });
+
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'saved-second' }),
+      ])
+    );
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    expect(onEnd).toHaveBeenCalled();
+  });
+
+  it('stays locked when a batch is pasted during the Transloadit save-media phase', async () => {
+    variablesMock.transloadit = ['key', 'template'];
+
+    let resolveSave!: (value: unknown) => void;
+    const saveResponse = new Promise((resolve) => {
+      resolveSave = resolve;
+    });
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === '/files/limits') return { ok: true, json: async () => limits };
+      if (url === '/files/save-media') return saveResponse;
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { uppy, onUploadSuccess, onEnd } = setup({
+      validateBeforeAdd: true,
+      allowedFileTypes: 'image/*',
+    });
+
+    const firstId = uppy.addFile(makeFile('first.png', 'image/png'));
+    await waitFor(() => expect(uppy.getState().files[firstId]).toBeDefined());
+
+    // Settle the first run by hand so its complete handler reaches the
+    // awaited save-media call while the fake uploader stays in flight.
+    act(() => {
+      uppy.emit('complete', {
+        successful: [uppy.getFile(firstId)],
+        failed: [],
+        uploadID: 'upload-1',
+        transloadit: [
+          {
+            results: {
+              optimized: [
+                {
+                  url: 'https://cdn.example/first.png',
+                  name: 'first.png',
+                  user_meta: { addedOrder: '0' },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/save-media', expect.anything())
+    );
+
+    // A second batch is pasted while the save-media calls are still pending.
+    const survivorId = uppy.addFile(makeFile('second.png', 'image/png'));
+    expect(uppy.getState().files[survivorId]).toBeDefined();
+
+    await act(async () => {
+      resolveSave({ ok: true, json: async () => savedFile('saved-1', 'first.png') });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
+    // The first batch's snapshot of unsettled files predates the paste. The
+    // composer must not unlock or end while the second batch is still running.
+    expect(mockSetLocked).not.toHaveBeenLastCalledWith(false);
+    expect(onEnd).not.toHaveBeenCalled();
   });
 
   it('cancels an in-flight upload when the owning editor unmounts', async () => {

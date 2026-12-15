@@ -299,6 +299,10 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+    // Files whose batch has already settled stay in `getFiles()` until Uppy
+    // finishes generating thumbnails, but they must not keep the composer
+    // locked after their batch is delivered.
+    const settledFileIds = new Set<string>();
 
     const uppy = new Uppy({
       autoProceed: true,
@@ -339,6 +343,36 @@ export function useUppyUploader(props: {
         return;
       }
       uppy.once('thumbnail:all-generated' as any, remove);
+    };
+
+    // A file cannot always be removed immediately (Transloadit disables
+    // individual cancellation during an assembly). Report whether it is gone
+    // so the caller can keep the uploader locked until the run settles.
+    const removeFileIfPossible = (fileId: string) => {
+      if (!uppy.getState().files[fileId]) return true;
+      try {
+        uppy.removeFile(fileId);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Release the composer only when no queued or uploading file remains. Read
+    // the queue at release time: a second batch can be added while an earlier
+    // batch's save-media calls are still awaited, and a snapshot taken before
+    // those awaits would miss it.
+    const unsettledFileIds = () =>
+      uppy
+        .getFiles()
+        .map((file) => file.id)
+        .filter((fileId) => !settledFileIds.has(fileId));
+
+    const releaseIfIdle = () => {
+      if (unsettledFileIds().length > 0) return;
+      fileOrderIndex = 0;
+      setLockedRef.current(false);
+      callbacksRef.current.onEnd();
     };
 
     uppy.addPreProcessor((fileIDs) => {
@@ -394,12 +428,34 @@ export function useUppyUploader(props: {
     });
     uppy.on('error', () => {
       if (disposedRef.current) return;
-      if (!preserveFilesOnErrorRef.current) {
-        setTimeout(() => uppy.clear(), 0);
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
+      // Hosts that opt into preserveFilesOnError keep a failed file queued for
+      // an explicit retry; only the end of the run is surfaced here.
+      if (preserveFilesOnErrorRef.current) {
+        callbacksRef.current.onEnd();
+        return;
       }
-      callbacksRef.current.onEnd();
+
+      // @uppy/core re-emits a per-file `upload-error` as a fileless `error`
+      // event after marking the file in state, before our async
+      // `upload-error` listener resumes with the server's response body. Do
+      // not remove per-file failures here: the earlier removal would make that
+      // listener see no file state and skip the server-provided message and
+      // the host's error callback. The listener below removes the file once
+      // the response has been read.
+      //
+      // This handler therefore only covers a genuine run-level failure (for
+      // example a preprocessor rejection), which never starts the files of
+      // that run. Drop only those; anything already in flight is another
+      // batch and must survive.
+      const queuedFiles = uppy.getFiles() as UploadFile[];
+      const hasPerFileFailure = queuedFiles.some((queued) => Boolean(queued.error));
+      if (!hasPerFileFailure) {
+        for (const file of queuedFiles) {
+          if (!file.progress?.uploadStarted) removeFileIfPossible(file.id);
+        }
+      }
+
+      releaseIfIdle();
     });
     uppy.on('upload-start', () => {
       if (disposedRef.current) return;
@@ -408,35 +464,72 @@ export function useUppyUploader(props: {
     uppy.on('upload-retry', (file) => {
       retryingFileIds.add(file.id);
     });
-    uppy.on('upload-error', async (file, error, response) => {
+    const pendingUploadErrors = new Map<string, Promise<unknown>>();
+    uppy.on('upload-error', (file, error, response) => {
       if (!file) return;
-      const fallback = tRef.current(
-        'could_not_upload_file',
-        'Could not upload {{fileName}}.',
-        { fileName: file.name }
-      );
-      const message = await readXhrErrorMessage(error, response, fallback);
-      if (!uppy.getState().files[file.id]) return;
-      uppy.setFileState(file.id, { error: message });
-      const info = uppy.getState().info;
-      const hasErrorInfo = info.some((item) => item.type === 'error');
-      uppy.setState({
-        error: message,
-        info: info.map((item) =>
-          item.type === 'error' ? { ...item, message, details: null } : item
-        ),
+      // `complete` can be emitted before this async body has read the response.
+      // Track the work so completion cannot remove the file or release the
+      // lock before the reason has been shown and the host notified.
+      const task = (async () => {
+        const fallback = tRef.current(
+          'could_not_upload_file',
+          'Could not upload {{fileName}}.',
+          { fileName: file.name }
+        );
+        const message = await readXhrErrorMessage(error, response, fallback);
+        if (!uppy.getState().files[file.id]) return;
+        uppy.setFileState(file.id, { error: message });
+        const info = uppy.getState().info;
+        const hasErrorInfo = info.some((item) => item.type === 'error');
+        uppy.setState({
+          error: message,
+          info: info.map((item) =>
+            item.type === 'error' ? { ...item, message, details: null } : item
+          ),
+        });
+        if (!hasErrorInfo) uppy.info(message, 'error', 5000);
+        callbacksRef.current.onFileUploadError?.(file, message);
+
+        if (!preserveFilesOnErrorRef.current) {
+          // The file is only removed after the response body has been read and
+          // the host notified, so the reason is not lost. Keep a file that
+          // cannot be cancelled mid-assembly for the `complete` handler to
+          // flush once the run settles.
+          removeFileIfPossible(file.id);
+        }
+        releaseIfIdle();
+      })().finally(() => {
+        pendingUploadErrors.delete(file.id);
       });
-      if (!hasErrorInfo) uppy.info(message, 'error', 5000);
-      callbacksRef.current.onFileUploadError?.(file, message);
+      pendingUploadErrors.set(file.id, task);
     });
     uppy.on('complete', async (result) => {
       // The owning editor can be gone by the time a slow upload finishes
       // (deleted item, channel switch, composer close). Never deliver media to
       // a store entry that no longer represents this upload.
       if (disposedRef.current) return;
+
+      // Let per-file error handling finish reading the response and notifying
+      // the host before this settled run removes files or releases the lock.
+      if (pendingUploadErrors.size > 0) {
+        await Promise.allSettled([...pendingUploadErrors.values()]);
+      }
+      if (disposedRef.current) return;
+
       removeSuccessfulFiles([...result.successful].map((file) => file.id));
 
-      callbacksRef.current.onEnd();
+      for (const file of [...result.successful, ...(result.failed ?? [])]) {
+        settledFileIds.add(file.id);
+      }
+
+      if (!preserveFilesOnErrorRef.current) {
+        // Failed files are normally removed by the error handler. Flush one
+        // that could not be cancelled mid-assembly now that the run settled.
+        for (const file of result.failed ?? []) {
+          removeFileIfPossible(file.id);
+        }
+      }
+
       // Sort results by original add order to maintain file sequence
       const sortedSuccessful = [...result.successful].sort((a, b) => {
         const orderA = +((a.meta as any)?.addedOrder ?? 0);
@@ -453,8 +546,13 @@ export function useUppyUploader(props: {
         // @ts-ignore
         const allRes = result.transloadit?.[0]?.results;
         if (!allRes) {
-          setLockedRef.current(false);
-          fileOrderIndex = 0;
+          if (preserveFilesOnErrorRef.current) {
+            fileOrderIndex = 0;
+            setLockedRef.current(false);
+            callbacksRef.current.onEnd();
+          } else {
+            releaseIfIdle();
+          }
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
             'warning'
@@ -523,8 +621,13 @@ export function useUppyUploader(props: {
           .flatMap((result) => (result.file ? [] : [result.name]));
 
         if (disposedRef.current) return;
-        setLockedRef.current(false);
-        fileOrderIndex = 0;
+        if (preserveFilesOnErrorRef.current) {
+          fileOrderIndex = 0;
+          setLockedRef.current(false);
+          callbacksRef.current.onEnd();
+        } else {
+          releaseIfIdle();
+        }
 
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
@@ -566,15 +669,25 @@ export function useUppyUploader(props: {
       }
 
       if (disposedRef.current) return;
-      setLockedRef.current(false);
-      fileOrderIndex = 0;
+      if (preserveFilesOnErrorRef.current) {
+        fileOrderIndex = 0;
+        setLockedRef.current(false);
+        callbacksRef.current.onEnd();
+      } else {
+        releaseIfIdle();
+      }
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
-      // @ts-ignore
+      // A batch may have been removed while this request was in flight (for
+      // example by an explicit host clear). Keep the response for `complete`
+      // instead of throwing on missing state, so the surviving batch is still
+      // delivered.
+      const fileState = uppy.getState().files[file.id];
+      if (!fileState) return;
       uppy.setFileState(file.id, {
         // @ts-ignore
-        progress: uppy.getState().files[file.id].progress,
+        progress: fileState.progress,
         // @ts-ignore
         uploadURL: response.body.Location,
         response: response,
