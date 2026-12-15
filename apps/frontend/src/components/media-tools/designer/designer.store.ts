@@ -26,6 +26,8 @@ import {
   duplicatePageAt,
   movePage,
   cloneElementsForDuplication,
+  currentPageAfterReorder,
+  currentPageAfterHistory,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -1987,7 +1989,7 @@ export const createDesignerStore = (
         outs[currentOutput] = next;
         mutate({
           doc: { ...doc, outputs: outs },
-          currentPage: currentPage === from ? to : currentPage,
+          currentPage: currentPageAfterReorder(currentPage, from, to),
           selectedIds: [],
           isDirty: true,
         });
@@ -2459,7 +2461,7 @@ export const createDesignerStore = (
 
       jumpToHistory: (index) => {
         const {
-          history, historyIndex, savedHistoryIndex, currentOutput, currentPage,
+          history, historyIndex, savedHistoryIndex, currentOutput, currentPage, doc,
           selectedClip, selectedClips,
         } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
@@ -2473,7 +2475,11 @@ export const createDesignerStore = (
           ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         // The restored `src` is now the truth for every raster layer — the
         // live paint buffers have to catch up or the canvas keeps showing the
@@ -2483,7 +2489,7 @@ export const createDesignerStore = (
 
       undo: () => {
         const {
-          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage, doc,
           selectedClip, selectedClips,
         } = get();
         if (historyIndex <= 0) return;
@@ -2498,14 +2504,18 @@ export const createDesignerStore = (
           ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         reconcileBuffersWithDoc(nextDoc);
       },
 
       redo: () => {
         const {
-          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage, doc,
           selectedClip, selectedClips,
         } = get();
         if (historyIndex >= history.length - 1) return;
@@ -2520,7 +2530,11 @@ export const createDesignerStore = (
           ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         reconcileBuffersWithDoc(nextDoc);
       },
