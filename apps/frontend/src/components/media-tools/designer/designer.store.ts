@@ -435,7 +435,8 @@ export interface DesignerActions {
   // `commit: false` writes without a history entry — continuous controls
   // (texture sliders) write silently per tick and pushHistory once on release,
   // the same discipline `updateElementsSilent` gives element sliders.
-  setOutputBackground: (bg: DesignerBackground, commit?: boolean) => void;
+  /** Returns false when a frozen output rejected the write. */
+  setOutputBackground: (bg: DesignerBackground, commit?: boolean) => boolean;
   copySelection: () => void; cutSelection: () => void; paste: (at?: { x: number; y: number }) => void;
   groupSelection: (ids?: string[]) => void; ungroupSelection: (ids?: string[]) => void;
   /** Turn the selection into a reusable symbol, replacing it with an instance. */
@@ -1559,7 +1560,7 @@ export const createDesignerStore = (
         const { doc, currentOutput } = get();
         const outs = [...doc.outputs];
         const out = outs[currentOutput];
-        if (!out || isOutputFrozen(out)) return;
+        if (!out || isOutputFrozen(out)) return false;
         outs[currentOutput] = doc.mode === 'video'
           ? { ...(out as VideoOutput), bg }
           : {
@@ -1569,8 +1570,9 @@ export const createDesignerStore = (
                 : (out as DesignerOutput).background,
               bg,
             };
-        mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        if (commit) get().pushHistory('change_canvas_background');
+        const accepted = mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
+        if (accepted && commit) get().pushHistory('change_canvas_background');
+        return accepted;
       },
 
       copySelection: () => {
