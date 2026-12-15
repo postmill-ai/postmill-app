@@ -1097,6 +1097,30 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('video edit job attribution', () => {
+    it('forwards the requesting user into pending upscale and background-removal jobs', async () => {
+      const adapter = makeAdapter(
+        'replicate',
+        { video: true, videoBg: true, videoUpscale: true },
+        {
+          upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'up-job-1' }),
+          removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'bg-job-1' }),
+        },
+      );
+      const { service, lifecycle } = setup([adapter]);
+
+      await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-upscale' }),
+      );
+
+      await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-bg' }),
+      );
+    });
+  });
+
   describe('removeVideoBackground model override', () => {
     const videoBgAdapter = (removeVideoBackground: ReturnType<typeof vi.fn>) =>
       makeAdapter('replicate', { video: true, videoBg: true }, { removeVideoBackground });

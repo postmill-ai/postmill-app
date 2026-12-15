@@ -6,7 +6,7 @@ import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireWrite } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, parseUser, requireWrite } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 
@@ -49,7 +49,10 @@ export class GenerateImageTool implements AgentToolInterface {
         checkAuth(inputData, context);
         requireWrite(context as any);
         const org = parseOrg(context as any);
-        const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt);
+        const user = parseUser(context as any);
+        const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt, {
+          userId: user.id,
+        });
 
         const res = await safeFetch(imageUrl);
         if (!res.ok) throw new Error(`Image download failed (${res.status})`);

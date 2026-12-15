@@ -282,8 +282,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      accumulation buffer once rather than per sample. Pixel-ops-only modes are
      not offered on clips — neither clip renderer has a per-layer backdrop
      pipeline for them.
-   - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export' })`
-     creates the `AIMediaJob` row. Ordinary Designer exports send a bounded client-generated
+   - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export', userId })`
+     creates the `AIMediaJob` row; `DesignController.renderVideo` passes the authenticated requester
+     and template-store renders pass the submission's `submittedByUserId`, so completion notices
+     target that member. Template animated previews deliberately omit `userId` (system job,
+     silent). Ordinary Designer exports send a bounded client-generated
      `idempotencyKey` per output attempt; `(organizationId, idempotencyKey)` is unique, and atomic
      create-or-return replays the same job instead of rendering or charging twice. A repeated pending
      request may republish its payload and deterministic event to recover an interrupted enqueue.

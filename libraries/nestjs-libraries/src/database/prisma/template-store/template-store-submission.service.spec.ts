@@ -328,7 +328,7 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
     expect(f.video.enqueueRender).toHaveBeenNthCalledWith(2, 'org-1', expect.objectContaining({
       outputIndex: 1,
       templateStoreSubmissionId: f.submission.id,
-    }));
+    }), 'user-1');
   });
 
   it('passes through an unknown additive store status without coercing it', async () => {

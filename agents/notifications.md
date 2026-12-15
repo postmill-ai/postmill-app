@@ -87,7 +87,12 @@ for the requesting user and likewise skip when no requester is known. A multi-ar
 keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
 `landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
 `{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice.
+`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
+media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
+Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
+the defaults/media/job services into `createPendingJob`; template-store video renders attribute
+their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
+previews) intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 

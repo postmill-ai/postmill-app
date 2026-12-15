@@ -843,6 +843,22 @@ describe('DesignController', () => {
     });
   });
 
+  describe('POST /media/designs/render-video', () => {
+    it('threads the authenticated requester into the render job', async () => {
+      const videoRenderService = {
+        enqueueRender: vi.fn().mockResolvedValue({ id: 'job-1', status: 'pending' }),
+      };
+      (controller as any)._videoRenderService = videoRenderService;
+      const body = { composition: { durationMs: 1000, tracks: [] } };
+
+      await expect(controller.renderVideo(org, user, body as any)).resolves.toEqual({
+        id: 'job-1',
+        status: 'pending',
+      });
+      expect(videoRenderService.enqueueRender).toHaveBeenCalledWith('org-1', body, 'user-1');
+    });
+  });
+
   describe('GET /media/designs/render-video/:jobId (0.1 org-scope)', () => {
     it('404s when the video-render job is not visible to the org (getJob → null)', async () => {
       const videoRenderService = { getJob: vi.fn().mockResolvedValue(null) };

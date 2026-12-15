@@ -645,9 +645,10 @@ export class DesignController {
   @RequirePermission('media', 'create')
   async renderVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: RenderVideoDesignDto,
   ) {
-    return this._videoRenderService.enqueueRender(org.id, body);
+    return this._videoRenderService.enqueueRender(org.id, body, user.id);
   }
 
   @Get('/render-video/:jobId')

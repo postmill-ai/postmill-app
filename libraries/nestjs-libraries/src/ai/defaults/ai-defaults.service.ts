@@ -32,6 +32,12 @@ export type ProviderConfigSummary = Pick<
   'identifier' | 'name' | 'enabled' | 'isActive' | 'version'
 >;
 
+type UserIdInput = string | { userId?: string } | undefined;
+
+function resolveUserId(value: UserIdInput): string | undefined {
+  return typeof value === 'string' ? value : value?.userId;
+}
+
 @Injectable()
 export class AiDefaultsService {
   constructor(
@@ -366,65 +372,128 @@ export class AiDefaultsService {
   // The success path (a default IS configured) is unchanged — `AiMediaService` still
   // re-resolves internally for the actual provider/model.
 
-  async textToImage(orgId: string, prompt: string, opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal }) {
+  async textToImage(
+    orgId: string,
+    prompt: string,
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string },
+    userId?: string,
+  ) {
     await this._requireMedia(orgId, 'text-to-image');
-    return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
+    const requester = resolveUserId(opts) ?? resolveUserId(userId);
+    return this._aiMediaService.generateImage(prompt, {
+      orgId,
+      aspect: opts?.aspect,
+      signal: opts?.signal,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async textToVideo(orgId: string, prompt: string) {
+  async textToVideo(orgId: string, prompt: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'text-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.generateVideo(prompt, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async textToSpeech(orgId: string, text: string, opts?: { voice?: string }) {
+  async textToSpeech(
+    orgId: string,
+    text: string,
+    opts?: { voice?: string; userId?: string },
+    userId?: string,
+  ) {
     await this._requireMedia(orgId, 'text-to-speech');
-    return this._aiMediaService.textToSpeech(text, { orgId, voice: opts?.voice });
+    const requester = resolveUserId(opts) ?? resolveUserId(userId);
+    return this._aiMediaService.textToSpeech(text, {
+      orgId,
+      voice: opts?.voice,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async textToMusic(orgId: string, prompt: string) {
+  async textToMusic(orgId: string, prompt: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'text-to-music');
-    return this._aiMediaService.generateAudio(prompt, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.generateAudio(prompt, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async imageUpscale(orgId: string, imageUrl: string) {
+  async imageUpscale(orgId: string, imageUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'image-upscale');
-    return this._aiMediaService.upscaleImage(imageUrl, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.upscaleImage(imageUrl, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async imageBgRemove(orgId: string, imageUrl: string) {
+  async imageBgRemove(orgId: string, imageUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'image-bg-remove');
-    return this._aiMediaService.removeBackground(imageUrl, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.removeBackground(imageUrl, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async imageInpaint(orgId: string, imageUrl: string, maskUrl: string, prompt: string) {
+  async imageInpaint(
+    orgId: string,
+    imageUrl: string,
+    maskUrl: string,
+    prompt: string,
+    userId?: UserIdInput,
+  ) {
     await this._requireMedia(orgId, 'image-inpaint');
-    return this._aiMediaService.inpaintImage(imageUrl, maskUrl, prompt, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.inpaintImage(imageUrl, maskUrl, prompt, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async imageFocalPoint(orgId: string, imageUrl: string) {
+  async imageFocalPoint(orgId: string, imageUrl: string, userId?: UserIdInput) {
     // Focal-point detection uses the AI vision default, not a media default.
     await this._require('ai', 'vision', orgId);
-    return this._aiMediaService.detectFocalPoint(imageUrl, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.detectFocalPoint(imageUrl, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
   // ── Media utilities (pending new pipelines) ─────────────────────────────────
 
-  async imageToImage(orgId: string, prompt: string, imageUrl: string) {
+  async imageToImage(orgId: string, prompt: string, imageUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'image-to-image');
-    return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.generateImage(prompt, {
+      orgId,
+      sourceUrl: imageUrl,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async imageToVideo(orgId: string, prompt: string, imageUrl: string) {
+  async imageToVideo(orgId: string, prompt: string, imageUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'image-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId, sourceUrl: imageUrl });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.generateVideo(prompt, {
+      orgId,
+      sourceUrl: imageUrl,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async videoToVideo(orgId: string, prompt: string, videoUrl: string) {
+  async videoToVideo(orgId: string, prompt: string, videoUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'video-to-video');
+    const requester = resolveUserId(userId);
     return this._aiMediaService.generateVideo(prompt, {
       orgId,
       sourceUrl: videoUrl,
       category: 'video-to-video',
+      ...(requester ? { userId: requester } : {}),
     });
   }
 
@@ -432,30 +501,65 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrls?: string[],
-    opts?: { fitMode?: 'contain' | 'cover'; aspect?: 'square' | 'wide' | 'tall'; width?: number; height?: number },
+    opts?: { fitMode?: 'contain' | 'cover'; aspect?: 'square' | 'wide' | 'tall'; width?: number; height?: number; userId?: string },
+    userId?: string,
   ) {
     await this._requireMedia(orgId, 'image-slide');
-    return this._aiMediaService.generateSlide(orgId, prompt, imageUrls, opts);
+    const requester = resolveUserId(opts) ?? resolveUserId(userId);
+    if (!requester) {
+      return this._aiMediaService.generateSlide(orgId, prompt, imageUrls, opts);
+    }
+    return this._aiMediaService.generateSlide(orgId, prompt, imageUrls, {
+      ...opts,
+      userId: requester,
+    });
   }
 
-  async videoAvatar(orgId: string, script: string, opts?: { imageUrl?: string; avatarId?: string }) {
+  async videoAvatar(
+    orgId: string,
+    script: string,
+    opts?: { imageUrl?: string; avatarId?: string; userId?: string },
+    userId?: string,
+  ) {
     await this._requireMedia(orgId, 'video-avatar');
-    return this._aiMediaService.generateAvatar(script, { orgId, sourceUrl: opts?.imageUrl });
+    const requester = resolveUserId(opts) ?? resolveUserId(userId);
+    return this._aiMediaService.generateAvatar(script, {
+      orgId,
+      sourceUrl: opts?.imageUrl,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async videoCaption(orgId: string, videoUrl: string) {
+  async videoCaption(orgId: string, videoUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'video-caption');
-    return this._aiMediaService.captionVideo(orgId, videoUrl);
+    const requester = resolveUserId(userId);
+    return requester
+      ? this._aiMediaService.captionVideo(orgId, videoUrl, { userId: requester })
+      : this._aiMediaService.captionVideo(orgId, videoUrl);
   }
 
-  async videoBackground(orgId: string, videoUrl: string, opts?: { model?: string }) {
+  async videoBackground(
+    orgId: string,
+    videoUrl: string,
+    opts?: { model?: string; userId?: string },
+    userId?: string,
+  ) {
     await this._requireMedia(orgId, 'video-background');
-    return this._aiMediaService.removeVideoBackground(videoUrl, { orgId, model: opts?.model });
+    const requester = resolveUserId(opts) ?? resolveUserId(userId);
+    return this._aiMediaService.removeVideoBackground(videoUrl, {
+      orgId,
+      model: opts?.model,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
-  async videoUpscale(orgId: string, videoUrl: string) {
+  async videoUpscale(orgId: string, videoUrl: string, userId?: UserIdInput) {
     await this._requireMedia(orgId, 'video-upscale');
-    return this._aiMediaService.upscaleVideo(videoUrl, { orgId });
+    const requester = resolveUserId(userId);
+    return this._aiMediaService.upscaleVideo(videoUrl, {
+      orgId,
+      ...(requester ? { userId: requester } : {}),
+    });
   }
 
   // ── Shared helpers ─────────────────────────────────────────────────────────

@@ -7626,7 +7626,8 @@ describe('AiDesignerConductorService video scene generation + media revise', () 
     expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
       ORG_ID,
       expect.stringContaining('summer promo'),
-      'data:image/png;base64,AAAA'
+      'data:image/png;base64,AAAA',
+      USER_ID
     );
     const savedDoc = designService.updateDesign.mock.calls[0][2].doc;
     const videoTrack = savedDoc.outputs[0].tracks.find((t: any) => t.type === 'video');

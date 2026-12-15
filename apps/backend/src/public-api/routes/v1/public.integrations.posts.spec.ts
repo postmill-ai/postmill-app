@@ -434,6 +434,17 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat');
   });
 
+  it('threads the authenticated requester id into the async video job', async () => {
+    const { ctrl, aiDefaults } = make({ textToVideo: 'job-123' });
+    const user = { id: 'user-1' } as any;
+    await ctrl.generateVideo(org, user, {
+      type: 'text-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat' },
+    });
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat', 'user-1');
+  });
+
   it('COMPLETED: synchronous URL fallback returns artifactUrl=URL, status=completed, null id', async () => {
     const { ctrl } = make({ textToVideo: 'https://cdn/fallback.png' });
     const res = await ctrl.generateVideo(org, {

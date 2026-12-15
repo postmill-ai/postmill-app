@@ -83,7 +83,7 @@ describe('GenerateImageTool', () => {
       user,
       access: { mode: 'user' },
     });
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat');
+    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat', { userId: user.id });
     expect(res).toEqual({ id: 'file-1', path: '/uploads/x.png' });
   });
 
