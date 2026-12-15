@@ -5,6 +5,7 @@ import {
   LoggerPort,
   RedisPort,
   SafeFetchPort,
+  SsrfSafeLookup,
   TelemetryPort,
 } from './ports';
 import { ProviderVersionRetiredError } from './errors';
@@ -13,6 +14,8 @@ export interface ProviderRuntimeContext {
   credentials: Record<string, string>;
   encryption: EncryptionPort;
   fetch: SafeFetchPort;
+  /** SSRF-pinned DNS lookup for clients that cannot use SafeFetchPort (S3 SDK). */
+  ssrfSafeLookup?: SsrfSafeLookup;
   logger: LoggerPort;
   telemetry: TelemetryPort;
   /** Shared Redis client for cross-replica provider state (optional in tests). */
