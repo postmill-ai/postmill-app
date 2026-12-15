@@ -144,7 +144,7 @@ const completeBatch = (names: string[]) => ({
   ],
 });
 
-const renderUploader = () => {
+const renderUploader = (overrides: Record<string, any> = {}) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
@@ -155,6 +155,7 @@ const renderUploader = () => {
       onStart: vi.fn(),
       onEnd,
       allowedFileTypes: 'image/*',
+      ...overrides,
     })
   );
   return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
@@ -214,7 +215,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
+describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896 / KAN-2069)', () => {
   it.each([
     [402, 'Move to billing'],
     [404, 'storage read miss'],
@@ -408,5 +409,162 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       'warning'
     );
     expect(h.locked).toBe(false);
+  });
+
+  it('treats an unreadable 2xx body as a failed save and releases the lock', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError('Unexpected token < in JSON');
+          },
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png']);
+    h.locked = true;
+    await runBatch(uppy, ['a.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not save the uploaded media "a.png".',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('never confirms a batch when every save is refused', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve(refusal(500, { message: 'Refused' }));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    h.locked = true;
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('shows the partial-save warning after the host per-file success toasts', async () => {
+    const onFileUploadSuccess = vi.fn((file: any) => {
+      h.toast(`Uploaded ${file.name}.`, 'success');
+    });
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'a.png') {
+          return Promise.resolve(
+            response({ ok: true, status: 200, body: savedMedia(name) })
+          );
+        }
+        return Promise.resolve(refusal(500, { message: 'Refused' }));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy } = renderUploader({ onFileUploadSuccess });
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    // The shared toaster keeps only the latest text, so the warning must be
+    // the last message; otherwise the refused file is never named.
+    expect(h.toast.mock.calls.map((call) => call[0])).toEqual([
+      'Uploaded a.png.',
+      'Saved 1 of 2 files. Could not save: b.png',
+    ]);
+  });
+
+  it('still warns and unlocks when a host success callback throws', async () => {
+    const onFileUploadSuccess = vi.fn(() => {
+      throw new Error('host failure');
+    });
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'a.png') {
+          return Promise.resolve(
+            response({ ok: true, status: 200, body: savedMedia(name) })
+          );
+        }
+        return Promise.resolve(refusal(500, { message: 'Refused' }));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy } = renderUploader({ onFileUploadSuccess });
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    h.locked = true;
+    await act(async () => {
+      await uppy
+        .emit('complete', completeBatch(['a.png', 'b.png']))
+        .catch(() => {});
+    });
+
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('delivers saved media in add order even when assemblies arrive out of order', async () => {
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    const batch = completeBatch(['b.png', 'a.png']);
+    batch.transloadit[0].results[':original'] = [
+      {
+        url: 'https://cdn.test/b.png',
+        name: 'b.png',
+        user_meta: { addedOrder: '1' },
+      },
+      {
+        url: 'https://cdn.test/a.png',
+        name: 'a.png',
+        user_meta: { addedOrder: '0' },
+      },
+    ];
+    await act(async () => {
+      await uppy.emit('complete', batch);
+    });
+
+    expect(onFileUploadSuccess.mock.calls.map(([row]) => row.id)).toEqual([
+      'media-a.png',
+      'media-b.png',
+    ]);
+    expect(onUploadSuccess.mock.calls[0][0].map((row: any) => row.id)).toEqual([
+      'media-a.png',
+      'media-b.png',
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
   });
 });
