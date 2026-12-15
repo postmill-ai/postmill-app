@@ -52,7 +52,7 @@ export const CalendarItem: FC<{
   reconnectChannel?: () => Promise<void>;
   statistics: () => void;
   missingRelease?: () => void;
-  openPostDetail: (e: React.MouseEvent) => void;
+  openPostDetail: (e?: React.MouseEvent) => void;
   changeColor: () => void;
   integrations: (Integrations & { refreshNeeded?: boolean })[];
   state: State;
@@ -164,7 +164,14 @@ export const CalendarItem: FC<{
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
+  // "View Post" is first so the card's primary action is the first thing a
+  // keyboard user reaches after opening the menu (the card body itself is
+  // pointer-only and sits outside the tab order).
   const actionItems: KebabMenuItem[] = [
+    {
+      label: t('view_post', 'View Post'),
+      onClick: () => openPostDetail(),
+    },
     ...(!isImported && !isPublished
       ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
       : []),
@@ -542,7 +549,10 @@ export const CalendarItem: FC<{
                 <Button
                   secondary
                   disabled={recovering}
-                  onClick={() => runRecovery(retryPost)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    runRecovery(retryPost);
+                  }}
                   className="px-[6px] py-[2px] text-[9px]"
                 >
                   {t('retry', 'Retry')}
@@ -552,7 +562,10 @@ export const CalendarItem: FC<{
                 <Button
                   secondary
                   disabled={recovering}
-                  onClick={() => runRecovery(reconnectChannel)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    runRecovery(reconnectChannel);
+                  }}
                   className="px-[6px] py-[2px] text-[9px]"
                 >
                   {t('reconnect', 'Reconnect')}
@@ -566,7 +579,10 @@ export const CalendarItem: FC<{
             <span>{t('never_posted_pick_date', 'Never posted · pick a new date')}</span>
             <Button
               secondary
-              onClick={editPost}
+              onClick={(event) => {
+                event.stopPropagation();
+                editPost();
+              }}
               className="self-start px-[6px] py-[2px] text-[9px]"
             >
               {t('pick_new_date', 'Pick a new date')}
@@ -619,7 +635,10 @@ export const CalendarItem: FC<{
               )}
               <Button
                 secondary
-                onClick={duplicatePost}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  duplicatePost();
+                }}
                 className="px-[6px] py-[2px] text-[9px]"
               >
                 {t('duplicate', 'Duplicate')}
