@@ -308,6 +308,30 @@ describe('ShortLinkService', () => {
       );
     });
 
+    it('shortens adjacent comma-separated URLs without swallowing the comma', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapter.createShortLink = vi.fn(async (_ctx, url) => ({
+        shortUrl: url === 'https://example.com' ? 'https://bit.ly/one' : 'https://bit.ly/two',
+      }));
+      adapterMap.set(adapter.identifier, adapter);
+      (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('bitly'));
+
+      const result = await service.convertTextToShortLinks(orgId, [
+        'A https://example.com,https://example.org B',
+      ]);
+
+      expect(adapter.createShortLink).toHaveBeenCalledTimes(2);
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.com',
+      );
+      expect(adapter.createShortLink).toHaveBeenCalledWith(
+        expect.any(Object),
+        'https://example.org',
+      );
+      expect(result).toEqual(['A https://bit.ly/one,https://bit.ly/two B']);
+    });
+
     it('handles multiple URLs in a single message', async () => {
       const shortCount = { a: false, b: false };
       const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
