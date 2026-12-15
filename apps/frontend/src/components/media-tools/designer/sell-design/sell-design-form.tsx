@@ -306,13 +306,16 @@ const copiesLabel = (copies: string, t: ReturnType<typeof useT>) => copies === '
       ? t('sell_copy_one', '1 copy')
       : copies;
 
-const copyCountLabel = (count: number, t: ReturnType<typeof useT>) => count === 1
+// Above one, these use the grammar-safe label form. Interpolate with `replace`
+// rather than passing `count`, which would make i18next pick the `_one` form
+// for Russian numbers like 21 and print "1 copy".
+export const copyCountLabel = (count: number, t: ReturnType<typeof useT>) => count === 1
   ? t('sell_copy_count_one', '1 copy')
-  : t('sell_copy_count', '{{count}} copies', { count });
+  : t('sell_copy_count', '{{count}} copies', { replace: { count } });
 
-const pageCountLabel = (count: number, t: ReturnType<typeof useT>) => count === 1
+export const pageCountLabel = (count: number, t: ReturnType<typeof useT>) => count === 1
   ? t('sell_page_count_one', '1 page')
-  : t('sell_page_count', '{{count}} pages', { count });
+  : t('sell_page_count', '{{count}} pages', { replace: { count } });
 
 const preflightError = (issue: NonNullable<ReturnType<typeof sellPreflightIssue>>, preflight: SellDesignPreflight, t: ReturnType<typeof useT>) => {
   if (issue === 'job_not_ready') return t('sell_job_not_ready', 'This design is not ready to submit yet.');

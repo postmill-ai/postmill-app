@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { actionLabel, actionLabelKey, menuLabel, menuLabelKey, type DesignerAction } from './actions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
 interface CommandPaletteProps {
   actions: DesignerAction[];
@@ -17,6 +18,7 @@ interface CommandPaletteProps {
 // every command stays defined in exactly one place.
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
   const t = useT();
+  const shortcutPlatform = useShortcutPlatform();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -144,7 +146,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
       >
         <input
           ref={inputRef}
-          className="w-full px-4 py-3 bg-transparent text-textColor text-lg outline-hidden border-b border-studioBorder placeholder:text-textColor/50"
+          className="w-full px-4 py-3 bg-transparent text-textColor text-lg outline-hidden border-b border-studioBorder placeholder:text-newTableText"
           placeholder={t('designer_type_a_command', 'Type a command...')}
           value={query}
           onChange={(e) => {
@@ -155,17 +157,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
         <div className="flex-1 overflow-y-auto p-2">
           {Object.entries(grouped).map(([category, items]) => (
             <div key={category}>
-              <div className="px-3 py-1.5 text-xs font-semibold text-textColor/50 uppercase tracking-wider">
+              <div className="px-3 py-1.5 text-xs font-semibold text-newTableText uppercase tracking-wider">
                 {category}
               </div>
               {items.map((action) => {
                 const globalIndex = filtered.indexOf(action);
+                // The selected row sits on the fixed accent blue in both themes,
+                // so all of its text is white (5.88:1); dark text is 3.29:1.
+                const selected = globalIndex === selectedIndex;
                 return (
                   <button
                     key={action.id}
                     className={`w-full text-left px-3 py-2 rounded text-sm flex items-center gap-3 ${
-                      globalIndex === selectedIndex
-                        ? 'bg-designerAccent text-textColor'
+                      selected
+                        ? 'bg-designerAccent text-white'
                         : 'text-textColor hover:bg-textColor/5'
                     }`}
                     onClick={() => executeAction(action)}
@@ -176,7 +181,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                           Layer ▸ New ▸ Layer would otherwise read as a bare,
                           ambiguous "Layer". Show its path. */}
                       {!!(action.submenuPath?.length || action.submenu) && (
-                        <span className="text-textColor/45">
+                        <span className={selected ? 'text-white' : 'text-textColor/45'}>
                           {(action.submenuPath || [action.submenu as string]).join(' ▸ ')}
                           {' ▸ '}
                         </span>
@@ -184,16 +189,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                       {t(actionLabelKey(action), actionLabel(action))}
                     </span>
                     {action.shortcut && (
-                      <span className="text-xs text-textColor/50">{action.shortcut}</span>
+                      <span className={`text-xs ${selected ? 'text-white' : 'text-newTableText'}`}>{formatShortcut(action.shortcut, shortcutPlatform)}</span>
                     )}
-                    <span className="text-xs text-textColor/50">{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
+                    <span className={`text-xs ${selected ? 'text-white' : 'text-newTableText'}`}>{t(menuLabelKey(action.menu), menuLabel(action.menu))}</span>
                   </button>
                 );
               })}
             </div>
           ))}
           {filtered.length === 0 && (
-            <div className="px-3 py-6 text-center text-sm text-textColor/50">
+            <div className="px-3 py-6 text-center text-sm text-newTableText">
               {t('designer_no_matching_commands', 'No matching commands')}
             </div>
           )}

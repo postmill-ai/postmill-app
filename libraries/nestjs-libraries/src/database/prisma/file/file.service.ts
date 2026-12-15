@@ -1,12 +1,17 @@
-import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
+  CappedStreamError,
+  readResponseCapped,
+} from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
@@ -46,6 +51,8 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
   'image/gif': ['gif'],
   'image/webp': ['webp'],
   'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/tiff': ['tif', 'tiff'],
   'video/mp4': ['mp4'],
   'video/webm': ['webm'],
   'video/quicktime': ['mov'],
@@ -104,8 +111,22 @@ export class FileService {
 
   constructor(
     private _fileRepository: FileRepository,
-    private _storageService: StorageService
+    private _storageService: StorageService,
+    @Optional() private _fileUsageRepository?: FileUsageRepository
   ) {}
+
+  async recordUsage(
+    org: string,
+    fileId: string,
+    action: FileUsageAction,
+    actionId: string
+  ) {
+    if (!this._fileUsageRepository) throw new Error('File usage repository is unavailable');
+    const result = await this._fileUsageRepository.record(org, fileId, action, actionId);
+    if (result === 'missing') throw new HttpException('File not found', 404);
+    if (result === 'conflict') throw new HttpException('Action ID was already used for another action', 409);
+    return { success: true, recorded: result === 'recorded' };
+  }
 
   /**
    * Permanently delete a file: remove the underlying storage object, then
@@ -140,8 +161,19 @@ export class FileService {
     return this._fileRepository.getFileById(org, id);
   }
 
+  async assertFileAvailable(org: string, id: string) {
+    const file = await this._fileRepository.getFileById(org, id);
+    if (!file || file.deletedAt) {
+      throw new BadRequestException('File not found');
+    }
+  }
+
   getByIds(org: string, ids: string[]) {
     return this._fileRepository.getByIds(org, ids);
+  }
+
+  getDesignExportFiles(org: string, designId: string) {
+    return this._fileRepository.findDesignExportFiles(org, designId);
   }
 
   getSubmissionFileByJob(org: string, jobId: string) {
@@ -152,8 +184,12 @@ export class FileService {
     return this._fileRepository.hardDelete(org, id);
   }
 
-  findVideosWithoutThumbnail(org: string, limit: number) {
-    return this._fileRepository.findVideosWithoutThumbnail(org, limit);
+  findVideosWithoutThumbnail(
+    org: string,
+    limit: number,
+    cursor?: { createdAt: Date; id: string }
+  ) {
+    return this._fileRepository.findVideosWithoutThumbnail(org, limit, cursor);
   }
 
   reclassifyFile(
@@ -185,13 +221,19 @@ export class FileService {
   async backfillDesignMetadata(org: string) {
     const stats = { scanned: 0, updated: 0, skipped: 0, failed: 0 };
     const batchSize = 25;
-    const maxFiles = 100;
+    // Bound the expensive work per run, not the rows we look at. Files that can
+    // never be backfilled (missing bytes, over the import cap, or unchanged)
+    // stay in the filter, so counting them would let the first 100 disable the
+    // sweep for every later file. Page past them and stop after `maxUpdates`
+    // successful backfills instead; updated rows leave the filter, so repeated
+    // runs make progress until the set is exhausted.
+    const maxUpdates = 100;
     let cursor: string | undefined;
 
-    while (stats.scanned < maxFiles) {
+    while (stats.updated < maxUpdates) {
       const rows = await this._fileRepository.findDesignFilesForMetadataBackfill(
         org,
-        Math.min(batchSize, maxFiles - stats.scanned),
+        batchSize,
         cursor
       );
       if (!rows.length) break;
@@ -222,8 +264,12 @@ export class FileService {
             ...existing,
             ...metadata,
           });
-          if (result.count === 1) stats.updated++;
-          else stats.skipped++;
+          if (result.count === 1) {
+            stats.updated++;
+            if (stats.updated >= maxUpdates) break;
+          } else {
+            stats.skipped++;
+          }
         } catch (err) {
           stats.failed++;
           this._logger.warn(
@@ -250,11 +296,26 @@ export class FileService {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
+      sourceDesignName?: string;
     }
   ) {
-    await this._storageService.assertWithinQuota(org, fileSize ?? 0);
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
-    return this._fileRepository.saveFile(org, fileName, filePath, originalName, ownedFolderId, fileSize, options);
+    return this._storageService.withHostedStorageQuota(org, fileSize ?? 0, (tx) =>
+      this._fileRepository.saveFile(
+        org,
+        fileName,
+        filePath,
+        originalName,
+        ownedFolderId,
+        fileSize,
+        options,
+        tx
+      )
+    );
   }
 
   getFiles(
@@ -348,8 +409,17 @@ export class FileService {
       metadata?: Record<string, unknown>;
     },
   ) {
-    await this._storageService.assertWithinQuota(org, data.fileSize ?? 0);
-    return this._fileRepository.saveGeneratedMedia(org, data);
+    return this._storageService.withHostedStorageQuota(org, data.fileSize ?? 0, (tx) =>
+      this._fileRepository.saveGeneratedMedia(org, data, tx)
+    );
+  }
+
+  /**
+   * The live delivery previews a design last registered — one `File` row per
+   * page, stamped by `AiDesignerSaverService.registerPreviews`.
+   */
+  findAiDesignerDeliveryPreviews(org: string, designId: string) {
+    return this._fileRepository.findAiDesignerDeliveryPreviews(org, designId);
   }
 
   // ── Folder Operations ────────────────────────────────────────
@@ -367,6 +437,21 @@ export class FileService {
       if (!parent) {
         throw new HttpException('Parent folder not found', 404);
       }
+    }
+
+    // A provider binding makes the folder a mount root; it must not shadow an
+    // ancestor's backend, and the config must be an org-owned, mounted one.
+    // Mount roots are otherwise created only by StorageService.mount().
+    if (data.storageProviderId) {
+      if (data.parentId) {
+        throw new BadRequestException(
+          'A storage-bound folder must be a root folder.'
+        );
+      }
+      await this._storageService.assertFolderProviderBinding(
+        data.storageProviderId,
+        org
+      );
     }
 
     return this._fileRepository.createFolder(org, data);
@@ -450,16 +535,16 @@ export class FileService {
       throw new HttpException('Folder not found', 404);
     }
     if (!force) {
-      const { files, children } =
+      const { files, designs, children } =
         await this._fileRepository.countFolderActiveContents(org, id);
-      if (files > 0 || children > 0) {
+      if (files > 0 || designs > 0 || children > 0) {
         // BadRequest (not a bare 500) so the message actually reaches the
         // user's toast.
         throw new BadRequestException('Folder is not empty');
       }
     }
-    // force: FKs are ON DELETE SET NULL — the row's files unfile and its child
-    // folders re-parent to root; the files themselves are never deleted.
+    // force: FKs are ON DELETE SET NULL — the row's files/designs unfile and its child
+    // folders re-parent to root; the contents themselves are never deleted.
     return this._fileRepository.deleteFolder(org, id);
   }
 
@@ -658,20 +743,23 @@ export class FileService {
     org: string,
     items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
   ) {
-    return Promise.all(
-      items.map(async (item) => {
-        await this._storageService.assertWithinQuota(org, item.fileSize ?? 0);
-        const ownedFolderId = await this.resolveOwnedFolderId(org, item.folderId);
-        return this._fileRepository.saveFile(
+    // Sequential on purpose: each item's check-and-insert takes the org's quota
+    // lock, so Promise.all would just queue N transactions on that lock while
+    // holding N pool connections. Save in order and fail fast.
+    const saved = [];
+    for (const item of items) {
+      saved.push(
+        await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
-          ownedFolderId,
+          item.folderId,
           item.fileSize
-        );
-      })
-    );
+        )
+      );
+    }
+    return saved;
   }
 
   async softDelete(fileId: string, org: string) {
@@ -791,10 +879,20 @@ export class FileService {
         'File too large (max 512 MB)',
       );
     } catch (e) {
-      throw new HttpException(
-        (e as Error)?.message || 'File too large (max 512 MB)',
-        413,
+      // Only the cap itself is a 413. A connection dropped mid-download (or any
+      // other transport/stream failure) must not masquerade as "File too large".
+      if (e instanceof CappedStreamError) {
+        throw new HttpException(
+          e.message || 'File too large (max 512 MB)',
+          413,
+        );
+      }
+      // Log the host only: callers pass signed URLs (content packs, AI Designer
+      // assets), so the path/query must never reach the logs.
+      this._logger.warn(
+        `URL import download failed (host=${new URL(data.url).host}): ${(e as Error)?.message}`
       );
+      throw new HttpException('Could not download the file', 502);
     }
 
     // Validate the ACTUAL downloaded MIME, not the caller's category hint
@@ -818,12 +916,30 @@ export class FileService {
     if (!ALLOWED_MIME_TYPES.has(contentType)) {
       throw new HttpException(`File type not allowed: ${contentType}`, 415);
     }
+
+    let dimensions: { width: number; height: number } | undefined;
+    // Some sources mislabel TIFF bytes as image/png; writeBuffer re-sniffs the
+    // bytes, so decide from the bytes here too rather than trusting the header.
+    if ((await fromBuffer(buffer))?.mime === 'image/tiff') {
+      contentType = 'image/tiff';
+    }
+    if (contentType === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(buffer);
+        buffer = png.data;
+        contentType = 'image/png';
+        dimensions = { width: png.width, height: png.height };
+      } catch {
+        throw new HttpException('File type not allowed: image/tiff', 415);
+      }
+    }
+
     if (buffer.length > MAX_IMPORT_SIZE) {
       throw new HttpException('File too large (max 512 MB)', 413);
     }
 
     // Quota is checked once, against the bytes actually written — a converted
-    // SVG→PNG can be much larger than the download.
+    // SVG→PNG or TIFF→PNG can be much larger than the download.
     await this._storageService.assertWithinProviderQuota(
       adapter,
       orgId,
@@ -835,24 +951,39 @@ export class FileService {
 
     const fileSize = buffer.length;
 
-    return this._fileRepository.saveGeneratedMedia(orgId, {
-      name: nameMatchingMime(data.name, contentType),
-      path,
-      type: mediaCategoryFromMime(contentType),
-      folderId: ownedFolderId,
-      fileSize,
-      metadata: {
-        ...(data.source ? { source: data.source } : {}),
-        ...(data.attribution ? { attribution: data.attribution } : {}),
-        ...(data.aiDesigner
-          ? {
-              aiDesigner: data.aiDesigner,
-              ...(data.aiDesignerSessionId
-                ? { sessionId: data.aiDesignerSessionId }
-                : {}),
-            }
-          : {}),
-      },
-    });
+    // `saveGeneratedMedia` owns the authoritative quota check + insert, so a
+    // concurrent upload can't slip past the pre-write check. If it rejects,
+    // remove the object we already wrote rather than leaking orphan bytes.
+    try {
+      return await this.saveGeneratedMedia(orgId, {
+        name: nameMatchingMime(data.name, contentType),
+        path,
+        type: mediaCategoryFromMime(contentType),
+        folderId: ownedFolderId,
+        fileSize,
+        metadata: {
+          ...(dimensions ? { dimensions } : {}),
+          ...(data.source ? { source: data.source } : {}),
+          ...(data.attribution ? { attribution: data.attribution } : {}),
+          ...(data.aiDesigner
+            ? {
+                aiDesigner: data.aiDesigner,
+                ...(data.aiDesignerSessionId
+                  ? { sessionId: data.aiDesignerSessionId }
+                  : {}),
+              }
+            : {}),
+        },
+      });
+    } catch (err) {
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to clean up imported object ${path} after save failure: ${(cleanupErr as Error)?.message}`
+        );
+      }
+      throw err;
+    }
   }
 }

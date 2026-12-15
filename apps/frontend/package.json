@@ -78,6 +78,7 @@
     "@uppy/compressor": "^2.1.1",
     "@uppy/core": "^4.4.6",
     "@uppy/dashboard": "^4.3.4",
+    "@uppy/locales": "^4.8.4",
     "@uppy/react": "^4.3.0",
     "accept-language": "^3.0.20",
     "chart.js": "^4.4.1",
@@ -88,7 +89,7 @@
     "i18n-iso-countries": "^7.14.0",
     "isomorphic-dompurify": "^3.15.0",
     "konva": "^9.3.6",
-    "next": "16.4.2",
+    "next": "16.5.1",
     "qrcode": "1.5.4",
     "react": "19.2.7",
     "react-colorful": "^5.8.0",
@@ -112,7 +113,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
-    "@next/bundle-analyzer": "16.3.1",
+    "@next/bundle-analyzer": "16.5.1",
     "@pmmmwh/react-refresh-webpack-plugin": "^0.5.7",
     "@svgr/webpack": "^8.1.0",
     "@tailwindcss/postcss": "^4.3.3",
@@ -125,6 +126,7 @@
     "autoprefixer": "^10.4.17",
     "cross-env": "^10.0.0",
     "dotenv-cli": "^8.0.0",
+    "jsdom": "^29.1.1",
     "postcss": "^8.5.22",
     "react-refresh": "^0.10.0",
     "sass": "^1.100.0",

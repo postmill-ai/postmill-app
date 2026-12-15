@@ -7,18 +7,23 @@ import { CampaignItemResolverRepository } from '@postmill-ai/nestjs-libraries/da
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { ENTITY_ENUM_TO_SLUG } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-entity.types';
 import { campaignReportHtml } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-report.html';
-import { computeGoalProgress } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
+import {
+  computeGoalProgress,
+  resolveCampaignGoalWindow,
+  type CampaignGoalAnalytics,
+} from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import type { CampaignEntityType, State } from '@prisma/client';
 
-// Pre-computed campaign analytics, composed by the controller (from AnalyticsService)
-// and threaded into the report — CampaignReportService never injects AnalyticsService
-// (controller composition; see plan §1.5 / §3.4).
+// Pre-computed campaign analytics threaded into the report where available. The
+// service also uses AnalyticsService for goal progress and public-report analytics.
 export interface CampaignReportAnalytics {
   series: Record<string, { date: string; value: number; previousValue?: number }[]>;
   byChannel: any[];
   window: { from: string; to: string };
+  kpis?: { metric: string; total: number }[];
+  derived?: { engagementRate: number | null };
 }
 
 function sanitizeCsvCell(value: unknown): string {
@@ -29,6 +34,17 @@ function sanitizeCsvCell(value: unknown): string {
     cell = `'${cell}`;
   }
   return `"${cell.replace(/"/g, '""')}"`;
+}
+
+export interface CampaignReportChannelBreakdown {
+  // Stable per-integration identity for aggregation. Internal report only:
+  // toPublicJson strips it before the payload leaves the server.
+  integrationId: string | null;
+  name: string;
+  views: number;
+  likes: number;
+  comments: number;
+  posts: number;
 }
 
 export interface CampaignReport {
@@ -43,7 +59,7 @@ export interface CampaignReport {
     clickTotal: number;
   };
   posts: any[];
-  channelBreakdown: Record<string, { views: number; likes: number; comments: number; posts: number }>;
+  channelBreakdown: CampaignReportChannelBreakdown[];
   itemInventory: Record<string, any[]>;
   goals: Array<{ metric: string; target: number; current: number; pct: number }>;
   analytics?: CampaignReportAnalytics;
@@ -93,17 +109,32 @@ export class CampaignReportService {
     // Match the dashboard: totalComments reflects synced, replyable comments.
     engagement.totalComments = syncedCommentCount;
 
-    const channelBreakdown: CampaignReport['channelBreakdown'] = {};
+    // Aggregate by integration identity, never by the user-controlled display
+    // name. A Map keeps names out of the property-key namespace entirely (so
+    // `__proto__`/`constructor` cannot reach Object.prototype), and duplicate
+    // display names on different integrations stay separate rows.
+    const channelBreakdownById = new Map<string, CampaignReportChannelBreakdown>();
     for (const post of posts) {
-      const name = post.integration?.name || 'Unknown';
-      if (!channelBreakdown[name]) {
-        channelBreakdown[name] = { views: 0, likes: 0, comments: 0, posts: 0 };
+      const integrationId = post.integration?.id || null;
+      const bucketKey = integrationId ?? '__unknown__';
+      let bucket = channelBreakdownById.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          integrationId,
+          name: post.integration?.name || 'Unknown',
+          views: 0,
+          likes: 0,
+          comments: 0,
+          posts: 0,
+        };
+        channelBreakdownById.set(bucketKey, bucket);
       }
-      channelBreakdown[name].views += post.lastViews || 0;
-      channelBreakdown[name].likes += post.lastLikes || 0;
-      channelBreakdown[name].comments += post.lastComments || 0;
-      channelBreakdown[name].posts += 1;
+      bucket.views += post.lastViews || 0;
+      bucket.likes += post.lastLikes || 0;
+      bucket.comments += post.lastComments || 0;
+      bucket.posts += 1;
     }
+    const channelBreakdown = Array.from(channelBreakdownById.values());
 
     const allItems = await this._campaignItems.listByCampaign(id, organizationId);
     const itemInventory: Record<string, any[]> = {};
@@ -114,7 +145,80 @@ export class CampaignReportService {
       itemInventory[slug] = Array.from(resolved.values()).map((r) => ({ ...r, entityType: slug }));
     }
 
-    const goals = computeGoalProgress(campaign.goals, engagement, stateCounts, clickTotal);
+    const integrationIds = [
+      ...new Set([
+        ...posts.map((post) => post.integrationId).filter(Boolean),
+        ...allItems
+          .filter((item) => item.entityType === 'INTEGRATION')
+          .map((item) => item.entityId),
+      ]),
+    ];
+    const goalWindow = resolveCampaignGoalWindow(
+      campaign.startDate,
+      campaign.endDate,
+    );
+    const goalsList = Array.isArray(campaign.goals) ? campaign.goals : [];
+    const hasGoal = (metric: string) =>
+      goalsList.some((goal: any) => goal?.metric === metric);
+    const followerGrowth = goalWindow && hasGoal('followers') && integrationIds.length
+      ? await this._analyticsService.getFollowerGrowth(
+          organizationId,
+          integrationIds,
+          goalWindow.from,
+          goalWindow.to,
+        )
+      : 0;
+    const analyticsMetrics = new Set([
+      'impressions', 'reach', 'likes', 'comments', 'shares', 'saves',
+      'engagement_rate', 'video_views',
+    ]);
+    let goalAnalytics = analytics as CampaignGoalAnalytics | undefined;
+    if (
+      goalWindow &&
+      goalsList.some((goal: any) => analyticsMetrics.has(goal?.metric)) &&
+      !goalAnalytics?.kpis
+    ) {
+      try {
+        goalAnalytics = await this._analyticsService.getOverview(
+          { id: organizationId } as any,
+          dayjs(goalWindow.from).format('YYYY-MM-DD'),
+          dayjs(goalWindow.to).format('YYYY-MM-DD'),
+          [],
+          false,
+          { campaignIds: [id] },
+        );
+      } catch {
+        goalAnalytics = undefined;
+      }
+    }
+    const [datedClickTotal, publishedPostCount] = await Promise.all([
+      goalWindow && hasGoal('clicks')
+        ? this._campaignsRepository.getCampaignClickTotal(
+            id,
+            organizationId,
+            goalWindow.from,
+            goalWindow.to,
+          )
+        : 0,
+      goalWindow && hasGoal('posts')
+        ? this._campaignsRepository.getPublishedPostCount(
+            id,
+            organizationId,
+            goalWindow.from,
+            goalWindow.to,
+          )
+        : undefined,
+    ]);
+    const goals = computeGoalProgress(
+      campaign.goals,
+      engagement,
+      stateCounts,
+      datedClickTotal,
+      followerGrowth,
+      goalAnalytics,
+      publishedPostCount,
+      goalWindow !== null,
+    );
 
     // Share tokens are internal-only; never let them leak through report exports.
     const { shareToken: _shareToken, shareEnabled: _shareEnabled, ...campaignForReport } = campaign;
@@ -169,7 +273,12 @@ export class CampaignReportService {
         lastComments: p.lastComments,
         integration: { name: p.integration?.name },
       })),
-      channelBreakdown: full.channelBreakdown,
+      // Public reports are id-free: keep the display name + aggregates, drop
+      // the internal integration identity used to keep same-named channels
+      // distinct during aggregation.
+      channelBreakdown: full.channelBreakdown.map(
+        ({ integrationId: _integrationId, ...channel }) => channel
+      ),
       itemInventory: Object.fromEntries(
         Object.entries(full.itemInventory).map(([type, items]) => [
           type,
@@ -259,8 +368,6 @@ export class CampaignReportService {
     campaignId: string
   ): Promise<CampaignReportAnalytics | undefined> {
     try {
-      const to = dayjs().format('YYYY-MM-DD');
-      const from = dayjs().subtract(90, 'day').format('YYYY-MM-DD');
       const campaign = await this._campaignsRepository.findById(
         campaignId,
         organizationId
@@ -268,6 +375,13 @@ export class CampaignReportService {
       if (!campaign) {
         return undefined;
       }
+      const window = resolveCampaignGoalWindow(
+        campaign.startDate,
+        campaign.endDate,
+      );
+      if (!window) return undefined;
+      const from = dayjs(window.from).format('YYYY-MM-DD');
+      const to = dayjs(window.to).format('YYYY-MM-DD');
       const overview = await this._analyticsService.getOverview(
         { id: organizationId } as any,
         from,
@@ -279,6 +393,8 @@ export class CampaignReportService {
       return {
         series: overview.series,
         byChannel: overview.byChannel,
+        kpis: overview.kpis,
+        derived: overview.derived,
         window: { from, to },
       };
     } catch {

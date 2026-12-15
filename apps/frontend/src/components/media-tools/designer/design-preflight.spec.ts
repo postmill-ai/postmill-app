@@ -258,6 +258,20 @@ describe('analyzeDesignerPreflight', () => {
     ]);
   });
 
+  it('measures vertical text as projected grapheme lines instead of horizontal source', () => {
+    const fitting = analyze(doc([output([text('v', {
+      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 400, fontSize: 20,
+    })])]));
+    expect(fitting.findings).toEqual([]);
+
+    const tooShort = analyze(doc([output([text('v', {
+      text: 'SALE NOW', textOrientation: 'vertical', width: 24, height: 40, fontSize: 20,
+    })])]));
+    expect(tooShort.findings).toEqual([
+      expect.objectContaining({ rule: 'text-overflow', elementId: 'v' }),
+    ]);
+  });
+
   it('does not report auto-fit text that the shared layout can fit', () => {
     const result = analyze(doc([output([text('one', {
       text: 'x'.repeat(100), width: 100, height: 20, fontSize: 20,
@@ -355,6 +369,30 @@ describe('analyzeDesignerPreflight', () => {
     ]));
   });
 
+  it('measures vertical video text as projected grapheme lines instead of horizontal source', () => {
+    const fixture = (height: number) => ({
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [{ id: 'text-track', type: 'text', clips: [{
+          id: 'text-clip', text: 'ABCD', textOrientation: 'vertical',
+          x: 100, y: 100, width: 24, height, fontSize: 20, fill: '#ffffff', opacity: 1,
+        }] }],
+      }],
+    });
+
+    const fitting = analyzeDesignerPreflight(fixture(100), [{ outputIndex: 0, pages: [0] }]);
+    expect(fitting.findings).toEqual([]);
+
+    const tooShort = analyzeDesignerPreflight(fixture(50), [{ outputIndex: 0, pages: [0] }]);
+    expect(tooShort.findings).toEqual([
+      expect.objectContaining({
+        rule: 'text-overflow', clip: { trackId: 'text-track', clipId: 'text-clip' },
+      }),
+    ]);
+  });
+
   it('skips hidden video tracks', () => {
     const fixture = {
       mode: 'video' as const,
@@ -366,5 +404,200 @@ describe('analyzeDesignerPreflight', () => {
     };
     const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
     expect(result.findings).toEqual([]);
+  });
+
+  it('detects measured static text overlap and ignores disjoint or same-group text', () => {
+    const overlapping = analyze(doc([output([text('one'), text('two', { text: 'Goodbye' })])]));
+    expect(overlapping.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overlap', elementId: 'two' }),
+    ]));
+
+    const disjoint = analyze(doc([output([text('one'), text('two', { y: 300 })])]));
+    expect(disjoint.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+
+    const sameGroup = analyze(doc([output([
+      text('one', { groupId: 'label' }), text('two', { groupId: 'label' }),
+    ])]));
+    expect(sameGroup.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('ignores identical static text used as a layered headline', () => {
+    const layered = analyze(doc([output([
+      text('headline'),
+      text('shadow', { x: 110, y: 110, fill: '#777777' }),
+    ])]));
+
+    expect(layered.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('detects measured video text overlap with its clip target', () => {
+    const clip = (id: string, value = 'Hello') => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 0, endMs: 5000,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one')] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye')] },
+        ],
+      }],
+    };
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap', clip: { trackId: 'track-two', clipId: 'clip-two' },
+      }),
+    ]));
+
+    const layered = structuredClone(fixture);
+    layered.outputs[0].tracks[1].clips[0].text = 'Hello';
+    const quiet = analyzeDesignerPreflight(layered, [{ outputIndex: 0, pages: [0] }]);
+    expect(quiet.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('ignores video text overlap when the clips never share a frame', () => {
+    const clip = (id: string, value: string, startMs: number, endMs: number) => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1, startMs, endMs,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 5000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Hello', 0, 1000)] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Goodbye', 1000, 2000)] },
+        ],
+      }],
+    };
+    const sequential = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(sequential.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+
+    const concurrent = structuredClone(fixture);
+    concurrent.outputs[0].tracks[1].clips[0].startMs = 500;
+    const overlapping = analyzeDesignerPreflight(concurrent, [{ outputIndex: 0, pages: [0] }]);
+    expect(overlapping.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'text-overlap', clip: { trackId: 'track-two', clipId: 'clip-two' },
+      }),
+    ]));
+  });
+
+  it('ignores sequential and endpoint-touching video text at the same position', () => {
+    const clip = (id: string, value: string, startMs: number, endMs: number) => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1, startMs, endMs,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 12000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Welcome', 0, 5000)] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
+          { id: 'track-three', type: 'caption', clips: [clip('clip-three', 'Later', 11000, 12000)] },
+        ],
+      }],
+    };
+
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([]);
+  });
+
+  it('detects video text overlap during a freeze tail', () => {
+    const clip = (id: string, value: string, startMs: number, endMs: number, freezeAtMs?: number) => ({
+      id, text: value, x: 100, y: 100, width: 200, height: 100,
+      fontSize: 16, fill: '#ffffff', opacity: 1, startMs, endMs, freezeAtMs,
+    });
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 10000,
+        tracks: [
+          { id: 'track-one', type: 'text', clips: [clip('clip-one', 'Welcome', 0, 5000, 2000)] },
+          { id: 'track-two', type: 'text', clips: [clip('clip-two', 'Buy now', 5000, 10000)] },
+        ],
+      }],
+    };
+
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([
+      expect.objectContaining({ clip: { trackId: 'track-two', clipId: 'clip-two' } }),
+    ]);
+  });
+
+  it('detects video text overlap during a transition lead-in', () => {
+    const fixture = {
+      mode: 'video' as const,
+      outputs: [{
+        id: 'video-out', formatId: 'custom-video', name: 'Video', width: 1000, height: 1000,
+        fps: 30, durationMs: 10000,
+        tracks: [{
+          id: 'track-one',
+          type: 'text',
+          clips: [
+            {
+              id: 'clip-one', text: 'Welcome', x: 100, y: 100, width: 200, height: 100,
+              fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 0, endMs: 5000,
+              transitionOut: { type: 'dissolve', durationMs: 500 },
+            },
+            {
+              id: 'clip-two', text: 'Buy now', x: 100, y: 100, width: 200, height: 100,
+              fontSize: 16, fill: '#ffffff', opacity: 1, startMs: 5000, endMs: 10000,
+              transitionIn: { type: 'dissolve', durationMs: 500 },
+            },
+          ],
+        }],
+      }],
+    };
+
+    const result = analyzeDesignerPreflight(fixture, [{ outputIndex: 0, pages: [0] }]);
+    expect(result.findings.filter((finding) => finding.rule === 'text-overlap')).toEqual([
+      expect.objectContaining({ clip: { trackId: 'track-one', clipId: 'clip-two' } }),
+    ]);
+  });
+});
+
+describe('KAN-111 format consistency preflight', () => {
+  beforeEach(() => {
+    measureForElement.mockReset();
+    measureForElement.mockImplementation(() => (value: string, size: number) => value.length * size * 0.5);
+  });
+
+  it('flags measured text extending beyond the canvas even when it fits its own box', () => {
+    const result = analyze(doc([output([text('edge', { x: 990, width: 200 })])]));
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: 'text-overflow', elementId: 'edge' }),
+    ]));
+  });
+
+  it('reports missing primary origins only for selected linked outputs', () => {
+    const primary = output([
+      text('headline', { originId: 'headline' }),
+      { ...text('qr', { originId: 'qr' }), type: 'image', text: undefined, src: '/qr.png' },
+    ], { id: 'primary', contentLinkGroup: 'linked' });
+    const linked = output([
+      text('headline-copy', { originId: 'headline' }),
+    ], { id: 'linked', contentLinkGroup: 'linked' });
+    const independent = output([], { id: 'independent', contentLinkGroup: 'independent' });
+    const result = analyzeDesignerPreflight(doc([primary, linked, independent]), [
+      { outputIndex: 0, pages: [0] },
+      { outputIndex: 1, pages: [0] },
+      { outputIndex: 2, pages: [0] },
+    ]);
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        rule: 'missing-elements', outputIndex: 1, pageNumber: 0,
+        key: 'designer_preflight_missing_linked_elements', vars: expect.objectContaining({ count: 1 }),
+      }),
+    ]));
+    expect(result.findings.some((finding) => finding.rule === 'missing-elements' && finding.outputIndex === 2)).toBe(false);
   });
 });

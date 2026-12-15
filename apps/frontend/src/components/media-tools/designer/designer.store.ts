@@ -1,15 +1,22 @@
 import { create } from 'zustand';
+import { defaultDesignName } from './design-name';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
 import { detectFocalPoint } from './reflow';
+import {
+  clipCreationHistoryLabel,
+  clipPatchHistoryLabel,
+  elementCreationHistoryLabel,
+  elementPatchHistoryLabel,
+} from './history-labels';
 import {
   disposeAllBuffers,
   disposeElementBuffers,
   reconcileBuffersWithDoc,
 } from './raster-layers';
-import { DEFAULT_TOOL_ID, getTool } from './tools';
+import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
-import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
-import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
+import { DESIGNER_DOC_VERSION, MAX_DIMENSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { splitSourceForClip, splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import {
   pageChildren,
   withPageChildren,
@@ -18,6 +25,7 @@ import {
   removePageAt,
   duplicatePageAt,
   movePage,
+  cloneElementsForDuplication,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -32,12 +40,11 @@ import { withLoopAnimationVersion, withMotionPathVersion, withTextStrokeVersion 
 import { rescaleMotionPathTimes, splitMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import {
   smartReflow,
-  computeContainerBoxes,
-  computeGroupBoxes,
-  computeTextStackBoxes,
+  reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
-import { seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
+import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
+import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -49,13 +56,14 @@ import {
 import {
   hasFrozenOutputMutation,
   isOutputFrozen,
+  structurallyEqual,
   withOutputFrozen,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, groupBounds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -97,6 +105,7 @@ import {
   type ClipArrangementFailure,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/clip-arrangement';
 import type { DesignerAssistantSuggestionEntry } from './panels/designer-assistant-cache';
+import { generatedLayerName } from './panels/layer-presentation';
 
 export type {
   DesignerDoc,
@@ -129,6 +138,30 @@ export { migrateDoc };
  *  drag-below-creates-track gesture, landing on occupied tracks) would
  *  otherwise grow the doc and the render graph without limit. */
 export const MAX_TRACKS = 40;
+
+/**
+ * The single clip-write guard.
+ *
+ * Every surface that mutates a clip — inspector controls, the keyframe lane,
+ * the paint tools, smart-filter bakes — funnels through this resolution, so
+ * "the track is locked" cannot drift between gestures, history and autosave.
+ * Null means the write must be refused: no doc change, no history entry, no
+ * upload. A frozen output and a missing clip are refused for the same reason.
+ */
+export const resolveClipWriteTarget = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  trackId: string,
+  clipId: string
+): { output: VideoOutput; track: VideoTrack; clip: VideoClip } | null => {
+  const output = doc.outputs[outputIndex] as VideoOutput | undefined;
+  if (!output || doc.mode !== 'video' || isOutputFrozen(output)) return null;
+  const track = output.tracks.find((candidate) => candidate.id === trackId);
+  if (!track || track.locked) return null;
+  const clip = track.clips.find((candidate) => candidate.id === clipId);
+  if (!clip) return null;
+  return { output, track, clip };
+};
 export {
   pageChildren,
   pageCount,
@@ -150,6 +183,23 @@ export interface AnimationPasteResult {
   status: 'pasted' | 'empty' | 'org-mismatch' | 'frozen' | 'no-targets';
   targetCount: number;
   skipped: AnimationSkipDetail[];
+}
+
+export interface ElementMutationResult {
+  affectedOutputs: number[];
+  skippedFrozenOutputs: number[];
+}
+
+export interface ElementMutationNotice extends ElementMutationResult {
+  id: number;
+  kind: 'add' | 'remove';
+}
+
+export interface ElementMutationOptions {
+  notify?: boolean;
+  scope?: 'current' | 'all';
+  /** Internal actions (replace-in-place, detach symbol) may delete locked layers. */
+  includeLocked?: boolean;
 }
 
 export interface DesignerState {
@@ -186,7 +236,10 @@ export interface DesignerState {
   batchId: string | null;
   batchName: string | null;
   designName: string;
+  designFolder: { id: string; name: string } | null;
+  isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
+  designUpdatedAt: string | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
   isPreviewing: boolean;
@@ -240,6 +293,7 @@ export interface DesignerState {
   /** In-memory, organization-bound animation snapshot; never persisted in the document. */
   animationClipboard: { orgId: string; snapshot: AnimationSnapshot } | null;
   linkedUpdateFlash: Record<number, number>;
+  elementMutationNotice: ElementMutationNotice | null;
   // View prefs / canvas requests (menu-driven)
   snapEnabled: boolean;
   /** Timeline clip/marker snapping — a view pref like `snapEnabled`, not document content. */
@@ -299,9 +353,11 @@ export interface DesignerActions {
   setCharacterReferences: (references: DesignerDoc['characterReferences']) => void;
   setBrandProfileId: (brandProfileId: string | null) => void;
   setDesignName: (name: string) => void;
+  renameDesign: (name: string) => void;
+  setDesignFolder: (folder: { id: string; name: string } | null) => void;
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
-  addElement: (element: DesignerElement, beforeId?: string) => void;
+  addElement: (element: DesignerElement, beforeId?: string, options?: ElementMutationOptions) => ElementMutationResult;
   updateElement: (id: string, updates: Partial<DesignerElement>) => boolean;
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
@@ -326,8 +382,21 @@ export interface DesignerActions {
   commitActivePage: (children: DesignerElement[], selectedIds: string[], label: string) => boolean;
   /** Atomically replace a video output through the freeze guard and commit one history entry. */
   commitVideoOutput: (outputIndex: number, output: VideoOutput, label: string) => boolean;
-  removeElement: (id: string) => void;
-  removeElements: (ids: string[]) => void;
+  removeElement: (id: string, options?: ElementMutationOptions) => ElementMutationResult;
+  removeElements: (ids: string[], options?: ElementMutationOptions) => ElementMutationResult;
+  restoreMissingElements: (outputIndex: number) => number;
+  /**
+   * Atomically swap target elements for replacements and commit one history
+   * entry (replace-in-place actions). Pass `scope: 'current'` for actions that
+   * must stay local to the active format; the default mirrors `addElement`'s
+   * page-1 linked-output seeding.
+   */
+  replaceElements: (
+    targetIds: string[],
+    replacements: DesignerElement[],
+    label?: string,
+    options?: ElementMutationOptions
+  ) => void;
   applyMagicGrab: (id: string, background: DesignerElement, subject: DesignerElement) => boolean;
   applyMagicGrabClip: (
     target: { outputIndex: number; trackId: string; clipId: string },
@@ -365,8 +434,9 @@ export interface DesignerActions {
   setCurrentOutput: (index: number) => void;
   addOutput: (
     preset: { formatId: string; name: string; width: number; height: number },
-    opts?: { linkContent?: boolean }
+    opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
+  addOutputFromGroup: (groupId: string) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
   resizeOutput: (index: number, width: number, height: number, formatId?: string, name?: string) => void;
@@ -419,7 +489,8 @@ export interface DesignerActions {
   undo: () => void; redo: () => void; pushHistory: (label?: string) => void;
   /** Jump straight to a history entry, as Photoshop's History panel does. */
   jumpToHistory: (index: number) => void;
-  markSaved: () => void; setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
+  markSaved: (updatedAt?: string) => void; setDesignUpdatedAt: (updatedAt: string | null) => void;
+  setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
   setSaveRetryPaused: (paused: boolean) => void;
   reset: (width?: number, height?: number) => void;
   loadDesign: (
@@ -428,6 +499,7 @@ export interface DesignerActions {
     name: string,
     templateId?: string | null,
     batch?: { id: string; name: string } | null,
+    metadata?: { folder?: { id: string; name: string } | null; updatedAt?: string; isUserNamed?: boolean },
   ) => void;
   // video mode
   addTrack: (outputIndex: number, type: VideoTrack['type']) => void;
@@ -459,6 +531,13 @@ export interface DesignerActions {
   // same discipline `updateElementsSilent` gives element sliders.
   // Returns whether the write landed.
   updateClipSilent: (outputIndex: number, trackId: string, clipId: string, updates: Partial<VideoClip>) => boolean;
+  /**
+   * The shared lock check: whether a clip accepts writes right now (video
+   * document, unfrozen output, unlocked track, clip exists). Surfaces use it
+   * to refuse a gesture before it starts and to skip the history commit that
+   * would otherwise leave an empty undo entry.
+   */
+  canWriteClip: (outputIndex: number, trackId: string, clipId: string) => boolean;
   setVideoDuration: (outputIndex: number, durationMs: number) => void;
   splitClip: (outputIndex: number, trackId: string, clipId: string, atMs: number) => void;
   setMode: (mode: 'image' | 'video') => void;
@@ -583,10 +662,10 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 const uniqueOutputName = (
   outputs: DesignerDoc['outputs'],
-  requestedName: string,
+  requestedName: string | undefined,
   excludeIndex = -1
 ) => {
-  const base = requestedName.trim().slice(0, 200);
+  const base = (requestedName ?? '').trim().slice(0, 200);
   if (!base) return '';
   const taken = new Set(
     outputs.filter((_, index) => index !== excludeIndex).map((output) => output.name)
@@ -597,6 +676,29 @@ const uniqueOutputName = (
     const candidate = `${base.slice(0, 200 - tail.length)}${tail}`;
     if (!taken.has(candidate)) return candidate;
   }
+};
+
+/**
+ * Keep only the clip selection that still exists in `doc.outputs[outputIndex]`.
+ * The primary survives while its clip does; otherwise the last surviving ref is
+ * promoted, the same rule `removeClips` uses.
+ */
+const reconcileClipSelection = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  selectedClip: DesignerState['selectedClip'],
+  selectedClips: DesignerState['selectedClips'],
+): Pick<DesignerState, 'selectedClip' | 'selectedClips'> => {
+  const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
+  const exists = (ref: { trackId: string; clipId: string }) =>
+    !!vo?.tracks?.some((t) => t.id === ref.trackId && t.clips.some((c) => c.id === ref.clipId));
+  const kept = selectedClips.filter(exists);
+  const primary = selectedClip?.outputIndex === outputIndex && exists(selectedClip)
+    ? selectedClip
+    : kept.length
+      ? { outputIndex, ...kept[kept.length - 1] }
+      : null;
+  return { selectedClip: primary, selectedClips: kept };
 };
 
 export const createDesignerStore = (
@@ -622,6 +724,14 @@ export const createDesignerStore = (
       };
       rawSet(updater);
       return accepted;
+    };
+    let mutationNoticeId = 0;
+    const mutationNotice = (
+      kind: ElementMutationNotice['kind'],
+      result: ElementMutationResult,
+      options?: ElementMutationOptions
+    ): Partial<DesignerStore> => options?.notify === false ? {} : {
+      elementMutationNotice: { id: ++mutationNoticeId, kind, ...result },
     };
 
     const initialDoc = createEmptyDoc(width, height, attribution);
@@ -703,12 +813,14 @@ export const createDesignerStore = (
       currentOutput: 0,
       currentPage: 0,
       zoom: 1, viewportX: 0, viewportY: 0,
-      history: [initialDoc], historyIndex: 0, historyLabels: ['Open'],
+      history: [initialDoc], historyIndex: 0, historyLabels: ['open'],
       savedHistoryIndex: 0,
       designId: null, designSession: 0, designTemplateId: null, templateId: null,
       batchId: null, batchName: null,
-      designName: 'Untitled Design',
-      isDirty: false, isSaving: false, lastSaved: null,
+      designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
+      designFolder: null,
+      isUserNamed: false,
+      isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null,
       previewRevision: 0,
       isPreviewing: false,
       previewPatches: null,
@@ -729,6 +841,7 @@ export const createDesignerStore = (
       keyframeClipboard: null,
       animationClipboard: null,
       linkedUpdateFlash: {},
+      elementMutationNotice: null,
       snapEnabled: true,
       timelineSnap: true,
       timelineHeight: 240,
@@ -755,7 +868,12 @@ export const createDesignerStore = (
       },
       replaceDocTrusted: (doc) => {
         const nextDoc = migrateDoc(doc);
-        rawSet({ doc: nextDoc, isDirty: true });
+        const { currentOutput, selectedClip, selectedClips } = get();
+        rawSet({
+          doc: nextDoc,
+          isDirty: true,
+          ...reconcileClipSelection(nextDoc, currentOutput, selectedClip, selectedClips),
+        });
         reconcileBuffersWithDoc(nextDoc);
       },
       adoptPersistedDoc: (sentDoc, persistedDoc) => {
@@ -786,20 +904,23 @@ export const createDesignerStore = (
         if (nextReferences) nextDoc.characterReferences = nextReferences;
         else delete nextDoc.characterReferences;
         mutate({ doc: nextDoc, isDirty: true });
-        get().pushHistory('Edit character references');
+        get().pushHistory('edit_character_references');
       },
       setDesignName: (name) => mutate({ designName: name, isDirty: true }),
+      renameDesign: (name) => mutate({ designName: name, isUserNamed: true, isDirty: true }),
+      setDesignFolder: (folder) => mutate({ designFolder: folder }),
       setDesignId: (id) => mutate({ designId: id }),
       setTemplateId: (id) => mutate({ templateId: id }),
 
-      addElement: (element, beforeId) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
+      addElement: (element, beforeId, options) => {
+        const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
+        if (isVideoMode() || isOutputFrozen(activeImage())) return result;
         get().clearElementPreview();
         const { doc, currentOutput, currentPage, editFormatOnly } = get();
         const originId = element.originId || genId();
-        const baseEl = { ...element, id: element.id || genId(), originId };
         const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
         const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const baseEl = { ...element, id: element.id || genId(), originId };
         const beforeOriginId = beforeId
           ? sourceChildren.find((c) => c.id === beforeId)?.originId
           : undefined;
@@ -816,38 +937,54 @@ export const createDesignerStore = (
         // Cross-format seeding is a PAGE-1 behavior: an element added on a
         // later page or with format-local editing exists on the active
         // output/page only. Seeded siblings follow content-link groups below.
-        if (currentPage > 0 || editFormatOnly) {
-          mutate({
+        if (currentPage > 0 || options?.scope === 'current' ||
+            (options?.scope !== 'all' && editFormatOnly)) {
+          result.affectedOutputs = [currentOutput];
+          const accepted = mutate({
             doc: {
               ...doc,
               outputs: withActiveChildren(insert(sourceChildren, baseEl)),
             },
             isDirty: true,
             selectedIds: [baseEl.id],
+            ...mutationNotice('add', result, options),
           });
-          get().pushHistory();
-          if (baseEl.type === 'image' && baseEl.src) {
-            attachFocalPoint(baseEl.id, baseEl.src, currentPage);
+          if (accepted) {
+            get().pushHistory(elementCreationHistoryLabel(baseEl.type));
+            if (baseEl.type === 'image' && baseEl.src) {
+              attachFocalPoint(baseEl.id, baseEl.src, currentPage);
+            }
           }
-          return;
+          return result;
         }
         const copyIds = new Map<number, string>();
         const outs = doc.outputs.map((out, i) => {
           if (i === currentOutput) {
+            result.affectedOutputs.push(i);
             return { ...out, children: insert((out as DesignerOutput).children, baseEl) };
           }
           const target = out as DesignerOutput;
-          if (!outputsLinkedForInsertion(sourceOutput, target) || isOutputFrozen(out)) return out;
+          if (!outputsLinkedForInsertion(sourceOutput, target)) return out;
+          if (isOutputFrozen(out)) {
+            result.skippedFrozenOutputs.push(i);
+            return out;
+          }
           const copy = seedCopy(baseEl, sourceOutput, target, originId);
           copyIds.set(i, copy.id);
+          result.affectedOutputs.push(i);
           return { ...out, children: insert(target.children, copy) };
         });
-        mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: [baseEl.id] });
-        get().pushHistory();
-
-        if (baseEl.type === 'image' && baseEl.src) {
-          attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
+        const accepted = mutate({
+          doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: [baseEl.id],
+          ...mutationNotice('add', result, options),
+        });
+        if (accepted) {
+          get().pushHistory(elementCreationHistoryLabel(baseEl.type));
+          if (baseEl.type === 'image' && baseEl.src) {
+            attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
+          }
         }
+        return result;
       },
 
       updateElement: (id, updates) => {
@@ -888,7 +1025,7 @@ export const createDesignerStore = (
             },
             isDirty: true,
           });
-          get().pushHistory();
+          get().pushHistory(elementPatchHistoryLabel(updates));
           return;
         }
         const { outputs, affected } = applyLinked(doc, currentOutput, new Set(ids), updates, editFormatOnly);
@@ -896,7 +1033,7 @@ export const createDesignerStore = (
         const nextFlash: Record<number, number> = { ...linkedUpdateFlash };
         affected.forEach((i) => (nextFlash[i] = now));
         mutate({ doc: { ...doc, outputs }, isDirty: true, linkedUpdateFlash: nextFlash });
-        get().pushHistory();
+        get().pushHistory(elementPatchHistoryLabel(updates));
       },
 
       updateElementsSilent: (ids, updates) => {
@@ -1046,28 +1183,197 @@ export const createDesignerStore = (
         if (mutate({ doc: nextDoc, isDirty: true, linkedUpdateFlash })) get().pushHistory(label);
       },
 
-      removeElement: (id) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
-        const { selectedIds } = get();
-        mutate({
-          doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => el.id !== id)) },
-          isDirty: true, selectedIds: selectedIds.filter((s) => s !== id),
+      removeElement: (id, options) => get().removeElements([id], options),
+      removeElements: (ids, options) => {
+        const result: ElementMutationResult = { affectedOutputs: [], skippedFrozenOutputs: [] };
+        if (isVideoMode() || isOutputFrozen(activeImage()) || !ids.length) return result;
+        const { doc, currentOutput, currentPage, selectedIds } = get();
+        const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
+        const sourceChildren = pageChildren(sourceOutput, currentPage);
+
+        // Static/locked layers are not deletable from the user surface. A group
+        // that contains a locked member is protected as a whole (deleting it
+        // would otherwise orphan the locked child). Internal replace-in-place
+        // and detach actions opt out with `includeLocked`.
+        const protectedIds = new Set<string>();
+        if (!options?.includeLocked) {
+          for (const el of sourceChildren.filter((child) => ids.includes(child.id))) {
+            if (el.type === 'group') {
+              const subtree = [el.id, ...descendantIds(sourceChildren, el.id)];
+              if (subtree.some((id) => {
+                const member = sourceChildren.find((candidate) => candidate.id === id);
+                return member && isEffectivelyLocked(sourceChildren, member);
+              })) {
+                subtree.forEach((id) => protectedIds.add(id));
+              }
+            } else if (isEffectivelyLocked(sourceChildren, el)) {
+              protectedIds.add(el.id);
+            }
+          }
+        }
+
+        const remove = new Set(ids.filter((id) => !protectedIds.has(id)));
+        // Deleting a group takes its whole subtree with it (one undoable edit).
+        for (const id of [...remove]) {
+          const el = sourceChildren.find((child) => child.id === id);
+          if (el?.type === 'group') {
+            descendantIds(sourceChildren, id).forEach((childId) => remove.add(childId));
+          }
+        }
+        if (!remove.size) return result;
+        const origins = new Set(
+          sourceChildren.flatMap((element) => remove.has(element.id) && element.originId
+            ? [element.originId]
+            : [])
+        );
+        const removedIds: string[] = [];
+        let nextOutputs: (DesignerOutput | VideoOutput)[];
+
+        if (currentPage > 0 || options?.scope !== 'all') {
+          nextOutputs = [...doc.outputs];
+          const children = sourceChildren.filter((element) => {
+            const keep = !remove.has(element.id);
+            if (!keep) removedIds.push(element.id);
+            return keep;
+          });
+          if (removedIds.length) result.affectedOutputs.push(currentOutput);
+          nextOutputs[currentOutput] = withPageChildren(sourceOutput, currentPage, children);
+        } else {
+          nextOutputs = doc.outputs.map((output, outputIndex) => {
+            if (!('children' in output)) return output;
+            if (outputIndex !== currentOutput &&
+                !outputsLinkedForInsertion(sourceOutput, output)) return output;
+            const matches = (element: DesignerElement) => outputIndex === currentOutput
+              ? remove.has(element.id)
+              : !!element.originId && origins.has(element.originId);
+            if (isOutputFrozen(output)) {
+              if (output.children.some(matches)) result.skippedFrozenOutputs.push(outputIndex);
+              return output;
+            }
+            const children = output.children.filter((element) => {
+              const keep = !matches(element);
+              if (!keep) removedIds.push(element.id);
+              return keep;
+            });
+            if (children.length !== output.children.length) {
+              result.affectedOutputs.push(outputIndex);
+              return { ...output, children };
+            }
+            return output;
+          });
+        }
+
+        if (!removedIds.length) return result;
+        const accepted = mutate({
+          doc: { ...doc, outputs: nextOutputs },
+          isDirty: true, selectedIds: selectedIds.filter((id) => !remove.has(id)),
+          ...mutationNotice('remove', result, options),
         });
-        get().pushHistory();
-        disposeElementBuffers(id);
+        if (accepted) {
+          get().pushHistory(remove.size === 1 ? 'delete_layer' : 'delete_layers');
+          removedIds.forEach(disposeElementBuffers);
+        }
+        return result;
       },
 
-      removeElements: (ids) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return;
-        if (!ids.length) return;
-        const remove = new Set(ids);
-        const { selectedIds } = get();
+      restoreMissingElements: (outputIndex) => {
+        if (isVideoMode() || outputIndex <= 0) return 0;
+        const { doc } = get();
+        const primary = doc.outputs[0];
+        const target = doc.outputs[outputIndex];
+        if (!primary || !target || !('children' in primary) || !('children' in target) ||
+            isOutputFrozen(target) || !outputsLinkedForInsertion(primary, target)) return 0;
+        const restored = restoreMissingPrimaryElements(primary, target);
+        if (!restored.restored) return 0;
         mutate({
-          doc: { ...get().doc, outputs: withActiveChildren(activePageChildren().filter((el) => !remove.has(el.id))) },
-          isDirty: true, selectedIds: selectedIds.filter((s) => !remove.has(s)),
+          doc: {
+            ...doc,
+            outputs: doc.outputs.map((output, index) =>
+              index === outputIndex ? restored.output : output
+            ),
+          },
+          isDirty: true,
         });
-        get().pushHistory();
-        ids.forEach(disposeElementBuffers);
+        get().pushHistory('add_missing_elements');
+        return restored.restored;
+      },
+
+      replaceElements: (targetIds, replacements, label, options) => {
+        if (isVideoMode() || isOutputFrozen(activeImage())) return;
+        if (!targetIds.length && !replacements.length) return;
+        get().clearElementPreview();
+        const { doc, currentOutput, currentPage, editFormatOnly, selectedIds } = get();
+        const remove = new Set(targetIds);
+        const baseEls = replacements.map((element) => {
+          const originId = element.originId || genId();
+          return { ...element, id: element.id || genId(), originId };
+        });
+        const nextSelection = baseEls.length
+          ? baseEls.map((el) => el.id)
+          : selectedIds.filter((s) => !remove.has(s));
+        const sourceOutput = doc.outputs[currentOutput] as DesignerOutput;
+        const sourceChildren = pageChildren(sourceOutput, currentPage);
+        const kept = sourceChildren.filter((el) => !remove.has(el.id));
+        const removedIds = sourceChildren
+          .filter((el) => remove.has(el.id))
+          .map((el) => el.id);
+        // Replacements take the target's place in the paint order instead of
+        // jumping to the top of the stack. Without a target this is a pure
+        // add, which appends like addElement.
+        const firstTargetIndex = sourceChildren.findIndex((el) => remove.has(el.id));
+        const nextChildren = firstTargetIndex < 0
+          ? [...kept, ...baseEls]
+          : [
+              ...sourceChildren
+                .slice(0, firstTargetIndex)
+                .filter((el) => !remove.has(el.id)),
+              ...baseEls,
+              ...sourceChildren
+                .slice(firstTargetIndex)
+                .filter((el) => !remove.has(el.id)),
+            ];
+        // Cross-format seeding is a PAGE-1 behavior (same rule as addElement).
+        // Replace-in-place actions that must stay local to the active format
+        // (detach, convert to outlines) pass `scope: 'current'`.
+        if (currentPage > 0 || options?.scope === 'current' ||
+            (options?.scope !== 'all' && editFormatOnly)) {
+          const accepted = mutate({
+            doc: { ...doc, outputs: withActiveChildren(nextChildren) },
+            isDirty: true,
+            selectedIds: nextSelection,
+          });
+          if (!accepted) return;
+          get().pushHistory(label);
+          removedIds.forEach(disposeElementBuffers);
+          baseEls.forEach((el) => {
+            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentPage);
+          });
+          return;
+        }
+        const copyIdsByEl = new Map<string, Map<number, string>>();
+        const outs = doc.outputs.map((out, i) => {
+          if (i === currentOutput) {
+            return { ...out, children: nextChildren };
+          }
+          const target = out as DesignerOutput;
+          if (!baseEls.length || !outputsLinkedForInsertion(sourceOutput, target) || isOutputFrozen(out)) return out;
+          let children = target.children;
+          baseEls.forEach((baseEl) => {
+            const copy = seedCopy(baseEl, sourceOutput, target, baseEl.originId || genId());
+            const copyIds = copyIdsByEl.get(baseEl.id) || new Map<number, string>();
+            copyIds.set(i, copy.id);
+            copyIdsByEl.set(baseEl.id, copyIds);
+            children = [...children, copy];
+          });
+          return { ...out, children };
+        });
+        const accepted = mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedIds: nextSelection });
+        if (!accepted) return;
+        get().pushHistory(label);
+        removedIds.forEach(disposeElementBuffers);
+        baseEls.forEach((el) => {
+          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, 0, copyIdsByEl.get(el.id));
+        });
       },
 
       applyMagicGrab: (id, background, subject) => {
@@ -1087,7 +1393,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds: [subjectId],
         });
-        get().pushHistory('Magic Grab');
+        get().pushHistory('magic_grab');
         return true;
       },
 
@@ -1096,7 +1402,11 @@ export const createDesignerStore = (
       duplicateElements: (ids) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         const children = activePageChildren();
+        // One remap per selection: copies of elements that shared a reflow group
+        // must share one NEW group, not get a separate group per element.
+        const groupRemap: Record<string, string> = {};
         const selectedIds: string[] = [];
+        const copiedIds = new Map<string, string>();
         const copies = [...new Set(ids)].flatMap((id) => {
           const el = children.find((e) => e.id === id);
           if (!el) return [];
@@ -1105,7 +1415,7 @@ export const createDesignerStore = (
           const subtree = el.type === 'group' ? descendantIds(children, id) : [];
           const sourceIds = [id, ...subtree];
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
-          const groupRemap: Record<string, string> = {};
+          idMap.forEach((copyId, sourceId) => copiedIds.set(sourceId, copyId));
           selectedIds.push(idMap.get(id) as string);
 
           return children
@@ -1131,7 +1441,10 @@ export const createDesignerStore = (
                 y: c.y + 20,
               };
             });
-        });
+        }).map((copy) => copy.productSceneProductId
+          ? { ...copy, productSceneProductId: copiedIds.get(copy.productSceneProductId) }
+          : copy
+        );
         if (!copies.length) return;
 
         mutate({
@@ -1139,7 +1452,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds,
         });
-        get().pushHistory();
+        get().pushHistory(copies.length === 1 ? 'duplicate_layer' : 'duplicate_layers');
       },
 
       setSelectedIds: (ids) => mutate({ selectedIds: ids }),
@@ -1163,7 +1476,7 @@ export const createDesignerStore = (
               bg,
             };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        if (commit) get().pushHistory();
+        if (commit) get().pushHistory('change_canvas_background');
       },
 
       copySelection: () => {
@@ -1202,7 +1515,7 @@ export const createDesignerStore = (
           doc: { ...get().doc, outputs: withActiveChildren(children.filter((el) => !pickedIds.has(el.id))) },
           selectedIds: [], isDirty: true,
         });
-        get().pushHistory();
+        get().pushHistory('cut_layers');
         picked.forEach((el) => disposeElementBuffers(el.id));
       },
 
@@ -1224,6 +1537,9 @@ export const createDesignerStore = (
               id: idMap.get(sourceElement.id)!,
               originId: genId(),
               parentId: el.parentId ? idMap.get(el.parentId) ?? el.parentId : el.parentId,
+              // Re-point a background at the pasted product, dropping the link
+              // when the product isn't part of the paste, like duplicate.
+              ...(el.productSceneProductId ? { productSceneProductId: idMap.get(el.productSceneProductId) } : {}),
             };
           });
         } else {
@@ -1250,7 +1566,7 @@ export const createDesignerStore = (
         }
         pasted = pasted.map((el) => ({ ...el, x: el.x + dx, y: el.y + dy }));
         mutate({ doc: { ...get().doc, outputs: withActiveChildren([...activePageChildren(), ...pasted]) }, selectedIds: pasted.map((el) => el.id), isDirty: true });
-        get().pushHistory();
+        get().pushHistory('paste_layers');
       },
 
       /**
@@ -1319,7 +1635,7 @@ export const createDesignerStore = (
           selectedIds: [instance.id],
           isDirty: true,
         });
-        get().pushHistory('Create symbol');
+        get().pushHistory('create_symbol');
       },
 
       placeSymbol: (symbolId) => {
@@ -1359,7 +1675,7 @@ export const createDesignerStore = (
           isDirty: true,
         });
         if (!accepted) return;
-        get().pushHistory('Edit symbol');
+        get().pushHistory('edit_symbol');
       },
 
       groupSelection: (ids) => {
@@ -1382,7 +1698,7 @@ export const createDesignerStore = (
             })),
           };
           mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-          get().pushHistory('Group clips');
+          get().pushHistory('group_clips');
           return;
         }
         // Explicit ids let a caller (the canvas context menu) group without a
@@ -1395,13 +1711,16 @@ export const createDesignerStore = (
 
         const children = activePageChildren();
         const gid = genId();
-        const groupEl: DesignerElement = {
+        const groupBase: DesignerElement = {
           id: genId(),
           type: 'group',
-          name: 'Group',
           // A group's box is derived from its members; it has none of its own.
           x: 0, y: 0, width: 0, height: 0,
           rotation: 0, opacity: 1, locked: false, hidden: false,
+        };
+        const groupEl = {
+          ...groupBase,
+          name: generatedLayerName(children, groupBase),
         };
 
         // Insert the container just below the lowest member so z-order holds.
@@ -1418,7 +1737,7 @@ export const createDesignerStore = (
           isDirty: true,
           selectedIds: [groupEl.id],
         });
-        get().pushHistory();
+        get().pushHistory('group_layers');
       },
 
       /** Dissolve the selected groups, promoting members to the group's level. */
@@ -1449,7 +1768,7 @@ export const createDesignerStore = (
             })),
           };
           mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-          get().pushHistory('Ungroup clips');
+          get().pushHistory('ungroup_clips');
           return;
         }
         if (isOutputFrozen(activeImage())) return;
@@ -1482,7 +1801,7 @@ export const createDesignerStore = (
           );
 
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('ungroup_layers');
       },
 
       moveLayersTo: (ids, targetIndex, parentId) => {
@@ -1490,7 +1809,7 @@ export const createDesignerStore = (
         const next = moveLayers(activePageChildren(), ids, targetIndex, parentId);
         if (next === activePageChildren()) return;
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('reorder_layers');
       },
 
       addLayer: (kind, init) => {
@@ -1499,10 +1818,6 @@ export const createDesignerStore = (
         const el: DesignerElement = {
           id: '',
           type: kind,
-          name:
-            kind === 'group' ? 'Group'
-            : kind === 'fill' ? 'Fill'
-            : 'Adjustment',
           x: 0,
           y: 0,
           // Fill and adjustment layers cover the whole artboard by default,
@@ -1527,7 +1842,7 @@ export const createDesignerStore = (
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(
           children.map((el) => (ids.includes(el.id) ? { ...el, clipped: !allClipped } : el))
         ) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('change_layer_clipping');
       },
 
       setLayerBlend: (ids, blendMode) => {
@@ -1535,7 +1850,7 @@ export const createDesignerStore = (
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(
           activePageChildren().map((el) => (ids.includes(el.id) ? { ...el, blendMode } : el))
         ) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('change_blend_mode');
       },
 
       toggleGroupCollapsed: (id) => {
@@ -1562,14 +1877,20 @@ export const createDesignerStore = (
           indices.forEach((i) => { const swap = dir === 'forward' ? i + 1 : i - 1; if (swap < 0 || swap >= next.length) return; [next[i], next[swap]] = [next[swap], next[i]]; });
         }
         mutate({ doc: { ...get().doc, outputs: withActiveChildren(next) }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('reorder_layers');
       },
 
       setCurrentOutput: (index) => {
         const { doc } = get();
         if (index < 0 || index >= doc.outputs.length) return;
         // Pages belong to an output; switching outputs always lands on page 1.
-        mutate({ currentOutput: index, currentPage: 0, selectedIds: [] });
+        mutate({
+          currentOutput: index,
+          currentPage: 0,
+          selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
+        });
       },
 
       setCurrentPage: (pageNumber) => {
@@ -1595,7 +1916,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Add page');
+        get().pushHistory('add_page');
       },
 
       duplicatePage: (pageNumber) => {
@@ -1612,7 +1933,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Duplicate page');
+        get().pushHistory('duplicate_page');
       },
 
       removePage: (pageNumber, allowFirst = false) => {
@@ -1634,7 +1955,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Delete page');
+        get().pushHistory('delete_page');
       },
 
       renamePage: (pageNumber, name) => {
@@ -1644,7 +1965,7 @@ export const createDesignerStore = (
         // Page 1's name slot is the output's own name — it already has a
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
-        const trimmed = name.trim();
+        const trimmed = name.trim().slice(0, 200);
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,
@@ -1653,7 +1974,7 @@ export const createDesignerStore = (
           ),
         };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Rename page');
+        get().pushHistory('rename_page');
       },
 
       reorderPage: (from, to) => {
@@ -1670,7 +1991,7 @@ export const createDesignerStore = (
           selectedIds: [],
           isDirty: true,
         });
-        get().pushHistory('Reorder pages');
+        get().pushHistory('reorder_pages');
       },
 
       addOutput: (preset, opts) => {
@@ -1679,8 +2000,9 @@ export const createDesignerStore = (
         const linkContent = opts?.linkContent ?? true;
         const name = uniqueOutputName(doc.outputs, preset.name);
         const namedPreset = { ...preset, name };
+        const sourceIndex = opts?.sourceIndex ?? currentOutput;
         if (isVideoMode()) {
-          const source = doc.outputs[currentOutput] as VideoOutput;
+          const source = doc.outputs[sourceIndex] as VideoOutput;
           if (!source || !('tracks' in source)) return false;
           if (
             linkContent && isOutputFrozen(source) &&
@@ -1694,7 +2016,7 @@ export const createDesignerStore = (
             }));
           }
           const outs = doc.outputs.map((o, i) =>
-            i === currentOutput
+            i === sourceIndex
               ? { ...(o as VideoOutput), tracks: linkContent ? sourceTracks : source.tracks }
               : o
           );
@@ -1709,10 +2031,10 @@ export const createDesignerStore = (
             isDirty: true,
           });
           if (!accepted) return false;
-          get().pushHistory('Add format');
+          get().pushHistory('add_format');
           return true;
         }
-        const source = doc.outputs[currentOutput] as DesignerOutput;
+        const source = doc.outputs[sourceIndex] as DesignerOutput;
         if (!source || !('children' in source)) return false;
         if (linkContent && isOutputFrozen(source) && source.children.some((el) => !el.originId)) {
           return false;
@@ -1740,7 +2062,7 @@ export const createDesignerStore = (
         const legacyLinkedIndexes = new Set<number>();
         let contentLinkGroup = linkContent ? source.contentLinkGroup : undefined;
         if (linkContent && !contentLinkGroup) {
-          if (!isOutputFrozen(source)) legacyLinkedIndexes.add(currentOutput);
+          if (!isOutputFrozen(source)) legacyLinkedIndexes.add(sourceIndex);
           for (let index = 0; index < doc.outputs.length; index++) {
             const output = doc.outputs[index] as DesignerOutput;
             if (outputsLinkedForInsertion(source, output)) {
@@ -1753,18 +2075,64 @@ export const createDesignerStore = (
         const newOutput: DesignerOutput = {
           id: genId(), formatId: namedPreset.formatId, name: namedPreset.name,
           width: namedPreset.width, height: namedPreset.height,
-          background: source.background, bg: source.bg, contentLinkGroup, children,
+          background: source.background, bg: reflowBackground(source.bg, namedPreset), contentLinkGroup,
+          typeBudget: source.typeBudget, children,
           ...(pages?.length ? { pages } : {}),
         };
         const outs = doc.outputs.map((o, i) => ({
           ...o,
           ...(legacyLinkedIndexes.has(i) ? { contentLinkGroup } : {}),
-          ...(i === currentOutput ? { children: sourceChildren } : {}),
+          ...(i === sourceIndex ? { children: sourceChildren } : {}),
         })) as DesignerOutput[];
         outs.push(newOutput);
         const accepted = mutate({ doc: { ...doc, outputs: outs }, currentOutput: outs.length - 1, selectedIds: [], isDirty: true });
         if (!accepted) return false;
-        get().pushHistory();
+        get().pushHistory('add_format');
+        return true;
+      },
+
+      addOutputFromGroup: (groupId) => {
+        const { doc, currentOutput, currentPage } = get();
+        if (doc.outputs.length >= MAX_OUTPUTS || isVideoMode()) return false;
+        const source = doc.outputs[currentOutput] as DesignerOutput | undefined;
+        if (!source || !('children' in source)) return false;
+        const sourceChildren = pageChildren(source, currentPage);
+        const group = sourceChildren.find((element) => element.id === groupId && element.type === 'group');
+        const bounds = group ? groupBounds(sourceChildren, groupId) : null;
+        if (!group || !bounds || bounds.width > MAX_DIMENSION || bounds.height > MAX_DIMENSION) return false;
+        const ids = new Set([groupId, ...descendantIds(sourceChildren, groupId)]);
+        const children = cloneElementsForDuplication(
+          sourceChildren.filter((element) => ids.has(element.id)).map((element) => ({
+            ...element,
+            x: element.x - bounds.x,
+            y: element.y - bounds.y,
+          })),
+          'remove'
+        );
+        const preset = {
+          formatId: 'custom',
+          name: uniqueOutputName(doc.outputs, 'Artboard'),
+          width: bounds.width,
+          height: bounds.height,
+        };
+        const output: DesignerOutput = {
+          id: genId(),
+          ...preset,
+          background: source.background,
+          bg: reflowBackground(source.bg, preset),
+          contentLinkGroup: genId(),
+          typeBudget: source.typeBudget,
+          children,
+        };
+        const accepted = mutate({
+          doc: { ...doc, outputs: [...doc.outputs, output] },
+          currentOutput: doc.outputs.length,
+          currentPage: 0,
+          selectedIds: [],
+          isDirty: true,
+        });
+        if (!accepted) return false;
+        get().pushHistory('add_format');
         return true;
       },
 
@@ -1773,10 +2141,10 @@ export const createDesignerStore = (
         const source = doc.outputs[index];
         if (!source || doc.outputs.length >= MAX_OUTPUTS) return false;
         const linkContent = opts?.linkContent ?? true;
-        let name = source.name;
-        for (let suffix = 2; doc.outputs.some((out) => out.name === name); suffix++) {
-          name = `${source.name} ${suffix}`;
-        }
+        // Legacy documents may omit an output name; fall back to the preset
+        // label so the copy still gets a non-empty, unique name.
+        const requestedName = source.name?.trim() || matchPreset(source.width, source.height).name;
+        const name = uniqueOutputName(doc.outputs, requestedName);
         if ('tracks' in source) {
           const cloned = duplicateVideoOutput(source, name, linkContent);
           if (!cloned) return false;
@@ -1794,7 +2162,7 @@ export const createDesignerStore = (
             isDirty: true,
           });
           if (!accepted) return false;
-          get().pushHistory('Duplicate format');
+          get().pushHistory('duplicate_format');
           return true;
         }
         const legacyLinkedIndexes = new Set<number>();
@@ -1833,7 +2201,7 @@ export const createDesignerStore = (
           isDirty: true,
         });
         if (!accepted) return false;
-        get().pushHistory('Duplicate format');
+        get().pushHistory('duplicate_format');
         return true;
       },
 
@@ -1841,15 +2209,19 @@ export const createDesignerStore = (
         const { doc, currentOutput } = get();
         if (doc.outputs.length <= 1 || isOutputFrozen(doc.outputs[index])) return;
         const outs = doc.outputs.filter((_, i) => i !== index);
-        const nextOutput = Math.max(0, Math.min(currentOutput, outs.length - 1));
+        const nextOutput = index < currentOutput
+          ? currentOutput - 1
+          : Math.min(currentOutput, outs.length - 1);
         mutate({
           doc: { ...doc, outputs: outs },
           currentOutput: nextOutput,
           currentPage: clampPage({ ...doc, outputs: outs } as DesignerDoc, nextOutput, get().currentPage),
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: true,
         });
-        get().pushHistory('Remove format');
+        get().pushHistory('remove_format');
       },
 
       renameOutput: (index, name) => {
@@ -1861,7 +2233,7 @@ export const createDesignerStore = (
         const outputs = [...doc.outputs];
         outputs[index] = { ...output, name: trimmed };
         mutate({ doc: { ...doc, outputs }, isDirty: true });
-        get().pushHistory('Rename format');
+        get().pushHistory('rename_format');
       },
 
       resizeOutput: (index, width, height, formatId, name) => {
@@ -1877,44 +2249,12 @@ export const createDesignerStore = (
           const resized = reflowVideoOutputInPlace(out as VideoOutput, width, height, formatId, resolvedName);
           const outs = [...doc.outputs]; outs[index] = resized;
           mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-          get().pushHistory('Resize format');
+          get().pushHistory('resize_format');
           return;
         }
         if (isVideoMode()) return;
         const imgOut = out as DesignerOutput;
-        const resized: DesignerOutput = { ...imgOut, width, height, formatId: formatId ?? imgOut.formatId, name: resolvedName ?? imgOut.name };
-        const groupBoxes = computeGroupBoxes(imgOut.children, imgOut);
-        const stackBoxes = computeTextStackBoxes(imgOut.children, imgOut);
-        const containerBoxes = computeContainerBoxes(imgOut.children);
-        resized.children = imgOut.children.map((el) =>
-          seedCopy(
-            el,
-            imgOut,
-            resized,
-            el.originId || el.id,
-            stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
-            containerBoxes.get(el)
-          )
-        );
-        // Pages 2+ carry elements in the OLD canvas coordinates — reflow them
-        // too, or a resize leaves every extra page laid out for the old size.
-        resized.pages = imgOut.pages?.map((page) => {
-          const pageBoxes = computeGroupBoxes(page.children, imgOut);
-          const pageStacks = computeTextStackBoxes(page.children, imgOut);
-          const pageContainers = computeContainerBoxes(page.children);
-          return {
-            ...page,
-            children: page.children.map((el) =>
-              seedCopy(
-                el,
-                imgOut,
-                resized,
-                el.originId || el.id,
-                pageStacks.get(el) ?? (el.groupId ? pageBoxes.get(el.groupId) : undefined),
-                pageContainers.get(el)
-              )),
-          };
-        });
+        const resized = resizeImageOutput(imgOut, width, height, formatId, resolvedName);
         const outs = [...doc.outputs]; outs[index] = resized;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
         get().pushHistory();
@@ -1928,7 +2268,7 @@ export const createDesignerStore = (
           i === index ? withOutputFrozen(output, frozen) : output
         ) as DesignerDoc['outputs'];
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(frozen ? 'Freeze format' : 'Unfreeze format');
+        get().pushHistory(frozen ? 'freeze_format' : 'unfreeze_format');
       },
 
       setEditFormatOnly: (v) => mutate({ editFormatOnly: v }),
@@ -1936,7 +2276,7 @@ export const createDesignerStore = (
       setBrandProfileId: (brandProfileId) => {
         if (get().doc.brandProfileId === brandProfileId) return;
         mutate({ doc: { ...get().doc, brandProfileId }, isDirty: true });
-        get().pushHistory(brandProfileId ? 'Switch Brand Kit' : 'Switch to General Mode');
+        get().pushHistory(brandProfileId ? 'switch_brand_kit' : 'switch_to_general_mode');
       },
 
       setBrandEnforcement: (v) => mutate({ brandEnforcement: v }),
@@ -2001,7 +2341,7 @@ export const createDesignerStore = (
           if (!out) return {};
           const guides = out.guides || { x: [], y: [] };
           out.guides = { ...guides, [axis]: [...guides[axis], position] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       moveGuide: (axis, index, position) =>
@@ -2017,7 +2357,7 @@ export const createDesignerStore = (
                 ? guides[axis].filter((_: number, i: number) => i !== index)
                 : guides[axis].map((g: number, i: number) => (i === index ? position : g)),
           };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       clearGuides: () =>
@@ -2026,15 +2366,20 @@ export const createDesignerStore = (
           const out = doc.outputs[state.currentOutput] as any;
           if (!out) return {};
           out.guides = { x: [], y: [] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
         const t = getTool(toolId);
-        if (!t) return;
+        if (!t || t.pending) return;
+        const railGroup = railGroupOfTool(toolId);
         mutate({
           activeTool: toolId,
-          lastToolPerGroup: { ...get().lastToolPerGroup, [t.group]: toolId },
+          lastToolPerGroup: {
+            ...get().lastToolPerGroup,
+            [t.group]: toolId,
+            ...(railGroup ? { [railMemoryKey(railGroup.id)]: toolId } : {}),
+          },
         });
       },
       setToolOption: (toolId, key, value) =>
@@ -2071,10 +2416,32 @@ export const createDesignerStore = (
         const { doc, history, historyLabels, historyIndex, savedHistoryIndex, isDirty } = get();
         // Documents are immutable snapshots: every store edit replaces the
         // affected doc/output/element objects, so unchanged branches are shared.
+        //
+        // A continuous control can end a gesture back at the value the cursor
+        // already holds — a stop dragged away and released at its original
+        // offset, or the already-active gradient type clicked again. The write
+        // itself is accepted (it is a real document object with identical
+        // values), but the snapshot matches `history[historyIndex]`, so pushing
+        // it would leave an Undo that changes nothing. Shared branches keep this
+        // comparison proportional to what the gesture replaced, not to the
+        // document, and it never serializes (history stays reference-based).
+        //
+        // Adopt the live doc as the cursor snapshot in place instead of
+        // returning silently: `doc === history[historyIndex]` is the invariant
+        // `markSaved` and the remove-format Undo rely on, and the values are
+        // already identical. This keeps the history ARRAY identity (paid async
+        // result guards depend on it) and adds no entry.
+        if (structurallyEqual(history[historyIndex], doc)) {
+          if (history[historyIndex] !== doc) {
+            history[historyIndex] = doc;
+            set({ history });
+          }
+          return;
+        }
         const newHistory = history.slice(0, historyIndex + 1);
         const newLabels = historyLabels.slice(0, historyIndex + 1);
         newHistory.push(doc);
-        newLabels.push(label || 'Edit');
+        newLabels.push(label || 'edit');
         let savedIdx = savedHistoryIndex > historyIndex ? -1 : savedHistoryIndex;
         if (newHistory.length > 50) {
           newHistory.shift();
@@ -2091,7 +2458,10 @@ export const createDesignerStore = (
       },
 
       jumpToHistory: (index) => {
-        const { history, historyIndex, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          history, historyIndex, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
         get().clearElementPreview();
         const nextDoc = history[index];
@@ -2100,6 +2470,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: index,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2111,7 +2482,10 @@ export const createDesignerStore = (
       },
 
       undo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex <= 0) return;
         get().clearElementPreview();
         const newIndex = historyIndex - 1;
@@ -2121,6 +2495,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2129,7 +2504,10 @@ export const createDesignerStore = (
       },
 
       redo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex >= history.length - 1) return;
         get().clearElementPreview();
         const newIndex = historyIndex + 1;
@@ -2139,6 +2517,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2146,17 +2525,22 @@ export const createDesignerStore = (
         reconcileBuffersWithDoc(nextDoc);
       },
 
-      markSaved: () => {
+      markSaved: (updatedAt) => {
         const { doc, history, historyIndex } = get();
         set({
           isDirty: false,
           isSaving: false,
           saveFailed: false,
           saveRetryPaused: false,
-          lastSaved: new Date(),
+          lastSaved: updatedAt ? new Date(updatedAt) : new Date(),
+          designUpdatedAt: updatedAt ?? get().designUpdatedAt,
           savedHistoryIndex: history[historyIndex] === doc ? historyIndex : -1,
         });
       },
+      setDesignUpdatedAt: (updatedAt) => set({
+        designUpdatedAt: updatedAt,
+        lastSaved: updatedAt ? new Date(updatedAt) : null,
+      }),
       setSaving: (saving) => set({ isSaving: saving }),
       setSaveFailed: (failed) => set({ saveFailed: failed }),
       setSaveRetryPaused: (paused) => set({ saveRetryPaused: paused }),
@@ -2171,10 +2555,10 @@ export const createDesignerStore = (
           // Ask the canvas to fit. Bumped here rather than at the call sites so
           // every route into a new document gets it — there are four.
           fitNonce: get().fitNonce + 1,
-          history: [newDoc], historyLabels: ['New'], historyIndex: 0, savedHistoryIndex: 0,
+          history: [newDoc], historyLabels: ['new'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: 'Untitled Design', isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2185,11 +2569,12 @@ export const createDesignerStore = (
           motionPathPointIndex: null,
           selectedClips: [],
           linkedUpdateFlash: {},
+          elementMutationNotice: null,
           assistantSuggestions: {},
         });
       },
 
-      loadDesign: (doc, id, name, templateId = null, batch = null) => {
+      loadDesign: (doc, id, name, templateId = null, batch = null, metadata) => {
         get().clearElementPreview();
         const migrated = migrateDoc(doc);
         // Buffers from the previously open design would otherwise live (and
@@ -2199,13 +2584,17 @@ export const createDesignerStore = (
           doc: migrated, designId: id, designSession: get().designSession + 1, designName: name,
           templateId, designTemplateId: templateId,
           batchId: batch?.id || null, batchName: batch?.name || null,
+          designFolder: metadata?.folder || null,
+          isUserNamed: metadata?.isUserNamed ?? false,
+          lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
+          designUpdatedAt: metadata?.updatedAt ?? null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset
           // them and ask for a fit: leaving a stale zoom on screen for a frame
           // before the fit lands reads as a flash.
           zoom: 1, viewportX: 0, viewportY: 0,
           fitNonce: get().fitNonce + 1,
-          history: [migrated], historyLabels: ['Open'], historyIndex: 0, savedHistoryIndex: 0, isDirty: false,
+          history: [migrated], historyLabels: ['open'], historyIndex: 0, savedHistoryIndex: 0, isDirty: false,
           // A paused/failed autosave belonged to the previous design.
           saveFailed: false, saveRetryPaused: false,
           playheadMs: 0,
@@ -2215,6 +2604,7 @@ export const createDesignerStore = (
           motionPathPointIndex: null,
           selectedClips: [],
           linkedUpdateFlash: {},
+          elementMutationNotice: null,
           brandAdminOverride: false,
           assistantSuggestions: {},
         });
@@ -2234,7 +2624,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('add_track');
       },
 
       removeTrack: (outputIndex, trackId) => {
@@ -2248,7 +2638,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('delete_track');
       },
 
       applyMagicGrabClip: (target, background, subject) => {
@@ -2258,6 +2648,7 @@ export const createDesignerStore = (
         const trackIndex = vo.tracks.findIndex((track) => track.id === target.trackId);
         if (trackIndex < 0 || vo.tracks.length >= MAX_TRACKS) return false;
         const track = vo.tracks[trackIndex];
+        if (track.locked) return false;
         const clipIndex = track.clips.findIndex((clip) => clip.id === target.clipId);
         if (clipIndex < 0) return false;
         const subjectId = subject.id || genId();
@@ -2280,7 +2671,7 @@ export const createDesignerStore = (
           selectedClips: [{ trackId: subjectTrackId, clipId: subjectId }],
           selectedIds: [],
         });
-        get().pushHistory('Magic Grab');
+        get().pushHistory('magic_grab');
         return true;
       },
 
@@ -2295,6 +2686,7 @@ export const createDesignerStore = (
           return;
         }
         const newClip = { ...clip, id: clip.id || genId(), startMs, endMs };
+        const trackType = vo.tracks.find((track) => track.id === trackId)?.type;
         const updated: VideoOutput = {
           ...vo,
           tracks: vo.tracks.map((t) =>
@@ -2304,7 +2696,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: withLoopAnimationVersion(withTextStrokeVersion({ ...doc, outputs: outs }, newClip), newClip), isDirty: true });
-        get().pushHistory();
+        get().pushHistory(clipCreationHistoryLabel(trackType));
       },
 
       removeClip: (outputIndex, trackId, clipId) => {
@@ -2334,7 +2726,14 @@ export const createDesignerStore = (
           // Same-type only — canDropClipOnTrack lives in clip-geometry.ts and
           // is inlined here to keep the store free of a module cycle.
           if (from.type !== to.type) return false;
-          if (m.startMs < 0 || m.endMs <= m.startMs || m.endMs > vo.durationMs) return false;
+          const freezeAtMs = Math.max(0, clip.freezeAtMs ?? 0);
+          if (
+            m.startMs < 0 ||
+            m.endMs <= m.startMs ||
+            m.endMs + freezeAtMs > vo.durationMs
+          ) {
+            return false;
+          }
           pending.push({ clip, from, to, startMs: m.startMs, endMs: m.endMs });
         }
 
@@ -2368,7 +2767,7 @@ export const createDesignerStore = (
               ? { ...selectedClip, ...retarget(selectedClip) }
               : selectedClip,
         });
-        get().pushHistory('Move clip');
+        get().pushHistory('move_clip');
         return true;
       },
 
@@ -2408,10 +2807,10 @@ export const createDesignerStore = (
         if (!accepted) return 'frozen';
 
         const labels: Record<ClipArrangementDirection, string> = {
-          front: 'Bring clip to front',
-          forward: 'Bring clip forward',
-          backward: 'Send clip backward',
-          back: 'Send clip to back',
+          front: 'bring_clip_to_front',
+          forward: 'bring_clip_forward',
+          backward: 'send_clip_backward',
+          back: 'send_clip_to_back',
         };
         get().pushHistory(labels[direction]);
         return 'ok';
@@ -2449,24 +2848,29 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory();
+        get().pushHistory(editable.length === 1 ? 'delete_clip' : 'delete_clips');
       },
 
       updateClip: (outputIndex, trackId, clipId, updates) => {
         if (get().updateClipSilent(outputIndex, trackId, clipId, updates)) {
-          get().pushHistory();
+          get().pushHistory(clipPatchHistoryLabel(updates));
         }
       },
 
+      canWriteClip: (outputIndex, trackId, clipId) =>
+        !!resolveClipWriteTarget(get().doc, outputIndex, trackId, clipId),
+
       // Returns whether the write landed — a rejected update (unknown clip,
-      // degenerate timing) must not become an empty undo step.
+      // locked track, degenerate timing) must not become an empty undo step.
       updateClipSilent: (outputIndex, trackId, clipId, updates) => {
         const { doc, editFormatOnly, linkedUpdateFlash } = get();
-        const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return false;
-        const track = vo.tracks.find((t) => t.id === trackId);
-        const clip = track?.clips.find((c) => c.id === clipId);
-        if (!clip) return false;
+        // A locked track protects its clips from every mutation path, not just
+        // the timeline drag/trim gesture. The Inspector keeps rendering values
+        // but its writes funnel through here, so reject them without touching
+        // the doc (and therefore without history or autosave).
+        const target = resolveClipWriteTarget(doc, outputIndex, trackId, clipId);
+        if (!target) return false;
+        const { output: vo, track, clip } = target;
         let patched = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
@@ -2475,9 +2879,36 @@ export const createDesignerStore = (
         // (filters, scale, position…), or the whole inspector goes dead.
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
-        if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
-          const nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+        const timingEdited = updates.startMs !== undefined || updates.endMs !== undefined;
+        const freezeEdited = Object.prototype.hasOwnProperty.call(updates, 'freezeAtMs');
+        if (timingEdited) {
+          // A freeze written in the same update is the value the timing must
+          // reserve room for; otherwise the clip's current freeze still applies.
+          // An explicit `freezeAtMs: undefined` clears it before the base end is
+          // clamped, so clearing a freeze can also extend the clip in one edit.
+          const freezeAtMs = freezeEdited
+            ? Math.max(0, updates.freezeAtMs ?? 0)
+            : Math.max(0, clip.freezeAtMs ?? 0);
+          // The freeze tail is visible content: the BASE end must leave room
+          // for it inside the composition. A move that would overflow is
+          // shifted back as a whole (keeping its duration); an edge trim is
+          // clamped at the last base position the tail still fits.
+          const maxBaseEnd = vo.durationMs - freezeAtMs;
+          let nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
+          let nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          if (nextEnd > maxBaseEnd) {
+            const movesBaseInterval =
+              updates.startMs !== undefined &&
+              updates.endMs !== undefined &&
+              updates.endMs - updates.startMs === clip.endMs - clip.startMs;
+            if (movesBaseInterval) {
+              const baseDuration = clip.endMs - clip.startMs;
+              nextStart = Math.max(0, Math.min(nextStart, maxBaseEnd - baseDuration));
+              nextEnd = Math.min(nextStart + baseDuration, maxBaseEnd);
+            } else {
+              nextEnd = maxBaseEnd;
+            }
+          }
           // A zero/negative-length clip is the one timing state still rejected.
           if (nextEnd <= nextStart) return false;
           // Both ends are written back clamped: editing the timing of a clip
@@ -2526,6 +2957,22 @@ export const createDesignerStore = (
             }
           }
         }
+        // Clamp only when the update writes the freeze field. Timeline drags
+        // edit start/end on every pointer move and resolve collisions at the
+        // drop, so re-clamping an existing freeze per tick would shrink and
+        // lose it mid-drag — a later position could not restore it.
+        if (freezeEdited) {
+          const boundedFreezeAtMs = clampFreezeAtMs(
+            Math.max(0, updates.freezeAtMs ?? 0),
+            { id: clip.id, endMs: patched.endMs ?? clip.endMs },
+            track.clips,
+            vo.durationMs
+          );
+          patched = {
+            ...patched,
+            freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
+          };
+        }
         // Linked-by-default across video variants: content/style updates
         // propagate to same-originId clips on the other outputs; geometry and
         // timing stay local (VIDEO_CLIP_LOCAL_KEYS), like the image path.
@@ -2564,7 +3011,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory();
+        get().pushHistory('change_video_duration');
       },
 
       splitClip: (outputIndex, trackId, clipId, atMs) => {
@@ -2580,11 +3027,11 @@ export const createDesignerStore = (
             if (idx < 0) return t;
             const original = t.clips[idx];
             const splitPoint = atMs;
-            // A ramped clip splits its CURVE at the cut: each side keeps the
-            // points for the source window it plays, re-based to its own
-            // start, with trim-in fixed so the source stays continuous (see
-            // splitSpeedCurveForClip — it also handles the reverse mirror).
-            // Without a curve the legacy trim advance applies unchanged.
+            // A ramped clip also splits its CURVE at the cut: each side keeps
+            // the points for the source window it plays, re-based to its own
+            // start. Both ramped and constant-speed clips split their trim-in
+            // through the same forward/reverse source mapping.
+            const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
             const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
@@ -2595,21 +3042,22 @@ export const createDesignerStore = (
               ...original,
               id: genId(),
               endMs: splitPoint,
+              // The freeze tail hangs off the clip's end, so it belongs to the
+              // SECOND half only. Copying it onto the first half would extend
+              // its effective end past the cut and overlap the two halves with
+              // a duplicated hold (one authored hold becomes two).
+              freezeAtMs: undefined,
               motionPath: motionSplit.first,
-              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
+              trimInMs: sourceSplit.first.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
             };
-            // The second half must advance its source trim-in so it continues from
-            // where the first half ended, otherwise it replays the source from 0
-            // (sourceTimeForPlayhead adds trimInMs). Applies even when the original
-            // had no trimIn.
             const second: VideoClip = {
               ...original,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
-              ...(curveSplit
-                ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-                : { trimInMs: (original.trimInMs ?? 0) + (splitPoint - original.startMs) }),
+              trimInMs: sourceSplit.second.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
@@ -2626,7 +3074,7 @@ export const createDesignerStore = (
           selectedClip: { outputIndex, trackId, clipId: resultingClipId },
           selectedClips: [{ trackId, clipId: resultingClipId }],
         });
-        get().pushHistory();
+        get().pushHistory('split_clip');
       },
 
       setMode: (mode) => {
@@ -2664,7 +3112,7 @@ export const createDesignerStore = (
           delete nextDoc.characterReferences;
           mutate({ doc: nextDoc, selectedIds: [], selectedClip: null, selectedClips: [], currentOutput: 0, currentPage: 0, isDirty: true });
         }
-        get().pushHistory();
+        get().pushHistory(mode === 'video' ? 'convert_to_video' : 'convert_to_image');
       },
 
       setPlayhead: (ms) => mutate({ playheadMs: ms }),
@@ -2799,17 +3247,21 @@ export const createDesignerStore = (
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
         if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const track = vo.tracks.find((t) => t.id === trackId);
+        if (!track) return;
         const trimmed = name.trim();
+        const nextName = trimmed || undefined;
+        if ((track.name ?? undefined) === nextName) return;
         const updated: VideoOutput = {
           ...vo,
           // Clearing the name stores undefined (not '') so the label falls back
           // to the track type and the field stays absent from the saved doc.
-          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: trimmed || undefined } : t),
+          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: nextName } : t),
         };
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Rename track');
+        get().pushHistory('rename_track');
       },
 
       setTrackMuted: (outputIndex, trackId, muted) => {
@@ -2823,7 +3275,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(muted ? 'Mute track' : 'Unmute track');
+        get().pushHistory(muted ? 'mute_track' : 'unmute_track');
       },
 
       setTrackLocked: (outputIndex, trackId, locked) => {
@@ -2837,7 +3289,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(locked ? 'Lock track' : 'Unlock track');
+        get().pushHistory(locked ? 'lock_track' : 'unlock_track');
       },
 
       setTrackHidden: (outputIndex, trackId, hidden) => {
@@ -2851,7 +3303,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory(hidden ? 'Hide track' : 'Show track');
+        get().pushHistory(hidden ? 'hide_track' : 'show_track');
       },
 
       addMarker: (outputIndex, tMs, name) => {
@@ -2867,22 +3319,26 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Add marker');
+        get().pushHistory('add_marker');
         return marker.id;
       },
 
       renameMarker: (outputIndex, markerId, name) => {
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo) || !vo.markers?.some((m) => m.id === markerId)) return;
+        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const marker = vo.markers?.find((m) => m.id === markerId);
+        if (!marker) return;
         const trimmed = name.trim();
-        const markers = vo.markers.map((m) =>
-          m.id === markerId ? { ...m, name: trimmed || undefined } : m
+        const nextName = trimmed || undefined;
+        if ((marker.name ?? undefined) === nextName) return;
+        const markers = (vo.markers ?? []).map((m) =>
+          m.id === markerId ? { ...m, name: nextName } : m
         );
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Rename marker');
+        get().pushHistory('rename_marker');
       },
 
       removeMarker: (outputIndex, markerId) => {
@@ -2893,7 +3349,7 @@ export const createDesignerStore = (
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers: markers.length ? markers : undefined };
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        get().pushHistory('Delete marker');
+        get().pushHistory('delete_marker');
       },
 
       duplicateClip: (outputIndex, trackId, clipId) => {
@@ -2936,7 +3392,7 @@ export const createDesignerStore = (
         // insert) — a split setVideoDuration/addClip pair would undo in two
         // steps for a single user gesture.
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true, selectedClip: { outputIndex, trackId, clipId: newClip.id }, selectedClips: [{ trackId, clipId: newClip.id }], selectedIds: [] });
-        get().pushHistory('Duplicate clip');
+        get().pushHistory('duplicate_clip');
         return newClip.id;
       },
 
@@ -2984,7 +3440,7 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory('Ripple delete');
+        get().pushHistory('ripple_delete');
       },
 
       rippleDeleteClips: (outputIndex, refs) => {
@@ -3036,7 +3492,7 @@ export const createDesignerStore = (
               : null
             : selectedClip,
         });
-        get().pushHistory('Ripple delete');
+        get().pushHistory('ripple_delete');
       },
 
       copySelectedClips: () => {
@@ -3121,7 +3577,7 @@ export const createDesignerStore = (
           selectedClip: { outputIndex: currentOutput, trackId: pastedRefs[0].trackId, clipId: pastedRefs[0].clipId },
           selectedIds: [],
         });
-        get().pushHistory('Paste clips');
+        get().pushHistory('paste_clips');
       },
 
       copyClipKeyframes: (outputIndex, trackId, clipId) => {
@@ -3161,7 +3617,7 @@ export const createDesignerStore = (
             keyframes: merged,
           })
         ) {
-          get().pushHistory('Paste keyframes');
+          get().pushHistory('paste_keyframes');
         }
       },
 
@@ -3260,7 +3716,7 @@ export const createDesignerStore = (
         if (!mutate({ doc: nextDoc, isDirty: true })) {
           return { status: 'frozen', targetCount: 0, skipped };
         }
-        get().pushHistory('Paste animation');
+        get().pushHistory('paste_animation');
         return { status: 'pasted', targetCount: patches.size, skipped };
       },
 

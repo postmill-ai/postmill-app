@@ -1,4 +1,5 @@
 'use client';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import React, { useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -11,7 +12,7 @@ import { ExtraFieldProps } from './extra-field.types';
  * when `meta.authType === 'oauth2'`. Writes `extra.clientId` / `extra.clientSecret`.
  * The Connect button mints an authorize URL from `${basePath}/config/:id/oauth/url`,
  * stashes the identifier in sessionStorage (read back by `useOAuthReturn`) and
- * redirects. Mirrors `shortlink-provider-form.tsx`.
+ * redirects. Used by the shared provider settings form.
  */
 export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
   state,
@@ -43,10 +44,26 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
       });
       if (!res.ok) {
         toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');
+        setConnecting(false);
         return;
       }
       const { url } = await res.json();
-      sessionStorage.setItem(sessionKey, identifier);
+      if (!url) {
+        toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');
+        setConnecting(false);
+        return;
+      }
+      if (!storageSet('session', sessionKey, identifier)) {
+        toaster.show(
+          t(
+            'oauth_storage_unavailable',
+            'Browser storage is unavailable. Enable site storage and try again.',
+          ),
+          'warning',
+        );
+        setConnecting(false);
+        return;
+      }
       window.location.href = url;
     } catch {
       toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');

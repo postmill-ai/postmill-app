@@ -24,6 +24,22 @@ const mockFetch = () =>
     throw new Error(`unexpected fetch ${url}`);
   });
 
+describe('InstagramStandaloneProvider comment likes', () => {
+  it('advertises read and reply but not like', () => {
+    const provider = new InstagramStandaloneProvider();
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+  });
+
+  it('does not expose a likeComment method that would call a non-existent edge', () => {
+    const provider = new InstagramStandaloneProvider();
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
+
 describe('InstagramStandaloneProvider identities', () => {
   const saved = process.env.FRONTEND_URL;
   beforeEach(() => {

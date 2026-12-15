@@ -11,7 +11,8 @@ export const CampaignFilterSelect: FC<{
   campaigns: { id: string; name: string }[];
   selectedIds: string[];
   onToggle: (id: string) => void;
-}> = ({ campaigns, selectedIds, onToggle }) => {
+  menuAbsolute?: boolean;
+}> = ({ campaigns, selectedIds, onToggle, menuAbsolute = false }) => {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -83,7 +84,12 @@ export const CampaignFilterSelect: FC<{
         <div
           role="listbox"
           aria-label={t('campaigns', 'Campaigns')}
-          className="mt-[8px] w-full max-h-[300px] bg-newBgColor border border-newBorder rounded-[12px] shadow-lg flex flex-col"
+          className={clsx(
+            'w-full max-h-[300px] bg-newBgColor border border-newBorder rounded-[12px] shadow-lg flex flex-col',
+            menuAbsolute
+              ? 'absolute top-full inset-s-0 mt-[8px] z-50'
+              : 'mt-[8px]'
+          )}
         >
           <div className="p-[12px] border-b border-newBorder">
             <div className="relative">
@@ -126,7 +132,7 @@ export const CampaignFilterSelect: FC<{
                     aria-selected={selected}
                     onClick={() => onToggle(campaign.id)}
                     className={clsx(
-                      'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-left transition-colors',
+                      'flex items-center gap-[10px] w-full px-[8px] py-[8px] rounded-[8px] text-start transition-colors',
                       selected
                         ? 'bg-[#2B5CD3]/15 text-textColor'
                         : 'hover:bg-boxHover text-textColor'

@@ -190,8 +190,9 @@ export const SmudgeToolIcon = toolIcon(
 // ── 11. Dodge / burn / sponge ────────────────────────────────────────────────
 export const DodgeToolIcon = toolIcon(
   <>
-    <circle cx="8.5" cy="8.5" r="4.5" />
-    <path d="M11.8 11.8 17 17" />
+    <circle cx="10" cy="10" r="6" />
+    <path d="M10 4a6 6 0 0 1 0 12" fill="currentColor" stroke="none" opacity="0.35" />
+    <path d="M10 4v12" />
   </>
 );
 export const BurnToolIcon = toolIcon(
@@ -370,6 +371,13 @@ export const NewLayerIcon = toolIcon(
     <path d="M10 7v6M7 10h6" />
   </>
 );
+export const ImageLayerIcon = toolIcon(
+  <>
+    <rect x="3" y="4" width="14" height="12" rx="1.2" />
+    <circle cx="7.2" cy="8" r="1.2" />
+    <path d="m4.5 14 3.4-3.2 2.5 2 2.3-2.1 2.8 3.3" />
+  </>
+);
 export const DeleteLayerIcon = toolIcon(
   <>
     <path d="M3.8 5.8h12.4" />
@@ -416,7 +424,8 @@ export const HistoryIcon = toolIcon(
 
 export const VersionsIcon = toolIcon(
   <>
-    <circle cx="10" cy="10" r="6.5" />
-    <path d="M10 6.5V10l2.5 1.5M13.5 3.5h3v3" />
+    <rect x="6.5" y="3" width="10" height="12" rx="1.5" />
+    <path d="M13.5 3v4h3M4 6.5v9A1.5 1.5 0 0 0 5.5 17h8" />
+    <path d="M9.5 8h4M9.5 11h4" />
   </>
 );

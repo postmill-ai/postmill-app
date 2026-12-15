@@ -61,7 +61,7 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: true,
-        classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
+        classNames: { modal: 'w-[100%] max-w-[min(1100px,calc(100vw-24px))] text-textColor' },
         children: <StockPreviewModal item={sticker} type="sticker" />,
         size: '80%',
       }),
@@ -168,7 +168,7 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_stickers_for_query', 'No stickers for "{{query}}"', { query: debouncedQuery })
+              ? t('no_stickers_for_query', 'No stickers for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_sticker', 'Find the perfect sticker')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">
@@ -205,6 +205,8 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
                 thumbnail: sticker.thumbUrl,
                 type,
                 source: sticker.source,
+                id: sticker.id,
+                stockType: 'sticker' as const,
                 attribution: sticker.attribution,
                 name: sticker.description || undefined,
               };

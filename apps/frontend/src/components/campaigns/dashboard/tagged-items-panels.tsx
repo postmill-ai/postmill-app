@@ -53,8 +53,9 @@ export const PanelItem: FC<{
   onRemove: (entityType: CampaignEntitySlug, entityId: string) => void;
   busy: boolean;
   onOpen?: () => void;
+  canRemove?: boolean;
   t: (key: string, fallback: string) => string;
-}> = ({ item, onRemove, busy, onOpen, t }) => {
+}> = ({ item, onRemove, busy, onOpen, canRemove = true, t }) => {
   const iconSrc = item.icon || undefined;
   const inner = (
     <>
@@ -87,15 +88,17 @@ export const PanelItem: FC<{
       ) : (
         <div className="flex items-center gap-[8px] min-w-0">{inner}</div>
       )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => onRemove(item.entityType as CampaignEntitySlug, item.id)}
-        className="text-[12px] text-newTableText hover:text-dangerText shrink-0 px-[6px] py-[2px] rounded-[4px] hover:bg-red-500/10 transition-colors disabled:opacity-40"
-        aria-label={t('remove', 'Remove')}
-      >
-        ×
-      </button>
+      {canRemove && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onRemove(item.entityType as CampaignEntitySlug, item.id)}
+          className="text-[12px] text-newTableText hover:text-dangerText shrink-0 px-[6px] py-[2px] rounded-[4px] hover:bg-red-500/10 transition-colors disabled:opacity-40"
+          aria-label={t('remove', 'Remove')}
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 };
@@ -201,7 +204,7 @@ export const AddItemsModal: FC<{
         )}
         {!isLoading && !error && filtered.length === 0 && (
           <div className="text-center py-[24px] text-[13px] text-newTableText">
-            {t('no_entities', 'No entities found')}
+            {t('no_results', 'No results')}
           </div>
         )}
         {filtered.map((entity) => {
@@ -231,7 +234,7 @@ export const AddItemsModal: FC<{
               {alreadyTagged ? (
                 <span className="text-[11px] text-newTableText shrink-0">{t('tagged', 'Tagged')}</span>
               ) : taggingId === entity.id ? (
-                <span className="text-[11px] text-newTableText shrink-0">{t('saving', 'Saving…')}</span>
+                <span className="text-[11px] text-newTableText shrink-0">{t('saving', 'Saving...')}</span>
               ) : null}
             </button>
           );
@@ -251,7 +254,8 @@ export const TaggedItemsPanels: FC<{
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
-  const { hasPermission } = usePermissions();
+  const { hasPermission, isAdmin, isSuperAdmin, isResolved } = usePermissions();
+  const canUpdate = !isResolved || hasPermission('posts', 'update');
   const user = useUser();
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [activeType, setActiveType] = useState<CampaignEntitySlug | null>(null);
@@ -337,10 +341,17 @@ export const TaggedItemsPanels: FC<{
     [canManageSignatures, modal, router, t]
   );
 
-  // Only entity types that actually have tagged items become tabs.
+  const visibleEntityOrder = useMemo(() => {
+    const showTechnical = !isResolved || isAdmin || isSuperAdmin;
+    return ENTITY_ORDER.filter(
+      (slug) => showTechnical || !['vpn', 'llm', 'storage'].includes(slug)
+    );
+  }, [isResolved, isAdmin, isSuperAdmin]);
+
+  // Only permitted entity types that actually have tagged items become tabs.
   const availableTypes = useMemo(
-    () => ENTITY_ORDER.filter((slug) => (items[slug] || []).length > 0),
-    [items]
+    () => visibleEntityOrder.filter((slug) => (items[slug] || []).length > 0),
+    [visibleEntityOrder, items]
   );
   const active =
     activeType && availableTypes.includes(activeType)
@@ -375,6 +386,7 @@ export const TaggedItemsPanels: FC<{
         <AddItemsModal
           campaignId={campaignId}
           existingItems={items}
+          types={visibleEntityOrder}
           onDone={() => {
             modal.closeAll();
             onMutate();
@@ -382,15 +394,17 @@ export const TaggedItemsPanels: FC<{
         />
       ),
     });
-  }, [campaignId, items, modal, onMutate, t]);
+  }, [campaignId, items, modal, onMutate, t, visibleEntityOrder]);
 
   return (
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
       <div className="flex items-center justify-between mb-[12px]">
         <h3 className="text-[16px] font-semibold text-textColor">{t('tagged_items', 'Tagged Items')}</h3>
-        <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
-          {t('add_items', 'Add items')}
-        </Button>
+        {canUpdate && (
+          <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('add_items', 'Add items')}
+          </Button>
+        )}
       </div>
 
       {availableTypes.length === 0 ? (
@@ -426,6 +440,7 @@ export const TaggedItemsPanels: FC<{
                 t={t}
                 item={item}
                 onRemove={remove}
+                canRemove={canUpdate}
                 busy={removingKey === `${item.entityType}:${item.id}`}
                 onOpen={
                   active === 'brand'

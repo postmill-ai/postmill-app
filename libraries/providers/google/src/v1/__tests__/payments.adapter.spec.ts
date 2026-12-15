@@ -91,9 +91,38 @@ describe('verifyPurchase', () => {
           cancelAt: null,
           pendingTier: null,
           expiresAt: new Date('2030-01-01T00:00:00Z'),
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2030-01-01T00:00:00Z'),
         },
       },
     ]);
+  });
+
+  it('maps a scheduled Play price change to the upcoming normalized charge', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.team.yearly',
+            expiryTime: '2030-01-15T00:00:00Z',
+            autoRenewingPlan: {
+              autoRenewEnabled: true,
+              priceChangeDetails: {
+                priceChangeState: 'CONFIRMED',
+                newPrice: { currencyCode: 'USD', units: '49', nanos: 500000000 },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({
+      state: {
+        currentPeriodEnd: new Date('2030-01-15T00:00:00Z'),
+        upcomingAmountCents: 4950,
+        upcomingCurrency: 'usd',
+      },
+    });
   });
 
   it('does not re-acknowledge, and rejects a missing or foreign account id (the app must tag the purchase)', async () => {
@@ -123,6 +152,14 @@ describe('verifyPurchase', () => {
     expect((await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } }))[0]).toMatchObject({ state: { status: 'past_due' } });
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED' }) });
     expect(await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } })).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
+  });
+
+  it('does not cancel an entitlement on an unspecified or unknown Play subscription state', async () => {
+    for (const subscriptionState of ['SUBSCRIPTION_STATE_UNSPECIFIED', 'SUBSCRIPTION_STATE_SOMETHING_NEW']) {
+      api.get.mockResolvedValue({ data: purchase({ subscriptionState }) });
+      const events = await adapter.verifyPurchase({ orgId: ORG, payload: { purchaseToken: 'tok_1' } });
+      expect(events[0]).toMatchObject({ type: 'subscription.activated', state: { status: 'incomplete' } });
+    }
   });
 
   it('accepts product.basePlan ids and ignores foreign products', async () => {
@@ -164,6 +201,17 @@ describe('receiveWebhook (Pub/Sub push)', () => {
 
     api.get.mockRejectedValue(new Error('gone'));
     expect((await adapter.receiveWebhook(rtdn(subNotification(13), 'm13'))).events).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
+  });
+
+  it('an unknown state on an RTDN update is reported as incomplete, never as subscription.canceled', async () => {
+    for (const subscriptionState of ['SUBSCRIPTION_STATE_UNSPECIFIED', 'SUBSCRIPTION_STATE_SOMETHING_NEW']) {
+      api.get.mockResolvedValue({ data: purchase({ subscriptionState }) });
+      // RTDN CANCELED (3) re-reads the token and translates it as an update.
+      const receipt = await adapter.receiveWebhook(rtdn(subNotification(3), 'm-unknown'));
+      expect(receipt.events).toHaveLength(1);
+      expect(receipt.events[0]).toMatchObject({ type: 'subscription.updated', state: { status: 'incomplete' } });
+      expect(receipt.events.map((e) => e.type)).not.toContain('subscription.canceled');
+    }
   });
 
   it('acknowledges + ledgers a non-activation RTDN whose token Play rejects, but still surfaces a Play outage as retryable', async () => {
@@ -235,8 +283,70 @@ describe('hooks', () => {
   it('fetchSubscriptionState reads live state; manageUrl points at the Play subscriptions page', async () => {
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD' }) });
     expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.status).toBe('past_due');
-    api.get.mockRejectedValue(new Error('x'));
+    api.get.mockRejectedValue(Object.assign(new Error('not found'), { code: 404 }));
     expect(await adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://play.google.com/store/account/subscriptions?package=ai.postmill.app');
+  });
+
+  it('fetchSubscriptionState surfaces a Play outage instead of reporting no state', async () => {
+    api.get.mockRejectedValue(Object.assign(new Error('backend error'), { code: 503 }));
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).rejects.toThrow('backend error');
+  });
+
+  it('reports trialing and trialEndsAt when the line item is in the freeTrial offer phase', async () => {
+    const expiry = '2030-01-15T00:00:00Z';
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            offerPhase: { freeTrial: {} },
+            expiryTime: expiry,
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(true);
+    expect(state?.trialEndsAt).toEqual(new Date(expiry));
+  });
+
+  it('does not report trialing or trialEndsAt when the line item has moved to the basePrice phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            offerPhase: { basePrice: {} },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(false);
+    expect(state?.trialEndsAt).toBeNull();
+  });
+
+  it('does not report trialing when the deployment has no trial offer phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(false);
+    expect(state?.trialEndsAt).toBeNull();
   });
 });

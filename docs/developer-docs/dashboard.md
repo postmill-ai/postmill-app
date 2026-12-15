@@ -2,7 +2,7 @@
 
 The `/dashboard` surface is a thin composition layer over existing domain services. All aggregation lives in `libraries/nestjs-libraries/src/dashboard/`; the backend controller (`apps/backend/src/api/routes/dashboard.controller.ts`) is responsible only for auth, RBAC mapping, and wiring.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 ## Architecture
 
@@ -52,6 +52,10 @@ No new Prisma models were added; every widget reads existing tables through the 
 
 Dismiss anomaly uses the unified analytics endpoint: `POST /public/v1/analytics/anomalies/:id/dismiss`.
 
+Summary `upcomingPosts` and the `failed-posts` attention payload carry `providerName` (from `IntegrationManager.getSocialProviderName`) alongside `providerIdentifier`, so widgets label the platform rather than the raw identifier.
+
+The **Your channels** section (`widgets/channels.widget.tsx`, `channels:read`) has no `/dashboard/*` endpoint: it reads `/integrations/list` (`useIntegrationList`) and the `social` provider catalog, adds channels through the shared add-provider flow (`channels:create`), and reconnects OAuth channels through `GET /integrations/social/:identifier?refresh=<id>`. Channels with a credential form (`customFields` / `isCustomFields`) have no OAuth URL, so Reconnect opens `/settings/channels` instead.
+
 ## Attention probes
 
 `DashboardService.getAttention` runs eight probes inside `try/catch`; a single probe failure degrades only that item. The controller maps the member's effective permissions to `permittedKinds` via `KIND_PERMISSION_MAP`:
@@ -72,16 +76,19 @@ Results are sorted by severity (`critical` > `warning` > `info`) then count desc
 ## Caching
 
 - `dashboard:summary:{orgId}:{userId}` — TTL 60s, single-flight miss handling.
-- `dashboard:attention:{orgId}:{userId}` — TTL 60s.
-- `dashboard:brief:{orgId}:{YYYY-MM-DD}` — TTL seconds until local midnight in the user's timezone; single-flight on generation.
+- `dashboard:attention:{orgId}:{userId}:{permissionHash}` — TTL 60s. `permissionHash` is the SHA-256 of the viewer's sorted permitted attention kinds, so a role change never serves items the new role can't read.
+- `dashboard:brief:{orgId}:{YYYY-MM-DD}:{permissionHash}` — TTL seconds until local midnight in the user's timezone; single-flight on generation. `permissionHash` is the SHA-256 of the viewer's sorted permitted attention kinds plus `posts:read` access.
 
 Cache write failures are swallowed so Redis downtime does not break the dashboard.
 
 ## Daily Brief
 
-`DashboardBriefService` builds a prompt from the attention feed, yesterday's analytics, today's scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. The brief is cached per org per calendar day.
+`DashboardBriefService` builds a prompt from the attention feed, the last 7 days of analytics, the next 7 days of scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. Top posts and the 7-day schedule are included only when the viewer can read posts. The brief is cached per org, per calendar day, per permission set: viewers with the same effective permissions share one brief, and a viewer never receives a brief built from data their role can't read.
 
 ## Frontend RBAC
+
+A member of an organization whose setup is unfinished sees the `setup_incomplete_member_notice` banner above the grid (see [Setup Gate](./setup-gate.md)).
+
 
 `SectionCard` receives an optional `permission` prop. While `usePermissions().isResolved` is false the card renders optimistically; once resolved it returns `null` if the permission is absent. The Customize popover applies the same filter so users cannot toggle sections they are not allowed to see.
 

@@ -61,6 +61,7 @@ export const useDailyBrief = () => {
     data,
     error,
     isLoading,
+    mutate,
     generate,
   };
 };

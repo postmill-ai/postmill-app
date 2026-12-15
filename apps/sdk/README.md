@@ -36,7 +36,7 @@ The second constructor argument is optional and defaults to `https://api.postmil
 - `connectChannel(integration: string, opts?: { refresh?: string; version?: string })` — Generate an OAuth URL to connect a channel. **An explicit provider version is required**: pass the integration as `"providerId@version"` (e.g. `"x@v1"`) or set `opts.version`; the SDK throws before any request otherwise.
 - `deleteChannel(id: string)` — Delete a connected channel
 - `integrationSettings(id: string)` — Get settings and rules for a channel
-- `isConnected()` — Check whether the organization has any connected channels
+- `isConnected()` — Check whether the organization has at least one active channel (not deleted, not disabled, finished connecting, and not needing reauthentication)
 
 ### Media
 

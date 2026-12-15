@@ -15,6 +15,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 import { DesignRenderService } from './design-render.service';
 import { DesignerDocService } from '../designer-doc/designer-doc.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 
 class FakeFontLoaderService {
   async loadOrgFonts(_orgId?: string) {
@@ -99,6 +100,28 @@ describe('DesignRenderService', () => {
     expect([...data.slice(0, 3)]).toEqual([255, 0, 0]);
     expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
     expect(safeFetch).not.toHaveBeenCalled();
+  });
+
+  it('accepts and renders an uploaded image larger than 25 MiB', async () => {
+    const png = await sharp({
+      create: { width: 2, height: 2, channels: 4, background: '#ff0000' },
+    }).png().toBuffer();
+    const uploaded = Buffer.alloc(30 * 1024 * 1024);
+    png.copy(uploaded);
+    const fileService = {
+      getFileById: vi.fn(async () => ({ id: 'bg-large', folderId: 'folder-1', path: '/uploads/bg-large.png' })),
+    };
+    const storageService = {
+      resolveAdapterForFolder: vi.fn(async () => ({ readFile: async () => uploaded })),
+    };
+    const service = makeService(fileService, storageService);
+    const doc = makeDoc();
+    doc.outputs[0].bg = { type: 'image', fileId: 'bg-large' };
+
+    await expect(service.assertVisualAssets(doc, 0, { orgId: 'org-1' })).resolves.toBeUndefined();
+    const rendered = await service.renderPage(doc, 0, { orgId: 'org-1' });
+    const { data } = await sharp(rendered).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect([...data.slice(0, 3)]).toEqual([255, 0, 0]);
   });
 
   it('retries a remote background after a transient load failure', async () => {
@@ -1728,6 +1751,39 @@ describe('DesignRenderService flat text layout', () => {
     expect(used).toBe(20);
   });
 
+  it('paints vertical text one grapheme per line', async () => {
+    const service = makeService();
+    const ctx = await makeCtx();
+    const painted: { text: string; y: number }[] = [];
+    ctx.fillText = ((text: string, _x: number, y: number) => {
+      painted.push({ text, y });
+    }) as typeof ctx.fillText;
+
+    (service as any).drawText(ctx as any, makeEl({
+      text: 'AB', textOrientation: 'vertical', width: 20, height: 40,
+      fontSize: 10, autoFit: false,
+    }));
+
+    expect(painted.map((line) => line.text)).toEqual(['A', 'B']);
+    expect(painted[1].y).toBeGreaterThan(painted[0].y);
+  });
+
+  it('builds the element gradient for curved rich text', async () => {
+    const service = makeService();
+    const ctx = await makeCtx();
+    const createLinearGradient = vi.spyOn(ctx, 'createLinearGradient');
+
+    (service as any).drawText(ctx as any, makeEl({
+      text: '', richText: [{ text: 'AA' }], curve: 30,
+      fillGradient: {
+        type: 'linear', angle: 0,
+        stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#FFFFFF' }],
+      },
+    }));
+
+    expect(createLinearGradient).toHaveBeenCalled();
+  });
+
   it('preserves the authored size when auto-fit is explicitly off', async () => {
     const service = makeService();
     const ctx = await makeCtx();
@@ -1897,6 +1953,35 @@ describe('DesignRenderService.assertVisualAssets', () => {
       0
     )).rejects.toThrow('Required visual asset');
     expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it('stops a chunked oversized remote asset at the byte cap without buffering it', async () => {
+    const cap = UPLOAD_LIMITS.image.maxBytes;
+    const chunkSize = 1024 * 1024;
+    let produced = 0;
+    const chunk = Buffer.alloc(chunkSize, 1);
+    const body = (async function* () {
+      for (;;) {
+        produced += chunk.length;
+        yield chunk;
+        if (produced > cap + chunkSize * 2) return;
+      }
+    })();
+    const arrayBuffer = vi.fn();
+    vi.mocked(safeFetch).mockResolvedValueOnce({
+      ok: true,
+      headers: new Headers(),
+      body,
+      arrayBuffer,
+    } as unknown as Response);
+    const service = makeService();
+
+    await expect(
+      (service as any)._loadImageUncached('https://cdn.example.com/chunked.png')
+    ).resolves.toBeNull();
+
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(produced).toBeLessThanOrEqual(cap + chunkSize);
   });
 
   it('rejects an unreadable image instead of accepting a blank render', async () => {

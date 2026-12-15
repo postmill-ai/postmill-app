@@ -913,6 +913,106 @@ describe('video overlay selection and gesture commits', () => {
     expect(store.getState().gestureDepth).toBe(0);
   });
 
+  it('releases a held transform when the selection clears but not while it survives', async () => {
+    const { store, trackId } = gestureStore();
+    store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
+    const stage = await renderGestureStore(store);
+    const first = stage.findOne('#first')!;
+    await act(async () => first.fire('transformstart'));
+    expect(store.getState().gestureDepth).toBe(1);
+
+    // A selection update that still contains the clip must not end the gesture.
+    await act(async () => {
+      store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
+    });
+    expect(store.getState().gestureDepth).toBe(1);
+
+    // Escape/Delete/tool-switch clears the selection and unmounts the shared
+    // Transformer before it can emit per-node transformend.
+    await act(async () => {
+      store.getState().setSelectedClips([]);
+    });
+    expect(store.getState().gestureDepth).toBe(0);
+  });
+
+  it('commits a drag when the selection clears before dragend', async () => {
+    const { store, trackId } = gestureStore();
+    const stage = await renderGestureStore(store);
+    const first = stage.findOne('#first')!;
+    const depth = store.getState().history.length;
+
+    await act(async () => first.fire('dragstart'));
+    expect(store.getState().gestureDepth).toBe(1);
+    await act(async () => store.getState().setSelectedClip(null));
+    first.position({ x: 45, y: 55 });
+    await act(async () => first.fire('dragend'));
+
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+    expect(clips.map((clip) => [clip.x, clip.y])).toEqual([[45, 55], [180, 90]]);
+    expect(store.getState().history).toHaveLength(depth + 1);
+    expect(store.getState().gestureDepth).toBe(0);
+  });
+
+  it('commits an interrupted transform when the selection clears', async () => {
+    const { store, trackId } = gestureStore();
+    store.getState().setSelectedClips([
+      { trackId, clipId: 'first' },
+      { trackId, clipId: 'second' },
+    ]);
+    const stage = await renderGestureStore(store);
+    const first = stage.findOne('#first')!;
+    const second = stage.findOne('#second')!;
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    await act(async () => transformer.nodes([first, second]));
+    first.scale({ x: 2, y: 1.5 });
+    second.scale({ x: 0.5, y: 2 });
+    const depth = store.getState().history.length;
+
+    await act(async () => {
+      first.fire('transformstart');
+      second.fire('transformstart');
+      expect(store.getState().gestureDepth).toBe(1);
+      store.getState().setSelectedClip(null);
+    });
+
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+    expect(store.getState().gestureDepth).toBe(0);
+    expect([first.scaleX(), first.scaleY()]).toEqual([1, 1]);
+    expect([second.scaleX(), second.scaleY()]).toEqual([1, 1]);
+    expect(clips.map((clip) => [clip.width, clip.height])).toEqual([[160, 90], [50, 100]]);
+    expect(store.getState().history).toHaveLength(depth + 1);
+
+    await act(async () => store.getState().undo());
+    const restored = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+    expect(restored.map((clip) => [clip.width, clip.height])).toEqual([[80, 60], [100, 50]]);
+  });
+
+  it('commits an interrupted transform when another tool hides the handles', async () => {
+    const { store, trackId } = gestureStore();
+    store.getState().setSelectedClips([{ trackId, clipId: 'first' }]);
+    const stage = await renderGestureStore(store);
+    const first = stage.findOne('#first')!;
+    const depth = store.getState().history.length;
+
+    await act(async () => {
+      first.fire('transformstart');
+      first.scale({ x: 2, y: 1.5 });
+    });
+    expect(store.getState().gestureDepth).toBe(1);
+
+    await act(async () => store.getState().setActiveTool('hand'));
+
+    const clips = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!.clips;
+    expect(store.getState().gestureDepth).toBe(0);
+    expect([first.scaleX(), first.scaleY()]).toEqual([1, 1]);
+    expect([clips[0].width, clips[0].height]).toEqual([160, 90]);
+    expect(store.getState().history).toHaveLength(depth + 1);
+  });
+
   it('releases a held drag when the overlay unmounts', async () => {
     const { store } = gestureStore();
     const stage = await renderGestureStore(store);

@@ -60,6 +60,7 @@ import { AdminDefaultsController } from '@postmill-ai/backend/api/routes/admin-d
 import { AiModerateController } from '@postmill-ai/backend/api/routes/ai-moderate.controller';
 import { AiUserController } from '@postmill-ai/backend/api/routes/ai-user.controller';
 import { CampaignsController } from '@postmill-ai/backend/api/routes/campaigns.controller';
+import { CalendarShareController } from '@postmill-ai/backend/api/routes/calendar-share.controller';
 import { RagController } from '@postmill-ai/backend/api/routes/rag.controller';
 import { StorageController } from '@postmill-ai/backend/api/routes/storage.controller';
 import { OrgAiSettingsController } from '@postmill-ai/backend/api/routes/org-ai-settings.controller';
@@ -82,6 +83,7 @@ import { AiGuardMiddleware } from '@postmill-ai/backend/services/ai/ai-guard.mid
 import { AuthProviderManager } from '@postmill-ai/backend/services/auth/providers/auth-provider.manager';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { SessionCleanupService } from '@postmill-ai/backend/services/session-cleanup.service';
 import { HealthController } from '@postmill-ai/backend/api/routes/health.controller';
 import { HealthService } from '@postmill-ai/backend/services/health.service';
@@ -125,6 +127,7 @@ export const authenticatedController = [
   OrganizationsController,
   SocialCommentsController,
   CampaignsController,
+  CalendarShareController,
   PostsController,
   MediaController,
   FilesController,
@@ -213,6 +216,7 @@ export const authenticatedController = [
     AuthGuard,
     PoliciesGuard,
     OrgRbacGuard,
+    ChannelOAuthGuard,
     PermissionsService,
     CodesService,
     IntegrationManager,

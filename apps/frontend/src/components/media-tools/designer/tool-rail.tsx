@@ -4,9 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
-  TOOL_GROUPS,
+  RAIL_GROUPS,
+  groupOfTool,
+  railMemoryKey,
   type DesignerTool,
-  type DesignerToolGroup,
+  type DesignerRailGroup,
 } from './tools';
 import { BrandIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 
@@ -33,17 +35,17 @@ interface ToolRailProps {
   brandOpen?: boolean;
 }
 
-const visibleTools = (group: DesignerToolGroup, aiAvailable: boolean): DesignerTool[] =>
+const visibleTools = (group: DesignerRailGroup, aiAvailable: boolean): DesignerTool[] =>
   group.tools.filter((t) => !t.requiresAi || aiAvailable);
 
 /** The tool whose icon represents the group in the rail. */
 const slotTool = (
-  group: DesignerToolGroup,
+  group: DesignerRailGroup,
   lastToolPerGroup: Record<string, string>,
   aiAvailable: boolean
 ): DesignerTool => {
-  const tools = visibleTools(group, aiAvailable);
-  const remembered = tools.find((t) => t.id === lastToolPerGroup[group.id]);
+  const tools = visibleTools(group, aiAvailable).filter((tool) => !tool.pending);
+  const remembered = tools.find((t) => t.id === lastToolPerGroup[railMemoryKey(group.id)]);
   return remembered || tools[0] || group.tools[0];
 };
 
@@ -60,6 +62,7 @@ export const ToolRail = React.memo(function ToolRail({
   /** Viewport position for the portalled flyout, taken from its rail button. */
   const [flyoutPos, setFlyoutPos] = useState<{ left: number; top: number } | null>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openedByHold = useRef(false);
   const railRef = useRef<HTMLDivElement>(null);
 
   /** Open a group's flyout, anchored beside the button that triggered it. */
@@ -122,11 +125,14 @@ export const ToolRail = React.memo(function ToolRail({
       aria-orientation="vertical"
       aria-label={t('designer_tools', 'Tools')}
     >
-      {TOOL_GROUPS.map((group) => {
+      {RAIL_GROUPS.map((group) => {
         const tools = visibleTools(group, aiAvailable);
         if (!tools.length) return null;
         const shown = slotTool(group, lastToolPerGroup, aiAvailable);
         const Icon = shown.icon;
+        const shownShortcut = groupOfTool(shown.id)?.shortcut || '';
+        const shownLabel = t(shown.labelKey, shown.label);
+        const shownHint = t(shown.hintKey, shown.hint);
         const isActive = tools.some((t2) => t2.id === activeTool);
         const hasFlyout = tools.length > 1;
 
@@ -134,12 +140,22 @@ export const ToolRail = React.memo(function ToolRail({
           <div key={group.id} className="relative">
             <button
               type="button"
-              onClick={() => pick(shown.id)}
+              onClick={() => {
+                if (openedByHold.current) {
+                  openedByHold.current = false;
+                  return;
+                }
+                pick(shown.id);
+              }}
               onPointerDown={(e) => {
                 if (!hasFlyout) return;
                 clearHold();
+                openedByHold.current = false;
                 const trigger = e.currentTarget as HTMLElement;
-                holdTimer.current = setTimeout(() => openFlyout(group.id, trigger), HOLD_MS);
+                holdTimer.current = setTimeout(() => {
+                  openedByHold.current = true;
+                  openFlyout(group.id, trigger);
+                }, HOLD_MS);
               }}
               onPointerUp={clearHold}
               onPointerLeave={clearHold}
@@ -156,12 +172,12 @@ export const ToolRail = React.memo(function ToolRail({
                   openFlyout(group.id, e.currentTarget as HTMLElement);
                 }
               }}
-              aria-label={`${t(shown.labelKey, shown.label)} (${group.shortcut.toUpperCase()})`}
+              aria-label={`${shownLabel} (${shownShortcut.toUpperCase()})`}
               aria-pressed={isActive}
               aria-haspopup={hasFlyout ? 'menu' : undefined}
               aria-expanded={hasFlyout ? flyout === group.id : undefined}
               data-tooltip-id="tooltip"
-              data-tooltip-content={`${t(shown.labelKey, shown.label)} (${group.shortcut.toUpperCase()})`}
+              data-tooltip-content={`${shownLabel} (${shownShortcut.toUpperCase()}) — ${shownHint}`}
               className={`w-9 h-9 flex items-center justify-center rounded-lg transition-all ${
                 isActive
                   ? 'bg-designerAccent/20 text-btnPrimaryAccent'
@@ -193,13 +209,22 @@ export const ToolRail = React.memo(function ToolRail({
               >
                 {tools.map((tool) => {
                   const RowIcon = tool.icon;
+                  const shortcut = groupOfTool(tool.id)?.shortcut || '';
                   return (
                     <button
                       key={tool.id}
                       type="button"
                       role="menuitem"
                       onClick={() => pick(tool.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-start transition-colors ${
+                      disabled={tool.pending}
+                      data-tooltip-id="tooltip"
+                      data-tooltip-content={tool.pending
+                        ? t('tool_pending_hint', '{{tool}} is not available yet', {
+                            tool: t(tool.labelKey, tool.label),
+                            interpolation: { escapeValue: false },
+                          })
+                        : `${t(tool.labelKey, tool.label)} (${shortcut.toUpperCase()}) — ${t(tool.hintKey, tool.hint)}`}
+                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-start transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                         tool.id === activeTool
                           ? 'bg-designerAccent/20 text-btnPrimaryAccent'
                           : 'text-textColor hover:bg-studioBorder/30'
@@ -208,7 +233,7 @@ export const ToolRail = React.memo(function ToolRail({
                       <RowIcon size={16} className="shrink-0" />
                       <span className="flex-1 truncate">{t(tool.labelKey, tool.label)}</span>
                       <span className="shrink-0 text-[11px] text-textColor/40 uppercase">
-                        {group.shortcut}
+                        {shortcut}
                       </span>
                     </button>
                   );

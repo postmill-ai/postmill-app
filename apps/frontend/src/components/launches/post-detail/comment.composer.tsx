@@ -4,6 +4,7 @@ import { providerErrorFromBody, providerErrorToastText } from '@postmill-ai/fron
 import React, { FC, useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { SavedRepliesMenu } from '@postmill-ai/frontend/components/comments/saved-replies';
 
 interface CommentComposerProps {
   postId: string;
@@ -11,8 +12,26 @@ interface CommentComposerProps {
   onClose: () => void;
   integrationName: string;
   onSubmitted: () => void;
+  postContent?: string;
   parentCommentText?: string;
+  /** Brand voice for AI drafts; omitted falls back to the org default brand. */
+  brandId?: string | null;
+  /**
+   * The inbox hides AI drafting when the org has no active AI provider.
+   * Defaults on so the post-detail composer keeps its existing behaviour.
+   */
+  enableAiSuggestions?: boolean;
+  /**
+   * Saved replies are an Inbox affordance; the post-detail thread keeps its
+   * existing composer. Defaults off so only the Inbox opts in.
+   */
+  enableSavedReplies?: boolean;
 }
+
+// Nest's ThrottlerGuard body, with or without the exception class prefix. It is
+// framework internals: interpolating it into the AI rate-limit copy would show
+// the user untranslated exception text instead of the shared notice.
+const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
 
 const humanizeAiError = (
   t: ReturnType<typeof useT>,
@@ -24,8 +43,20 @@ const humanizeAiError = (
   if (providerError) {
     return providerErrorToastText(t, providerError);
   }
+  if (body?.error === 'BudgetExceeded') {
+    return t(
+      'ai_budget_exceeded',
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+  }
   if (status === 429) {
     const message = body?.message || body?.error;
+    if (typeof message === 'string' && THROTTLER_REASON.test(message.trim())) {
+      return t(
+        'rate_limited',
+        'Too many requests. Please slow down and try again in a moment.'
+      );
+    }
     return t('ai_rate_limited', 'Rate limited: {{message}}', {
       message:
         message ||
@@ -43,10 +74,19 @@ const humanizeAiError = (
           'AI request blocked by content guardrail.'
         );
   }
-  if (status === 422 || body?.error === 'CapabilityNotAvailable') {
-    return t(
-      'ai_comment_drafting_unavailable',
-      'AI comment drafting is not available on this provider.'
+  if (
+    status === 422 ||
+    status === 409 ||
+    body?.error === 'CapabilityNotAvailable'
+  ) {
+    // 422 also carries "configure AI"; prefer the server's own explanation.
+    const message = typeof body?.message === 'string' ? body.message.trim() : '';
+    return (
+      message ||
+      t(
+        'ai_comment_drafting_unavailable',
+        'AI comment drafting is not available on this provider.'
+      )
     );
   }
   if (status === 402) {
@@ -71,7 +111,11 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   onClose,
   integrationName,
   onSubmitted,
+  postContent,
   parentCommentText,
+  brandId,
+  enableAiSuggestions = true,
+  enableSavedReplies = false,
 }) => {
   const t = useT();
   const fetch = useFetch();
@@ -79,6 +123,11 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiDrafted, setAiDrafted] = useState(false);
+  // Summarize prompts the model with the selected comment only. With no
+  // context it would invent a summary and put it one click away from being
+  // posted, so the action stays unavailable until the comment text is known.
+  const canSummarize = Boolean(parentCommentText?.trim());
 
   const handleSend = async () => {
     if (!message.trim() || sending) return;
@@ -114,7 +163,9 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         method: 'POST',
         body: JSON.stringify({
           commentId: replyToCommentId || '',
-          postContent: parentCommentText || '',
+          postContent: postContent || '',
+          ...(parentCommentText ? { commentContent: parentCommentText } : {}),
+          ...(brandId ? { brandId } : {}),
         }),
       });
       if (!res.ok) {
@@ -126,6 +177,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
       }
       const data = await res.json();
       setMessage(data.suggestion || '');
+      setAiDrafted(true);
     } catch (err: any) {
       if (err.status) {
         setError(humanizeAiError(t, err.status, err.body));
@@ -135,13 +187,18 @@ export const CommentComposer: FC<CommentComposerProps> = ({
     } finally {
       setAiLoading(false);
     }
-  }, [fetch, replyToCommentId, parentCommentText, t]);
+  }, [fetch, replyToCommentId, postContent, parentCommentText, brandId, t]);
 
   return (
     <div className="flex flex-col gap-[6px] mt-[8px]">
       <div className="text-[11px] text-newTableText">
         {t('replying_as', 'Replying as')} {integrationName}
       </div>
+      {aiDrafted && (
+        <div className="text-[11px] text-btnPrimaryAccent">
+          {t('ai_draft_label', 'AI draft — edit before sending')}
+        </div>
+      )}
       <textarea
         value={message}
         onChange={(e) => setMessage(e.target.value)}
@@ -159,33 +216,45 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         <div className="text-[12px] text-red-500" role="alert">{error}</div>
       )}
       <div className="flex flex-col gap-[6px]">
-        <div className="flex gap-[6px]">
-          <button
-            type="button"
-            onClick={handleAiDraft}
-            disabled={aiLoading || sending}
-            className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
-          >
-            {aiLoading
-              ? t('ai_drafting', '✨ Drafting...')
-              : t('ai_draft', '✨ Draft with AI')}
-          </button>
+        <div className="flex flex-wrap items-center gap-[8px]">
+          {enableAiSuggestions && (
+            <button
+              type="button"
+              onClick={handleAiDraft}
+              disabled={aiLoading || sending}
+              className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
+            >
+              {aiLoading
+                ? t('ai_drafting', '✨ Drafting...')
+                : t('ai_draft', '✨ Draft with AI')}
+            </button>
+          )}
+          {enableSavedReplies && (
+            <SavedRepliesMenu
+              brandId={brandId}
+              onInsert={(content) => setMessage(content)}
+            />
+          )}
+          {enableAiSuggestions && (
           <button
             type="button"
             onClick={async () => {
+              if (!canSummarize) return;
               setAiLoading(true);
               setError('');
               try {
                 const res = await fetch('/ai/comment-reply', {
                   method: 'POST',
                   body: JSON.stringify({
-                    postId,
+                    commentId: replyToCommentId || '',
+                    postContent: parentCommentText || '',
                     action: 'summary',
                   }),
                 });
                 if (!res.ok) throw { status: res.status, body: await res.json().catch(() => null) };
                 const data = await res.json();
-                setMessage(data.suggestion || '');
+                if (!data?.summary) throw new Error('summary_missing');
+                setMessage(data.summary);
               } catch (err: any) {
                 if (err.status) {
                   setError(humanizeAiError(t, err.status, err.body));
@@ -196,13 +265,14 @@ export const CommentComposer: FC<CommentComposerProps> = ({
                 setAiLoading(false);
               }
             }}
-            disabled={aiLoading || sending}
+            disabled={aiLoading || sending || !canSummarize}
             className="text-[12px] text-btnPrimaryAccent hover:underline disabled:opacity-50"
           >
             {aiLoading
               ? t('summarizing', '📋 Summarizing...')
               : t('summarize', '📋 Summarize')}
           </button>
+          )}
         </div>
         <div className="flex gap-[6px] justify-between items-center">
           <div />

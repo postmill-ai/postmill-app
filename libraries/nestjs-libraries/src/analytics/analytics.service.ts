@@ -11,6 +11,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Organization } from '@prisma/client';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import {
   AnalyticsMetricDetailResponse,
   AnalyticsOverviewResponse,
@@ -23,6 +24,7 @@ import {
   buildSeries,
   buildSparkline,
   computePercentageChange,
+  computeStockGrowth,
   getMetricDef,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
@@ -36,10 +38,16 @@ import {
   MetricKind,
 } from './anomaly.detection';
 import { getRetentionDays } from './analytics-aggregation';
-import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import {
+  isChannelMetric,
+  METRIC_REGISTRY,
+} from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
+import { isMetricGroup } from './analytics-groups';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
 // Retention defaults: keep raw daily channel snapshots for ~18 months, then
 // roll them up to one weekly row per (integration, metric). Per-post daily
@@ -102,6 +110,7 @@ export class AnalyticsService {
     private liveFallbackService: AnalyticsLiveFallbackService,
     private _webhooksService: WebhooksService,
     private _notificationService: NotificationService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   // ── Pure aggregation helpers (retained as thin private delegators so the
@@ -216,6 +225,34 @@ export class AnalyticsService {
     return this.overviewService.getOverview(org, from, to, integrations, compare, opts);
   }
 
+  async getFollowerGrowth(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    if (integrationIds.length === 0) return 0;
+    const [snapshots, baselineRows] = await Promise.all([
+      this.analyticsRepository.getSnapshotsByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+        to,
+      ),
+      this.analyticsRepository.getLatestSnapshotsBeforeByMetric(
+        orgId,
+        integrationIds,
+        'followers',
+        from,
+      ),
+    ]);
+    const baselines = new Map(
+      baselineRows.map((row) => [row.integrationId, row.value]),
+    );
+    return computeStockGrowth(snapshots, baselines, integrationIds);
+  }
+
   async getChannel(
     org: Organization,
     integrationId: string,
@@ -235,7 +272,7 @@ export class AnalyticsService {
     dir?: string,
     page?: number,
     limit?: number,
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; timezone?: string } = {}
   ) {
     return this.overviewService.getPosts(
       org, from, to, integrationIds, sort, dir, page, limit, opts
@@ -257,6 +294,54 @@ export class AnalyticsService {
     compare: boolean,
     opts: { campaignIds?: string[] } = {}
   ): Promise<AnalyticsMetricDetailResponse> {
+    if (isMetricGroup(metric)) {
+      const overview = await this.overviewService.getOverview(
+        org, from, to, integrationIds, compare, opts
+      );
+      const group = overview.groups?.find((item) => item.metric === metric);
+      if (!group) throw new NotFoundException(`Unknown metric group: ${metric}`);
+      const totalValue = group.byChannel.reduce((sum, channel) => sum + channel.value, 0) || 1;
+      const changes = group.byChannel.map((channel) => ({
+        integrationId: channel.integrationId,
+        name: channel.name,
+        identifier: channel.identifier,
+        providerName: this.integrationManager.getSocialProviderName(channel.identifier),
+        picture: channel.picture,
+        value: channel.value,
+        previousValue: channel.previousValue || 0,
+        percentageChange: channel.percentageChange,
+      }));
+      return {
+        metric: group.metric,
+        label: group.label,
+        format: group.format,
+        total: group.total,
+        previousTotal: group.previousTotal,
+        percentageChange: group.percentageChange,
+        series: group.series,
+        byChannel: group.byChannel.map((channel) => ({
+          integrationId: channel.integrationId,
+          name: channel.name,
+          identifier: channel.identifier,
+          providerName: this.integrationManager.getSocialProviderName(channel.identifier),
+          picture: channel.picture,
+          value: channel.value,
+          percentageChange: channel.percentageChange,
+          share: Math.round((channel.value / totalValue) * 10000) / 100,
+        })),
+        topPosts: [],
+        movers: {
+          up: changes
+            .filter((channel) => (channel.percentageChange || 0) > 0)
+            .sort((a, b) => (b.percentageChange || 0) - (a.percentageChange || 0))
+            .slice(0, 3),
+          down: changes
+            .filter((channel) => (channel.percentageChange || 0) < 0)
+            .sort((a, b) => (a.percentageChange || 0) - (b.percentageChange || 0))
+            .slice(0, 3),
+        },
+      };
+    }
     return this.detailService.getMetricDetail(
       org, metric, from, to, integrationIds, compare, opts
     );
@@ -269,6 +354,29 @@ export class AnalyticsService {
     integrationIds: string[],
     opts: { campaignIds?: string[] } = {}
   ) {
+    if (isMetricGroup(metric)) {
+      const from = dayjs(date).format('YYYY-MM-DD');
+      const overview = await this.overviewService.getOverview(
+        org, from, from, integrationIds, false, opts
+      );
+      const group = overview.groups?.find((item) => item.metric === metric);
+      if (!group) throw new NotFoundException(`Unknown metric group: ${metric}`);
+      return {
+        date,
+        metric,
+        label: group.label,
+        format: group.format,
+        value: group.series.find((point) => point.date === date)?.value || 0,
+        byChannel: group.byChannel.map((channel) => ({
+          integrationId: channel.integrationId,
+          name: channel.name,
+          identifier: channel.identifier,
+          picture: channel.picture,
+          value: channel.series.find((point) => point.date === date)?.value || 0,
+        })),
+        posts: [],
+      };
+    }
     return this.detailService.getDayDetail(org, date, metric, integrationIds, opts);
   }
 
@@ -313,8 +421,8 @@ export class AnalyticsService {
     return this.insightsService.getBestTimeAnalyticsContext(orgId);
   }
 
-  async getRecommendations(org: Organization) {
-    return this.insightsService.getRecommendations(org);
+  async getRecommendations(org: Organization, tz?: string) {
+    return this.insightsService.getRecommendations(org, tz);
   }
 
   async getBestTimeData(orgId: string, integrationIds?: string[], tz?: string) {
@@ -342,8 +450,14 @@ export class AnalyticsService {
   }
 
   // ── 7.5: LLM-narrated summary (no-provider rule enforced in the service) ──
-  async narrate(org: Organization, from: string, to: string) {
-    return this.insightsService.narrate(org, from, to);
+  async narrate(
+    org: Organization,
+    from: string,
+    to: string,
+    integrations: string[] = [],
+    opts: { campaignIds?: string[] } = {}
+  ) {
+    return this.insightsService.narrate(org, from, to, integrations, opts);
   }
 
   // ── Short-link pass-throughs ──
@@ -366,8 +480,7 @@ export class AnalyticsService {
 
     const clickMap = new Map<string, number>();
     for (const snap of snapshots) {
-      const current = clickMap.get(snap.shortLinkId) || 0;
-      clickMap.set(snap.shortLinkId, current + snap.clicks);
+      clickMap.set(snap.shortLinkId, snap.clicks);
     }
 
     return links.map((link) => ({
@@ -381,17 +494,31 @@ export class AnalyticsService {
   }
 
   async getShortLinkTimeseries(orgId: string, from: Date, to: Date) {
-    const snapshots = await this._orgShortLinkSettingsService.getAggregatedClicks(
-      orgId,
-      from,
-      to
-    );
+    const [snapshots, baselines] = await Promise.all([
+      this._orgShortLinkSettingsService.getAggregatedClicks(orgId, from, to),
+      this._orgShortLinkSettingsService.getLatestClicksBefore(orgId, from),
+    ]);
+
+    const previousByLink = new Map<string, number>();
+    for (const baseline of baselines) {
+      previousByLink.set(baseline.shortLinkId, baseline.clicks);
+    }
 
     const dateMap = new Map<string, number>();
     for (const snap of snapshots) {
+      const createdInWindow =
+        !snap.shortLink?.createdAt || snap.shortLink.createdAt >= from;
+      const previous = previousByLink.has(snap.shortLinkId)
+        ? previousByLink.get(snap.shortLinkId)!
+        : createdInWindow
+          ? 0
+          : snap.clicks;
+      const clicks = Math.max(0, snap.clicks - previous);
+      previousByLink.set(snap.shortLinkId, snap.clicks);
+
       const dateKey = dayjs(snap.date).format('YYYY-MM-DD');
       const current = dateMap.get(dateKey) || 0;
-      dateMap.set(dateKey, current + snap.clicks);
+      dateMap.set(dateKey, current + clicks);
     }
 
     return Array.from(dateMap.entries())
@@ -682,7 +809,8 @@ export class AnalyticsService {
       >();
 
       for (const row of oldPostRows) {
-        const weekStart = dayjs(row.date)
+        const weekStart = dayjs
+          .utc(row.date)
           .startOf('isoWeek')
           .startOf('day')
           .toDate();
@@ -747,7 +875,11 @@ export class AnalyticsService {
     >();
 
     for (const row of oldRows) {
-      const weekStart = dayjs(row.date).startOf('isoWeek').startOf('day').toDate();
+      const weekStart = dayjs
+        .utc(row.date)
+        .startOf('isoWeek')
+        .startOf('day')
+        .toDate();
       const key = `${row.integrationId}|${row.metric}|${weekStart.getTime()}`;
       const existing = groups.get(key);
       if (!existing) {
@@ -804,6 +936,7 @@ export class AnalyticsService {
       // newest complete day — it becomes the candidate for the detector AND for
       // alert-rule evaluation (both read the series' last point).
       const todayStart = dayjs().startOf('day');
+      const yesterdayStart = todayStart.subtract(1, 'day');
       const snapshots = loaded.filter((s) =>
         dayjs(s.date).isBefore(todayStart)
       );
@@ -816,7 +949,11 @@ export class AnalyticsService {
       // Group by (integrationId, metric).
       const groups = new Map<
         string,
-        { integrationId: string; metric: string; series: { date: Date; value: number }[] }
+        {
+          integrationId: string;
+          metric: string;
+          series: { date: Date; value: number; createdAt: Date }[];
+        }
       >();
       for (const s of snapshots) {
         const key = `${s.integrationId}::${s.metric}`;
@@ -825,7 +962,7 @@ export class AnalyticsService {
           g = { integrationId: s.integrationId, metric: s.metric, series: [] };
           groups.set(key, g);
         }
-        g.series.push({ date: s.date, value: s.value });
+        g.series.push({ date: s.date, value: s.value, createdAt: s.createdAt });
       }
 
       const cooldownFrom = dayjs()
@@ -850,6 +987,14 @@ export class AnalyticsService {
         canNotify: boolean;
         integrationName: string;
         topPostTitle?: string;
+        rule?: {
+          comparator: string;
+          threshold: number;
+          direction: string;
+          value: number;
+          baseline: number;
+          deviation: number;
+        };
       };
       const pending: Pending[] = [];
 
@@ -865,8 +1010,29 @@ export class AnalyticsService {
         };
       };
       const fired: FiredGroup[] = [];
+      const freshGroupKeys = new Set<string>();
 
       for (const g of groups.values()) {
+        const candidate = g.series[g.series.length - 1];
+
+        // Only test a NEW point. A channel that stopped producing snapshots
+        // leaves its last row at the head of this 35-day series forever; without
+        // this gate every sweep re-detects that same stale point and re-emits
+        // side effects once the cooldown expires. Yesterday is always fresh; an
+        // older provider-lagged day is fresh while its row was (re)written since
+        // the start of yesterday, because the channel sync may write it after
+        // this step ran yesterday. A second test of the same point is harmless:
+        // the duplicate insert dispatches nothing. Alert rules use the same gate
+        // via `freshGroupKeys`.
+        const isFreshCandidate =
+          dayjs(candidate.date).isSame(yesterdayStart, 'day') ||
+          (candidate.createdAt !== undefined &&
+            !dayjs(candidate.createdAt).isBefore(yesterdayStart));
+        if (!isFreshCandidate) continue;
+
+        const groupKey = `${g.integrationId}::${g.metric}`;
+        freshGroupKeys.add(groupKey);
+
         const def = METRIC_REGISTRY[g.metric];
         const kind: MetricKind = def?.kind === 'stock' ? 'stock' : 'flow';
         const result = detectAnomaly(g.series, kind, {
@@ -878,7 +1044,7 @@ export class AnalyticsService {
         fired.push({
           integrationId: g.integrationId,
           metric: g.metric,
-          candidateDate: g.series[g.series.length - 1].date,
+          candidateDate: candidate.date,
           result,
         });
       }
@@ -1046,11 +1212,22 @@ export class AnalyticsService {
             if (rule.integrationId && rule.integrationId !== g.integrationId) {
               continue;
             }
+            if (!freshGroupKeys.has(`${g.integrationId}::${g.metric}`)) {
+              continue;
+            }
 
             const evaluated = this.evaluateAlertRule(rule, g.series);
             if (!evaluated) continue;
 
             firedRuleIds.add(rule.id);
+            const notificationRule = {
+              comparator: rule.comparator,
+              threshold: rule.threshold,
+              direction: rule.direction,
+              value: evaluated.value,
+              baseline: evaluated.baseline,
+              deviation: evaluated.deviation,
+            };
 
             // R4.3: a detector row may already be pending for the SAME
             // @@unique([integrationId, metric, date]) key. Pushing a second row
@@ -1065,8 +1242,22 @@ export class AnalyticsService {
                 dayjs(pp.row.date).isSame(dayjs(evaluated.date), 'day')
             );
             if (existing) {
+              // The single ledger row for this key must describe what its
+              // baseline IS: a rule row's baseline is the rule threshold
+              // (gte/lte) or the prior 7-day sum (change_pct), never the
+              // detector's trailing mean. Overwrite the detector evaluation so
+              // the persisted row agrees with the rule comparator the card and
+              // notification use — otherwise a 500 threshold is rendered as
+              // `vs 100 avg` off the detector's baseline. Keep the detector's
+              // root-cause hint (topPostId); it is still the dominant post for
+              // the same integration/metric/day.
               existing.row.ruleId = rule.id;
+              existing.row.value = evaluated.value;
+              existing.row.baseline = evaluated.baseline;
+              existing.row.deviation = evaluated.deviation;
+              existing.row.direction = evaluated.direction;
               existing.canNotify = true;
+              existing.rule = notificationRule;
               continue;
             }
 
@@ -1086,6 +1277,7 @@ export class AnalyticsService {
               canNotify: true,
               integrationName:
                 intById.get(g.integrationId)?.name || 'a channel',
+              rule: notificationRule,
             });
           }
         }
@@ -1097,24 +1289,42 @@ export class AnalyticsService {
 
       if (pending.length === 0) return;
 
-      // Notification cap: 3/org/day, highest |deviation| first. Non-notified
-      // anomalies still persist their rows.
+      // Notification cap: 3/org/day, highest |deviation| first. Cooldown-passing
+      // anomalies are stamped even when they fall outside the cap: they still
+      // reach the webhook channel, and cooldown must cover every delivery path.
       const notifiable = pending
         .filter((p) => p.canNotify)
-        .sort((a, b) => Math.abs(b.row.deviation) - Math.abs(a.row.deviation))
-        .slice(0, 3);
+        .sort((a, b) => Math.abs(b.row.deviation) - Math.abs(a.row.deviation));
+      const userNotifiable = notifiable.slice(0, 3);
       const now = new Date();
       for (const p of notifiable) p.row.notifiedAt = now;
 
+      const rowKey = (row: {
+        integrationId: string;
+        metric: string;
+        date: Date;
+      }) =>
+        `${row.integrationId}::${row.metric}::${dayjs(row.date).format('YYYY-MM-DD')}`;
+
       // M-05: persist anomalies and stamp rule lastFiredAt atomically inside a
       // repository $transaction so retries cannot re-notify without stamping.
+      // `created` contains ONLY rows this sweep actually inserted: a duplicate
+      // unique-key row must not dispatch a webhook or notification again.
+      let createdRows: {
+        integrationId: string;
+        metric: string;
+        date: Date;
+        direction: string;
+      }[];
       try {
-        await this.analyticsRepository.createAnomaliesAndStampRules(
-          pending.map((p) => p.row),
-          orgId,
-          Array.from(firedRuleIds),
-          now
-        );
+        const result =
+          await this.analyticsRepository.createAnomaliesAndStampRules(
+            pending.map((p) => p.row),
+            orgId,
+            Array.from(firedRuleIds),
+            now
+          );
+        createdRows = result?.created ?? [];
       } catch (err) {
         this.logger.warn('anomaly persistence + rule stamp transaction failed', {
           error: (err as Error)?.message,
@@ -1123,38 +1333,48 @@ export class AnalyticsService {
         return;
       }
 
-      // 6.8: dispatch an `analytics.anomaly_detected` webhook for the persisted
-      // batch so n8n/Zapier users can automate on spikes/drops. Guarded with the
-      // same error-swallowed posture as notifySnapshotComplete — a webhook
-      // failure must not skip the in-app notifications below. Only fires when at
-      // least one anomaly persisted (pending is non-empty here).
-      try {
-        await this._webhooksService.dispatchEvent(
-          orgId,
-          'analytics.anomaly_detected',
-          {
+      const createdKeys = new Set(createdRows.map(rowKey));
+      const createdNotifiable = notifiable.filter((p) =>
+        createdKeys.has(rowKey(p.row))
+      );
+      const createdForUsers = userNotifiable.filter((p) =>
+        createdKeys.has(rowKey(p.row))
+      );
+
+      // 6.8: dispatch an `analytics.anomaly_detected` webhook for anomalies this
+      // sweep newly persisted AND that pass cooldown, so n8n/Zapier users can
+      // automate on spikes/drops. Guarded with the same error-swallowed posture
+      // as notifySnapshotComplete — a webhook failure must not skip the in-app
+      // notifications below.
+      if (createdNotifiable.length > 0) {
+        try {
+          await this._webhooksService.dispatchEvent(
             orgId,
-            anomalies: pending.map((p) => ({
-              integrationId: p.row.integrationId,
-              integrationName: p.integrationName,
-              metric: p.row.metric,
-              direction: p.row.direction,
-              value: p.row.value,
-              baseline: p.row.baseline,
-              deviation: p.row.deviation,
-              date: p.row.date,
-              topPostId: p.row.topPostId ?? null,
-            })),
-            timestamp: new Date().toISOString(),
-          }
-        );
-      } catch (err) {
-        this.logger.warn('anomaly_detected webhook dispatch failed', {
-          error: (err as Error)?.message,
-        });
+            'analytics.anomaly_detected',
+            {
+              orgId,
+              anomalies: createdNotifiable.map((p) => ({
+                integrationId: p.row.integrationId,
+                integrationName: p.integrationName,
+                metric: p.row.metric,
+                direction: p.row.direction,
+                value: p.row.value,
+                baseline: p.row.baseline,
+                deviation: p.row.deviation,
+                date: p.row.date,
+                topPostId: p.row.topPostId ?? null,
+              })),
+              timestamp: new Date().toISOString(),
+            }
+          );
+        } catch (err) {
+          this.logger.warn('anomaly_detected webhook dispatch failed', {
+            error: (err as Error)?.message,
+          });
+        }
       }
 
-      for (const p of notifiable) {
+      for (const p of createdForUsers) {
         try {
           await this._notificationService.notifyAnalyticsAnomaly({
             orgId,
@@ -1167,6 +1387,7 @@ export class AnalyticsService {
             deviation: p.row.deviation,
             integrationId: p.row.integrationId,
             topPostTitle: p.topPostTitle,
+            rule: p.rule,
           });
         } catch (err) {
           this.logger.warn('notifyAnalyticsAnomaly failed', {
@@ -1246,9 +1467,26 @@ export class AnalyticsService {
 
   async listAnomalies(
     orgId: string,
-    opts: { limit?: number; includeDismissed?: boolean } = {},
+    opts: {
+      limit?: number;
+      includeDismissed?: boolean;
+      integrationIds?: string[];
+      from?: Date;
+      to?: Date;
+    } = {},
   ) {
-    return this.analyticsRepository.listAnomalies(orgId, opts);
+    const anomalies = await this.analyticsRepository.listAnomalies(orgId, opts);
+    return anomalies.map((anomaly) => ({
+      ...anomaly,
+      integration: anomaly.integration
+        ? {
+            ...anomaly.integration,
+            providerName: this.integrationManager.getSocialProviderName(
+              anomaly.integration.providerIdentifier
+            ),
+          }
+        : anomaly.integration,
+    }));
   }
 
   async dismissAnomaly(orgId: string, id: string): Promise<{ success: boolean }> {
@@ -1278,6 +1516,17 @@ export class AnalyticsService {
     }
   }
 
+  // Alert rules are evaluated against channel snapshots only. A post-only
+  // metric (e.g. Reddit's upvote_ratio) would be accepted and then never fire,
+  // so reject it here too — the DTO gate is not reachable for internal callers.
+  private assertChannelAlertMetric(metric?: string) {
+    if (metric && !isChannelMetric(metric)) {
+      throw new BadRequestException(
+        'metric must be a channel-level metric; post-only metrics are not supported by alert rules'
+      );
+    }
+  }
+
   async createAlertRule(
     orgId: string,
     data: {
@@ -1289,6 +1538,7 @@ export class AnalyticsService {
       enabled?: boolean;
     },
   ) {
+    this.assertChannelAlertMetric(data.metric);
     await this.assertIntegrationInOrg(orgId, data.integrationId);
     return this.analyticsRepository.createAlertRule({
       organizationId: orgId,
@@ -1313,6 +1563,7 @@ export class AnalyticsService {
       enabled?: boolean;
     },
   ) {
+    this.assertChannelAlertMetric(data.metric);
     await this.assertIntegrationInOrg(orgId, data.integrationId);
     const res = await this.analyticsRepository.updateAlertRule(orgId, id, data);
     // updateMany over (id, orgId) — 0 rows means the rule isn't this org's.

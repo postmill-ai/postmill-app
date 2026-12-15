@@ -18,15 +18,20 @@ Stripe adapter.
   ability is granted, and `getPackageOptions` uses tier `SELF_HOST_PLAN = 'AGENCY'`
   (`pricing.ts`). The same `billingEnabled()` check gates credits/quota writes in
   `posts.service.ts`, `storage.service.ts`, `integration.service.ts`, `chat/start.mcp.ts`,
-  `chat/tools/integration.schedule.post.ts`, video-export metering, the public-API
-  "no subscription" 401, etc. Self-hosted instances simply never set a provider key.
+  video-export metering, the public-API "no subscription" 401, etc. The agent schedule tool
+  checks the whole non-draft batch through `PostsService.enforcePostsBudget` before creating
+  anything, and each `createPost` re-checks, rather than maintaining a separate billing
+  calculation. Self-hosted instances simply never set a provider key.
 - Frontend: the server layouts (`apps/frontend/src/app/(app)/layout.tsx`,
   `(provider)/layout.tsx`, `(extension)/layout.tsx`, `share/layout.tsx`) call
   `paymentsVariables()` (`apps/frontend/src/app/payments.vars.ts`) and inject
   `billingEnabled` plus `payments = { provider, checkoutMode, publicKey, displayName }` (the
   default web provider's public bits) into `VariableContext`
   (`libraries/react-shared-libraries/src/helpers/variable.context.tsx`), consumed as
-  `useVariables().billingEnabled` / `.payments`. The settings nav gates the subscription
+  `useVariables().billingEnabled` / `.payments`. The optional public
+  `BILLING_CONTACT_EMAIL` follows the same path as `billingContactEmail`; the shared
+  `BillingContact` component shows its translated `mailto:` line below the plan areas on both
+  billing pages only when an address is configured. The settings nav gates the subscription
   section on `billingEnabled && isGeneral` (`components/settings/settings-nav.config.tsx`).
 - Which provider serves web checkout: `PAYMENTS_PROVIDER` (see `agents/providers/payments.md`).
 
@@ -35,7 +40,7 @@ Stripe adapter.
 | Piece | Path | Notes |
 |---|---|---|
 | `@CheckPolicies(...handlers)` | `apps/backend/src/services/auth/permissions/permissions.ability.ts` | Metadata decorator; a handler is `[AuthorizationActions, Sections]` |
-| `PoliciesGuard` | `apps/backend/src/services/auth/permissions/permissions.guard.ts` | Skips paths containing `/auth`, `/integrations/social-connect`, `/integrations/provider`, `/api/inngest`; no-op when the handler has no policies; throws `SubscriptionException` on the first failing policy |
+| `PoliciesGuard` | `apps/backend/src/services/auth/permissions/permissions.guard.ts` | Skips paths containing `/auth`, `/integrations/social-connect`, `/integrations/provider`, `/api/inngest`; no-op when the handler has no policies; waives **read-only** policies for public-API API-key/OAuth callers (analytics read parity) but still enforces every mutation; throws `SubscriptionException` on the first failing policy |
 | `SubscriptionException` | `apps/backend/src/services/auth/permissions/permission.exception.class.ts` | `HttpException` with `HttpStatus.PAYMENT_REQUIRED` (**402**), body `{section, action}` |
 | `Sections` enum (14) | same file | `CHANNEL`, `POSTS_PER_MONTH`, `TEAM_MEMBERS`, `BRANDS`, `CAMPAIGNS`, `API`, `MCP`, `COMPETITORS`, `ADMIN`, `WEBHOOKS`, `MEDIA`, `VIDEO_EXPORTS`, `STORAGE`, `BYO_STORAGE` |
 | `AuthorizationActions` enum | same file | `Create` / `Read` / `Update` / `Delete` |
@@ -50,23 +55,40 @@ All four readers go through it: `PermissionsService` enforcement, the storage up
 (`integrations.controller.ts` `POST /integrations/enable`), and the dashboard usage read
 (`dashboard.service.ts`). Never re-implement the merge at a call site.
 
+The per-org hosted-storage cap is `#hostedStorageCap` in `storage.service.ts`. A quota check and
+the media-row insert that follows it must run as one critical section: `withHostedStorageQuota`
+re-reads usage inside a Postgres advisory lock (`FileRepository.withOrgQuotaLock`) and the write
+inserts through the lock's transaction client. Never add a bare
+`assertWithinQuota`-then-insert pair — concurrent uploads will overshoot the cap.
+
 Per-section enforcement inside `check()`:
 
 - `CHANNEL` — count non-`refreshNeeded` integrations; a refresh (`?refresh=<id>` of an
   existing org channel) bypasses the limit.
-- `POSTS_PER_MONTH` — `PostsService.countPostsFromDay` from the billing-month anniversary
-  (`subscription.createdAt` else org `createdAt`).
+- `POSTS_PER_MONTH` — only `Create` is cap-gated, because only creating scheduled/published
+  posts consumes the allowance. `Read`, `Update`, and `Delete` stay available at and above the
+  cap so an org can inspect, manage, and clean up existing content (e.g. campaign management).
+  The count is `PostsService.countPostsFromDay` from the billing-month anniversary
+  (`subscription.createdAt` else org `createdAt`). Campaign management keeps `POSTS_PER_MONTH`
+  with its real action, so the cap never blocks it; campaign creation and copy use `CAMPAIGNS`.
 - `TEAM_MEMBERS` — only **enabled** seats count (disabled pruned members don't).
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
-- `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags.
+- `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.
 - `MEDIA` — never paywalled (always granted; guard still enforces auth/org).
 - `VIDEO_EXPORTS` — `Credits` rows of type `video_export` since billing-month start **plus
   in-flight `AIMediaJob` renders** (TOCTOU fix: the credit is recorded only after the
-  async render completes, so in-flight jobs count toward the cap).
+  async render completes, so in-flight jobs count toward the cap). A request whose org-scoped
+  idempotency key already belongs to a matching Designer render replays that job at the cap;
+  a new or unrelated key remains blocked.
 
-**Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
+**Dunning/grace:** a past-due base subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`.
+(downgrade to `STARTER`). Failed add-on invoices notify the billing contact without changing the
+organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`. The
+live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
+such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
+answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
+Adapters must never translate an outage into `null`.
 
 ## Super-admin scope
 
@@ -80,10 +102,11 @@ super-admin branch to the billing path.
 
 | Model | Key fields |
 |---|---|
-| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
+| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
-| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id, `type`, `provider`, `processedAt` — webhook idempotency ledger for every provider |
+| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt` — webhook idempotency ledger for every provider; upcoming reminders atomically claim their per-charge id before sending and release it on failure |
+| `SubscriptionCancellationFeedback` | `organizationId`, `userId`, `plan`, stable `reason` code, optional `feedback`, `createdAt` — optional feedback submitted during cancellation or through the email deep link |
 | `Credits` | `organizationId`, `credits Int`, `type` — the only live credit dimension is **`video_export`**; a regression guard (`no-ai-credits.invariant.spec.ts`) fails the build if removed AI-credit types (`ai_images`, …) resurface in app source |
 
 ## Services
@@ -93,7 +116,8 @@ super-admin branch to the billing path.
 | `libraries/nestjs-libraries/src/database/prisma/subscriptions/pricing.ts` | `pricing`, `PlanInterface`, `SELF_HOST_PLAN`, `ADDONS`, `AddonType`, `addonPackSize`, `addonPriceCents` | The plan table (channels, posts/month, seats, brand kits, campaigns/api/mcp flags, webhooks, competitors, analytics retention, video exports, storage GB, byo_storage). **8 add-on types** (`storage`, `video_exports`, `channels`, `team_seats`, `posts`, `brand_kits`, `webhooks`, `competitors`), data-driven: each `ADDONS[type]` entry carries `column` (the `Subscription` `extra*` column), `limitKey` (the `PlanInterface` key it raises), `packSizeEnv`+`defaultPackSize`, `priceCentsEnv`+`defaultPriceCents` — sync and merge are generic loops over `ADDONS`, no per-type branches. `addonPackSize()`/`addonPriceCents()` are server-side only (dynamic `process.env` reads return defaults in the browser; the frontend uses statically-referenced `NEXT_PUBLIC_ADDON_*` mirrors) |
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(org, 'video_export')` |
 | `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency/grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → idempotency → apply → record), `startCheckout`, `changePlan`, `setToCancel`, `prorate`, charges/refunds, `lifetimeDeal`, `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → idempotency → apply → record), `startCheckout`, `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
 
@@ -110,11 +134,18 @@ super-admin branch to the billing path.
   `@Controller('/billing')`: `GET /config` (deployment + org payment config for the UI, incl. `org.lockedTo`),
   `GET /` (current billing), `GET /check/:id?ref=`, `GET /check-discount`,
   `POST /apply-discount`, `POST /finish-trial`, `GET /is-trial-finished`, `POST /embedded`,
-  `POST /subscribe`, `GET /portal`, `POST /cancel`, `POST /prorate`, `POST /lifetime`,
+  `POST /subscribe`, `GET /portal`, `POST /cancel`, `POST /resume`, `POST /cancellation-feedback`, `POST /prorate`, `POST /lifetime`,
   `POST /native/verify` (store purchase handover), plan-change/addon endpoints. Operations the
   org's provider cannot do answer **400 `{ code: 'PAYMENTS_UNSUPPORTED', provider, operation }`**
   (`PaymentsUnsupportedOperationFilter`). See `billing.controller.plan-change.spec.ts` for the
   deferred-downgrade (`pendingTier`) contract.
+- **Operator-only billing actions:** `POST /billing/add-subscription` (manual plan grant) and
+  `POST /billing/refund-charges` are **not tenant self-service**. Both carry `SuperAdminGuard`
+  plus an explicit `isSuperAdmin` check in the handler, on top of `billing:manage` RBAC.
+  `billing:manage` only proves the caller owns the org; plan grants and refunds require
+  `User.isSuperAdmin` (the separate admin app authenticates with the super-admin JWT in the
+  custom `auth` header). Never re-open these by removing the guard or relying on RBAC alone.
+  Regression: `billing.controller.operator-only.spec.ts`.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by
   `apps/frontend/src/components/settings/subscription/use-subscription.ts`
   (`USAGE_KEY = '/dashboard/usage'`; subscription from `GET /billing/`).
@@ -140,6 +171,18 @@ super-admin branch to the billing path.
 
 ## Key rules
 
+- **The in-app UI uses the session-authenticated API, never `/public/v1` outside
+  `/public/v1/analytics/*`.** Public routes are gated on the API entitlement and exist for
+  API-key/OAuth integrations, so a Starter org would get 402 from its own UI. Post status
+  changes use `PUT /posts/:id/status` (`PostsController`), not `PUT /public/v1/posts/:id/status`.
+  The dashboard's analytics reads and writes (alert rules, share, anomaly dismiss, refresh)
+  stay on `/public/v1/analytics/*`, which carries no API policy.
+- **Lifetime codes are single-use in the database, not just the read path.** `UsedCodes.code`
+  is unique (migration `20261211120000_used_codes_unique_code`). `PaymentsService.lifetimeDeal`
+  reserves the code, upserts the subscription, and updates the org in **one transaction**; a
+  concurrent redemption loses the insert with P2002, its transaction rolls back, and it returns
+  `{ success: false }`. Keep the reservation insert inside that transaction — a pre-check alone
+  is a TOCTOU race.
 - **To gate a new route:** add `@CheckPolicies([AuthorizationActions.X, Sections.Y])`. If
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need
@@ -154,7 +197,9 @@ super-admin branch to the billing path.
   `NormalizedPaymentEvent`) and `PaymentsService.applyEvent` (DB transition); keep the
   `PaymentEvent` idempotency contract (check before, record after success). The Stripe
   adapter keeps the `metadata.service === 'postmill'` filter and its metadata keys — they are a
-  wire contract with live subscriptions.
+  wire contract with live subscriptions. Invoice objects carry no metadata, so the adapter
+  resolves ownership from the retrieved subscription and ignores (`skipRecord`) any invoice whose
+  subscription is not `postmill`-tagged — another app can share the Stripe customer.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.
@@ -164,12 +209,31 @@ super-admin branch to the billing path.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
-- **Lifetime orgs cannot purchase add-ons** (frontend hides the section, backend rejects) —
-  no base vendor subscription for add-on items to ride on.
+- **Billing mutation errors are translated client-side.** Never toast `body.message` — it is
+  English-only Nest text. `billingErrorMessage` (`components/billing/billing-error.ts`) logs the
+  server message and returns translated copy, selecting a specific message from a stable server
+  `code` (e.g. `PAYMENTS_UNSUPPORTED`) when one is known.
+- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
+- **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
+  org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
+  is a no-op `{ ok: true }` and the provider is not called.
+- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats a subscription
+  row with `provider = 'manual'` (admin grants, lifetime codes) as a first purchase and starts a
+  fresh vendor checkout; only a row billed by the resolved provider takes the in-place `changePlan`
+  path, and that path requires an existing customer ref (it never mints one).
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
   `payments-expire-canceled` tears it down after `cancelAt` (Stripe/manual rows are excluded from that query).
+  The sweep stamps `Subscription.expiryCheckedAt` on every row it visits and orders never-checked
+  rows first, then oldest-checked, so a row that cannot be torn down rotates through the capped
+  batch instead of blocking newer expired rows.
+  A null-to-set `cancelAt` transition sends one localized transactional email to each active owner;
+  duplicate snapshots and resume do not renotify. Delivery is non-fatal and billing-off sends nothing.
+- **Cancel, resume, downgrade and proration preview never create a vendor customer.** They use the
+  org's existing customer ref. Without one, cancel, resume and downgrade return 400 (`No payment
+  customer found for this organization`) and proration preview returns `{ price: 0 }`. None of them
+  calls the provider's `ensureCustomer`.
 - **Price-env changes grandfather:** a new `ADDON_*_PRICE_CENTS` value creates a new Stripe
   Price for new purchases only; existing add-on subscriptions keep the old price (migrating
   them is a manual Stripe operation). The same env value must feed both the Stripe price

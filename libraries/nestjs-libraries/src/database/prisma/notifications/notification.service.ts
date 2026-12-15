@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SubscriptionTier } from '@prisma/client';
+import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
+import { renderSubscriptionCancellationEmail } from '@postmill-ai/nestjs-libraries/emails/subscription-cancellation';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 // layering: sanctioned leaf-read — OrganizationService depends on NotificationService
@@ -10,6 +14,7 @@ import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/dat
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
@@ -31,6 +36,12 @@ export interface NotifyOptions {
   digest?: boolean;
   override?: boolean;
   targetUserIds?: string[];
+  /**
+   * Restrict the shared in-app row to one member. Use when the notice is
+   * personal activity (e.g. the caller's own export) rather than an org event.
+   * Email/push fan-out still follows `targetUserIds`.
+   */
+  inAppTargetUserId?: string;
   html?: string;
 }
 
@@ -47,6 +58,10 @@ export class NotificationService {
     // repositories/services (never on NotificationService) — no DI cycle.
     private _commsDelivery: CommsDeliveryService
   ) {}
+
+  getCommentDigestLastNotifiedAt(orgId: string) {
+    return this._organizationRepository.getCommentDigestLastNotifiedAt(orgId);
+  }
 
   getMainPageCount(organizationId: string, userId: string) {
     return this._notificationRepository.getUnreadCount(organizationId, userId);
@@ -108,8 +123,12 @@ export class NotificationService {
     return this._notificationRepository.markAllAsRead(organizationId, userId);
   }
 
-  async deleteNotification(id: string, organizationId: string) {
-    return this._notificationRepository.deleteNotification(id, organizationId);
+  async deleteNotification(id: string, organizationId: string, userId: string) {
+    return this._notificationRepository.deleteNotification(
+      id,
+      organizationId,
+      userId
+    );
   }
 
   private _defaultChannels(): ChannelToggles {
@@ -141,6 +160,7 @@ export class NotificationService {
       digest = false,
       override = false,
       targetUserIds,
+      inAppTargetUserId,
       html,
     } = options;
 
@@ -189,6 +209,7 @@ export class NotificationService {
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
         organizationId: orgId,
+        targetUserId: inAppTargetUserId,
         type: category,
         title,
         content: message,
@@ -279,6 +300,9 @@ export class NotificationService {
       channels: body.channels ?? { email: true, push: false, inApp: true },
       override: true,
       targetUserIds: Array.from(targetUserIds),
+      // Preserve the sender's chosen presentation type with the announcement row;
+      // `type` on the row itself is the notification category.
+      metadata: body.type ? { broadcastType: body.type } : undefined,
     });
 
     return { success: true, sentTo: targetUserIds.size };
@@ -389,14 +413,28 @@ export class NotificationService {
     postId: string
   ) {
     const title = `Your post has been published on ${integrationName}`;
-    const message = `Your post has been published on ${integrationName} at ${releaseURL}`;
+    // Multi-destination providers (Reddit, Lemmy, Farcaster) store one
+    // comma-joined releaseURL. The in-app link must be a single URL, so point
+    // it at the first destination while the message lists all of them.
+    // splitReleaseUrls also drops empty/non-http(s) values (e.g. Reddit's
+    // websocket timeout), so never render a dangling "at " or link to an empty
+    // URL.
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const message = releaseUrls.length
+      ? `Your post has been published on ${integrationName} at ${releaseUrls.join(', ')}`
+      : `Your post has been published on ${integrationName}`;
     await this.notify({
       orgId,
       category: 'post_published',
       title,
       message,
-      link: releaseURL,
-      metadata: { postId, integrationName, releaseURL },
+      link: releaseUrls[0],
+      metadata: {
+        postId,
+        integrationName,
+        releaseURL,
+        releaseURLs: releaseUrls,
+      },
       channels: { email: true, push: false, inApp: true },
       digest: true,
     });
@@ -458,12 +496,64 @@ export class NotificationService {
     });
   }
 
+  async notifySubscriptionCancellation(
+    orgId: string,
+    plan: SubscriptionTier,
+    cancelAt: Date
+  ) {
+    const team = await this._organizationRepository.getTeam(orgId);
+    const owners = (team?.users ?? []).filter(
+      (member) =>
+        member.roleRef?.key === 'owner' &&
+        member.roleRef.isSystem &&
+        !member.disabled &&
+        member.user.activated !== false
+    );
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+
+    await Promise.all(
+      owners.map(async (owner) => {
+        const language =
+          normalizeSupportedLanguage(owner.user.profile?.preferredLanguage) || 'en';
+        const catalog = await getTranslationCatalog(language);
+        const translate: Parameters<typeof renderSubscriptionCancellationEmail>[0]['t'] = (
+          key,
+          fallback,
+          options = {}
+        ) => Object.entries(options).reduce(
+          (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
+          catalog[key] || fallback
+        );
+        const email = renderSubscriptionCancellationEmail({
+          t: translate,
+          language,
+          plan,
+          cancelAt,
+          timezone: owner.user.profile?.timezone,
+          manageUrl: `${frontendUrl}/settings/subscription`,
+          feedbackUrl: `${frontendUrl}/settings/subscription?cancellationFeedback=1`,
+        });
+        await this.notify({
+          orgId,
+          category: 'budget',
+          title: email.subject,
+          message: email.html,
+          link: `${frontendUrl}/settings/subscription`,
+          targetUserIds: [owner.user.id],
+          channels: { email: true, push: false, inApp: false, comms: false },
+          override: true,
+        });
+      })
+    );
+  }
+
   async notifyMediaProviderQuota(orgId: string, provider: string) {
     const team = await this._organizationRepository.getTeam(orgId);
     const ownerIds = (team?.users ?? [])
       .filter(
         (member) =>
           member.roleRef?.key === 'owner' &&
+          member.roleRef.isSystem &&
           !member.disabled &&
           member.user.activated !== false
       )
@@ -479,6 +569,34 @@ export class NotificationService {
       metadata: { provider, reason: 'quota' },
       targetUserIds: ownerIds,
       channels: { email: true, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * A Designer static export finished after its dialog closed. The files are
+   * already in the Files library, but the dialog can no longer show its
+   * results list, so leave the initiator a persistent in-app notice (the
+   * frontend also shows an immediate toast with a Files link).
+   *
+   * The row is addressed to the caller (`inAppTargetUserId`) rather than the
+   * whole organization, because this is the caller's own activity.
+   */
+  async notifyDesignerExportCompleted(
+    orgId: string,
+    userId: string,
+    count: number
+  ) {
+    const noun = count === 1 ? 'file' : 'files';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Designer export finished',
+      message: `${count} exported ${noun} finished saving to Files after the export dialog closed.`,
+      link: '/files',
+      metadata: { count, source: 'designer-export' },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
     });
   }
 
@@ -509,6 +627,14 @@ export class NotificationService {
     deviation: number;
     integrationId: string;
     topPostTitle?: string;
+    rule?: {
+      comparator: string;
+      threshold: number;
+      direction: string;
+      value: number;
+      baseline: number;
+      deviation: number;
+    };
   }) {
     const {
       orgId,
@@ -521,19 +647,34 @@ export class NotificationService {
       deviation,
       integrationId,
       topPostTitle,
+      rule,
     } = params;
 
-    const verb = direction === 'spike' ? 'Spike' : 'Drop';
-    const title = `${verb} in ${integrationName} ${metric}`;
+    const title = rule
+      ? `Alert rule: ${metric} on ${integrationName}`
+      : `${direction === 'spike' ? 'Spike' : 'Drop'} in ${integrationName} ${metric}`;
 
     let message = `${metric} ${
       direction === 'spike' ? 'jumped to' : 'fell to'
     } ${value.toLocaleString()} vs a 28-day average of ${baseline.toLocaleString()}.`;
+    if (rule?.comparator === 'gte' || rule?.comparator === 'lte') {
+      const condition =
+        rule.comparator === 'gte' ? 'is at or above' : 'is at or below';
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}. Actual value: ${rule.value.toLocaleString()}.`;
+    } else if (rule?.comparator === 'change_pct') {
+      const condition = rule.direction === 'down' ? 'goes down by' : 'goes up by';
+      const actualChange = rule.deviation * 100;
+      const formattedChange = `${actualChange >= 0 ? '+' : ''}${actualChange.toLocaleString(
+        undefined,
+        { maximumFractionDigits: 2 }
+      )}%`;
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}%. Actual change: ${formattedChange} week-over-week (latest 7 days: ${rule.value.toLocaleString()}, prior 7 days: ${rule.baseline.toLocaleString()}).`;
+    }
     if (topPostTitle) {
       message += ` — likely driven by "${topPostTitle}"`;
     }
 
-    const link = `/analytics?tab=insights&integrations=${integrationId}&metric=${encodeURIComponent(
+    const link = `/analytics?tab=insights&section=alerts&integrations=${integrationId}&metric=${encodeURIComponent(
       metricKey
     )}`;
 
@@ -602,12 +743,14 @@ export class NotificationService {
   async notifyCommentDigest(
     orgId: string,
     totalNewComments: number,
-    posts: { id: string; content?: string | null; integration?: { name?: string | null } | null; socialComments: any[] }[]
+    posts: { id: string; content?: string | null; integration?: { name?: string | null } | null; socialComments: any[]; _count?: { socialComments: number } }[],
+    notifiedAt?: Date
   ) {
     if (totalNewComments <= 5) return;
 
     const htmlParts: string[] = [];
     for (const post of posts) {
+      const commentCount = post._count?.socialComments ?? post.socialComments.length;
       const platform = this._escapeHtml(post.integration?.name ?? 'Unknown');
       const postTitle = this._escapeHtml(
         post.content
@@ -618,7 +761,7 @@ export class NotificationService {
         `<div style="margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #e5e7eb;">
           <strong style="color:#1f2937;">${platform}</strong>
           <p style="margin:4px 0;color:#374151;">${postTitle}</p>
-          <span style="font-size:13px;color:#6b7280;">${post.socialComments.length} new comment${post.socialComments.length === 1 ? '' : 's'}</span>
+          <span style="font-size:13px;color:#6b7280;">${commentCount} new comment${commentCount === 1 ? '' : 's'}</span>
         </div>`
       );
     }
@@ -642,6 +785,9 @@ export class NotificationService {
       digest: true,
       html,
     });
+    if (notifiedAt) {
+      await this._organizationRepository.setCommentDigestLastNotifiedAt(orgId, notifiedAt);
+    }
   }
 
   async notifyStreakReminder(orgId: string) {

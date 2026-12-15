@@ -35,6 +35,7 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
 | `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
+| `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | HTML body for digest-queue items. |
 
 Fan-out mechanics (`notify`, :105-194):
@@ -58,18 +59,30 @@ Fan-out mechanics (`notify`, :105-194):
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
-`notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyAnalyticsAnomaly` (digest),
+`notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
+`notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
-`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566). Also `broadcast(orgId,
+`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
-(no `override`). The media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for
-24 hours before calling it, including when the ordinary failure notification is suppressed with
-`notify: false`. Redis and notification errors are best-effort and must not change job completion
-or failure behavior.
+(no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
+the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
+caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
+backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
+only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
+media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
+calling it, including when the ordinary failure notification is suppressed with `notify: false`.
+Redis and notification errors are best-effort and must not change job completion or failure
+behavior.
+
+Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
+generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
+`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
+`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
+`completeJob` returned true; a fan-out that stores nothing sends no notice.
 
 ## The 10 categories — three lockstep places
 
@@ -99,6 +112,12 @@ migration; existing rows merge over defaults in `toData` (`notification-preferen
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
   3). There are **no quiet hours and no per-user timezone scheduling** — digest timing
   is a fixed server cron (below).
+- Org-wide eligibility checks (`NotificationPreferenceService.orgHasCategoryEnabled`,
+  used by the weekly agent digest) mirror delivery eligibility: they count only
+  activated users with a non-disabled membership, and a linked comms app whose
+  per-link `categories[category]` is on counts as an opt-in even when every
+  `NotificationPreference` toggle is off. Conversely, inactive/disabled members or
+  undeliverable links must not keep an org-wide AI job alive on their own.
 - Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
   `NotificationPreferenceService.getDigestFrequencies`):
@@ -126,10 +145,20 @@ rate limit — flood control belongs at the source) → `EmailActivity.sendEmail
 `EmailAdapterRegistry.getActiveAdapter().send` (adapter selection:
 `agents/providers/email.md`), wrapped in the standard template; an `EmailLog` row is
 created BEFORE send and then `markSent`/`markFailed`
-(`EmailLogService`, `email.service.ts:126-171`); provider errors retried 3× in-band so
-Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
+(`EmailLogService`, `email.service.ts`); provider errors retried 3× in-band so
+Inngest sees a terminal failure. The send retry loop covers provider calls only:
+once the adapter acknowledges a message, `markSent` runs after it (with its own
+short retry and an error log carrying the provider message id) so a bookkeeping
+failure can never re-trigger delivery. Every send carries an idempotency key — the
+claimed log id for campaigns, or the Inngest event id for ordinary mail — so outer
+step retries are deduplicated by providers that support idempotency (Resend).
+`sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
 `EMAIL_FROM_NAME`. Recipient addresses are never logged — only a truncated sha256
-(`_redactedId`, :174-176).
+(`_redactedId`).
+
+### Transactional cancellation email
+
+`notifySubscriptionCancellation(orgId, plan, cancelAt)` targets each active organization owner separately so the subject/body use that owner's `UserProfile.preferredLanguage` and the access-end date uses their valid timezone (English/UTC fallback). Each call uses `category: 'budget'` only to satisfy the existing envelope type, `override: true`, no digest, and `channels: { email: true, push: false, inApp: false, comms: false }`. This is deliberate transactional billing mail, not a new preference category. `PaymentsService` invokes it only for a null-to-set `cancelAt` transition and treats delivery failure as non-fatal; duplicate snapshots and resume do not send it.
 
 ### One-time operator campaigns
 
@@ -147,9 +176,12 @@ Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDR
   :20-26; silently skips when unset, :137-140). Device tokens live in the `pushToken`
   Prisma model, registered via `RegisterPushTokenDto`
   (`notification-preference.dto.ts:130-140`); a token registered to another user is
-  never reassigned (:64-69). Multicast failures with
-  `messaging/invalid-registration-token` / `registration-token-not-registered`
-  deactivate the token (:175-199).
+  never reassigned (:64-69). FCM failures with
+  `messaging/invalid-registration-token` / `messaging/registration-token-not-registered`,
+  plus `messaging/invalid-argument` whose message names the registration token,
+  deactivate the affected token for both single-token sends and multicast responses
+  (`sendPushNotification` through `_deactivateTokens`, :132-242). Transient errors and
+  unrelated `invalid-argument` payload errors leave tokens active.
 - `NotificationService.hasEmailProvider()` / `hasPushProvider()` (:568-574) expose
   transport availability to callers/UI.
 
@@ -192,7 +224,7 @@ rows merge over the new default automatically (`toData`).
 - [ ] Feature code calls `NotificationService.notify` (or a convenience sender) — never `EmailService` directly.
 - [ ] Category used is one of the 10 declared in `NOTIFICATION_CATEGORIES`.
 - [ ] `channels` cap set deliberately (e.g. push off for high-frequency categories).
-- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts.
+- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts and the dedicated transactional cancellation sender.
 - [ ] User-controlled strings escaped before entering email HTML.
 - [ ] New category added in all three lockstep places (DTO, `DEFAULT_CATEGORY_TOGGLES`, frontend panel).
 - [ ] No quiet-hours/per-user-timezone behavior assumed — digests run on the fixed server cron.

@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
@@ -12,7 +13,7 @@ import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { google, youtube_v3 } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
 import { Readable } from 'node:stream';
-import { safeFetch, YoutubeSettingsDto } from '@postmill-ai/provider-kernel';
+import { safeFetch, YoutubeSettingsDto, runSocialDelete } from '@postmill-ai/provider-kernel';
 import {
   BadBody,
   SocialAbstract,
@@ -20,23 +21,20 @@ import {
 } from '@postmill-ai/provider-kernel';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
-import { GaxiosResponse } from 'gaxios/build/src/common';
+import type { GaxiosOptions, GaxiosResponse } from 'gaxios';
 import Schema$Video = youtube_v3.Schema$Video;
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
 import { Logger } from '@nestjs/common';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 
-// S-17 / known proxy gap: the googleapis SDK creates its own Gaxios/OAuth2 HTTP
-// clients and does not expose a hook that accepts an undici Dispatcher. The
-// per-channel VPN dispatcher returned by SocialAbstract.fetch() (via
-// getVpnDispatcher()) therefore cannot be applied to YouTube OAuth token calls or
-// to youtube/v3, youtubeAnalytics/v2, or oauth2/v2 API calls. SSRF protection is
-// still present for fixed *.googleapis.com hosts via normal TCP routing; the gap
-// is specifically per-channel VPN egress. Closing it would require a custom
-// Gaxios adapter/fetchImplementation that translates GaxiosOptions into undici
-// requests with the active dispatcher.
+// gaxios does not export `FetchImplementation` from its package root and the
+// deep `gaxios/build/src/common` path no longer exists in gaxios 7.x, so derive
+// the type from the publicly exported `GaxiosOptions`.
+type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
+
 let _clientAndYoutube: {
   client: OAuth2Client;
   youtube: (newClient: OAuth2Client) => ReturnType<typeof google.youtube>;
@@ -44,7 +42,11 @@ let _clientAndYoutube: {
   youtubeAnalytics: (newClient: OAuth2Client) => ReturnType<typeof google.youtubeAnalytics>;
 } | undefined;
 
-const clientAndYoutube = (clientId?: string, clientSecret?: string) => {
+const clientAndYoutube = (
+  fetchImplementation: FetchImplementation,
+  clientId?: string,
+  clientSecret?: string
+) => {
   const useClientId = clientId || '';
   const useClientSecret = clientSecret || '';
 
@@ -54,6 +56,7 @@ const clientAndYoutube = (clientId?: string, clientSecret?: string) => {
     clientId: useClientId,
     clientSecret: useClientSecret,
     redirectUri: `${process.env.FRONTEND_URL}/integrations/social/youtube`,
+    transporterOptions: { fetchImplementation },
   });
 
   const youtube = (newClient: OAuth2Client) =>
@@ -131,6 +134,28 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     ],
   };
 
+  private readonly googleFetch: FetchImplementation = (input, options: any = {}) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const body = options.body;
+    return this.fetchRaw(
+      url,
+      {
+        method: options.method,
+        headers: options.headers,
+        body,
+        signal: options.signal,
+        ...(options.timeout > 0 ? { timeoutMs: options.timeout } : {}),
+        ...(body === undefined || body === null ? {} : { duplex: 'half' }),
+      } as RequestInit,
+      this.identifier
+    );
+  };
+
   private readonly logger = new Logger(YoutubeProvider.name);
 
   editor = 'normal' as const;
@@ -145,7 +170,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     if (items?.[0]?.length !== 1) {
       return 'You need one media';
     }
-    if ((firstItems?.[0]?.path?.indexOf?.('mp4') ?? -1) === -1) {
+    if (!hasExtension(firstItems?.[0]?.path, 'mp4')) {
       return 'Item must be a video';
     }
     return true;
@@ -324,6 +349,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   async refreshToken(refresh_token: string, clientInformation?: ClientInformation): Promise<AuthTokenDetails> {
     const { client, oauth2 } = clientAndYoutube(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -357,6 +383,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   async generateAuthUrl(clientInformation?: ClientInformation) {
     const state = makeOauthState();
     const { client } = clientAndYoutube(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -382,6 +409,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ) {
     const { client, oauth2 } = clientAndYoutube(
+      this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
     );
@@ -416,7 +444,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async pages(accessToken: string) {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -450,7 +478,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async fetchPageInformation(accessToken: string, data: { id: string }) {
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
@@ -507,6 +535,21 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
+    client.setCredentials({ access_token: accessToken });
+    const youtubeClient = youtube(client);
+    return runSocialDelete(() =>
+      postDetails.parentReleaseId
+        ? youtubeClient.comments.delete({ id: postDetails.releaseId })
+        : youtubeClient.videos.delete({ id: postDetails.releaseId })
+    );
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -514,14 +557,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [firstPost, ...comments] = postDetails;
 
-    const { client, youtube } = clientAndYoutube();
+    const { client, youtube } = clientAndYoutube(this.googleFetch);
     client.setCredentials({ access_token: accessToken });
     const youtubeClient = youtube(client);
 
     const { settings }: { settings: YoutubeSettingsDto } = firstPost;
 
     const mediaPath = firstPost?.media?.[0]?.path;
-    const mediaResponse = await safeFetch(mediaPath);
+    const mediaResponse = await safeFetch(mediaPath, { timeoutMs: 300_000 });
     if (!mediaResponse.ok) {
       throw new Error(
         `Failed to fetch media: ${mediaResponse.status} ${mediaResponse.statusText}`
@@ -530,44 +573,52 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     const all: GaxiosResponse<Schema$Video> = await this.runInConcurrent(
       async () =>
-        youtubeClient.videos.insert({
-          part: ['id', 'snippet', 'status'],
-          notifySubscribers: true,
-          requestBody: {
-            snippet: {
-              title: settings.title,
-              description: firstPost?.message,
-              ...(settings?.tags?.length
-                ? { tags: settings.tags.map((p) => p.label) }
-                : {}),
+        youtubeClient.videos.insert(
+          {
+            part: ['id', 'snippet', 'status'],
+            notifySubscribers: true,
+            requestBody: {
+              snippet: {
+                title: settings.title,
+                description: firstPost?.message,
+                ...(settings?.tags?.length
+                  ? { tags: settings.tags.map((p) => p.label) }
+                  : {}),
+              },
+              status: {
+                privacyStatus: settings.type,
+                selfDeclaredMadeForKids:
+                  settings.selfDeclaredMadeForKids === 'yes',
+              },
             },
-            status: {
-              privacyStatus: settings.type,
-              selfDeclaredMadeForKids:
-                settings.selfDeclaredMadeForKids === 'yes',
+            media: {
+              body: Readable.fromWeb(mediaResponse.body as any),
             },
           },
-          media: {
-            body: Readable.fromWeb(mediaResponse.body as any),
-          },
-        }),
+          { timeout: 300_000 }
+        ),
       true
     );
 
     if (settings?.thumbnail?.path) {
-      const thumbnailResponse = await safeFetch(settings.thumbnail.path);
+      const thumbnailResponse = await safeFetch(settings.thumbnail.path, {
+        timeoutMs: 300_000,
+      });
       if (!thumbnailResponse.ok) {
         throw new Error(
           `Failed to fetch thumbnail: ${thumbnailResponse.status} ${thumbnailResponse.statusText}`
         );
       }
       await this.runInConcurrent(async () =>
-        youtubeClient.thumbnails.set({
-          videoId: all?.data?.id!,
-          media: {
-            body: Readable.fromWeb(thumbnailResponse.body as any),
+        youtubeClient.thumbnails.set(
+          {
+            videoId: all?.data?.id!,
+            media: {
+              body: Readable.fromWeb(thumbnailResponse.body as any),
+            },
           },
-        })
+          { timeout: 300_000 }
+        )
       );
     }
 
@@ -590,7 +641,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const endDate = dayjs().format('YYYY-MM-DD');
       const startDate = dayjs().subtract(date, 'day').format('YYYY-MM-DD');
 
-      const { client, youtubeAnalytics } = clientAndYoutube();
+      const { client, youtubeAnalytics } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
 
       const youtubeClient = youtubeAnalytics(client);
@@ -663,6 +714,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         })),
       });
 
+      acc.push({
+        label: 'Views',
+        data: mappedData?.map((p: any) => ({
+          total: p.views,
+          date: p.day,
+        })),
+      });
+
       return acc;
     } catch (err) {
       return [];
@@ -678,7 +737,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
@@ -747,7 +806,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
@@ -795,7 +854,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration
   ) {
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube } = clientAndYoutube(this.googleFetch);
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 

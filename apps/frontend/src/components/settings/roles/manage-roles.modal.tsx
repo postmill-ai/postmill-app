@@ -52,7 +52,7 @@ export const ManageRolesModal: React.FC = () => {
     (role: RoleItem) => {
       setEditor({
         mode: 'create',
-        name: t('role_name_copy', '{{name}} (Copy)', { name: role.name }),
+        name: t('role_name_copy', '{{name}} (Copy)', { name: role.name, interpolation: { escapeValue: false } }),
         description: role.description || '',
         permissionIds: role.permissions.map((rp) => rp.permission.id),
       });

@@ -19,7 +19,7 @@ import { useSWRConfig } from 'swr';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { Textarea } from '@postmill-ai/react/form/textarea';
+import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useFireEvents } from '@postmill-ai/helpers/utils/use.fire.events';
 import { useUtmUrl } from '@postmill-ai/helpers/utils/utm.saver';
 import { useTrack } from '@postmill-ai/react/helpers/use.track';
@@ -31,6 +31,8 @@ import { useDubClickId } from '@postmill-ai/frontend/components/layout/dubAnalyt
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
+import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 
 type TierKey = PlanInterface['current'];
 
@@ -249,14 +251,31 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
 
   const apply = useCallback(async () => {
     setLoading(true);
-    await fetch('/billing/apply-discount', {
-      method: 'POST',
-    });
+    try {
+      const res = await fetch('/billing/apply-discount', {
+        method: 'POST',
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (typeof body?.message === 'string' && body.message) {
+          console.warn(`[billing] apply-discount failed: ${body.message}`);
+        }
+        toaster.show(
+          t('error_occurred', 'An error occurred. Please try again.'),
+          'warning'
+        );
+        return;
+      }
 
-    resolve(true);
-    toaster.show(
-      t('billing_50_discount_applied_successfully', '50% discount applied successfully')
-    );
+      resolve(true);
+      toaster.show(
+        t('billing_50_discount_applied_successfully', '50% discount applied successfully')
+      );
+    } catch {
+      toaster.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+    } finally {
+      setLoading(false);
+    }
   }, [fetch, resolve, toaster, t]);
 
   return (
@@ -278,48 +297,6 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
     </div>
   );
 };
-const Info: FC<{
-  proceed: (feedback: string) => void;
-}> = ({ proceed }) => {
-  const [feedback, setFeedback] = useState('');
-  const modal = useModals();
-  const events = useFireEvents();
-  const cancel = useCallback(() => {
-    proceed(feedback);
-    events('cancel_subscription');
-    modal.closeAll();
-  }, [proceed, feedback, events, modal]);
-
-  const t = useT();
-
-  return (
-    <div className="relative flex gap-[20px] flex-col flex-1 rounded-[4px]">
-      <div>
-        {t(
-          'would_you_mind_shortly_tell_us_what_we_could_have_done_better',
-          'Would you mind shortly tell us what we could have done better?'
-        )}
-      </div>
-      <div>
-        <Textarea
-          className="bg-newBgColorInner"
-          label={'Feedback'}
-          name="feedback"
-          disableForm={true}
-          value={feedback}
-          onChange={(e) => setFeedback(e.target.value)}
-        />
-      </div>
-      <div>
-        <Button disabled={feedback.length < 20} onClick={cancel}>
-          {feedback.length < 20
-            ? t('please_add_at_least', 'Please add at least 20 characters')
-            : t('cancel_subscription', 'Cancel Subscription')}
-        </Button>
-      </div>
-    </div>
-  );
-};
 const normalizePeriod = (p?: string): 'MONTHLY' | 'YEARLY' =>
   p === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
 
@@ -333,6 +310,8 @@ export const MainBillingComponent: FC<{
   const user = useUser();
   const dub = useDubClickId();
   const modal = useModals();
+  const events = useFireEvents();
+  const openCancellationFeedback = useCancellationFeedbackModal();
   const router = useRouter();
   const utm = useUtmUrl();
   const track = useTrack(user);
@@ -355,6 +334,12 @@ export const MainBillingComponent: FC<{
   const [subscription, setSubscription] = useState<Subscription | undefined>(
     sub
   );
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume/portal is meaningless for them (KAN-936). Mirrors the
+  // Settings → Subscription panel fix (KAN-929).
+  const manualOrLifetime =
+    !!subscription &&
+    (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
   const canPurchase = configReady && !managedByStore && (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
@@ -370,14 +355,12 @@ export const MainBillingComponent: FC<{
     // Sync local UI state when the subscription prop changes (e.g. after a
     // reactivation). Calling setState here is intentional and bounded by the
     // id check below, so it cannot loop.
-    /* eslint-disable react-hooks/set-state-in-effect */
     if (sub?.id !== subscription?.id) {
       setSubscription(sub);
       const subPeriod = normalizePeriod(sub?.period);
       setPeriod(subPeriod);
       setMonthlyOrYearly(subPeriod === 'MONTHLY' ? 'off' : 'on');
     }
-    /* eslint-enable react-hooks/set-state-in-effect */
   }, [sub, subscription?.id]);
 
   const updatePayment = useCallback(async () => {
@@ -403,29 +386,35 @@ export const MainBillingComponent: FC<{
     (reactivate = false) => async () => {
       if (reactivate) {
         setLoading(true);
-        const { cancel_at } = await (
-          await fetch('/billing/cancel', {
+        try {
+          const res = await fetch('/billing/resume', {
             method: 'POST',
-            body: JSON.stringify({
-              feedback: '',
-            }),
-            headers: {
-              'Content-Type': 'application/json',
-            },
-          })
-        ).json();
-        setSubscription((subs) => ({
-          ...subs!,
-          cancelAt: cancel_at,
-        }));
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body) {
+            toast.show(
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
+              'warning'
+            );
+            return;
+          }
+          const { cancel_at } = body;
+          setSubscription((subs) => ({
+            ...subs!,
+            cancelAt: cancel_at,
+          }));
 
-        toast.show(
-          t(
-            'billing_subscription_reactivated_successfully',
-            'Subscription reactivated successfully'
-          )
-        );
-        setLoading(false);
+          toast.show(
+            t(
+              'billing_subscription_reactivated_successfully',
+              'Subscription reactivated successfully'
+            )
+          );
+        } catch {
+          toast.show(t('cancel_failed', 'Failed to update cancellation'), 'warning');
+        } finally {
+          setLoading(false);
+        }
         return;
       }
 
@@ -449,6 +438,7 @@ export const MainBillingComponent: FC<{
             modal.openModal({
               title: t('billing_before_you_cancel', 'Before you cancel'),
               withCloseButton: true,
+              onClose: () => res(false),
               classNames: {
                 modal: 'bg-transparent text-textColor',
               },
@@ -463,47 +453,47 @@ export const MainBillingComponent: FC<{
           }
         }
 
-        const info = await new Promise((res) => {
-          modal.openModal({
-            title: t(
-              'we_are_sorry_to_see_you_go',
-              'We are sorry to see you go :('
-            ),
-            withCloseButton: true,
-            classNames: {
-              modal: 'bg-transparent text-textColor',
-            },
-            children: <Info proceed={(e) => res(e)} />,
-          });
-        });
+        const feedback = await openCancellationFeedback('cancel');
+        if (feedback === null) return;
 
         setLoading(true);
-        const { cancel_at } = await (
-          await fetch('/billing/cancel', {
+        try {
+          const res = await fetch('/billing/cancel', {
             method: 'POST',
-            body: JSON.stringify({
-              feedback: info,
-            }),
+            body: JSON.stringify(feedback),
             headers: {
               'Content-Type': 'application/json',
             },
-          })
-        ).json();
-        setSubscription((subs) => ({
-          ...subs!,
-          cancelAt: cancel_at,
-        }));
-        if (cancel_at)
-          toast.show(
-            t(
-              'billing_subscription_set_to_canceled_successfully',
-              'Subscription set to canceled successfully'
-            )
-          );
-        setLoading(false);
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body) {
+            toast.show(
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
+              'warning'
+            );
+            return;
+          }
+          const { cancel_at } = body;
+          events('cancel_subscription');
+          setSubscription((subs) => ({
+            ...subs!,
+            cancelAt: cancel_at,
+          }));
+          if (cancel_at)
+            toast.show(
+              t(
+                'billing_subscription_set_to_canceled_successfully',
+                'Subscription set to canceled successfully'
+              )
+            );
+        } catch {
+          toast.show(t('cancel_failed', 'Failed to update cancellation'), 'warning');
+        } finally {
+          setLoading(false);
+        }
       }
     },
-    [fetch, modal, subscription, t, toast, capabilities]
+    [fetch, modal, subscription, t, toast, capabilities, events, openCancellationFeedback]
   );
 
   const moveToCheckout = useCallback(
@@ -545,7 +535,7 @@ export const MainBillingComponent: FC<{
       if (!res.ok) {
         setLoading(false);
         toast.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
+          billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
           'warning'
         );
         return;
@@ -620,7 +610,11 @@ export const MainBillingComponent: FC<{
           <div className="flex items-center gap-[16px]">
             <div>{t('monthly', 'MONTHLY')}</div>
             <div>
-              <Slider value={monthlyOrYearly} onChange={setMonthlyOrYearly} />
+              <Slider
+                value={monthlyOrYearly}
+                onChange={setMonthlyOrYearly}
+                ariaLabel={t('billing_yearly', 'Yearly')}
+              />
             </div>
             <div>{t('yearly', 'YEARLY')}</div>
           </div>
@@ -647,7 +641,8 @@ export const MainBillingComponent: FC<{
             </div>
             <div className="text-[14px] flex gap-[10px]">
               {currentPackage === name.toUpperCase() &&
-              subscription?.cancelAt ? (
+              subscription?.cancelAt &&
+              !manualOrLifetime ? (
                 <div className="gap-[3px] flex flex-col">
                   <div>
                     {can('periodEndCancel') ? (
@@ -702,6 +697,7 @@ export const MainBillingComponent: FC<{
           </div>
         ))}
       </div>
+      <BillingContact />
       {managedByStore && (
         <div className="text-center mt-[20px] text-textItemBlur">
           {subscription?.id
@@ -720,7 +716,7 @@ export const MainBillingComponent: FC<{
           )}
         </div>
       )}
-      {!!subscription?.id && !managedByStore && (
+      {!!subscription?.id && !managedByStore && !manualOrLifetime && (
         <div className="flex justify-center mt-[20px] gap-[10px]">
           {can('portal') && (
             <Button onClick={updatePayment}>
@@ -739,6 +735,13 @@ export const MainBillingComponent: FC<{
               {t('cancel_subscription_1', 'Cancel subscription')}
             </Button>
           )}
+        </div>
+      )}
+      {!managedByStore &&
+        subscription?.provider === 'manual' &&
+        !subscription.isLifetime && (
+        <div className="text-center mt-[20px] text-textItemBlur">
+          {t('billing_managed_by_admin', 'Managed by your administrator')}
         </div>
       )}
       {subscription?.cancelAt && (

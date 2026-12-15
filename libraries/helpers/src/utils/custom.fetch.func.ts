@@ -15,12 +15,20 @@ function hasAuthHeader(options: RequestInit): boolean {
   return 'auth' in (options.headers as Record<string, string>);
 }
 
+export interface FetchRequestInit extends RequestInit {
+  suppressPaymentDialog?: boolean;
+  suppressRateLimitToast?: boolean;
+}
+
 export interface Params {
   baseUrl: string;
-  beforeRequest?: (url: string, options: RequestInit) => Promise<RequestInit>;
+  beforeRequest?: (
+    url: string,
+    options: FetchRequestInit
+  ) => Promise<FetchRequestInit>;
   afterRequest?: (
     url: string,
-    options: RequestInit,
+    options: FetchRequestInit,
     response: Response
   ) => Promise<boolean>;
 }
@@ -30,7 +38,7 @@ export const customFetch = (
   showorg?: string,
   secured: boolean = true
 ) => {
-  return async function newFetch(url: string, options: RequestInit = {}) {
+  return async function newFetch(url: string, options: FetchRequestInit = {}) {
     const loggedAuth =
       typeof window === 'undefined'
         ? undefined

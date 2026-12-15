@@ -44,16 +44,18 @@ describe('CommentsActivity', () => {
     };
     providerConfigManager = { ensureFresh: vi.fn().mockResolvedValue(undefined) };
     socialCommentsService = {
-      syncComments: vi.fn().mockResolvedValue(undefined),
+      syncComments: vi.fn().mockResolvedValue([]),
       classifyPostComments: vi.fn().mockResolvedValue(undefined),
       getPublishedPostsForSync: vi.fn().mockResolvedValue([]),
-      getPostsWithRecentComments: vi.fn().mockResolvedValue([]),
       findCommentsToPrune: vi.fn().mockResolvedValue([]),
       softDeleteCommentsByIds: vi.fn().mockResolvedValue(undefined),
       getPostsForCommentDigest: vi.fn().mockResolvedValue([]),
     };
     webhooksService = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
-    notificationService = { notifyCommentDigest: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      notifyCommentDigest: vi.fn().mockResolvedValue(undefined),
+      getCommentDigestLastNotifiedAt: vi.fn().mockResolvedValue(null),
+    };
 
     activity = new CommentsActivity(
       organizationService as any,
@@ -170,13 +172,43 @@ describe('CommentsActivity', () => {
     });
   });
 
+  describe('comment.new webhooks', () => {
+    it('returns new IDs produced by each synced post', async () => {
+      socialCommentsService.getPublishedPostsForSync.mockResolvedValue([makePost()]);
+      socialCommentsService.syncComments.mockResolvedValue(['new-1', 'new-2']);
+
+      await expect(activity.syncPostCommentsPage('org-1', 30)).resolves.toEqual({
+        processed: 1,
+        nextCursor: undefined,
+        newCommentIds: ['new-1', 'new-2'],
+      });
+    });
+
+    it('dispatches one batch for exactly the new IDs', async () => {
+      await activity.dispatchWebhookForComments('org-1', ['new-1', 'new-2']);
+
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledWith('org-1', 'comment.new', {
+        batchSize: 2,
+        commentIds: ['new-1', 'new-2'],
+        timeframe: 'last_sync',
+      });
+    });
+
+    it('does not dispatch a batch when no comments were inserted', async () => {
+      await activity.dispatchWebhookForComments('org-1', []);
+
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+  });
+
   describe('notifyNewComments', () => {
     it('uses the notification stack for comment backlog alerts before sending email digests', async () => {
       socialCommentsService.getPostsForCommentDigest.mockResolvedValue([
         {
           id: 'post-1',
           content: 'Published post',
-          socialComments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }, { id: 'c5' }, { id: 'c6' }],
+          socialComments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }, { id: 'c5' }],
+          _count: { socialComments: 6 },
           integration: { name: 'Mastodon' },
         },
       ]);
@@ -186,8 +218,20 @@ describe('CommentsActivity', () => {
       expect(notificationService.notifyCommentDigest).toHaveBeenCalledWith(
         'org-1',
         6,
-        expect.any(Array)
+        expect.any(Array),
+        expect.any(Date)
       );
+    });
+
+    it('starts after the last successful notification to avoid repeating comments', async () => {
+      const lastNotifiedAt = new Date('2099-01-01T00:00:00.000Z');
+      notificationService.getCommentDigestLastNotifiedAt.mockResolvedValue(lastNotifiedAt);
+      socialCommentsService.getPostsForCommentDigest.mockResolvedValue([]);
+
+      await activity.notifyNewComments('org-1');
+
+      expect(socialCommentsService.getPostsForCommentDigest).toHaveBeenCalledWith('org-1', lastNotifiedAt);
+      expect(notificationService.notifyCommentDigest).not.toHaveBeenCalled();
     });
   });
 });

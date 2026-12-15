@@ -12,6 +12,7 @@ vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
 const redisMock = vi.hoisted(() => ({
   get: vi.fn().mockResolvedValue(null),
   set: vi.fn().mockResolvedValue('OK'),
+  del: vi.fn().mockResolvedValue(1),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -87,11 +88,13 @@ const makeService = (over: {
   payload?: any;
   claimed?: boolean;
   designRenderService?: any;
+  designPreviewService?: any;
 } = {}) => {
   const lifecycle = { createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })) };
   const aiSettings = {
     getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? over.job ?? null : null)),
     getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? over.job ?? null : null)),
+    claimMediaJobStatus: vi.fn(async () => 1),
     updateMediaJob: vi.fn(async () => undefined),
   };
   const designService = {
@@ -108,15 +111,17 @@ const makeService = (over: {
   const localAdapter = {
     readFile: vi.fn(async () => TTF_BYTES),
     writeBuffer: vi.fn(async () => 'https://host.test/uploads/org-1/artifact.zip'),
+    removeFile: vi.fn(async () => undefined),
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => assetAdapter),
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
+    assertWithinQuota: vi.fn(async () => undefined),
   };
   const brandsService = {
     getCustomFonts: vi.fn(async () => over.customFonts ?? []),
   };
-  const designPreviewService = {
+  const designPreviewService = over.designPreviewService ?? {
     renderPreviewBuffer: vi.fn(async () => {
       throw new Error('No preview fixture');
     }),
@@ -156,13 +161,20 @@ describe('DesignExportService.enqueueExport', () => {
     h.enabled = true;
     h.send.mockReset();
     redisMock.get.mockReset().mockResolvedValue(null);
-    redisMock.set.mockClear();
+    redisMock.set.mockReset().mockResolvedValue('OK');
+    redisMock.del.mockReset().mockResolvedValue(1);
   });
 
   it('creates an uncosted design-export job, stashes the payload, and dispatches a deterministic event', async () => {
     const { service, lifecycle } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    // Pin the clock so the expected minute bucket cannot roll between dispatch
+    // and the assertion (the previous flake).
+    const now = Date.UTC(2026, 0, 1, 0, 0, 30);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
 
-    const res = await service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' });
+    const res = await service
+      .enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+      .finally(() => nowSpy.mockRestore());
 
     expect(res.id).toBe('job-1');
     expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
@@ -180,12 +192,102 @@ describe('DesignExportService.enqueueExport', () => {
       'EX',
       expect.any(Number)
     );
-    const bucket = Math.floor(Date.now() / 60000);
     expect(h.send).toHaveBeenCalledWith({
       name: 'media/design-export',
       data: { jobId: 'job-1' },
-      id: `design-export-job-1-${bucket}`,
+      id: `design-export-job-1-${Math.floor(now / 60000)}`,
     });
+  });
+
+  it('fails the pending job with the real error when the payload write fails', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    redisMock.set.mockRejectedValueOnce(new Error('Redis write failed'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Redis write failed');
+
+    // No event was sent and the row must not stay pending for the sweep to
+    // re-dispatch into a misleading "payload expired" failure.
+    expect(h.send).not.toHaveBeenCalled();
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'Redis write failed',
+    });
+    expect(redisMock.del).toHaveBeenCalledWith('design-export:payload:job-1');
+  });
+
+  it('fails the pending job and drops the payload when dispatch rejects', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
+
+    // Otherwise the still-written payload is picked up by the sweep and the
+    // export completes after the member was told the POST failed.
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'Queue unavailable',
+    });
+    expect(redisMock.del).toHaveBeenCalledWith('design-export:payload:job-1');
+  });
+
+  it('does not overwrite a job a runner already owns when dispatch rejects', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
+
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(redisMock.del).not.toHaveBeenCalled();
+  });
+
+  it('still fails the job when the payload cleanup cannot reach Redis', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+    redisMock.del.mockRejectedValueOnce(new Error('Redis unavailable'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'Queue unavailable',
+    });
+  });
+
+  it('surfaces the original enqueue error when recording the failure also fails', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+    aiSettings.claimMediaJobStatus.mockRejectedValueOnce(new Error('Database unavailable'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
   });
 
   it('404s at enqueue time for a design the org cannot see', async () => {
@@ -337,6 +439,121 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: expect.stringMatching(/over the 1 GB export ceiling/),
     });
+  });
+
+  // KAN-1701: the export gates the hosted meter before the paid write, and the
+  // post-write save/discard helper covers the remaining race.
+  it('refuses before writing when the hosted quota is already exhausted', async () => {
+    const { service, aiSettings, localAdapter, fileService, storageService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    storageService.assertWithinQuota.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', expect.any(Number));
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: expect.stringContaining('storage limit'),
+    });
+  });
+
+  it('skips the thumbnail copy when the hosted meter refuses it', async () => {
+    const designPreviewService = { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) };
+    const { service, aiSettings, localAdapter, fileService, storageService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+      designPreviewService,
+    });
+    storageService.assertWithinQuota
+      .mockResolvedValueOnce(undefined) // the .pdesign artifact fits
+      .mockRejectedValueOnce(
+        new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+      );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(localAdapter.removeFile).not.toHaveBeenCalled();
+    expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' }),
+    );
+  });
+
+  // KAN-1701: saveGeneratedMedia runs the hosted-quota gate while persisting the
+  // row, after the .pdesign zip is already in tenant storage. A refusal there
+  // must not leave the written object behind.
+  it('removes the just-written export artifact when the save is refused', async () => {
+    const { service, aiSettings, localAdapter, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    fileService.saveGeneratedMedia.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalled();
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(
+      'https://host.test/uploads/org-1/artifact.zip',
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({
+        status: 'failed',
+        error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      }),
+    );
+  });
+
+  it('removes the copied thumbnail when its metadata save fails', async () => {
+    const designPreviewService = { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) };
+    const { service, aiSettings, localAdapter, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+      designPreviewService,
+    });
+    let writeNumber = 0;
+    localAdapter.writeBuffer.mockImplementation(async () =>
+      ++writeNumber === 1
+        ? 'https://host.test/uploads/org-1/artifact.zip'
+        : 'https://host.test/uploads/org-1/thumb.png',
+    );
+    fileService.saveMediaInformation.mockRejectedValue(new Error('metadata down'));
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(
+      'https://host.test/uploads/org-1/thumb.png',
+    );
+    // The thumbnail is best-effort: the export itself still completes.
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' }),
+    );
   });
 
   it('skips referenced files that no longer resolve instead of failing', async () => {

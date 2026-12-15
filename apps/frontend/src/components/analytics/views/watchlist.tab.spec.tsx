@@ -11,12 +11,22 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 // LineChart is chart.js-backed; stub so the growth overlay branch renders.
 vi.mock('../charts/line.chart', () => ({
-  LineChart: () => <div data-testid="line-chart" />,
+  LineChart: (props: any) => (
+    <div
+      data-testid="line-chart"
+      data-series-label={props.seriesLabel}
+      data-comparison-label={props.comparisonLabel}
+    />
+  ),
 }));
 
 const mockFetch = vi.fn();
+let permissionAllowed = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => permissionAllowed }),
 }));
 
 const mockToasterShow = vi.fn();
@@ -67,6 +77,7 @@ function stubSeries(over: any = {}) {
 describe('WatchlistTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionAllowed = true;
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
     stubSeries();
   });
@@ -89,12 +100,56 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
+  it('rejects a non-OK error object instead of resolving it as account data', async () => {
+    stubAccounts();
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: () => Promise.resolve({ message: 'Internal server error' }),
+    });
+    render(<WatchlistTab />);
+
+    const load = mockUseSWR.mock.calls[0][1];
+    await expect(load('/public/v1/analytics/watchlist')).rejects.toMatchObject({
+      messageKey: 'watchlist_error',
+      message: 'Failed to load watchlist',
+    });
+  });
+
+  it('does not treat a malformed non-array payload as an account list', () => {
+    stubAccounts({ data: { message: 'Internal server error' } });
+    render(<WatchlistTab />);
+
+    expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
+  });
+
+  it('hides add, toggle and remove controls from a read-only viewer', () => {
+    permissionAllowed = false;
+    stubAccounts({ data: [account()] });
+    render(<WatchlistTab />);
+
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enabled' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Growth' })).toBeTruthy();
+  });
+
+  it('focuses the handle input from the empty action and hides it from viewers', () => {
+    stubAccounts({ data: [] });
+    const { rerender } = render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add your first account' }));
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('@username'));
+
+    permissionAllowed = false;
+    rerender(<WatchlistTab />);
+    expect(screen.queryByRole('button', { name: 'Add your first account' })).toBeNull();
+  });
+
   it('offers one option per platform the public-profile probe supports', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
     expect(
       screen.getAllByRole('option').map((option) => option.textContent),
-    ).toEqual(['X/Twitter', 'Instagram', 'TikTok', 'YouTube']);
+    ).toEqual(['X', 'Instagram', 'TikTok', 'YouTube']);
   });
 
   it('disables Add until a handle is entered, then keeps enabled after typing', () => {
@@ -112,7 +167,7 @@ describe('WatchlistTab', () => {
     stubAccounts({ data: [] });
     render(<WatchlistTab />);
 
-    fireEvent.change(screen.getByDisplayValue('X/Twitter'), {
+    fireEvent.change(screen.getByDisplayValue('X'), {
       target: { value: 'tiktok' },
     });
     fireEvent.change(screen.getByPlaceholderText('@username'), {
@@ -268,6 +323,22 @@ describe('WatchlistTab', () => {
     expect(screen.queryByTestId('line-chart')).toBeNull();
   });
 
+  it('passes account labels to the growth chart tooltip datasets', () => {
+    stubAccounts({ data: [account()] });
+    stubSeries({
+      data: {
+        own: [{ date: '2026-06-01', value: 1 }],
+        watched: [{ date: '2026-06-01', value: 2 }],
+      },
+    });
+    render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    const chart = screen.getByTestId('line-chart');
+    expect(chart.getAttribute('data-series-label')).toBe('You');
+    expect(chart.getAttribute('data-comparison-label')).toBe('Rival Co');
+  });
+
   it('shows the growth loading skeleton while the series loads', () => {
     stubAccounts({ data: [account()] });
     stubSeries({ isLoading: true });
@@ -284,5 +355,18 @@ describe('WatchlistTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
     expect(screen.getByText(/No growth data yet/i)).toBeTruthy();
     expect(screen.queryByTestId('line-chart')).toBeNull();
+  });
+
+  it('shows a retryable growth error instead of the empty state', () => {
+    const retry = vi.fn();
+    stubAccounts({ data: [account()] });
+    stubSeries({ error: new Error('boom'), mutate: retry });
+    render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    expect(screen.getByText('Failed to load watchlist series')).toBeTruthy();
+    expect(screen.queryByText(/No growth data yet/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

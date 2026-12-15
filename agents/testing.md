@@ -12,6 +12,7 @@ deleted; do not resurrect it or add jest-style configuration.
 | `pnpm run test` | `vitest run --root` over **8 packages, in order**: `libraries/helpers` → `libraries/providers` → `libraries/nestjs-libraries` → `apps/backend` → `apps/frontend` → `apps/commands` → `apps/sdk` → `apps/extension`. **No `--coverage`** — thresholds are not enforced by this script. |
 | `pnpm run test:coverage` | Same roots minus sdk/extension, each with `--coverage` (enforces the per-config thresholds). |
 | `pnpm run test:int` | `vitest run --root libraries/nestjs-libraries --config vitest-integration.config.ts` — DB integration specs against real Postgres. |
+| `pnpm run typecheck:providers` | `tsc --noEmit` for every `libraries/providers/<pkg>` that has a `tsconfig.json` (specs included); CI's `lint` job runs this and fails on any error. |
 
 Run one package: `vitest run --root <pkg>` (e.g. `vitest run --root apps/backend`).
 
@@ -35,11 +36,12 @@ Keep `maxWorkers: 1` when adding specs that touch the DB harness or process-wide
 
 ## DB test harness — `libraries/nestjs-libraries/src/testing/test-db.ts`
 
-- `createTestDatabase(suffix?)` → `{ url, drop }`. Connects with an admin client
+- `createTestDatabase(suffix?, options?)` → `{ url, drop }`. Connects with an admin client
   (`TEST_DATABASE_ADMIN_URL`, default `postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres`),
   `DROP DATABASE IF EXISTS ... WITH (FORCE)` then `CREATE DATABASE postmill_test_${pid}${suffix}`,
   and pushes the full schema in with `pnpm exec prisma db push --skip-generate`. The optional suffix
-  creates independent databases for cross-deployment tests. The default global setup creates one
+  creates independent databases for cross-deployment tests. Pass `{ pushSchema: false }` as the second
+  argument to leave the database empty for migration-deploy specs. The default global setup creates one
   database and exposes its URL as `inject('dbUrl')`; every database is dropped on teardown.
 - `getTestPrisma(url)` → a `PrismaClient` pointed at that test DB.
 - CI provides Postgres via the service container in `.github/workflows/test.yml`
@@ -89,6 +91,35 @@ vendor docs rather than a real API key, mark it at the top of the spec with a
 - Never disable `react-hooks/rules-of-hooks` to make a test pass; each SWR call must be its
   own hook.
 
+### Timezone-dependent specs
+
+**Don't rely on `process.env.TZ` in `apps/backend` or `libraries/nestjs-libraries`
+specs.** Those packages run Vitest with `pool: 'threads'`, and assigning `TZ` in a worker
+thread does not move its time zone, so the test passes in every zone and guards nothing.
+Packages on Vitest's default `forks` pool, `apps/frontend` among them, can switch
+`process.env.TZ` inside a test; restore it in `afterEach`. Simulate the host zone instead
+with `createHostDate(timeZone)` from `libraries/helpers/src/testing/host-timezone.ts`:
+
+```ts
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
+
+beforeEach(() => {
+  vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+```
+
+The stub keeps real instants and UTC methods, but makes the multi-argument `Date`
+constructor, zone-less string parsing (including `Date.parse`) and local getters/setters
+behave as if the host ran in that zone. `toString()`, `toLocaleString()` without a
+`timeZone`, and `Intl`'s default zone still report the real zone. Only use it where
+host-zone behaviour is the thing under test; otherwise compare explicit UTC instants
+numerically. A conversion should fail when the production code is made deliberately
+TZ-naive and run under `TZ=UTC`.
+
 ## E2E (`e2e/`)
 
 Playwright (`@playwright/test 1.58.2`, separate `e2e/package.json` outside the pnpm
@@ -111,16 +142,26 @@ to; use the `seed:demo` fixtures (Solstice cast) with `E2E_MEMBER_EMAIL` /
 unit/integration tests can't cover (auth flows, composer end-to-end, settings CRUD
 round-trips); keep component-level behavior in vitest.
 
+`36-ui-post-detail.spec.ts` and `playwright.post-detail.config.ts` are the loopback-only,
+network-mocked post-detail acceptance path. The spec skips the default live-deployment project;
+the dedicated config injects a mock-only auth cookie and refuses a non-loopback `E2E_BASE`. Set
+`E2E_BASE` to an already-running local frontend and run `pnpm exec playwright test --config
+playwright.post-detail.config.ts` from `e2e/`. `PLAYWRIGHT_CHROMIUM_EXECUTABLE` may point to an
+existing Chromium binary. The fixtures cover draft request suppression, best-time/date updates,
+scheduling, campaign approval/rejection, mobile light-theme action hierarchy, and published
+analytics/replies without a backend or production mutations.
+
 `97-provider-video-workflows.spec.ts` and `playwright.provider-video.config.ts` are the
 network-stubbed provider workflow suite. For a local run whose routes also mock identity and
 organization data, set `E2E_SKIP_AUTH_SETUP=1` to bypass the real login setup and `E2E_BASE`
 to the local frontend (default `http://localhost:4201`). The skip flag is only for these mocked
 routes; never use it to bypass authentication for unmocked or live-provider tests.
 
-For Designer specs 96 and 97, optional `E2E_FRONTEND_ORIGIN` proxies only document/static requests from
-`E2E_BASE` to a loopback HTTP worktree server while the saved auth origin and mocked API behavior
-stay unchanged. It must be `http://localhost`, `127.0.0.1`, or `::1`; API/provider calls are never
-proxied by this setting. `E2E_BACKEND_ORIGIN` remains the separate opt-in loopback API proxy.
+For Designer specs 96 and 97 and Brand Studio spec 98, optional `E2E_FRONTEND_ORIGIN` proxies only
+document/static requests from `E2E_BASE` to a loopback HTTP worktree server while the saved auth
+origin and mocked API behavior stay unchanged. It must be `http://localhost`, `127.0.0.1`, or `::1`;
+API/provider calls are never proxied by this setting. `E2E_BACKEND_ORIGIN` remains the separate
+opt-in loopback API proxy.
 Spec 96's animated-sticker cases use only `fixtures/motion.mp4` and a mocked stock response: they check
 both Insert picker and Elements drag insertion, video-track routing, source-capped geometry, real playback/seek, save/reopen, and zero generation calls. Its Elements cases also cover provider search/filter requests, static click insertion, aspect-correct drag geometry, duplicate-import prevention, and image-mode guards that reject video/audio and insert animated-sticker thumbnails without replacing existing content.
 The essentials case also covers real trim-edge pointer hit-testing, visible Split/transition controls,
@@ -150,8 +191,9 @@ and provider traffic. The config refuses to load outside GitHub Actions. Never r
 or Playwright on the production host.
 `98-brand-studio.spec.ts` and `playwright.brand-studio-ci.config.ts` use the same GitHub-only
 production-build model in the `production-brand-studio` job. The suite mocks identity, Brand Kit,
-Knowledge, font, file, template, and Designer traffic; it covers section deep links, mobile overflow
-navigation, unsaved-state retention, legacy/custom fonts, and visual-role save/reload. Its config also
+Knowledge, font, file, template, and Designer traffic; it covers visual card creation/logo/default/delete
+actions, narrow layouts, section deep links, mobile overflow navigation, unsaved-state retention,
+legacy/custom fonts, and visual-role save/reload. Its config also
 refuses to load outside GitHub Actions. Do not run its server or Playwright on the production host.
 
 `96-designer-editing-ux.spec.ts` also has `playwright.designer-editing.config.ts` for its
@@ -274,7 +316,7 @@ and the formats/dimensions/transparency are correct, and cold-reopen a shadow-he
 both time-to-stable-frame and zero position drift. Static raster previews/exports use the server
 renderer sequentially; do not reintroduce full-resolution off-screen Konva stages for this flow.
 Reliability acceptance additionally covers a network-throw-then-success render, no blind 4xx/5xx
-retry, JPEG 3× without unnecessary reduction, >10 MiB fallback, and upload failure. Completed
+retry, JPEG 3× without unnecessary reduction, >50 MiB fallback, and upload failure. Completed
 output/pages must survive a partial failure; per-output retry must not rerender or duplicate them,
 and an upload retry must reuse its cached blob. Diagnostics are limited to stage/output/page/format/
 scale/status/kind. Automatic retry is limited to one transient static-render attempt — never upload,
@@ -347,20 +389,22 @@ explicit authorization and no automatic retries.
   (e.g. `I18N_LINT=1 pnpm exec eslint apps/frontend/src`). Off by default because warn-level
   output would flood the SARIF code-scanning gate (~13k alerts).
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
-  runs plain eslint, job `test` runs `pnpm run test`, `test:coverage`, `test:int`, and the
-  migration gates). `.github/workflows/eslint.yml` (workflow `ESLint`) is a separate
-  **required status check** that uploads SARIF to GitHub code scanning, stripping
-  directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results before upload.
+  runs plain eslint and `pnpm run typecheck:providers`, job `test` runs `pnpm run test`,
+  `test:coverage`, `test:int`, and the migration gates). `.github/workflows/eslint.yml`
+  (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
+  code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results
+  before upload.
 
 ### Generated-artifact drift gates
 
-Three artifacts are generated but **committed**, so CI re-runs each generator with `--check` and
+Four artifacts are generated but **committed**, so CI re-runs each generator with `--check` and
 fails if the committed copy disagrees with the code. Re-run the generator and commit its output —
 never hand-edit the artifact.
 
 | Gate | Workflow | Refresh with |
 |---|---|---|
 | Studio descriptor metadata + generated default-settings fields | `test.yml` — "Studio descriptor metadata drift gate" | `node tools/codegen/generate-studio-descriptor-registry.mjs` |
+| Replicate catalog metadata | `test.yml` — "Replicate catalog metadata drift gate" | `node tools/codegen/snapshot-replicate-catalog.mjs --offline` (tokenless/offline: preserves committed fields; a live run needs `REPLICATE_API_TOKEN`) |
 | Destructive schema diff | `test.yml` — "Destructive schema guard (vs origin/main)" | n/a — fix the migration, or set `ALLOW_DESTRUCTIVE_SCHEMA` |
 | `openapi.yml` | `boot-guard.yml` — "OpenAPI drift gate" | `pnpm run build:backend && pnpm run openapi:generate` |
 
@@ -372,6 +416,23 @@ A generator that depends on paths must be **deterministic**: anything randomly s
 class-definition time (a `makeId()` in a decorator, say) leaks into the artifact and makes the gate
 fail on every run. See `libraries/nestjs-libraries/src/dtos/auth/matches.property.validator.ts` for
 the pattern that replaced one such case.
+
+## CI system packages
+
+Every workflow that installs apt packages must use the shared composite action
+`.github/actions/install-apt-packages` — never its own `apt-get` block. The action repairs the
+runner's package sources *before* the first `apt-get update`: GitHub images sometimes start with no
+Ubuntu sources at all (`ubuntu26/20261207.23`), and unneeded third-party lists such as
+`packages.microsoft.com` can answer 403, which failed ~20 previously-green PRs on re-run. Concretely
+it recreates `/etc/apt/sources.list.d/ubuntu.sources` (deb822; codename, `main restricted universe
+multiverse`, Ubuntu keyring) when it is missing, ensures `universe` is enabled in an existing
+`ubuntu.sources` (the renderer needs `ffmpeg`), and disables every apt list whose URLs are not Ubuntu,
+then installs with the historical bounded timeouts and one `archive.ubuntu.com` fallback. The source
+repair only runs on Ubuntu runners (other distros are left untouched); the install step still runs.
+Pass job-specific packages with `with: packages: ...` (the renderer job adds `ffmpeg`).
+`.github/workflows/apt-sources-recovery.yml` reproduces a source-less runner, an existing source
+without `universe`, a broken third-party list, and a non-Ubuntu (`debian:bookworm`) container **on**
+every change to the action, on `merge_group`, and weekly on a schedule; keep it green.
 
 ## Checklist
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import i18next from 'i18next';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PostsTab } from './posts.tab';
@@ -10,8 +11,26 @@ const mockUsePostDetail = vi.fn().mockReturnValue({
   error: undefined,
 });
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
+
 vi.mock('../hooks/usePostDetail', () => ({
   usePostDetail: (...args: any[]) => mockUsePostDetail(...args),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+}));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title, description, filtered, onClearFilters }: any) => (
+    <div>
+      <span>{title}</span><span>{description}</span>
+      {filtered && <button onClick={onClearFilters}>Clear filters</button>}
+    </div>
+  ),
 }));
 
 const samplePosts: Post[] = [
@@ -54,6 +73,7 @@ const baseProps = {
 
 describe('PostsTab', () => {
   beforeEach(() => {
+    localStorage.removeItem('timezone');
     mockUsePostDetail.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -80,6 +100,78 @@ describe('PostsTab', () => {
     expect(screen.getByText('No posts found in this period')).toBeTruthy();
   });
 
+  it('distinguishes filtered empty results and clears filters', () => {
+    const onClearFilters = vi.fn();
+    render(<PostsTab {...baseProps} loading={false} posts={[]} total={0} filtered onClearFilters={onClearFilters} />);
+    expect(screen.getByText('Nothing matches these filters')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(onClearFilters).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders empty state with an Overview activity explanation', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={0}
+        overviewHasActivity={true}
+      />
+    );
+    expect(
+      screen.getByText('No posts published from Postmill in this period')
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Overview also counts activity on posts made elsewhere.')
+    ).toBeTruthy();
+  });
+
+  it('marks only posts flagged as published earlier', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedEarlier: true }, samplePosts[1]]}
+        total={2}
+      />
+    );
+
+    expect(screen.getAllByText('Published earlier')).toHaveLength(1);
+  });
+
+  it('renders post dates in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+        total={1}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026')).toBeTruthy();
+    expect(screen.queryByText('01/02/2026')).toBeNull();
+  });
+
+  it('renders post dates in the UI language and configured timezone', () => {
+    const previousLanguage = i18next.resolvedLanguage;
+    i18next.resolvedLanguage = 'de';
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+
+    try {
+      render(
+        <PostsTab
+          {...baseProps}
+          posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+          total={1}
+        />
+      );
+
+      expect(screen.getByText('01.01.2026')).toBeTruthy();
+    } finally {
+      i18next.resolvedLanguage = previousLanguage;
+    }
+  });
+
   it('renders post table with content and metrics', () => {
     render(
       <PostsTab {...baseProps} posts={samplePosts} total={2} />
@@ -94,11 +186,11 @@ describe('PostsTab', () => {
     render(
       <PostsTab {...baseProps} posts={samplePosts} total={2} />
     );
-    expect(screen.getByText('Impressions')).toBeTruthy();
-    expect(screen.getByText('Engagement')).toBeTruthy();
-    expect(screen.getByText('Likes')).toBeTruthy();
-    expect(screen.getByText('Comments')).toBeTruthy();
-    expect(screen.getByText('Shares')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Impressions' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Engagement' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Likes' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Comments' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Shares' })).toBeTruthy();
   });
 
   it('shows pagination when total exceeds limit', () => {
@@ -184,7 +276,7 @@ describe('PostsTab', () => {
         onSortChange={onSortChange}
       />
     );
-    screen.getByText('Engagement').click();
+    screen.getByRole('button', { name: 'Engagement' }).click();
     expect(onSortChange).toHaveBeenCalledWith('engagement', 'desc');
   });
 
@@ -200,8 +292,65 @@ describe('PostsTab', () => {
         onSortChange={onSortChange}
       />
     );
-    screen.getByText('Engagement').click();
+    screen.getByRole('button', { name: 'Engagement' }).click();
     expect(onSortChange).toHaveBeenCalledWith('engagement', 'asc');
+  });
+
+  it('changes the sort column from the mobile sort control', () => {
+    const onSortChange = vi.fn();
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={samplePosts}
+        total={2}
+        onSortChange={onSortChange}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Sort by'), {
+      target: { value: 'engagement' },
+    });
+    expect(onSortChange).toHaveBeenCalledWith('engagement', 'desc');
+  });
+
+  it('reverses the sort direction from the mobile sort control', () => {
+    const onSortChange = vi.fn();
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={samplePosts}
+        total={2}
+        sort="engagement"
+        dir="desc"
+        onSortChange={onSortChange}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sort direction: Descending' }));
+    expect(onSortChange).toHaveBeenCalledWith('engagement', 'asc');
+  });
+
+  it('lists every sortable column and shows the active direction', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={samplePosts}
+        total={2}
+        sort="publishedAt"
+        dir="asc"
+      />
+    );
+
+    const select = screen.getByLabelText('Sort by') as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      'publishedAt',
+      'impressions',
+      'engagement',
+      'likes',
+      'comments',
+      'shares',
+    ]);
+    expect(screen.getByRole('button', { name: 'Sort direction: Ascending' })).toBeTruthy();
   });
 
   it('opens post detail panel on row click', () => {
@@ -210,6 +359,25 @@ describe('PostsTab', () => {
     );
     const rows = document.querySelectorAll('tbody tr');
     fireEvent.click(rows[0]);
+    expect(screen.getByText('Post Detail')).toBeTruthy();
+  });
+
+  it('exposes a keyboard-focusable details action for every post', () => {
+    render(
+      <PostsTab {...baseProps} posts={samplePosts} total={2} />
+    );
+
+    const details = screen.getAllByRole('button', { name: /^View Post: / });
+    expect(details).toHaveLength(2);
+    expect(details[0].getAttribute('aria-label')).toBe(
+      'View Post: Hello world announcement post'
+    );
+    expect((details[0] as HTMLButtonElement).type).toBe('button');
+
+    details[0].focus();
+    expect(document.activeElement).toBe(details[0]);
+
+    fireEvent.click(details[0]);
     expect(screen.getByText('Post Detail')).toBeTruthy();
   });
 

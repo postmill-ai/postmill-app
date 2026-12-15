@@ -14,19 +14,6 @@ interface AiErrorDisplayProps {
   onDismiss?: () => void;
 }
 
-const ERROR_TYPE_MAP: Record<string, string> = {
-  'BudgetExceeded': 'ai_budget_exceeded_message',
-  'GuardrailViolation': 'ai_guardrail_violation_message',
-  'CapabilityNotAvailable': 'ai_capability_not_available_message',
-};
-
-const DEFAULT_MESSAGES: Record<string, string> = {
-  'ai_budget_exceeded_message': 'Your organization\'s AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers.',
-  'ai_guardrail_violation_message': 'This request was blocked by a content policy',
-  'ai_capability_not_available_message': 'Image generation isn\'t available on the current AI provider',
-  'ai_error_default': 'An AI error occurred',
-};
-
 export const AiErrorDisplay: FC<AiErrorDisplayProps> = ({ error, onDismiss }) => {
   const t = useT();
 
@@ -77,15 +64,31 @@ export const AiErrorDisplay: FC<AiErrorDisplayProps> = ({ error, onDismiss }) =>
     rawMessage = error.message;
   }
 
-  const translationKey = errorType && ERROR_TYPE_MAP[errorType]
-    ? ERROR_TYPE_MAP[errorType]
-    : undefined;
-
-  const displayedMessage = translationKey
-    ? t(translationKey, DEFAULT_MESSAGES[translationKey])
-    : rawMessage
+  // Each error type resolves through a literal `t()` call so the static i18n
+  // audit (tools/codegen/collect-i18n-keys.mjs) can see the keys. A key map
+  // indexed by a variable is invisible to the extractor and lets a missing
+  // catalog entry ship as a silent English fallback.
+  let displayedMessage: string;
+  if (errorType === 'BudgetExceeded') {
+    displayedMessage = t(
+      'ai_budget_exceeded_message',
+      "Your organization's AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers."
+    );
+  } else if (errorType === 'GuardrailViolation') {
+    displayedMessage = t(
+      'ai_guardrail_violation_message',
+      'This request was blocked by a content policy'
+    );
+  } else if (errorType === 'CapabilityNotAvailable') {
+    displayedMessage = t(
+      'ai_capability_not_available_message',
+      "Image generation isn't available on the current AI provider"
+    );
+  } else {
+    displayedMessage = rawMessage
       ? rawMessage
-      : t('ai_error_default', DEFAULT_MESSAGES['ai_error_default']);
+      : t('ai_error_default', 'An AI error occurred');
+  }
 
   return (
     <div className="flex items-start gap-[12px] bg-yellow-950/20 border border-yellow-700/30 text-yellow-200 rounded-[8px] px-[16px] py-[12px]">

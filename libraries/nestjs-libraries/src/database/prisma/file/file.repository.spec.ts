@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { extname, join } from 'path';
+import sharp from 'sharp';
 import { FileRepository } from './file.repository';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function makeModel() {
   return {
@@ -13,6 +20,9 @@ function makeModel() {
       delete: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
+    },
+    design: {
+      count: vi.fn(),
     },
     fileFolder: {
       findUnique: vi.fn(),
@@ -59,6 +69,37 @@ describe('FileRepository — getFileById', () => {
   });
 });
 
+describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
+  it('finds live page rows stamped with this design id', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', path: '/uploads/page-1.png' },
+      { id: 'file-2', path: '/uploads/page-2.png' },
+    ]);
+
+    const rows = await repo.findAiDesignerDeliveryPreviews('org-1', 'design-1');
+
+    expect(rows).toHaveLength(2);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  });
+});
+
 describe('FileRepository — metadata storage', () => {
   it('stores metadata as a JSON object, not a string', async () => {
     const { repo, model } = makeRepo();
@@ -78,6 +119,73 @@ describe('FileRepository — metadata storage', () => {
     expect(data.metadata).toEqual(expect.objectContaining({ fileSize: 1000 }));
     expect(typeof data.metadata).not.toBe('string');
   });
+
+  it('returns the stored media category so upload callers can spot videos', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'clip.mp4',
+      'https://cdn.example.com/clip.mp4',
+      'clip.mp4',
+      undefined,
+      1000,
+    );
+
+    const args = model.file.create.mock.calls[0][0];
+    expect(args.data.type).toBe('video');
+    expect(args.select.type).toBe(true);
+  });
+
+  it.each(['scan.tif', 'scan.tiff'])(
+    'stores the PNG conversion of %s as an image with PNG MIME and dimensions',
+    async (originalName) => {
+      const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-'));
+      const tiffPath = join(dir, originalName);
+      const pngName = originalName.replace(/\.tiff?$/i, '.png');
+      const pngPath = join(dir, pngName);
+      const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
+      try {
+        await sharp({
+          create: {
+            width: 37,
+            height: 21,
+            channels: 4,
+            background: { r: 10, g: 20, b: 30, alpha: 1 },
+          },
+        })
+          .tiff()
+          .toFile(tiffPath);
+        const png = await convertTiffToPng(await readFile(tiffPath));
+        await writeFile(pngPath, png.data);
+        vi.stubEnv('UPLOAD_DIRECTORY', dir);
+
+        const { repo, model } = makeRepo();
+        model.file.create.mockResolvedValue({ id: 'file-tiff' });
+
+        await repo.saveFile('org-1', pngName, pngPath, originalName);
+
+        const data = model.file.create.mock.calls[0][0].data;
+        expect(data.type).toBe('image');
+        expect(data.name).toBe(pngName);
+        expect(extname(data.path)).toBe('.png');
+        expect(data.metadata).toEqual(expect.objectContaining({
+          mimeType: 'image/png',
+          dimensions: { width: 37, height: 21 },
+        }));
+        expect((await readFile(pngPath)).subarray(0, 8)).toEqual(PNG_SIGNATURE);
+      } finally {
+        vi.unstubAllEnvs();
+        if (previousUploadDirectory === undefined) {
+          delete process.env.UPLOAD_DIRECTORY;
+        } else {
+          process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('stamps referenced expansion compositions as internal design assets', async () => {
     const { repo, model } = makeRepo();
@@ -109,6 +217,36 @@ describe('FileRepository — metadata storage', () => {
     const data = model.file.create.mock.calls[0][0].data;
     expect(data.metadata).toEqual(expect.objectContaining({
       source: 'pixabay', aiDesigner: 'reference',
+    }));
+  });
+
+  it('stores zero-based Designer page provenance', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.saveFile(
+      'org-1', 'page-one.png', 'https://cdn.example.com/page-one.png',
+      'page-one.png', undefined, 1000,
+      { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0 },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0,
+    }));
+  });
+
+  it('stores the source design name on Designer exports', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'design-export' });
+
+    await repo.saveFile(
+      'org-1', 'Summer Launch - Feed.png', 'https://cdn.example.com/uploads/feed.png',
+      'Summer Launch - Feed.png', undefined, 1000,
+      { source: 'designer', sourceDesignName: 'Summer Launch' },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      source: 'designer',
+      sourceDesignName: 'Summer Launch',
     }));
   });
 
@@ -178,16 +316,19 @@ describe('FileRepository — deleteFolder', () => {
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 
-  it('countFolderActiveContents counts live files and child folders', async () => {
+  it('countFolderActiveContents counts live files, designs, and child folders', async () => {
     const { repo, model } = makeRepo();
     model.file.count.mockResolvedValue(2);
+    model.design.count.mockResolvedValue(3);
     model.fileFolder.count.mockResolvedValue(1);
 
     const result = await repo.countFolderActiveContents('org-1', 'f1');
 
-    expect(result).toEqual({ files: 2, children: 1 });
-    // Soft-deleted files are excluded: a folder holding only trashed files
-    // counts as empty.
+    expect(result).toEqual({ files: 2, designs: 3, children: 1 });
+    // Soft-deleted files and designs are excluded.
+    expect(model.design.count).toHaveBeenCalledWith({
+      where: { folderId: 'f1', organizationId: 'org-1', deletedAt: null },
+    });
     expect(model.file.count).toHaveBeenCalledWith({
       where: {
         folderId: 'f1',
@@ -287,6 +428,7 @@ describe('FileRepository — type filter', () => {
       { type: 'other' },
     ]);
   });
+
 });
 
 describe('FileRepository — AI Designer intermediate visibility', () => {
@@ -377,7 +519,13 @@ describe('FileRepository — AI Designer intermediate visibility', () => {
       ],
     };
     expect(model.file.count).toHaveBeenCalledWith({ where });
-    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where,
+        // Tied timestamps fall back to id so offset pages stay stable.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      })
+    );
   });
 });
 
@@ -459,12 +607,17 @@ describe('FileRepository — design metadata backfill', () => {
     await repo.findDesignFilesForMetadataBackfill('org-1', 25, 'file-1');
 
     expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ organizationId: 'org-1', deletedAt: null }),
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        id: { gt: 'file-1' },
+      }),
       take: 25,
-      cursor: { id: 'file-1' },
-      skip: 1,
       orderBy: { id: 'asc' },
     }));
+    const call = model.file.findMany.mock.calls[0][0];
+    expect(call).not.toHaveProperty('cursor');
+    expect(call).not.toHaveProperty('skip');
   });
 
   it('updates metadata only for an active row in the same org', async () => {
@@ -493,6 +646,35 @@ describe('FileRepository — design metadata backfill', () => {
   });
 });
 
+describe('FileRepository — video thumbnail backfill', () => {
+  it('pages by the composite createdAt/id key so processed rows cannot skip the next one', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+    const cursor = { createdAt: new Date('2026-01-01T00:00:00.000Z'), id: 'file-1' };
+
+    await repo.findVideosWithoutThumbnail('org-1', 25, cursor);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        thumbnail: null,
+        AND: expect.arrayContaining([
+          {
+            OR: [
+              { createdAt: { gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ],
+          },
+        ]),
+      }),
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 25,
+    }));
+  });
+});
+
 describe('FileRepository — generated media type', () => {
   it('stores the bare category when a caller passes a MIME type', async () => {
     const { repo, model } = makeRepo();
@@ -518,5 +700,130 @@ describe('FileRepository — generated media type', () => {
     });
 
     expect(model.file.create.mock.calls[0][0].data.type).toBe('video');
+  });
+});
+
+
+describe('FileRepository — usage sorting', () => {
+  it('sorts recently used with unused files last and deterministic fallbacks', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles('org-1', 2, 'logo', 'folder-1', 'image', undefined, 'lastUsedAt', 'desc', 24);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [
+        { lastUsedAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ],
+      skip: 24,
+      take: 24,
+    }));
+  });
+
+  it('sorts most used before pagination with recency and ID tie-breakers', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(0);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.getFiles('org-1', 1, undefined, undefined, undefined, undefined, 'usageCount', 'desc', 24);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [
+        { usageCount: 'desc' },
+        { lastUsedAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'desc' },
+        { id: 'desc' },
+      ],
+    }));
+  });
+});
+
+describe('FileRepository — Designer export provenance', () => {
+  it('stores a complete provenance triple with existing metadata', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', 'launch.png', '/uploads/launch.png', 'launch.png', undefined, 1000,
+      { designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait' },
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      mimeType: 'image/png',
+      fileSize: 1000,
+      designId: 'design-1',
+      outputId: 'output-1',
+      formatId: 'ig-portrait',
+    }));
+  });
+
+  it('scopes sibling exports to the organization and design', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFiles('org-1', 'design-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: expect.arrayContaining([
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ]),
+      }),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: expect.objectContaining({ metadata: true, path: true }),
+    }));
+  });
+});
+
+describe('FileRepository — getFolderTree provider scoping (KAN-1435)', () => {
+  it('strips a provider row that belongs to another org', async () => {
+    const { repo, model } = makeRepo();
+    model.file.groupBy = vi.fn().mockResolvedValue([]);
+    model.fileFolder.findMany.mockResolvedValue([
+      {
+        id: 'own-folder',
+        name: 'Own',
+        parentId: null,
+        storageProviderId: 'own-provider',
+        storageProvider: {
+          id: 'own-provider',
+          organizationId: 'org-1',
+          type: 'CLOUDFLARE_R2',
+          name: 'My R2',
+        },
+        _count: { files: 0, children: 0 },
+      },
+      {
+        id: 'foreign-folder',
+        name: 'Foreign',
+        parentId: null,
+        storageProviderId: 'foreign-provider',
+        storageProvider: {
+          id: 'foreign-provider',
+          organizationId: 'org-2',
+          type: 'S3',
+          name: 'Someone else',
+        },
+        _count: { files: 0, children: 0 },
+      },
+    ]);
+
+    const tree = await repo.getFolderTree('org-1');
+    const own = tree.find((folder: any) => folder.id === 'own-folder');
+    const foreign = tree.find((folder: any) => folder.id === 'foreign-folder');
+
+    expect(own.storageProvider).toEqual({
+      id: 'own-provider',
+      type: 'CLOUDFLARE_R2',
+      name: 'My R2',
+    });
+    expect(own.storageProviderId).toBe('own-provider');
+    expect(foreign.storageProvider).toBeNull();
+    expect(foreign.storageProviderId).toBeNull();
   });
 });

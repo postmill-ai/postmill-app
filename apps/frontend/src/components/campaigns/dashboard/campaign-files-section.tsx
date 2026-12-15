@@ -10,7 +10,6 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useModals, areYouSure } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import dayjs from 'dayjs';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -22,6 +21,7 @@ import {
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useCampaignFiles } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 
 const formatDate = (d: string, format: string) => {
   try {
@@ -125,7 +125,7 @@ const FileTile: FC<{
         disabled={removing}
         onClick={onRemove}
         aria-label={t('remove_from_campaign', 'Remove from campaign')}
-        className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-red-500 transition-all disabled:opacity-40"
+        className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black hover:bg-red-500 transition-all disabled:opacity-40"
       >
         ×
       </button>
@@ -145,7 +145,7 @@ export const CampaignFilesSection: FC<{
   const toaster = useToaster();
   const modal = useModals();
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const { data: files, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
+  const { data: files, error, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
 
   const { data: integrations } = useSWR<Integrations[]>(
     '/integrations/list',
@@ -194,6 +194,7 @@ export const CampaignFilesSection: FC<{
         ),
         approveLabel: t('remove', 'Remove'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!ok) return;
       modal.closeAll(); // close the preview
@@ -221,7 +222,6 @@ export const CampaignFilesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              date={newDayjs()}
               integrations={integrations || []}
               allIntegrations={integrations || []}
               onlyValues={[
@@ -269,6 +269,9 @@ export const CampaignFilesSection: FC<{
     title: t('add_files_to_campaign', 'Add files to campaign'),
     multiple: true,
     requireFile: true,
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_campaign', 'Add to campaign')
+      : t('add_to_campaign_count', 'Add {{count}} to campaign', { count }),
     onConfirm: async (items) => {
       const ids = items.map((i) => i.fileId).filter(Boolean) as string[];
       if (ids.length === 0) return;
@@ -295,6 +298,7 @@ export const CampaignFilesSection: FC<{
         );
       }
       refresh();
+      return ids.filter((_, index) => results[index]);
     },
   });
 
@@ -319,6 +323,11 @@ export const CampaignFilesSection: FC<{
         <div className="text-[13px] text-newTableText text-center py-[24px]">
           {t('loading', 'Loading')}
         </div>
+      ) : error && !files ? (
+        <ErrorState
+          title={t('failed_to_load_campaign_files', 'Failed to load campaign files')}
+          onRetry={() => mutateFiles()}
+        />
       ) : count === 0 ? (
         <div className="text-[13px] text-newTableText text-center py-[24px]">
           {t('no_tagged_files', 'No files yet. Click Add files to attach files to this campaign.')}

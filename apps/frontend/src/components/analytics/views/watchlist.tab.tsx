@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useMemo, useState } from 'react';
+import { FC, useCallback, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -9,10 +9,16 @@ import { TabSkeleton, ErrorState, EmptyState } from '../kit/states';
 import { LineChart } from '../charts/line.chart';
 import { useWatchlistSeries } from '../hooks/useWatchlistSeries';
 import { CHART_PALETTE } from '../kit/palette';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
+import { UserIcon } from '@postmill-ai/frontend/components/ui/icons';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { createFetchError } from '../utils';
 
 interface WatchedAccount {
   id: string;
   provider: string;
+  providerName?: string;
   handle: string;
   displayName: string | null;
   enabled: boolean;
@@ -24,21 +30,32 @@ interface WatchedAccount {
 // One hook per resource (repo SWR convention) — the org's watched accounts.
 const useWatchlist = () => {
   const fetch = useFetch();
-  return useSWR<WatchedAccount[]>('/public/v1/analytics/watchlist', (url: string) =>
-    fetch(url).then((r: Response) => r.json()),
-  );
+  return useSWR<WatchedAccount[]>('/public/v1/analytics/watchlist', async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) throw createFetchError('watchlist_error', 'Failed to load watchlist');
+    return res.json();
+  });
 };
 
 // 6.3 — competitor overlay: your channels' metric vs a watched account's, own
 // solid + watched dashed (kit palette). Empty series → EmptyState.
 const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) => {
   const t = useT();
-  const { data, isLoading } = useWatchlistSeries(id, 'followers');
+  const { data, error, isLoading, mutate } = useWatchlistSeries(id, 'followers');
 
   const own = useMemo(() => data?.own || [], [data]);
   const watched = useMemo(() => data?.watched || [], [data]);
 
   if (isLoading) return <TabSkeleton variant="chart" />;
+
+  if (error) {
+    return (
+      <ErrorState
+        title={t('watchlist_series_fetch_failed', 'Failed to load watchlist series')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
 
   if (!own.length && !watched.length) {
     return (
@@ -73,6 +90,8 @@ const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) =>
         <LineChart
           series={own}
           comparisonSeries={watched}
+          seriesLabel={t('watchlist_you', 'You')}
+          comparisonLabel={name}
           color={CHART_PALETTE[0]}
           comparisonColor={CHART_PALETTE[3]}
           height={280}
@@ -86,15 +105,23 @@ export const WatchlistTab: FC = () => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('analytics', 'update');
+  const handleInputRef = useRef<HTMLInputElement>(null);
   const [provider, setProvider] = useState('x');
   const [handle, setHandle] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [growthAccount, setGrowthAccount] = useState<{ id: string; name: string } | null>(null);
 
   const { data: accounts, error } = useWatchlist();
+  const accountList = accounts === undefined
+    ? undefined
+    : Array.isArray(accounts)
+      ? accounts
+      : [];
 
   const addAccount = useCallback(async () => {
-    if (!handle.trim()) return;
+    if (!canUpdate || !handle.trim()) return;
     const res = await fetch('/public/v1/analytics/watchlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -112,10 +139,11 @@ export const WatchlistTab: FC = () => {
     setHandle('');
     setDisplayName('');
     mutate('/public/v1/analytics/watchlist');
-  }, [provider, handle, displayName, fetch, toaster, t]);
+  }, [provider, handle, displayName, fetch, toaster, t, canUpdate]);
 
   const toggleEnabled = useCallback(
     async (id: string, enabled: boolean) => {
+      if (!canUpdate) return;
       const res = await fetch(`/public/v1/analytics/watchlist/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -127,11 +155,12 @@ export const WatchlistTab: FC = () => {
       }
       mutate('/public/v1/analytics/watchlist');
     },
-    [fetch, toaster, t],
+    [fetch, toaster, t, canUpdate],
   );
 
   const removeAccount = useCallback(
     async (id: string) => {
+      if (!canUpdate) return;
       const res = await fetch(`/public/v1/analytics/watchlist/${id}`, {
         method: 'DELETE',
       });
@@ -141,7 +170,7 @@ export const WatchlistTab: FC = () => {
       }
       mutate('/public/v1/analytics/watchlist');
     },
-    [fetch, toaster, t],
+    [fetch, toaster, t, canUpdate],
   );
 
   return (
@@ -156,6 +185,7 @@ export const WatchlistTab: FC = () => {
         )}
       </p>
 
+      {canUpdate && (
       <div className="flex gap-[8px] items-end mobile:flex-col mobile:items-stretch">
         <div className="flex flex-col gap-[4px]">
           <label className="text-[12px] text-newTableText">
@@ -166,7 +196,7 @@ export const WatchlistTab: FC = () => {
             onChange={(e) => setProvider(e.target.value)}
             className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
           >
-            <option value="x">X/Twitter</option>
+            <option value="x">X</option>
             <option value="instagram">Instagram</option>
             <option value="tiktok">TikTok</option>
             <option value="youtube">YouTube</option>
@@ -177,6 +207,7 @@ export const WatchlistTab: FC = () => {
             {t('handle', 'Handle / Username')}
           </label>
           <input
+            ref={handleInputRef}
             type="text"
             value={handle}
             onChange={(e) => setHandle(e.target.value)}
@@ -203,35 +234,44 @@ export const WatchlistTab: FC = () => {
           {t('add', 'Add')}
         </button>
       </div>
+      )}
 
       {error && (
         <ErrorState title={t('watchlist_error', 'Failed to load watchlist')} />
       )}
 
-      {!accounts && !error && <TabSkeleton variant="list" />}
+      {!accountList && !error && <TabSkeleton variant="list" />}
 
-      {accounts && accounts.length === 0 && (
-        <div className="text-[13px] text-newTableText">
-          {t('watchlist_empty', 'No watched accounts yet. Add one above.')}
-        </div>
+      {accountList && accountList.length === 0 && (
+        <EmptyState
+          icon={<UserIcon />}
+          title={t('watchlist_empty_title', 'No watched accounts yet')}
+          description={t('watchlist_desc', 'Track public accounts and pages from supported platforms.')}
+          action={
+            <EmptyStateAction
+              permission={['analytics', 'update']}
+              onClick={() => handleInputRef.current?.focus()}
+            >
+              {t('add_first_watched_account', 'Add your first account')}
+            </EmptyStateAction>
+          }
+        />
       )}
 
-      {accounts && accounts.length > 0 && (
+      {accountList && accountList.length > 0 && (
         <div className="flex flex-col gap-[8px]">
-          {accounts.map((account) => (
+          {accountList.map((account) => (
             <div
               key={account.id}
               className="flex items-center justify-between gap-[8px] flex-wrap p-[12px] bg-newBgColor border border-newTableBorder rounded-[8px]"
             >
               <div className="flex items-center gap-[12px] flex-wrap">
-                <div>
-                  <span className="text-[14px] font-medium">
-                    {account.displayName || account.handle}
-                  </span>
-                  <span className="text-[12px] text-newTableText ml-[8px]">
-                    {account.provider}
-                  </span>
-                </div>
+                <ChannelIdentity
+                  identifier={account.provider}
+                  providerName={account.providerName}
+                  accountName={account.displayName || account.handle}
+                  size={28}
+                />
                 {account.lastError && (
                   <span className="text-[11px] text-amber-600" title={account.lastError}>
                     {t('error', 'Error')}
@@ -262,6 +302,7 @@ export const WatchlistTab: FC = () => {
                 >
                   {t('watchlist_growth', 'Growth')}
                 </button>
+                {canUpdate && (
                 <button
                   type="button"
                   onClick={() => toggleEnabled(account.id, account.enabled)}
@@ -275,6 +316,8 @@ export const WatchlistTab: FC = () => {
                     ? t('enabled', 'Enabled')
                     : t('disabled', 'Disabled')}
                 </button>
+                )}
+                {canUpdate && (
                 <button
                   type="button"
                   onClick={() => removeAccount(account.id)}
@@ -282,6 +325,7 @@ export const WatchlistTab: FC = () => {
                 >
                   {t('remove', 'Remove')}
                 </button>
+                )}
               </div>
             </div>
           ))}

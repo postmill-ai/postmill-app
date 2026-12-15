@@ -166,7 +166,7 @@ count. Without this, OAuth fails with **"Insufficient Developer Role"** (or
 Note: this adapter enforces that `FRONTEND_URL` is a public HTTPS origin —
 private/loopback origins are rejected for OAuth redirects.
 
-## X (Twitter)
+## X
 
 1. Open the [X Developer Portal](https://developer.x.com/en/portal/dashboard)
    and create a project + app (or pick an existing one).
@@ -281,6 +281,11 @@ their channel or group (as an admin so it can post), then posts the
 the message up from the bot's updates, links that chat to the tenant's channel,
 and — when the bot has admin rights with message-delete permission — deletes
 the `/connect` message and its own confirmation.
+
+> Chat apps (Settings → Comms) use a **different, dedicated bot** via
+> `TELEGRAM_COMMS_TOKEN`. A bot can serve either a webhook or `getUpdates`, not
+> both, so reusing this posting bot for comms would break channel connect and
+> comment sync. See [Platform Comms Apps → Telegram](./platform-comms-apps.md#telegram).
 
 ## LINE
 
@@ -560,7 +565,8 @@ PINTEREST_CLIENT_SECRET: '<your-app-secret>'
    **create app** — choose type **web app**.
 2. Set the redirect URI to
    `https://<your-domain>/integrations/social/reddit`. The app requests the
-   scopes `read`, `identity`, `submit`, `flair`.
+   scopes `read`, `identity`, `submit`, `flair`, `edit`. `edit` lets Postmill delete
+   published posts from Reddit.
 3. Copy the client ID (shown under the app name) and the secret:
 
 ```yaml
@@ -600,8 +606,9 @@ from the Facebook Pages credentials.
 1. Open [Meta for Developers → My Apps](https://developers.facebook.com/apps)
    and create an app (or reuse an existing one).
 2. Add the **Threads API** use case and the permissions `threads_basic`,
-   `threads_content_publish`, `threads_manage_replies`,
-   `threads_manage_insights`.
+   `threads_content_publish`, `threads_delete`, `threads_manage_replies`,
+   `threads_manage_insights`. `threads_delete` lets Postmill delete published
+   posts from Threads.
 3. Add the OAuth redirect URI
    `https://<your-domain>/integrations/social/threads`, and under the Threads
    use case settings the **Deauthorize** / **Data Deletion** callback URLs
@@ -765,4 +772,4 @@ steps), **PeerTube**, **Skool**, **Hashnode**, **Medium**, **WordPress**,
 - [Configuration](./configuration.md#channel-oauth-apps-platform-click-connect) — the full env var table
 - [OAuth / SSO](./oauth-sso.md) — login providers, callback routing, registration policy
 
-> Verified against v1.6.0
+> Verified against v1.7.0

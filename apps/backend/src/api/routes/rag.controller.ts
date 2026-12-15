@@ -226,8 +226,6 @@ export class RagController {
       embeddingDimension: rag.embeddingDimension || 1536,
       chunkSize: rag.chunkSize || 500,
       chunkOverlap: rag.chunkOverlap || 100,
-      autoIndex: !!rag.autoIndex,
-      autoIndexSources: Array.isArray(rag.autoIndexSources) ? rag.autoIndexSources : [],
     };
   }
 
@@ -269,8 +267,6 @@ export class RagController {
       embeddingDimension?: number;
       chunkSize?: number;
       chunkOverlap?: number;
-      autoIndex?: boolean;
-      autoIndexSources?: string[];
     },
   ) {
     this._assertSuperAdmin(user);
@@ -300,15 +296,14 @@ export class RagController {
     if (body.embeddingDimension !== undefined) rag.embeddingDimension = body.embeddingDimension;
     if (body.chunkSize !== undefined) rag.chunkSize = body.chunkSize;
     if (body.chunkOverlap !== undefined) rag.chunkOverlap = body.chunkOverlap;
-    if (body.autoIndex !== undefined) rag.autoIndex = body.autoIndex;
-    if (body.autoIndexSources !== undefined) rag.autoIndexSources = body.autoIndexSources;
 
     // Secrets are merged into the encrypted secretSettings blob — only overwrite a
     // secret when a new value is supplied (the form omits unchanged secrets).
+    // An explicit empty string clears a previously stored secret.
     const secret: Record<string, any> = { ...((settings as any)?.secretSettings || {}) };
-    if (body.qdrantApiKey) secret.qdrantApiKey = body.qdrantApiKey;
-    if (body.pgUrl) secret.pgUrl = body.pgUrl;
-    if (body.pineconeApiKey) secret.pineconeApiKey = body.pineconeApiKey;
+    if (body.qdrantApiKey !== undefined) secret.qdrantApiKey = body.qdrantApiKey;
+    if (body.pgUrl !== undefined) secret.pgUrl = body.pgUrl;
+    if (body.pineconeApiKey !== undefined) secret.pineconeApiKey = body.pineconeApiKey;
 
     await this._aiSettingsService.upsertSystemSettings({
       ragSettings: rag,
@@ -330,12 +325,12 @@ export class RagController {
     body: {
       vectorStore: string;
       qdrantUrl?: string;
-      qdrantApiKey?: string;
+      qdrantApiKey?: string | null;
       qdrantCollection?: string;
       distance?: string;
-      pgUrl?: string;
+      pgUrl?: string | null;
       pgTable?: string;
-      pineconeApiKey?: string;
+      pineconeApiKey?: string | null;
       pineconeIndex?: string;
       pineconeHost?: string;
       embeddingDimension?: number;
@@ -348,7 +343,8 @@ export class RagController {
       );
     }
 
-    // Fall back to stored (encrypted) secrets when the form omits an unchanged one.
+    // Fall back to stored (encrypted) secrets only when the form omits a secret.
+    // An explicit empty string or null means "test with no secret", so pass it through.
     const settings = await this._aiSettingsManager.getSettings();
     const secret = (settings as any)?.secretSettings || {};
 
@@ -356,12 +352,14 @@ export class RagController {
       enabled: true,
       vectorStore: body.vectorStore as RagSettings['vectorStore'],
       qdrantUrl: body.qdrantUrl,
-      qdrantApiKey: body.qdrantApiKey || secret.qdrantApiKey,
+      qdrantApiKey:
+        body.qdrantApiKey !== undefined ? body.qdrantApiKey ?? '' : secret.qdrantApiKey,
       qdrantCollection: body.qdrantCollection,
       distance: body.distance as RagSettings['distance'],
-      pgUrl: body.pgUrl || secret.pgUrl,
+      pgUrl: body.pgUrl !== undefined ? body.pgUrl ?? '' : secret.pgUrl,
       pgTable: body.pgTable,
-      pineconeApiKey: body.pineconeApiKey || secret.pineconeApiKey,
+      pineconeApiKey:
+        body.pineconeApiKey !== undefined ? body.pineconeApiKey ?? '' : secret.pineconeApiKey,
       pineconeIndex: body.pineconeIndex,
       pineconeHost: body.pineconeHost,
       embeddingDimension: body.embeddingDimension,

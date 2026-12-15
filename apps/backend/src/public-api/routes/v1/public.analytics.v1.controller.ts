@@ -16,7 +16,7 @@ import { Throttle } from '@nestjs/throttler';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { Organization } from '@prisma/client';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { AnalyticsService, BestTimeEntry } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { AnalyticsShareService } from '@postmill-ai/nestjs-libraries/analytics/analytics-share.service';
 import {
@@ -31,6 +31,7 @@ import {
   AnalyticsShareDto,
 } from '@postmill-ai/nestjs-libraries/dtos/analytics/alert-rule.dto';
 import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { isMetricGroup } from '@postmill-ai/nestjs-libraries/analytics/analytics-groups';
 import { Response } from 'express';
 import dayjs from 'dayjs';
 import { WatchlistService } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.service';
@@ -83,6 +84,15 @@ export function parseCompare(compare?: string): boolean {
   return compare?.toLowerCase() === 'true';
 }
 
+function parseShortLinkDateRange(fromStr?: string, toStr?: string) {
+  const from = fromStr ?? dayjs().subtract(30, 'day').toISOString();
+  const to = toStr ?? dayjs().toISOString();
+  validateDateRange(from, to);
+  validateToGteFrom(from, to);
+  validateWindowCap(from, to);
+  return { from: new Date(from), to: new Date(to) };
+}
+
 export interface BestTimeResponse {
   heatmap: BestTimeEntry[];
   bestSlots: { day: number; hour: number; avgEngagement: number }[];
@@ -110,6 +120,7 @@ export class AddWatchlistDto {
 // entitlement + CSRF); API-key/OAuth callers get throttled, ungated read
 // parity (see the guards' authSource handling).
 @ApiTags('Analytics')
+@RequirePermission('analytics', 'read')
 @Controller('/public/v1/analytics')
 // Public-surface default: 60 reads/min per route per org (the pre-unification
 // public analytics routes carried the same). The refresh route below overrides
@@ -209,7 +220,10 @@ export class PublicAnalyticsV1Controller {
       query.dir || 'desc',
       parsePage(query.page),
       parseLimit(query.limit),
-      { campaignIds: parseCampaigns(query.campaigns) }
+      {
+        campaignIds: parseCampaigns(query.campaigns),
+        ...(query.tz ? { timezone: query.tz } : {}),
+      }
     );
   }
 
@@ -253,8 +267,8 @@ export class PublicAnalyticsV1Controller {
     if (!date || !dayjs(date).isValid()) {
       throw new BadRequestException('date must be a valid date');
     }
-    if (!isKnownMetric(metric)) {
-      throw new BadRequestException('metric must be a known metric');
+    if (!isKnownMetric(metric) && !isMetricGroup(metric)) {
+      throw new BadRequestException('metric must be a known metric or metric group');
     }
     return this._analyticsService.getDayDetail(
       org,
@@ -303,8 +317,9 @@ export class PublicAnalyticsV1Controller {
   @Get('/recommendations')
   async getRecommendations(
     @GetOrgFromRequest() org: Organization,
+    @Query('tz') tz?: string,
   ) {
-    return this._analyticsService.getRecommendations(org);
+    return this._analyticsService.getRecommendations(org, tz);
   }
 
   // ── 6.6: data-health panel ──
@@ -347,7 +362,15 @@ export class PublicAnalyticsV1Controller {
     validateToGteFrom(query.from, query.to);
     validateWindowCap(query.from, query.to);
 
-    return this._analyticsService.narrate(org, query.from, query.to);
+    // Narration must describe the same scope as the Overview it was opened
+    // from: the date window plus the active channel/campaign filters.
+    return this._analyticsService.narrate(
+      org,
+      query.from,
+      query.to,
+      parseIntegrations(query.integrations),
+      { campaignIds: parseCampaigns(query.campaigns) }
+    );
   }
 
   @Get('/export')
@@ -387,6 +410,7 @@ export class PublicAnalyticsV1Controller {
   // ── Anomaly alerts (Phase 4) ──
 
   @Get('/anomalies')
+  @ApiOkResponse({ schema: { type: 'array', items: { type: 'object' } } })
   async listAnomalies(
     @GetOrgFromRequest() org: Organization,
     @Query('limit') limit?: string,
@@ -552,9 +576,7 @@ export class PublicAnalyticsV1Controller {
     @Query('from') fromStr?: string,
     @Query('to') toStr?: string,
   ) {
-    const from = fromStr ? new Date(fromStr) : dayjs().subtract(30, 'day').toDate();
-    const to = toStr ? new Date(toStr) : dayjs().toDate();
-
+    const { from, to } = parseShortLinkDateRange(fromStr, toStr);
     return this._analyticsService.getShortLinks(org.id, from, to);
   }
 
@@ -564,9 +586,7 @@ export class PublicAnalyticsV1Controller {
     @Query('from') fromStr?: string,
     @Query('to') toStr?: string,
   ) {
-    const from = fromStr ? new Date(fromStr) : dayjs().subtract(30, 'day').toDate();
-    const to = toStr ? new Date(toStr) : dayjs().toDate();
-
+    const { from, to } = parseShortLinkDateRange(fromStr, toStr);
     return this._analyticsService.getShortLinkTimeseries(org.id, from, to);
   }
 }

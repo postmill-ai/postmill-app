@@ -1,7 +1,10 @@
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { CampaignEntityType, State } from '@prisma/client';
+import { CampaignEntityType, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 @Injectable()
 export class CampaignsRepository {
@@ -16,6 +19,7 @@ export class CampaignsRepository {
       take,
       skip,
       include: {
+        brand: { select: { id: true, name: true } },
         _count: { select: { posts: true } },
         // Distinct channels the campaign publishes to — lets the analytics
         // campaign filter scope by channel without an extra request per campaign.
@@ -27,7 +31,10 @@ export class CampaignsRepository {
   findById(id: string, organizationId: string) {
     return this._prisma.campaign.findFirst({
       where: { id, organizationId, deletedAt: null },
-      include: { _count: { select: { posts: true } } },
+      include: {
+        brand: { select: { id: true, name: true } },
+        _count: { select: { posts: true } },
+      },
     });
   }
 
@@ -61,13 +68,20 @@ export class CampaignsRepository {
     startDate?: Date;
     endDate?: Date;
     createdById?: string;
+    brandId?: string;
     goals?: any;
     utmEnabled?: boolean;
     client?: string;
     project?: string;
     tags?: any;
   }) {
-    return this._prisma.campaign.create({ data });
+    return this._prisma.campaign.create({
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+      },
+    });
   }
 
   update(
@@ -75,11 +89,12 @@ export class CampaignsRepository {
     organizationId: string,
     data: {
       name?: string;
-      color?: string;
-      description?: string;
-      startDate?: Date;
-      endDate?: Date;
+      color?: string | null;
+      description?: string | null;
+      startDate?: Date | null;
+      endDate?: Date | null;
       archived?: boolean;
+      brandId?: string | null;
       goals?: any;
       shareToken?: string;
       shareEnabled?: boolean;
@@ -89,7 +104,14 @@ export class CampaignsRepository {
       tags?: any;
     },
   ) {
-    return this._prisma.campaign.update({ where: { id, organizationId }, data });
+    return this._prisma.campaign.update({
+      where: { id, organizationId },
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+      },
+    });
   }
 
   countCreatedBy(organizationId: string, userId: string) {
@@ -161,6 +183,24 @@ export class CampaignsRepository {
     }, {} as Record<string, number>);
   }
 
+  getPublishedPostCount(
+    id: string,
+    organizationId: string,
+    from: Date,
+    to: Date,
+  ) {
+    return this._prisma.post.count({
+      where: {
+        campaignId: id,
+        organizationId,
+        state: State.PUBLISHED,
+        publishDate: { gte: from, lte: to },
+        deletedAt: null,
+        parentPostId: null,
+      },
+    });
+  }
+
   async getUpcomingQueuePosts(id: string, organizationId: string, limit = 5) {
     return this._prisma.post.findMany({
       where: {
@@ -197,7 +237,12 @@ export class CampaignsRepository {
     });
   }
 
-  async getCampaignClickTotal(id: string, organizationId: string): Promise<number> {
+  async getCampaignClickTotal(
+    id: string,
+    organizationId: string,
+    from?: Date,
+    to?: Date,
+  ): Promise<number> {
     // ShortLink stores postId without a Prisma relation, so resolve ids in two
     // indexed steps rather than loading all org short links into memory.
     const campaignPosts = await this._prisma.post.findMany({
@@ -224,6 +269,7 @@ export class CampaignsRepository {
       where: {
         organizationId,
         shortLinkId: { in: links.map((l) => l.id) },
+        ...(from && to ? { date: { gte: from, lte: to } } : {}),
       },
       _sum: { clicks: true },
     });
@@ -231,18 +277,22 @@ export class CampaignsRepository {
   }
 
   findActiveCampaigns(organizationId: string, limit: number) {
-    const now = dayjs.utc().toDate();
+    // Campaign end dates are stored as midnight UTC of the last day, so keep
+    // campaigns active through that whole day instead of dropping them at 00:00.
+    const startOfToday = dayjs.utc().startOf('day').toDate();
     return this._prisma.campaign.findMany({
       where: {
         organizationId,
         deletedAt: null,
-        OR: [{ endDate: null }, { endDate: { gte: now } }],
+        archived: false,
+        OR: [{ endDate: null }, { endDate: { gte: startOfToday } }],
       },
       orderBy: { createdAt: 'desc' },
       take: limit,
       select: {
         id: true,
         name: true,
+        startDate: true,
         endDate: true,
         goals: true,
       },
@@ -260,6 +310,7 @@ export class CampaignsRepository {
       select: {
         id: true,
         campaignId: true,
+        integrationId: true,
         state: true,
         lastViews: true,
         lastLikes: true,

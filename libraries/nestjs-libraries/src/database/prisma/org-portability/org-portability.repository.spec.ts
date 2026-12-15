@@ -165,6 +165,44 @@ describe('OrgImportRepository completion', () => {
   });
 });
 
+describe('OrgPortabilityRepository import role resolution', () => {
+  const makeRepository = (memberships: number) => {
+    const count = vi.fn(async () => memberships);
+    return {
+      repository: new OrgPortabilityRepository({ userOrganization: { count } } as any),
+      count,
+    };
+  };
+
+  it('accepts an organization owner or admin membership', async () => {
+    const { repository, count } = makeRepository(1);
+    await expect(repository.isOwnerOrAdmin('org-1', 'owner-or-admin-1')).resolves.toBe(true);
+    expect(count).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        userId: 'owner-or-admin-1',
+        disabled: false,
+        roleRef: { key: { in: ['owner', 'admin'] }, isSystem: true },
+      },
+    });
+  });
+
+  it('rejects a non-owner, non-admin member', async () => {
+    const { repository } = makeRepository(0);
+    await expect(repository.isOwnerOrAdmin('org-1', 'member-1')).resolves.toBe(false);
+  });
+
+  it('rejects a platform super admin without an owner/admin membership', async () => {
+    const { repository } = makeRepository(0);
+    await expect(repository.isOwnerOrAdmin('org-1', 'super-admin-1')).resolves.toBe(false);
+  });
+
+  it('keeps export ownership actual-owner-only', async () => {
+    const { repository } = makeRepository(0);
+    await expect(repository.isOwner('org-1', 'admin-1')).resolves.toBe(false);
+  });
+});
+
 describe('OrgPortabilityRepository template-store artifacts', () => {
   it('excludes submission renders from organization export File rows and assets', async () => {
     const findMany = vi.fn(async () => []);
@@ -183,5 +221,48 @@ describe('OrgPortabilityRepository template-store artifacts', () => {
       },
       orderBy: { id: 'asc' },
     });
+  });
+
+  it('exports the same File rows as the asset inventory', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({ file: { findMany } } as any);
+    await repository.modelBatch('file', 'org-1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [{
+          OR: [
+            { metadata: { path: ['internal'], equals: expect.anything() } },
+            { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+          ],
+        }],
+      },
+    }));
+  });
+
+  it('omits usage events whose File is excluded from the archive', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      fileUsageEvent: { findMany },
+    } as any);
+    await repository.modelBatch('fileUsageEvent', 'org-1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        file: {
+          is: {
+            organizationId: 'org-1',
+            deletedAt: null,
+            AND: [{
+              OR: [
+                { metadata: { path: ['internal'], equals: expect.anything() } },
+                { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+              ],
+            }],
+          },
+        },
+      },
+    }));
   });
 });

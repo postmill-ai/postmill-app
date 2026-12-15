@@ -8,7 +8,10 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { LinkedinProvider } from '@postmill-ai/provider-kernel';
+import {
+  LINKEDIN_API_VERSION,
+  LinkedinProvider,
+} from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
@@ -174,7 +177,7 @@ export class LinkedinPageProvider
           headers: {
             Authorization: `Bearer ${accessToken}`,
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
           },
         }
       )
@@ -342,7 +345,7 @@ export class LinkedinPageProvider
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'Linkedin-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         }
@@ -357,7 +360,7 @@ export class LinkedinPageProvider
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'Linkedin-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         }
@@ -372,7 +375,7 @@ export class LinkedinPageProvider
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'Linkedin-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         }
@@ -419,12 +422,35 @@ export class LinkedinPageProvider
           });
 
           all['Engagement'].push({
-            total: current?.totalShareStatistics.engagement,
+            // LinkedIn's `engagement` field is a 0..1 rate
+            // ((clicks + likes + comments + shares) / impressions), not a
+            // count. Derive the count from its documented numerator so the
+            // canonical `engagement` metric stays additive across channels.
+            total:
+              (current?.totalShareStatistics.clickCount || 0) +
+              (current?.totalShareStatistics.likeCount || 0) +
+              (current?.totalShareStatistics.commentCount || 0) +
+              (current?.totalShareStatistics.shareCount || 0),
             date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
           });
 
           all['Comments'].push({
             total: current?.totalShareStatistics.commentCount,
+            date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
+          });
+
+          all['Impressions'].push({
+            total: current?.totalShareStatistics.impressionCount,
+            date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
+          });
+
+          all['Unique Impressions'].push({
+            total: current?.totalShareStatistics.uniqueImpressionsCount,
+            date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
+          });
+
+          all['Likes'].push({
+            total: current?.totalShareStatistics.likeCount,
             date: dayjs(current.timeRange.start).format('YYYY-MM-DD'),
           });
         }
@@ -437,6 +463,9 @@ export class LinkedinPageProvider
         Shares: [] as any[],
         Engagement: [] as any[],
         Comments: [] as any[],
+        Impressions: [] as any[],
+        'Unique Impressions': [] as any[],
+        Likes: [] as any[],
         'Organic Followers': [] as any[],
         'Paid Followers': [] as any[],
       }
@@ -445,7 +474,13 @@ export class LinkedinPageProvider
     return Object.keys(analytics).map((key) => ({
       label: key,
       data: analytics[
-        key as 'Page Views' | 'Organic Followers' | 'Paid Followers'
+        key as
+          | 'Page Views'
+          | 'Organic Followers'
+          | 'Paid Followers'
+          | 'Impressions'
+          | 'Unique Impressions'
+          | 'Likes'
       ],
     }));
   }
@@ -469,7 +504,7 @@ export class LinkedinPageProvider
         await this.fetch(shareStatsUrl, {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         })
@@ -485,7 +520,7 @@ export class LinkedinPageProvider
         await this.fetch(socialActionsUrl, {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         })
@@ -531,7 +566,13 @@ export class LinkedinPageProvider
           });
 
           all['Engagement'].push({
-            total: current.totalShareStatistics.engagement || 0,
+            // The provider's `engagement` is a rate; persist the count
+            // numerator instead (see the channel-level comment).
+            total:
+              (current.totalShareStatistics.clickCount || 0) +
+              (current.totalShareStatistics.likeCount || 0) +
+              (current.totalShareStatistics.commentCount || 0) +
+              (current.totalShareStatistics.shareCount || 0),
             date: dateStr,
           });
         }
@@ -579,7 +620,7 @@ export class LinkedinPageProvider
     identifier: 'linkedin-page-autoRepostPost',
     title: 'Auto Repost Posts',
     description:
-      'When a post reached a certain number of likes, repost it to increase engagement (1 week old posts)',
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -607,7 +648,7 @@ export class LinkedinPageProvider
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${integration.token}`,
           },
         }
@@ -636,7 +677,7 @@ export class LinkedinPageProvider
         headers: {
           'X-Restli-Protocol-Version': '2.0.0',
           'Content-Type': 'application/json',
-          'LinkedIn-Version': '202601',
+          'LinkedIn-Version': LINKEDIN_API_VERSION,
           Authorization: `Bearer ${integration.token}`,
         },
       });
@@ -650,7 +691,7 @@ export class LinkedinPageProvider
     identifier: 'linkedin-page-autoPlugPost',
     title: 'Auto plug post',
     description:
-      'When a post reached a certain number of likes, add another post to it so you followers get a notification about your promotion',
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -658,7 +699,7 @@ export class LinkedinPageProvider
         name: 'likesAmount',
         type: 'number',
         placeholder: 'Amount of likes',
-        description: 'The amount of likes to trigger the repost',
+        description: 'The amount of likes to trigger the plug',
         validation: /^\d+$/,
       },
       {
@@ -685,7 +726,7 @@ export class LinkedinPageProvider
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${integration.token}`,
           },
         }

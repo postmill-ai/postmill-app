@@ -81,6 +81,12 @@ vi.mock('../use-media-picker', () => ({
   useMediaPicker: () => ({ open: vi.fn(), openWith: vi.fn(), element: null }),
 }));
 vi.mock('./canvas', () => ({ DesignerCanvas: () => null }));
+// Autosave previews are a separate pipeline (covered by autosave specs); keep
+// this spec's debounce timing deterministic instead of rendering a canvas.
+vi.mock('./output-thumbnail', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./output-thumbnail')>()),
+  renderDesignLibraryPreview: vi.fn(async () => undefined),
+}));
 vi.mock('./video-timeline', () => ({ VideoTimeline: () => null }));
 vi.mock('./selection-toolbar', () => ({ SelectionToolbar: () => null }));
 vi.mock('./collaboration-cursors', () => ({ CollaborationCursors: () => null }));
@@ -151,7 +157,7 @@ const renderDesigner = (showStart = false) =>
     </SWRConfig>
   );
 
-describe('Designer app-root modals', () => {
+describe('Designer app-root behavior', () => {
   beforeEach(() => {
     mocks.fetch.mockImplementation(async (url: string) => {
       const body = url.startsWith('/media/design-templates?')
@@ -174,6 +180,64 @@ describe('Designer app-root modals', () => {
     mocks.store = null;
     mocks.closeAll = null;
     mocks.kebabItems = [];
+  });
+
+  it('keeps a pending autosave across an unrelated re-render', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderDesigner();
+      const store = mocks.store!;
+      act(() => {
+        store.getState().loadDesign(
+          store.getState().doc,
+          'design-autosave',
+          'Pending save',
+          null,
+          null,
+          { updatedAt: '2026-12-10T12:00:00.000Z' }
+        );
+        store.getState().addElement({
+          id: '',
+          type: 'text',
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 30,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          hidden: false,
+          text: 'Pending edit',
+        });
+      });
+
+      // A state-only re-render replaces the `useModals()` object. The autosave
+      // instance and its debounce subscription must survive it.
+      view.rerender(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <ModalManager>
+            <ModalControls />
+            <Designer width={1080} height={1080} />
+          </ModalManager>
+        </SWRConfig>
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        // The preview task is queued as a 0 ms timer once the debounce fires.
+        await vi.advanceTimersByTimeAsync(10);
+      });
+
+      const puts = mocks.fetch.mock.calls.filter(
+        ([url, init]) =>
+          url === '/media/designs/design-autosave' &&
+          (init as RequestInit | undefined)?.method === 'PUT'
+      );
+      expect(puts).toHaveLength(1);
+      expect(store.getState().isDirty).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders ExportDialog through the real modal manager with brand context', async () => {
@@ -220,10 +284,12 @@ describe('Designer app-root modals', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Bulk Create Turn a spreadsheet/ }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Templates', exact: true }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Bulk Create from this template' }));
+    fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
+    // Bulk Create's own footer Close; the modal chrome's X is also named Close (KAN-421).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true }).at(-1)!);
 
     expect(screen.getByRole('textbox', { name: 'Design name' }))
       .toHaveProperty('value', 'Catalog Template');
@@ -266,7 +332,8 @@ describe('Designer app-root modals', () => {
     });
 
     await act(async () => mocks.actionCtx?.onBrowseTemplates());
-    fireEvent.click(await screen.findByRole('button', { name: 'Bulk Create from this template' }));
+    fireEvent.click(await screen.findByRole('button', { name: /More actions for/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bulk Create from this template' }));
 
     expect(await screen.findByRole('dialog', { name: 'Bulk Create' })).toBeTruthy();
     expect(store.getState()).toMatchObject({
@@ -276,7 +343,8 @@ describe('Designer app-root modals', () => {
     expect(store.getState().doc.outputs[0].children)
       .toContainEqual(expect.objectContaining({ id: 'unsaved-text', text: 'Unsaved edit' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
+    // Bulk Create's own footer Close; the modal chrome's X is also named Close (KAN-421).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true }).at(-1)!);
     expect(store.getState().doc).toBe(originalDoc);
     expect(store.getState().isDirty).toBe(true);
   });
@@ -292,6 +360,40 @@ describe('Designer app-root modals', () => {
       'warning'
     );
     expect(screen.queryByRole('dialog', { name: 'Bulk Create' })).toBeNull();
+  });
+
+  it('creates and remembers a new template when the saved template is no longer available', async () => {
+    renderDesigner();
+    const store = mocks.store!;
+    act(() => {
+      store.getState().setMode('video');
+      store.getState().setTemplateId('deleted-template');
+    });
+    mocks.fetch.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/media/design-templates/deleted-template' && options?.method === 'PUT') {
+        return { ok: false, status: 404, json: async () => ({ message: 'Template not found' }) };
+      }
+      if (url === '/media/design-templates' && options?.method === 'POST') {
+        expect(store.getState().templateId).toBeNull();
+        return { ok: true, status: 201, json: async () => ({ id: 'replacement-template' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' };
+    });
+
+    await act(async () => mocks.actionCtx?.onSaveAsTemplate());
+
+    const templateCalls = mocks.fetch.mock.calls.filter(([url]) =>
+      String(url).startsWith('/media/design-templates')
+    );
+    expect(templateCalls.map(([url, options]) => [url, options?.method])).toEqual([
+      ['/media/design-templates/deleted-template', 'PUT'],
+      ['/media/design-templates', 'POST'],
+    ]);
+    expect(store.getState().templateId).toBe('replacement-template');
+    expect(mocks.toastShow).toHaveBeenCalledWith(
+      'The original template is no longer available, so a new template was created.',
+      'success'
+    );
   });
 
   describe('Sell Design close guard', () => {

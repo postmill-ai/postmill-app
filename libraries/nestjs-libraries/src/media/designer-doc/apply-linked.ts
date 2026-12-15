@@ -495,7 +495,9 @@ export const applyLinkedVideoClip = (
     ) as Partial<VideoClip>;
 
     let changed = false;
-    const tracks = out.tracks.map((t) => ({
+    // A locked track protects its clips from linked propagation too — only the
+    // unlocked tracks of another format are allowed to mirror the edit.
+    const tracks = out.tracks.map((t) => t.locked ? t : ({
       ...t,
       clips: t.clips.map((c) => {
         if (c.originId && c.originId === originId) {

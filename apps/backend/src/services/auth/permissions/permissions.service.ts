@@ -143,7 +143,8 @@ export class PermissionsService {
     created_at: Date,
     permission: 'USER' | 'ADMIN' | 'SUPERADMIN',
     requestedPermission: Array<[AuthorizationActions, Sections]>,
-    refreshChannelId?: string
+    refreshChannelId?: string,
+    videoRenderIdempotencyKey?: string
   ) {
     const { can, build } = new AbilityBuilder<
       Ability<[AuthorizationActions, Sections]>
@@ -207,6 +208,14 @@ export class PermissionsService {
 
       // check for posts per month
       if (section === Sections.POSTS_PER_MONTH) {
+        // Only creating scheduled/published posts consumes the monthly
+        // allowance. Reads, edits, and deletions must stay available at the
+        // cap so an org can still inspect, manage, and clean up what it has
+        // already scheduled (e.g. campaigns). Mirrors TEAM_MEMBERS/BRANDS.
+        if (action !== AuthorizationActions.Create) {
+          can(action, section);
+          continue;
+        }
         const createdAt =
           subscription?.createdAt || created_at;
         const totalMonthPast = Math.abs(
@@ -286,6 +295,20 @@ export class PermissionsService {
       }
 
       if (section === Sections.VIDEO_EXPORTS) {
+        if (action === AuthorizationActions.Create && videoRenderIdempotencyKey) {
+          const existing = await this._aiSettingsRepository.getMediaJobByIdempotencyKey(
+            orgId,
+            videoRenderIdempotencyKey
+          );
+          if (
+            existing?.provider === 'chromium-ffmpeg' &&
+            existing.operation === 'video' &&
+            existing.creditType === 'video_export'
+          ) {
+            can(action, section);
+            continue;
+          }
+        }
         const { available } = await this.calculateVideoExportAllowance(
           orgId,
           created_at,

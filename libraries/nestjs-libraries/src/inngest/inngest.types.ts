@@ -9,11 +9,26 @@ export type InngestEvents = {
       taskQueue: string;
       maxConcurrentJob: number;
       postNow?: boolean;
+      repeat?: boolean;
+      scheduledAt?: string;
+      occurrenceDate?: string;
+      repeatGeneration?: number;
+    };
+  };
+  'post/resume': {
+    data: {
+      organizationId: string;
     };
   };
   'post/cancel': {
     data: {
       postId: string;
+    };
+  };
+  'post/import-published': {
+    data: {
+      integrationId: string;
+      organizationId: string;
     };
   };
   'email/send': {
@@ -138,6 +153,8 @@ export type InngestEvents = {
       identifier: string;
       externalUserId: string;
       externalChannelId?: string;
+      isDirectMessage?: boolean;
+      replyToMessageId?: string;
       text: string;
       messageId?: string;
     };
@@ -158,6 +175,12 @@ export type InngestEvents = {
 // `InngestEvents` first**, then export their `eventType` here.
 export const postPublishEvent = eventType('post/publish', {
   schema: staticSchema<InngestEvents['post/publish']['data']>(),
+});
+export const postImportPublishedEvent = eventType('post/import-published', {
+  schema: staticSchema<InngestEvents['post/import-published']['data']>(),
+});
+export const postResumeEvent = eventType('post/resume', {
+  schema: staticSchema<InngestEvents['post/resume']['data']>(),
 });
 export const emailSendEvent = eventType('email/send', {
   schema: staticSchema<InngestEvents['email/send']['data']>(),

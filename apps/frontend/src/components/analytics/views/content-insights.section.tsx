@@ -1,11 +1,12 @@
 'use client';
 
-import { FC } from 'react';
+import { FC, useEffect } from 'react';
 import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useContentInsights, ContentFinding } from '../hooks/useContentInsights';
 import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import { FetchError } from '../utils';
+import { InsightsContentStatus } from './insights.types';
 
 // Content-attribute intelligence ("what works", 7.4). Ranked findings with the
 // sample size always shown; each finding deep-links the posts tab filtered to
@@ -45,9 +46,21 @@ const FindingCard: FC<{ finding: ContentFinding }> = ({ finding }) => {
   );
 };
 
-export const ContentInsightsSection: FC = () => {
+interface ContentInsightsSectionProps {
+  onContentStatus?: (status: InsightsContentStatus) => void;
+}
+
+export const ContentInsightsSection: FC<ContentInsightsSectionProps> = ({
+  onContentStatus,
+}) => {
   const t = useT();
   const { data, isLoading, error, mutate } = useContentInsights();
+  const hasContent = !!data?.findings?.length && data.totalPosts > 0;
+
+  useEffect(() => {
+    if (isLoading) return;
+    onContentStatus?.(error ? 'error' : hasContent ? 'content' : 'empty');
+  }, [error, hasContent, isLoading, onContentStatus]);
 
   if (isLoading) {
     return <TabSkeleton variant="list" />;

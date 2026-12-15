@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
@@ -28,13 +29,18 @@ const makeService = () => {
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1', path: '/file-1.png' }),
     saveGeneratedMedia: vi.fn().mockResolvedValue({ id: 'file-1', path: '/file-1.png' }),
   };
+  const adapter = {
+    writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  };
   const storageService = {
-    getLocalAdapterForOrg: vi.fn().mockResolvedValue({
-      writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
-    }),
+    getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   };
   const stockMedia = {
     searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
+    isContentPackSource: vi.fn().mockReturnValue(false),
+    importContentPackAsset: vi.fn(),
   };
 
   return {
@@ -46,6 +52,8 @@ const makeService = () => {
     ),
     aiDefaults,
     fileService,
+    storageService,
+    adapter,
     stockMedia,
   };
 };
@@ -132,6 +140,8 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
     const base = makeService();
     const stockMedia = {
       searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
+      isContentPackSource: vi.fn().mockReturnValue(false),
+      importContentPackAsset: vi.fn(),
       searchIcons: vi.fn().mockResolvedValue({
         results: [
           {
@@ -263,6 +273,160 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
     const prompt = aiDefaults.textToImage.mock.calls[0][1] as string;
     expect(prompt).toContain('Full-bleed photographic composition');
     expect(prompt).not.toContain('ILLUSTRATION');
+  });
+});
+
+describe('AiDesignerAssetService content-pack minting', () => {
+  const makeContentPackService = () => {
+    const base = makeService();
+    const stockMedia = {
+      searchPhotos: vi.fn().mockResolvedValue({
+        results: [
+          {
+            id: 'vect-photo-1',
+            url: 'https://preview.vecteezy.example/photo.jpg',
+            source: 'vecteezy',
+            attribution: { author: 'Ada' },
+          },
+        ],
+      }),
+      searchVectors: vi.fn().mockResolvedValue({
+        results: [
+          {
+            id: 'vect-vector-1',
+            url: 'https://preview.vecteezy.example/vector.svg',
+            source: 'vecteezy',
+            attribution: { author: 'Grace' },
+          },
+        ],
+      }),
+      isContentPackSource: vi.fn((source?: string) => source === 'vecteezy'),
+      importContentPackAsset: vi.fn(async (_orgId: string, source: string, id: string, type: string) => ({
+        url: `https://licensed.vecteezy.example/${id}.${type === 'vectors' ? 'svg' : 'jpg'}`,
+        capability: type,
+      })),
+    };
+    return {
+      service: new AiDesignerAssetService(
+        base.aiDefaults as any,
+        base.fileService as any,
+        { getLocalAdapterForOrg: vi.fn() } as any,
+        stockMedia as any
+      ),
+      fileService: base.fileService,
+      stockMedia,
+    };
+  };
+
+  const request = (need: Record<string, unknown>) =>
+    ({
+      raw_input: JSON.stringify({
+        type: 'asset-request',
+        assetNeeds: [need],
+      }),
+      metadata: { orgId: ORG_ID },
+    }) as any;
+
+  it('mints a licensed content-pack photo before importing it', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+
+    const response = await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(stockMedia.importContentPackAsset).toHaveBeenCalledWith(
+      ORG_ID,
+      'vecteezy',
+      'vect-photo-1',
+      'photos'
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+        source: 'vecteezy',
+        attribution: { author: 'Ada' },
+        rasterizeSvg: true,
+      })
+    );
+    expect(fileService.importFromUrl).not.toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://preview.vecteezy.example/photo.jpg',
+      })
+    );
+    const parsed = JSON.parse(response.content);
+    expect(parsed.assets['photo'].source).toBe('stock');
+  });
+
+  it('keeps the attribution disclosed by the content-pack download', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+    stockMedia.importContentPackAsset.mockResolvedValue({
+      url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+      capability: 'photos',
+      attribution: {
+        requiresAttribution: true,
+        attributionUrl: 'https://vecteezy.example/credit',
+      },
+    });
+
+    await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-photo-1.jpg',
+        attribution: {
+          author: 'Ada',
+          requiresAttribution: true,
+          attributionUrl: 'https://vecteezy.example/credit',
+        },
+      })
+    );
+  });
+
+  it('mints a licensed content-pack vector with the vectors capability', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+
+    await (service as any)._handler(
+      request({ slotId: 'art', brief: 'pizza doodle', prefer: 'either', kind: 'vector' })
+    );
+
+    expect(stockMedia.importContentPackAsset).toHaveBeenCalledWith(
+      ORG_ID,
+      'vecteezy',
+      'vect-vector-1',
+      'vectors'
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({
+        url: 'https://licensed.vecteezy.example/vect-vector-1.svg',
+        rasterizeSvg: true,
+      })
+    );
+  });
+
+  it('fails rather than importing the preview when a content-pack item has no id', async () => {
+    const { service, fileService, stockMedia } = makeContentPackService();
+    stockMedia.searchPhotos.mockResolvedValue({
+      results: [
+        {
+          id: '',
+          url: 'https://preview.vecteezy.example/no-id.jpg',
+          source: 'vecteezy',
+        },
+      ],
+    });
+
+    await (service as any)._handler(
+      request({ slotId: 'photo', brief: 'team meeting', prefer: 'stock' })
+    );
+
+    expect(stockMedia.importContentPackAsset).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
   });
 });
 
@@ -832,8 +996,9 @@ describe('AiDesignerAssetService intrinsic size analysis (round 7 workstream D)'
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/fallback.png'),
       }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     };
-    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
+    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }), isContentPackSource: vi.fn().mockReturnValue(false) };
     return {
       service: new AiDesignerAssetService(
         aiDefaults as any,
@@ -1001,8 +1166,9 @@ describe('AiDesignerAssetService gradient fallback aspect (round 7 C4)', () => {
           return '/fallback.png';
         }),
       }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     };
-    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }) };
+    const stockMedia = { searchPhotos: vi.fn().mockResolvedValue({ results: [] }), isContentPackSource: vi.fn().mockReturnValue(false) };
     const service = new AiDesignerAssetService(
       aiDefaults as any,
       fileService as any,
@@ -1300,6 +1466,33 @@ describe('AiDesignerAssetService conditional generation retry (PR D)', () => {
     expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
   });
 
+  it('does not retry the paid generation when the storage quota refuses the asset import', async () => {
+    const { service, aiDefaults, fileService } = makeRetryService();
+    aiDefaults.textToImage.mockResolvedValue('https://example.com/img.png');
+    fileService.importFromUrl.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      )
+    );
+
+    await (service as any)._handler(oneNeed);
+
+    expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a server-side 5xx import failure once', async () => {
+    const { service, aiDefaults, fileService } = makeRetryService();
+    aiDefaults.textToImage.mockResolvedValue('https://example.com/img.png');
+    fileService.importFromUrl.mockRejectedValue(
+      new HttpException('Storage unavailable', 503)
+    );
+
+    await (service as any)._handler(oneNeed);
+
+    expect(aiDefaults.textToImage).toHaveBeenCalledTimes(2);
+  });
+
   it('retries a retryable upstream error (rate limit) once', async () => {
     const { service, aiDefaults } = makeRetryService();
     aiDefaults.textToImage.mockRejectedValue(
@@ -1394,6 +1587,7 @@ describe('AiDesignerAssetService intermediate stamping', () => {
     const { fileService } = makeService();
     const stockMedia = {
       searchPhotos: vi.fn().mockResolvedValue({ results: [] }),
+      isContentPackSource: vi.fn().mockReturnValue(false),
       searchVectors: vi.fn().mockResolvedValue({
         results: [{ id: 'vec-1', url: 'https://pixabay.example/vector.png', source: 'pixabay' }],
       }),
@@ -1451,5 +1645,78 @@ describe('AiDesignerAssetService intermediate stamping', () => {
         metadata: { aiDesigner: 'asset', sessionId: SESSION_ID },
       })
     );
+  });
+});
+
+describe('AiDesignerAssetService storage accounting', () => {
+  const dataUrl = (bytes: Buffer) =>
+    `data:image/png;base64,${bytes.toString('base64')}`;
+
+  it('checks the hosted quota with the decoded bytes before writing a data-URL asset', async () => {
+    const { service, aiDefaults, storageService, adapter, fileService } =
+      makeService();
+    const bytes = Buffer.from('generated-asset-bytes');
+    aiDefaults.textToImage.mockResolvedValue(dataUrl(bytes));
+
+    await (service as any)._handler(makeContext());
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(
+      ORG_ID,
+      bytes.length
+    );
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[0]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.objectContaining({ fileSize: bytes.length })
+    );
+  });
+
+  it('refuses an over-quota data-URL asset before writing it', async () => {
+    const { service, aiDefaults, storageService, adapter, fileService } =
+      makeService();
+    aiDefaults.textToImage.mockResolvedValue(dataUrl(Buffer.from('asset')));
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException('Hosted storage limit reached.', 402)
+    );
+
+    await (service as any)._handler(makeContext());
+
+    expect(adapter.writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('removes the written asset object when its File row cannot be saved', async () => {
+    const { service, aiDefaults, adapter, fileService } = makeService();
+    aiDefaults.textToImage.mockResolvedValue(dataUrl(Buffer.from('asset')));
+    fileService.saveGeneratedMedia.mockRejectedValueOnce(new Error('db down'));
+
+    await (service as any)._handler(makeContext());
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/fallback.png');
+  });
+
+  it('checks the quota with the gradient bytes before writing the last-resort fallback', async () => {
+    const { service, aiDefaults, storageService, adapter } = makeService();
+    aiDefaults.textToImage.mockRejectedValue(new Error('provider down'));
+
+    await (service as any)._handler(makeContext());
+
+    const gradientBytes = storageService.assertWithinQuota.mock.calls[0]?.[1];
+    expect(gradientBytes).toBeGreaterThan(0);
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[0]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+  });
+
+  it('removes the gradient object when its File row cannot be saved', async () => {
+    const { service, aiDefaults, adapter, fileService } = makeService();
+    aiDefaults.textToImage.mockRejectedValue(new Error('provider down'));
+    fileService.saveGeneratedMedia.mockRejectedValue(new Error('db down'));
+
+    await (service as any)._handler(makeContext());
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/fallback.png');
   });
 });

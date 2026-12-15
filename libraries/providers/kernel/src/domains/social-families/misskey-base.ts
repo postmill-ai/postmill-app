@@ -2,13 +2,14 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
 import { SocialCommentDTO } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { SocialAbstract, ValidityMedia } from '../social-base';
+import { BadBody, SocialAbstract, ValidityMedia } from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import crypto from 'crypto';
@@ -16,6 +17,7 @@ import { Integration } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '../social-base';
+import { runSocialDelete } from '../social-delete';
 
 /**
  * Misskey-API family base — shared by every Misskey-fork channel (Misskey,
@@ -345,6 +347,27 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    return runSocialDelete(() =>
+      this.fetch(
+        `${instanceUrl}/api/notes/delete`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ i: accessToken, noteId: postDetails.releaseId }),
+        },
+        this.identifier
+      )
+    );
+  }
+
   async dynamicComment(
     id: string,
     postId: string,
@@ -426,11 +449,31 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ i: accessToken, noteId: postId, limit: 100 }),
         })
-      ).json()) as any[];
+      ).json()) as any;
 
-      const comments: SocialCommentDTO[] = (notes || []).map((n: any) => ({
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real notes array may produce one. A 2xx error envelope or a null body
+      // must throw, otherwise the sync treats it as proof that every stored
+      // comment was deleted (agents/providers/social.md §7).
+      if (!Array.isArray(notes)) {
+        const detail =
+          (typeof notes?.error === 'string' && notes.error.trim()) ||
+          (typeof notes?.error?.message === 'string' && notes.error.message.trim()) ||
+          undefined;
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(notes),
+          '{}',
+          detail || 'Misskey comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = notes.map((n: any) => ({
         platformCommentId: n.id,
-        parentPlatformCommentId: n.replyId || undefined,
+        // A direct reply to the post carries the post's id as replyId; that is
+        // top-level, not a child of a comment.
+        parentPlatformCommentId:
+          n.replyId && n.replyId !== postId ? n.replyId : undefined,
         author: {
           id: n.user?.id || '',
           name: n.user?.name || n.user?.username || '',

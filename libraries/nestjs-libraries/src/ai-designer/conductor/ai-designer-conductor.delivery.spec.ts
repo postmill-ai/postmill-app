@@ -458,9 +458,13 @@ describe('AiDesignerConductorService delivery state machine', () => {
     (conductor as any)._composer = {
       reviseByInstructionWithResult: vi.fn().mockResolvedValue({ doc: { layers: [] }, changed: true }),
     };
+    const registerPreviews = vi
+      .fn()
+      .mockImplementation(async (_org: string, _id: string, saved: any) => saved.outputPreviews);
     (conductor as any)._saver = {
       saveDesign: vi.fn().mockResolvedValue(render),
       updateDesign: vi.fn(),
+      registerPreviews,
     };
     (conductor as any)._designService = {
       getDesign: vi.fn().mockResolvedValue({ id: 'design-v1', doc: { layers: [] } }),
@@ -474,7 +478,18 @@ describe('AiDesignerConductorService delivery state machine', () => {
       emitter
     );
 
-    expect(result).toBe(render);
+    expect(result).toEqual(render);
+    expect(registerPreviews).toHaveBeenCalledWith(
+      ORG_ID,
+      'design-v1-revised',
+      render,
+      {
+        name: expect.stringMatching(/^ai-design-revised-/),
+        saveFolderId: null,
+        // The revision replaces design-v1's delivered pages (KAN-2104).
+        supersedesDesignId: 'design-v1',
+      }
+    );
     expect(emitter.progress).toHaveBeenCalledWith(
       'composer',
       'Applying revision',

@@ -105,7 +105,7 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: true,
-        classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
+        classNames: { modal: 'w-[100%] max-w-[min(1100px,calc(100vw-24px))] text-textColor' },
         children: <StockPreviewModal item={photo} type="photo" />,
         size: '80%',
       }),
@@ -270,7 +270,7 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_photos_for_query', 'No photos for "{{query}}"', { query: debouncedQuery })
+              ? t('no_photos_for_query', 'No photos for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_photo', 'Find the perfect photo')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">
@@ -306,6 +306,8 @@ export const StockPhotos: FC<StockPhotosProps> = ({ mode = 'browse', onSelect, o
                 thumbnail: photo.thumbUrl,
                 type: 'image' as const,
                 source: photo.source,
+                id: photo.id,
+                stockType: 'photo' as const,
                 attribution: photo.attribution,
                 downloadLocation: photo.downloadLocation,
                 name: photo.description || undefined,

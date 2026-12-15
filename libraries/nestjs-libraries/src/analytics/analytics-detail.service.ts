@@ -25,6 +25,7 @@ import {
   tagSeriesGranularity,
 } from './analytics-aggregation';
 import { AnalyticsLiveFallbackService } from './analytics-live-fallback';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 
 dayjs.extend(utc);
 
@@ -35,6 +36,7 @@ export class AnalyticsDetailService {
   constructor(
     private analyticsRepository: AnalyticsRepository,
     private liveFallback: AnalyticsLiveFallbackService,
+    private integrationManager: IntegrationManager,
   ) {}
 
   private async getSnapshots(
@@ -92,7 +94,10 @@ export class AnalyticsDetailService {
     const def = getMetricDef(metric);
     const fromDate = dayjs(from).startOf('day').toDate();
     const toDate = dayjs(to).endOf('day').toDate();
-    let dbIntegrations = await this.getIntegrations(org.id, integrationIds);
+    let dbIntegrations =
+      scoped && !integrationIds.length
+        ? []
+        : await this.getIntegrations(org.id, integrationIds);
     let ids = dbIntegrations.map((i) => i.id);
     // R1.6: the explicit channel filter captured BEFORE `ids` is reassigned to
     // the campaign's derived channel set, so the previous window is filtered by
@@ -152,9 +157,9 @@ export class AnalyticsDetailService {
       }
     } else {
       snapshots = await this.getSnapshots(org.id, ids, fromDate, toDate);
-      snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+      snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, ids, dbIntegrations, fromDate, toDate, snapshots
-      );
+      )).snapshots;
     }
 
     const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
@@ -185,9 +190,9 @@ export class AnalyticsDetailService {
           await this.getSnapshots(org.id, ids, prevFromDate, prevToDate)
         ).filter((s) => s.metric === metric);
 
-        previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+        previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
           org, ids, dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
-        );
+        )).snapshots;
       }
     }
 
@@ -268,6 +273,9 @@ export class AnalyticsDetailService {
         integrationId: int.id,
         name: int.name,
         identifier: int.providerIdentifier,
+        providerName: this.integrationManager.getSocialProviderName(
+          int.providerIdentifier
+        ),
         picture: int.picture,
         value: channelTotal,
         percentageChange: computePercentageChange(
@@ -328,6 +336,9 @@ export class AnalyticsDetailService {
           integrationId: int.id,
           name: int.name,
           identifier: int.providerIdentifier,
+          providerName: this.integrationManager.getSocialProviderName(
+            int.providerIdentifier
+          ),
           picture: int.picture,
           value: currentVal,
           previousValue: prevVal,
@@ -376,7 +387,10 @@ export class AnalyticsDetailService {
     const scoped = campaignIds.length > 0;
     const dateStart = dayjs(date).startOf('day').toDate();
     const dateEnd = dayjs(date).endOf('day').toDate();
-    let dbIntegrations = await this.getIntegrations(org.id, integrationIds);
+    let dbIntegrations =
+      scoped && !integrationIds.length
+        ? []
+        : await this.getIntegrations(org.id, integrationIds);
     let ids = dbIntegrations.map((i) => i.id);
 
     const explicitFilter = ids.length ? [...ids] : undefined;
@@ -433,8 +447,9 @@ export class AnalyticsDetailService {
         channelTotals[row.integrationId] =
           (channelTotals[row.integrationId] || 0) + c;
       }
-    } else if (scoped) {
-      // Percent metric: average the day's levels, never sum/difference.
+    } else if (def.format === 'percent') {
+      // Percent metrics average, never sum/difference — both campaign levels
+      // and unscoped channel dailies (two channels at 50% and 70% = 60%).
       totalValue = valueRows.length
         ? valueRows.reduce((a, b) => a + b.value, 0) / valueRows.length
         : 0;
@@ -457,6 +472,9 @@ export class AnalyticsDetailService {
       integrationId: int.id,
       name: int.name,
       identifier: int.providerIdentifier,
+      providerName: this.integrationManager.getSocialProviderName(
+        int.providerIdentifier
+      ),
       picture: int.picture,
       value: channelTotals[int.id] || 0,
     }));
@@ -471,6 +489,9 @@ export class AnalyticsDetailService {
               id: int.id,
               name: int.name,
               identifier: int.providerIdentifier,
+              providerName: this.integrationManager.getSocialProviderName(
+                int.providerIdentifier
+              ),
               picture: int.picture,
             }
           : null,
@@ -483,6 +504,7 @@ export class AnalyticsDetailService {
     return {
       date,
       metric,
+      format: def.format,
       value: totalValue,
       byChannel,
       posts,
@@ -511,9 +533,9 @@ export class AnalyticsDetailService {
 
     let snapshots: SnapshotLike[] = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, fromDate, toDate);
 
-    snapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+    snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
       org, [integrationId], dbIntegrations, fromDate, toDate, snapshots, metric
-    );
+    )).snapshots;
 
     const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
     const dateOffset = windowSize + 1;
@@ -530,9 +552,9 @@ export class AnalyticsDetailService {
 
       previousSnapshots = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, prevFromDate, prevToDate);
 
-      previousSnapshots = await this.liveFallback.applyLiveFallbackIfNeeded(
+      previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, [integrationId], dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
-      );
+      )).snapshots;
     }
 
     const dailyMap = buildFilledDayMap(

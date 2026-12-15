@@ -16,13 +16,15 @@ type FillFields = {
 
 export const FillSection: FC<{
   element: FillFields;
-  set: (patch: Partial<FillFields>) => void;
+  set: (patch: Partial<FillFields>, commit?: boolean) => void;
+  onCommit?: () => void;
+  onDraw?: () => void;
   label?: string;
   defaultColor?: string;
   brandColors?: string[];
   brandEnforcement?: boolean;
   colorTriggerRef?: React.RefObject<HTMLButtonElement | null>;
-}> = ({ element, set, label, defaultColor = '#2B5CD3', brandColors, brandEnforcement, colorTriggerRef }) => {
+}> = ({ element, set, onCommit, onDraw, label, defaultColor = '#2B5CD3', brandColors, brandEnforcement, colorTriggerRef }) => {
   const t = useT();
   const isGradient = !!element.fillGradient?.stops?.length;
 
@@ -34,27 +36,32 @@ export const FillSection: FC<{
           { value: 'solid', label: t('designer_fill_solid', 'Solid') },
           { value: 'gradient', label: t('designer_gradient', 'Gradient') },
         ]}
-        onChange={(v) =>
+        onChange={(v) => {
+          const nextIsGradient = v === 'gradient';
+          // Switching to gradient seeds a ramp from the solid fill; the active
+          // segment clicked again is not a request to re-seed it, which would
+          // replace every authored stop and the angle with the defaults.
+          if (nextIsGradient === isGradient) return;
           set({
-            fillGradient:
-              v === 'gradient'
-                ? {
-                    type: 'linear',
-                    angle: 0,
-                    stops: [
-                      { offset: 0, color: element.fill || defaultColor },
-                      { offset: 1, color: '#FFFFFF' },
-                    ],
-                  }
-                : undefined,
-          })
-        }
+            fillGradient: nextIsGradient
+              ? {
+                  type: 'linear',
+                  angle: 0,
+                  stops: [
+                    { offset: 0, color: element.fill || defaultColor },
+                    { offset: 1, color: '#FFFFFF' },
+                  ],
+                }
+              : undefined,
+          });
+        }}
       />
 
       {isGradient ? (
         <GradientEditor
           value={element.fillGradient as DesignerGradient}
-          onChange={(fillGradient) => set({ fillGradient })}
+          onChange={(fillGradient) => set({ fillGradient }, false)}
+          onCommit={onCommit}
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
@@ -67,6 +74,15 @@ export const FillSection: FC<{
           brandColors={brandColors}
           brandEnforcement={brandEnforcement}
         />
+      )}
+      {onDraw && (
+        <button
+          type="button"
+          onClick={onDraw}
+          className="min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover"
+        >
+          {t('designer_draw_gradient', 'Draw on canvas')}
+        </button>
       )}
     </div>
   );

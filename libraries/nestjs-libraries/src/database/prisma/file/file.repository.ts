@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma } from '@prisma/client';
@@ -23,6 +26,10 @@ const MIME_MAP: Record<string, string> = {
   '.webp': 'image/webp',
   '.avif': 'image/avif',
   '.bmp': 'image/bmp',
+  // file-type reports TIFF as ext 'tif', so the upload pipe renames these to
+  // `*.tif`. Both spellings must map to image/tiff or the row is saved as a
+  // document.
+  '.tif': 'image/tiff',
   '.tiff': 'image/tiff',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
@@ -49,10 +56,10 @@ const MIME_MAP: Record<string, string> = {
   '.json': 'application/json',
 };
 
-const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tiff']);
+const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tif','.tiff']);
 const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
 
-function mimeFromName(name: string): string {
+export function mimeFromName(name: string): string {
   const ext = extname(name).toLowerCase();
   return MIME_MAP[ext] || 'application/octet-stream';
 }
@@ -86,7 +93,7 @@ function typeFilterClause(type: string) {
   };
 }
 
-function libraryVisibilityClauses(includeAiDesigner = false) {
+export function libraryVisibilityClauses(includeAiDesigner = false) {
   return [
     ...(!includeAiDesigner
       ? [{ NOT: { metadata: { path: ['aiDesigner'], not: Prisma.AnyNull } } }]
@@ -101,8 +108,38 @@ export class FileRepository {
 
   constructor(
     private _file: PrismaRepository<'file'>,
-    private _fileFolder: PrismaRepository<'fileFolder'>
+    private _fileFolder: PrismaRepository<'fileFolder' | 'design'>,
+    private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * Serialise a quota check-and-insert across every backend instance.
+   *
+   * The hosted quota check reads committed usage and the insert happens later,
+   * so concurrent uploads can all pass the check and land over the cap. This
+   * takes a transaction-scoped Postgres advisory lock keyed on the org; the
+   * callback MUST read usage and insert through `tx` so the lock is held until
+   * the row is committed and the next waiter sees it.
+   *
+   * The lock auto-releases when the transaction ends (including on error), so
+   * there is no unlock path to forget.
+   */
+  async withOrgQuotaLock<T>(
+    org: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T> {
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        // Two-key form keeps quota locks in their own namespace. hashtext gives
+        // each org a stable int4 key with no lock-table rows to manage.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+        return fn(tx);
+      },
+      // A queued upload waits for the lock holder; allow a large-file insert
+      // but fail loudly rather than hang forever on a stuck holder.
+      { maxWait: 15_000, timeout: 60_000 }
+    );
+  }
 
   /**
    * Verify a client-supplied folder id belongs to `org` before attaching a file
@@ -111,10 +148,12 @@ export class FileRepository {
    */
   private async _resolveOwnedFolderId(
     org: string,
-    folderId?: string | null
+    folderId?: string | null,
+    tx?: Prisma.TransactionClient
   ): Promise<string | undefined> {
     if (!folderId) return undefined;
-    const folder = await this._fileFolder.model.fileFolder.findFirst({
+    const folderModel = tx ? tx.fileFolder : this._fileFolder.model.fileFolder;
+    const folder = await folderModel.findFirst({
       where: { id: folderId, organizationId: org },
       select: { id: true },
     });
@@ -133,7 +172,17 @@ export class FileRepository {
       source?: string;
       attribution?: Record<string, unknown>;
       aiDesigner?: 'reference';
-    }
+      designId?: string;
+      outputId?: string;
+      formatId?: string;
+      pageNumber?: number;
+      sourceDesignName?: string;
+    },
+    /**
+     * Transaction client from `withOrgQuotaLock`. When present, the folder
+     * lookup and insert run inside the lock's transaction.
+     */
+    tx?: Prisma.TransactionClient
   ) {
     const mimeType = mimeFromName(fileName);
     const fileType = mediaCategoryFromMime(mimeType);
@@ -148,6 +197,13 @@ export class FileRepository {
     if (options?.source) meta.source = options.source;
     if (options?.attribution) meta.attribution = options.attribution;
     if (options?.aiDesigner) meta.aiDesigner = options.aiDesigner;
+    if (options?.designId && options.outputId && options.formatId) {
+      meta.designId = options.designId;
+      meta.outputId = options.outputId;
+      meta.formatId = options.formatId;
+      if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
+    }
+    if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
 
     let resolvedFileSize = fileSize ?? 0;
 
@@ -177,7 +233,8 @@ export class FileRepository {
 
     meta.fileSize = resolvedFileSize;
 
-    const ownedFolderId = await this._resolveOwnedFolderId(org, folderId);
+    const ownedFolderId = await this._resolveOwnedFolderId(org, folderId, tx);
+    const fileModel = tx ? tx.file : this._file.model.file;
 
     const data: any = {
       organization: {
@@ -194,11 +251,12 @@ export class FileRepository {
       ...(ownedFolderId ? { folder: { connect: { id: ownedFolderId } } } : {}),
     };
 
-    return this._file.model.file.create({
+    return fileModel.create({
       data,
       select: {
         id: true,
         name: true,
+        type: true,
         originalName: true,
         path: true,
         thumbnail: true,
@@ -218,9 +276,11 @@ export class FileRepository {
       fileSize?: number;
       metadata?: Record<string, unknown>;
     },
+    tx?: Prisma.TransactionClient,
   ) {
-    const ownedFolderId = await this._resolveOwnedFolderId(org, data.folderId);
-    return this._file.model.file.create({
+    const ownedFolderId = await this._resolveOwnedFolderId(org, data.folderId, tx);
+    const fileModel = tx ? tx.file : this._file.model.file;
+    return fileModel.create({
       data: {
         organization: { connect: { id: org } },
         name: data.name,
@@ -261,6 +321,29 @@ export class FileRepository {
     });
   }
 
+  findDesignExportFiles(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['designId'], equals: designId } },
+          { metadata: { path: ['outputId'], not: Prisma.AnyNull } },
+          { metadata: { path: ['formatId'], not: Prisma.AnyNull } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        path: true,
+        alt: true,
+        thumbnail: true,
+        thumbnailTimestamp: true,
+        metadata: true,
+      },
+    });
+  }
+
   findDesignFilesForMetadataBackfill(org: string, limit: number, cursor?: string) {
     return this._file.model.file.findMany({
       where: {
@@ -285,10 +368,13 @@ export class FileRepository {
             ],
           },
         ],
+        // Page by id, not cursor+skip: a successful update writes the metadata
+        // this filter is looking for, so the row leaves the result set. A
+        // cursor anchor that is gone would make skip: 1 drop the next row.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       orderBy: { id: 'asc' },
       take: limit,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
       select: {
         id: true,
         path: true,
@@ -465,15 +551,25 @@ export class FileRepository {
       where.tags = { contains: tag, mode: 'insensitive' };
     }
 
-    const orderBy: any = {};
-    if (sort === 'name') {
-      orderBy.name = order === 'asc' ? 'asc' : 'desc';
-    } else if (sort === 'size') {
-      orderBy.fileSize = order === 'asc' ? 'asc' : 'desc';
-    } else if (sort === 'type') {
-      orderBy.type = order === 'asc' ? 'asc' : 'desc';
+    const direction = order === 'asc' ? 'asc' : 'desc';
+    let orderBy: any[];
+    if (sort === 'lastUsedAt') {
+      orderBy = [
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
+    } else if (sort === 'usageCount') {
+      orderBy = [
+        { usageCount: direction },
+        { lastUsedAt: { sort: direction, nulls: 'last' } },
+        { createdAt: direction },
+        { id: direction },
+      ];
     } else {
-      orderBy.createdAt = order === 'asc' ? 'asc' : 'desc';
+      const field =
+        sort === 'name' ? 'name' : sort === 'size' ? 'fileSize' : sort === 'type' ? 'type' : 'createdAt';
+      orderBy = [{ [field]: direction }, { id: direction }];
     }
 
     const query = { where };
@@ -561,7 +657,7 @@ export class FileRepository {
       where: { id, organizationId: org },
       include: {
         _count: {
-          select: { files: true, children: true },
+          select: { files: true, designs: true, children: true },
         },
       },
     });
@@ -598,25 +694,28 @@ export class FileRepository {
     }
 
     // The folderId/parentId FKs are ON DELETE SET NULL: deleting the row
-    // unfiles its files and re-parents child folders to root. The emptiness
+    // unfiles its files/designs and re-parents child folders to root. The emptiness
     // decision lives in the service (see deleteFolder there).
     return this._fileFolder.model.fileFolder.delete({
       where: { id, organizationId: org },
     });
   }
 
-  // Counts for the service's not-empty guard. Soft-deleted files are excluded:
-  // a folder holding only trashed files counts as empty.
+  // Counts for the service's not-empty guard. Soft-deleted files/designs are excluded:
+  // a folder holding only trashed contents counts as empty.
   async countFolderActiveContents(org: string, id: string) {
-    const [files, children] = await Promise.all([
+    const [files, designs, children] = await Promise.all([
       this._file.model.file.count({
         where: { folderId: id, organizationId: org, deletedAt: null, AND: libraryVisibilityClauses() },
+      }),
+      this._fileFolder.model.design.count({
+        where: { folderId: id, organizationId: org, deletedAt: null },
       }),
       this._fileFolder.model.fileFolder.count({
         where: { parentId: id, organizationId: org },
       }),
     ]);
-    return { files, children };
+    return { files, designs, children };
   }
 
   async getFolderTree(org: string) {
@@ -624,10 +723,12 @@ export class FileRepository {
       where: { organizationId: org },
       include: {
         _count: {
-          select: { files: true, children: true },
+          select: { files: true, designs: true, children: true },
         },
         storageProvider: {
-          select: { id: true, type: true, name: true },
+          // organizationId is selected only to org-scope the join below; it is
+          // stripped from the response.
+          select: { id: true, type: true, name: true, organizationId: true },
         },
       },
       orderBy: { name: 'asc' },
@@ -639,10 +740,20 @@ export class FileRepository {
       _count: { _all: true },
     });
     const countByFolder = new Map(counts.map((row) => [row.folderId, row._count._all]));
-    const visibleFolders = folders.map((folder) => ({
-      ...folder,
-      _count: { ...folder._count, files: countByFolder.get(folder.id) || 0 },
-    }));
+    const visibleFolders = folders.map((folder) => {
+      const provider = folder.storageProvider;
+      // Defense in depth for rows written before creation validated the
+      // binding: never echo another org's provider through the folder tree.
+      const ownProvider = provider && provider.organizationId === org ? provider : null;
+      return {
+        ...folder,
+        storageProviderId: ownProvider ? folder.storageProviderId : null,
+        storageProvider: ownProvider
+          ? { id: ownProvider.id, type: ownProvider.type, name: ownProvider.name }
+          : null,
+        _count: { ...folder._count, files: countByFolder.get(folder.id) || 0 },
+      };
+    });
     return this._buildTree(visibleFolders);
   }
 
@@ -723,18 +834,35 @@ export class FileRepository {
    * Video files with no stored thumbnail yet (org-scoped, non-deleted, oldest
    * first) — the backfill set for video thumbnail generation. Bounded by
    * `limit`; matches both `File.type` vocabularies (see typeFilterClause).
+   * Pages by the composite `(createdAt, id)` key because rows that gain a
+   * thumbnail leave this filter: a plain `cursor`/`skip` would drop the row
+   * after the last processed one.
    */
-  findVideosWithoutThumbnail(org: string, limit: number) {
+  findVideosWithoutThumbnail(
+    org: string,
+    limit: number,
+    cursor?: { createdAt: Date; id: string }
+  ) {
     return this._file.model.file.findMany({
       where: {
         organizationId: org,
         deletedAt: null as null,
         thumbnail: null,
-        AND: libraryVisibilityClauses(),
+        AND: [
+          ...libraryVisibilityClauses(),
+          ...(cursor
+            ? [{
+                OR: [
+                  { createdAt: { gt: cursor.createdAt } },
+                  { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+                ],
+              }]
+            : []),
+        ],
         ...typeFilterClause('video'),
       },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: limit,
     });
   }
@@ -790,7 +918,9 @@ export class FileRepository {
     const pages = Math.ceil((await this._file.model.file.count({ where })) / limit);
     const results = await this._file.model.file.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      // Newest first; the id tie-breaker keeps tied createdAt rows in a
+      // deterministic position across offset pages.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: {
         id: true,
         name: true,
@@ -891,6 +1021,33 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Live delivery `File` rows a design's last preview registration minted —
+   * one per page. A revision registers a fresh set, and this is how the
+   * superseded set (ALL pages, not just the design's page-1 preview pointer)
+   * is found and retired. The stamp deliberately avoids the `aiDesigner` and
+   * `internal` metadata keys: delivered previews ARE library files.
+   */
+  findAiDesignerDeliveryPreviews(org: string, designId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null as null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: designId } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
   /** Of the given ids, the ones actually stamped as AI Designer references. */
   findAiDesignerReferenceFiles(org: string, ids: string[]) {
     if (!ids.length) return Promise.resolve([]);
@@ -944,8 +1101,12 @@ export class FileRepository {
     });
   }
 
-  async getStorageBytes(org: string): Promise<number> {
-    const result = await this._file.model.file.aggregate({
+  async getStorageBytes(
+    org: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<number> {
+    const fileModel = tx ? tx.file : this._file.model.file;
+    const result = await fileModel.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,

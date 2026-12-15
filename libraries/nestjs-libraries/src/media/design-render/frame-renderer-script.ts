@@ -329,7 +329,10 @@ ${stripExportsNamespace(mediaGeometrySource())}
       const windows = findTransitionWindows(track);
       for (const clip of sorted) {
         const effectiveEnd = getEffectiveEnd(clip);
-        let visible = playheadMs >= clip.startMs && playheadMs <= effectiveEnd;
+        // Half-open [startMs, effectiveEnd): at a hard cut only the incoming
+        // clip draws. Matches the preview's end-of-output last-frame hold.
+        let visible = playheadMs >= clip.startMs
+          && (playheadMs < effectiveEnd || (playheadMs >= vo.durationMs && playheadMs <= effectiveEnd));
         let transitionProgress;
         let isIncoming = false;
         const outgoing = windows.find((w) => w.fromClip.id === clip.id);
@@ -538,6 +541,7 @@ ${stripExportsNamespace(mediaGeometrySource())}
     const gradientCtx = buffer ? textScratchCtx : ctx;
     const textOptions = {
       text,
+      textOrientation: clip.textOrientation,
       width: props.width,
       height: props.height,
       fontSize: props.fontSize,
@@ -653,11 +657,11 @@ ${stripExportsNamespace(mediaGeometrySource())}
     // text / caption). The image/video path merges it into applyFilters
     // instead, which overrides this with the combined string — same pixels.
     if (props.blurPx > 0) ctx.filter = 'blur(' + props.blurPx.toFixed(1) + 'px)';
-    const cx = props.x + props.width / 2;
-    const cy = props.y + props.height / 2;
-    ctx.translate(cx, cy);
+    // Rotation pivots on the clip ORIGIN, like the Konva video canvas: the
+    // editor never sets an offset, so x/y/rotation mean "top-left pivot".
+    // Rotating about the centre instead moved rotated clips in the export.
+    ctx.translate(props.x, props.y);
     if (props.rotation) ctx.rotate((props.rotation * Math.PI) / 180);
-    ctx.translate(-props.width / 2, -props.height / 2);
 
     if (trackType === 'shape') {
       drawShapeClip(ctx, clip, props);

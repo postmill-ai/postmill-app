@@ -20,8 +20,9 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
 
+let mockVpnConfig: unknown = undefined;
 vi.mock('@postmill-ai/frontend/components/settings/vpn/hooks/useVpnConfig', () => ({
-  useVpnConfig: () => ({ data: undefined }),
+  useVpnConfig: () => ({ data: mockVpnConfig }),
 }));
 
 vi.mock(
@@ -148,7 +149,42 @@ function renderTokenForm(
 describe('ChannelConfigForm enable switch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockVpnConfig = undefined;
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+  });
+
+  it('names the VPN switch without losing the Enabled switch name', () => {
+    mockVpnConfig = {
+      providers: [
+        {
+          identifier: 'nordvpn',
+          name: 'NordVPN',
+          enabled: true,
+          isConfigured: true,
+          version: 'v1',
+          capabilities: {},
+          credentialFields: [],
+          proxyRegions: [
+            {
+              id: 'us',
+              label: 'United States',
+              host: 'us.example.com',
+              port: 1080,
+              protocol: 'socks5',
+            },
+          ],
+          enabledRegions: ['us'],
+          isDynamicRegions: false,
+        },
+      ],
+    };
+    renderForm(true, { edit: true });
+    expect(
+      screen
+        .getByRole('switch', { name: 'VPN connection' })
+        .getAttribute('aria-checked')
+    ).toBe('false');
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeTruthy();
   });
 
   it('is hidden before setup (create mode)', () => {
@@ -158,7 +194,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('allows enabling without a Client ID when a platform app is configured', () => {
     renderForm(true, { edit: true });
-    const toggle = screen.getByRole('switch');
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(mockToast).not.toHaveBeenCalledWith(CREDENTIALS_WARNING, 'warning');
@@ -166,7 +202,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('blocks enabling without a Client ID when no platform app is configured', () => {
     renderForm(false, { edit: true });
-    const toggle = screen.getByRole('switch');
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
     fireEvent.click(toggle);
     expect(mockToast).toHaveBeenCalledWith(CREDENTIALS_WARNING, 'warning');
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -174,7 +210,7 @@ describe('ChannelConfigForm enable switch', () => {
 
   it('saves an enabled credential set without clientId when a platform app is configured', async () => {
     renderForm(true, { edit: true });
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() =>
       expect(
@@ -442,6 +478,65 @@ describe('ChannelConfigForm token connect', () => {
     expect(screen.getByText('Bot Token')).toBeTruthy();
   });
 
+  it('enables a configured disabled BYO token set before initiating connect', async () => {
+    const { onClose } = renderTokenForm('line', {
+      platformConfigured: false,
+      edit: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect with LINE' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const saveCall = mockFetch.mock.calls.find(
+      ([url, options]) =>
+        url === '/channels/config/cfg-tok' &&
+        options?.method === 'PUT' &&
+        JSON.parse(options.body).name
+    );
+    expect(saveCall).toBeTruthy();
+    expect(JSON.parse(saveCall![1].body)).toMatchObject({ enabled: true });
+    expect(
+      mockFetch.mock.calls.some(
+        ([url]) => url === '/integrations/social/line?config=cfg-tok'
+      )
+    ).toBe(true);
+  });
+
+  it('telegram: shows the translated message when the bot is already a chat bot', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/integrations/list') {
+        return Promise.resolve({ ok: true, json: async () => ({ integrations: [] }) });
+      }
+      if (url === '/channels/config/cfg-tok') {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ code: 'telegram_bot_in_use_by_comms' }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    const { container } = renderTokenForm('telegram', { edit: true });
+    const advanced = screen.queryByRole('button', { name: /Advanced/ });
+    let input = container.querySelector(
+      'input[name="cred_clientId_telegram"]'
+    ) as HTMLInputElement | null;
+    if (!input && advanced) {
+      fireEvent.click(advanced);
+      input = container.querySelector(
+        'input[name="cred_clientId_telegram"]'
+      ) as HTMLInputElement | null;
+    }
+    fireEvent.change(input!, { target: { value: 'chat-bot' } });
+    fireEvent.click(screen.getByText('Save'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.',
+        'warning'
+      )
+    );
+  });
+
   it('telegram: Connect renders the interactive connect view with the minted nonce', async () => {
     renderTokenForm('telegram');
     fireEvent.change(
@@ -482,15 +577,14 @@ describe('ChannelConfigForm token connect', () => {
       code: 'connect',
       timezone: expect.any(String),
     });
-    // Success: the set is flipped enabled and the modal reports it.
+    // The initial save enables the set; completion sends no redundant update.
+    const createCall = mockFetch.mock.calls.find(([u]) => u === '/channels/config');
+    expect(JSON.parse(createCall![1].body)).toMatchObject({ enabled: true });
     expect(
       mockFetch.mock.calls.some(
-        ([u, o]) =>
-          u === '/channels/config/cfg-tok' &&
-          o?.method === 'PUT' &&
-          JSON.parse(o.body).enabled === true
+        ([u, o]) => u === '/channels/config/cfg-tok' && o?.method === 'PUT'
       )
-    ).toBe(true);
+    ).toBe(false);
     expect(onSaved).toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith('Channel Connected!', 'success');
     expect(screen.queryByTestId('web3-connect')).toBeNull();

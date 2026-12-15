@@ -44,9 +44,15 @@ function mockRes() {
   } as unknown as MockResponse;
 }
 
-function mockReq(authorization?: string, method = 'GET', cookies?: Record<string, string>) {
+function mockReq(
+  authorization?: string,
+  method = 'GET',
+  cookies?: Record<string, string>,
+  path = '/public/v1/posts'
+) {
   return {
     method,
+    path,
     headers: authorization ? { authorization } : {},
     cookies: cookies || {},
   } as unknown as PublicRequest;
@@ -132,7 +138,7 @@ describe('PublicAuthMiddleware', () => {
       const org = { id: 'org-1', users: [{ roleRef: { key: 'owner' } }] };
       authContextResolver.resolve.mockResolvedValue({
         ok: true,
-        context: { user, org, impersonated: false },
+        context: { user, actor: user, org, impersonated: false },
       });
       const req = mockReq(undefined, 'GET', { auth: 'session-jwt', showorg: 'org-1' });
       const res = mockRes();
@@ -145,6 +151,7 @@ describe('PublicAuthMiddleware', () => {
         impersonateOrgUserId: undefined,
       });
       expect((req as any).user).toBe(user);
+      expect((req as any).actorUser).toBe(user);
       expect((req as any).org).toBe(org);
       expect((req as any).authSource).toBe('cookie');
       expect(next).toHaveBeenCalledTimes(1);
@@ -153,7 +160,12 @@ describe('PublicAuthMiddleware', () => {
     it('honors the impersonate cookie like the app AuthMiddleware', async () => {
       authContextResolver.resolve.mockResolvedValue({
         ok: true,
-        context: { user: { id: 'u2' }, org: { id: 'org-2' }, impersonated: true },
+        context: {
+          user: { id: 'u2' },
+          actor: { id: 'admin-1' },
+          org: { id: 'org-2' },
+          impersonated: true,
+        },
       });
       const req = mockReq(undefined, 'GET', { auth: 'session-jwt', impersonate: 'u2' });
       const res = mockRes();
@@ -163,6 +175,8 @@ describe('PublicAuthMiddleware', () => {
       expect(authContextResolver.resolve).toHaveBeenCalledWith(
         expect.objectContaining({ impersonateOrgUserId: 'u2' }),
       );
+      expect((req as any).user).toEqual({ id: 'u2' });
+      expect((req as any).actorUser).toEqual({ id: 'admin-1' });
       expect(next).toHaveBeenCalledTimes(1);
     });
 
@@ -314,6 +328,7 @@ describe('PublicAuthMiddleware', () => {
     expect(apiKeysService.findActiveByHash).not.toHaveBeenCalled();
     // No longer hard-coded SUPERADMIN — the real membership role is used.
     expect(req.org.users[0].users.role).toBe('member');
+    expect((req as any).user).toMatchObject({ id: 'user-1' });
     expect((req as any).oauthScopes).toEqual(['mcp:read']);
     expect(next).toHaveBeenCalled();
   });
@@ -365,6 +380,144 @@ describe('PublicAuthMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
+  // Some public GETs are writes: they start a flow or persist state. The HTTP
+  // verb alone is not the privilege boundary for a pos_ OAuth token.
+  describe('write-like public GET routes', () => {
+    const oauthToken = (scope: string) => ({
+      organizationId: 'org-1',
+      scope,
+      organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+      user: {
+        id: 'user-1',
+        organizations: [
+          {
+            organizationId: 'org-1',
+            roleId: 'role-admin',
+            roleRef: { id: 'role-admin', key: 'admin' },
+          },
+        ],
+      },
+    });
+
+    it('rejects a read-only pos_ token on GET /public/v1/social/:integration with 403', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'GET',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(res.json).toHaveBeenCalledWith({
+        msg: 'Insufficient OAuth scope: mcp:posts:write required',
+      });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('rejects a read-only pos_ token when the path case differs from the route', async () => {
+      // Express routes case-insensitively, so the router reaches the connect
+      // handler for any casing; the scope check has to follow the same rule.
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'GET',
+        undefined,
+        '/PUBLIC/V1/Social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(res.json).toHaveBeenCalledWith({
+        msg: 'Insufficient OAuth scope: mcp:posts:write required',
+      });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('rejects a read-only pos_ token when a separator is percent-encoded', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'GET',
+        undefined,
+        '/public/v1/social/x%2Fy@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('treats HEAD on the channel-connect route as a write', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq(
+        'pos_readonly',
+        'HEAD',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('allows a pos_ token with mcp:posts:write on the channel-connect route', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(
+        oauthToken('mcp:read mcp:posts:write')
+      );
+      const req = mockReq(
+        'pos_writer',
+        'GET',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('keeps read-only GETs open to a read-only pos_ token', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(oauthToken('mcp:read'));
+      const req = mockReq('pos_readonly', 'GET', undefined, '/public/v1/posts');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('leaves API-key callers unchanged on the channel-connect route', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(makeApiKey());
+      const req = mockReq(
+        'pm_live_goodkey',
+        'GET',
+        undefined,
+        '/public/v1/social/x@v1'
+      );
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect((req as any).authSource).toBe('api-key');
+      expect(next).toHaveBeenCalled();
+    });
+  });
+
   it('returns 401 for an invalid pos_ token', async () => {
     oauthService.getOrgByOAuthToken.mockResolvedValue(null);
     const req = mockReq('pos_badtoken');
@@ -405,6 +558,99 @@ describe('PublicAuthMiddleware', () => {
 
     expect(res.status).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalled();
+  });
+
+  describe('subscription liveness gate when billing is enabled', () => {
+    const HOUR = 60 * 60 * 1000;
+    const at = (ms: number) => new Date(Date.now() + ms);
+
+    const lapsedSubscriptions: Array<[string, Record<string, unknown>]> = [
+      ['soft-deleted', { subscriptionTier: 'PRO', deletedAt: at(-HOUR) }],
+      ['grace-lapsed', { subscriptionTier: 'PRO', gracePeriodEnd: at(-1) }],
+      ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: at(-25 * HOUR) }],
+    ];
+
+    it.each(lapsedSubscriptions)(
+      'rejects an API key whose subscription is %s',
+      async (_label, subscription) => {
+        process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+        apiKeysService.findActiveByHash.mockResolvedValue(
+          makeApiKey({ organization: { id: 'org-1', subscription } }),
+        );
+        const req = mockReq('pm_live_goodkey');
+        const res = mockRes();
+
+        await middleware.use(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+        expect(res.json).toHaveBeenCalledWith({ msg: 'No subscription found' });
+        expect(next).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(lapsedSubscriptions)(
+      'rejects an OAuth token whose subscription is %s',
+      async (_label, subscription) => {
+        process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+        oauthService.getOrgByOAuthToken.mockResolvedValue({
+          organizationId: 'org-1',
+          scope: 'mcp:read',
+          organization: { id: 'org-1', subscription },
+          user: { id: 'user-1', organizations: [] },
+        });
+        const req = mockReq('pos_oauthtoken', 'GET');
+        const res = mockRes();
+
+        await middleware.use(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+        expect(res.json).toHaveBeenCalledWith({ msg: 'No subscription found' });
+        expect(next).not.toHaveBeenCalled();
+      },
+    );
+
+    const liveSubscriptions: Array<[string, Record<string, unknown>]> = [
+      ['still inside grace', { subscriptionTier: 'PRO', gracePeriodEnd: at(HOUR) }],
+      ['scheduled to cancel later', { subscriptionTier: 'PRO', cancelAt: at(HOUR) }],
+      ['inside the cancelAt slack window', { subscriptionTier: 'PRO', cancelAt: at(-HOUR) }],
+    ];
+
+    it.each(liveSubscriptions)(
+      'still allows an API key when the subscription is %s',
+      async (_label, subscription) => {
+        process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+        apiKeysService.findActiveByHash.mockResolvedValue(
+          makeApiKey({ organization: { id: 'org-1', subscription } }),
+        );
+        const req = mockReq('pm_live_goodkey');
+        const res = mockRes();
+
+        await middleware.use(req, res, next);
+
+        expect(res.status).not.toHaveBeenCalled();
+        expect(next).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('still allows an OAuth token inside the cancelAt slack window', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+      oauthService.getOrgByOAuthToken.mockResolvedValue({
+        organizationId: 'org-1',
+        scope: 'mcp:read',
+        organization: {
+          id: 'org-1',
+          subscription: { subscriptionTier: 'PRO', cancelAt: at(-HOUR) },
+        },
+        user: { id: 'user-1', organizations: [] },
+      });
+      const req = mockReq('pos_oauthtoken', 'GET');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('wraps unexpected lookup errors in HttpForbiddenException', async () => {

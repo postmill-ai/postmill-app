@@ -5,14 +5,19 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Button } from '@postmill-ai/react/form/button';
 import Link from 'next/link';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+
+dayjs.extend(utc);
 
 interface DashboardHeaderProps {
   campaign: Campaign & {
@@ -21,6 +26,8 @@ interface DashboardHeaderProps {
     shareEnabled?: boolean;
   };
   onMutate: () => void;
+  onNewPost: () => void;
+  newPostLoading?: boolean;
 }
 
 const StatusBadge: FC<{ archived: boolean }> = ({ archived }) => {
@@ -39,11 +46,20 @@ const StatusBadge: FC<{ archived: boolean }> = ({ archived }) => {
   );
 };
 
-export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }) => {
+export const DashboardHeader: FC<DashboardHeaderProps> = ({
+  campaign,
+  onMutate,
+  onNewPost,
+  newPostLoading,
+}) => {
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
   const [shareEnabled, setShareEnabled] = useState(!!campaign.shareEnabled);
   const [shareToken, setShareToken] = useState(campaign.shareToken || '');
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -57,6 +73,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
     modal.openModal({
       title: t('edit_campaign', 'Edit Campaign'),
       withCloseButton: true,
+      size: 1080,
+      height: 'calc(100dvh - 48px)',
+      top: 24,
       children: (
         <CreateEditCampaignModal
           editing={campaign}
@@ -78,55 +97,86 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
   }, [modal, t, campaign]);
 
   const archiveCampaign = useCallback(async () => {
-    await fetch(`/campaigns/${campaign.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archived: !campaign.archived }),
-    });
-    toast.show(
-      campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
-      'success'
-    );
-    onMutate();
+    try {
+      const res = await fetch(`/campaigns/${campaign.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: !campaign.archived }),
+      });
+      if (!res.ok) throw new Error('Failed to update campaign');
+      toast.show(
+        campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
+        'success'
+      );
+      onMutate();
+    } catch {
+      toast.show(t('action_failed', 'Action failed'), 'warning');
+    }
   }, [fetch, toast, t, campaign, onMutate]);
 
   const removeCampaign = useCallback(async () => {
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
-      await fetch(`/campaigns/${campaign.id}`, { method: 'DELETE' });
-      toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
-      onMutate();
+      try {
+        const res = await fetch(`/campaigns/${campaign.id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to delete campaign');
+        toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
+        onMutate();
+      } catch {
+        toast.show(t('action_failed', 'Action failed'), 'warning');
+      }
     }
   }, [fetch, toast, t, campaign, onMutate]);
 
   const shareCampaign = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
-    if (!r.ok) {
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
+      if (!r.ok) {
+        toast.show(t('share_failed', 'Failed to create share link'), 'warning');
+        return;
+      }
+      const updated = await r.json();
+      setShareEnabled(true);
+      setShareToken(updated.shareToken || '');
+      onMutate();
+      toast.show(t('share_enabled', 'Public share link created'), 'success');
+    } catch {
+      // A rejected request (offline, DNS, connection reset) must not escape as
+      // an unhandled rejection or leave the user without feedback.
       toast.show(t('share_failed', 'Failed to create share link'), 'warning');
-      return;
     }
-    const updated = await r.json();
-    setShareEnabled(true);
-    setShareToken(updated.shareToken || '');
-    onMutate();
-    toast.show(t('share_enabled', 'Public share link created'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
   const deleteShare = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'DELETE' });
-    if (!r.ok) {
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'DELETE' });
+      if (!r.ok) {
+        toast.show(t('share_delete_failed', 'Failed to remove share link'), 'warning');
+        return;
+      }
+      setShareEnabled(false);
+      setShareToken('');
+      onMutate();
+      toast.show(t('share_removed', 'Public share link removed'), 'success');
+    } catch {
       toast.show(t('share_delete_failed', 'Failed to remove share link'), 'warning');
-      return;
     }
-    setShareEnabled(false);
-    setShareToken('');
-    onMutate();
-    toast.show(t('share_removed', 'Public share link removed'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
-  const copyPublicUrl = useCallback(() => {
+  const copyPublicUrl = useCallback(async () => {
     if (!publicUrl) return;
-    navigator.clipboard.writeText(publicUrl);
-    toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    // navigator.clipboard is undefined on non-HTTPS origins, and writeText can
+    // reject when the browser denies permission — report success only after
+    // the write actually resolves.
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(publicUrl);
+      toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    } catch {
+      toast.show(
+        t('link_copy_manual', 'Could not copy automatically — select the link and copy it manually'),
+        'warning'
+      );
+    }
   }, [publicUrl, toast, t]);
 
   const exportUrl = useCallback((format: string) => `/campaigns/${campaign.id}/report?format=${format}`, [campaign.id]);
@@ -145,34 +195,52 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
 
   return (
     <div className="relative flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
-      {/* Pinned to the card's top-right so it never stacks below the content on mobile. */}
-      <div className="absolute top-[16px] right-[16px] z-10">
+      <div className="flex flex-wrap items-center justify-end gap-[8px]">
+        {(canUpdate || (shareEnabled && publicUrl)) && (
+          <Button
+            secondary
+            onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
+            className="h-[36px]! px-[12px]! text-[13px]"
+          >
+            {t('share_report', 'Share report')}
+          </Button>
+        )}
+        {canCreate && (
+          <Button
+            onClick={onNewPost}
+            loading={newPostLoading}
+            className="h-[36px]! px-[12px]! text-[13px]"
+          >
+            <span aria-hidden="true">+&nbsp;</span>
+            {t('campaign_new_post', 'New post')}
+          </Button>
+        )}
         <KebabMenu
           ariaLabel={t('campaign_actions', 'Campaign actions')}
           width={190}
           items={[
-            { label: t('edit', 'Edit'), onClick: openEditModal },
-            { label: t('copy', 'Copy'), onClick: openCopyModal },
-            {
-              label: campaign.archived
-                ? t('unarchive', 'Unarchive')
-                : t('archive', 'Archive'),
-              onClick: archiveCampaign,
-            },
-            shareEnabled && publicUrl
-              ? { label: t('delete_share', 'Delete Share'), onClick: deleteShare }
-              : { label: t('share', 'Share'), onClick: shareCampaign },
+            ...(canUpdate ? [{ label: t('edit', 'Edit'), onClick: openEditModal }] : []),
+            ...(canCreate ? [{ label: t('copy', 'Copy'), onClick: openCopyModal }] : []),
+            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
+            ...(canUpdate
+              ? [{ label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign }]
+              : []),
+            ...(canUpdate && shareEnabled && publicUrl
+              ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
+              : []),
             { divider: true },
             { label: t('download_csv', 'Download CSV'), href: exportUrl('csv'), download: true },
             { label: t('download_pdf', 'Download PDF'), href: exportUrl('pdf'), download: true },
             { divider: true },
-            { label: t('delete', 'Delete'), onClick: removeCampaign, danger: true },
+            ...(canDelete
+              ? [{ label: t('delete', 'Delete'), onClick: removeCampaign, danger: true }]
+              : []),
           ]}
         />
       </div>
       <div className="flex flex-col gap-[12px]">
         <div className="flex flex-col gap-[8px]">
-          <div className="flex items-center gap-[12px] pe-[40px]">
+          <div className="flex items-center gap-[12px]">
             <div
               className="w-[16px] h-[16px] rounded-full border border-newTableBorder"
               style={{ backgroundColor: campaign.color || '#2b5cd3' }}
@@ -186,9 +254,14 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
           <div className="flex flex-wrap items-center gap-[12px] text-[12px] text-newTableText">
             {(campaign.startDate || campaign.endDate) && (
               <span>
-                {campaign.startDate ? dayjs(campaign.startDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('no_start_date', 'No start date')}
+                {campaign.startDate ? formatDisplayDate(dayjs.utc(campaign.startDate)) : t('no_start_date', 'No start date')}
                 {' — '}
-                {campaign.endDate ? dayjs(campaign.endDate).format(t('campaign_date_format', 'MMM D, YYYY')) : t('ongoing', 'Ongoing')}
+                {campaign.endDate ? formatDisplayDate(dayjs.utc(campaign.endDate)) : t('ongoing', 'Ongoing')}
+              </span>
+            )}
+            {campaign.brand && (
+              <span>
+                {t('brand', 'Brand')}: <Link href={`/brands/${campaign.brand.id}`} className="text-btnPrimaryAccent hover:underline">{campaign.brand.name}</Link>
               </span>
             )}
             {campaign.client && (
@@ -198,7 +271,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({ campaign, onMutate }
               <span>{t('project', 'Project')}: {campaign.project}</span>
             )}
             <span>{t('created_by', 'Created by')} {createdByElement}</span>
-            <span>{t('created_on', 'Created on')} {dayjs(campaign.createdAt).format(t('campaign_date_format', 'MMM D, YYYY'))}</span>
+            <span>{t('created_on', 'Created on')} {formatDisplayDate(dayjs(campaign.createdAt))}</span>
           </div>
           {!!campaign.tags?.length && (
             <div className="flex flex-wrap items-center gap-[6px]">

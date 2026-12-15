@@ -68,7 +68,9 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   changeNickname?: SocialCapability['changeNickname'];
   changeProfilePicture?: SocialCapability['changeProfilePicture'];
   missing?: SocialCapability['missing'];
+  listPublishedPosts?: SocialCapability['listPublishedPosts'];
   comment?: SocialCapability['comment'];
+  deletePost?: SocialCapability['deletePost'];
   fetchComments?: SocialCapability['fetchComments'];
   replyToComment?: SocialCapability['replyToComment'];
   likeComment?: SocialCapability['likeComment'];
@@ -111,8 +113,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         );
     }
     if (_provider.changeNickname) {
-      this.changeNickname = (id, accessToken, name) =>
-        _provider.changeNickname!(id, accessToken, name);
+      this.changeNickname = (id, accessToken, name, integration) =>
+        _provider.changeNickname!(id, accessToken, name, integration);
     }
     if (_provider.changeProfilePicture) {
       this.changeProfilePicture = (id, accessToken, url) =>
@@ -120,6 +122,24 @@ export class SocialProviderKernelAdapter implements SocialCapability {
     }
     if (_provider.missing) {
       this.missing = (id, accessToken) => _provider.missing!(id, accessToken);
+    }
+    if (_provider.listPublishedPosts) {
+      this.listPublishedPosts = (
+        id,
+        accessToken,
+        since,
+        limit,
+        integration,
+        clientInformation
+      ) =>
+        _provider.listPublishedPosts!(
+          id,
+          accessToken,
+          since,
+          limit,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.comment) {
       this.comment = (
@@ -137,6 +157,22 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           lastCommentId,
           accessToken,
           postDetails as any,
+          integration,
+          this._creds(clientInformation)
+        );
+    }
+    if (_provider.deletePost) {
+      this.deletePost = (
+        id,
+        accessToken,
+        postDetails,
+        integration,
+        clientInformation
+      ) =>
+        _provider.deletePost!(
+          id,
+          accessToken,
+          postDetails,
           integration,
           this._creds(clientInformation)
         );

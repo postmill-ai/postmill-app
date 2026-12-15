@@ -1,8 +1,10 @@
 import type { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { UPLOAD_LIMITS } from '@postmill-ai/helpers/upload-limits.client';
 import type { DesignerDoc, DesignerOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { readErrorMessage } from './read-error-message';
 
-export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const MAX_EXPORT_BYTES = UPLOAD_LIMITS.image.maxBytes;
+export const MAX_SIMPLE_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const EXPORT_REQUEST_TIMEOUT_MS = 120_000;
 export const RENDER_RETRY_BACKOFF_MS = 750;
 
@@ -218,7 +220,7 @@ export const renderWithFormatFallback = async (
   for (const nextScale of scales) {
     for (const nextQuality of qualities) {
       const blob = await tryRender(format, nextQuality, nextScale);
-      if (blob.size <= MAX_UPLOAD_BYTES) {
+      if (blob.size <= MAX_EXPORT_BYTES) {
         return {
           blob,
           usedFormat: format,
@@ -230,7 +232,8 @@ export const renderWithFormatFallback = async (
   }
 
   const label = format === 'transparent' ? 'Transparent PNG' : format.toUpperCase();
-  throw new ExportSizeError(`Could not reduce ${label} under 10 MB. Choose a smaller scale or JPEG.`);
+  const maxMb = MAX_EXPORT_BYTES / (1024 * 1024);
+  throw new ExportSizeError(`Could not reduce ${label} under ${maxMb} MB. Choose a smaller scale or JPEG.`);
 };
 
 export const renderOutputWithFallback = async (

@@ -1,10 +1,18 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { render, fireEvent, screen } from '@testing-library/react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
+
+afterEach(() => {
+  i18next.resolvedLanguage = 'en';
+});
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (k: string, fallback?: string) => fallback || k,
+  useT:
+    () =>
+    (k: string, fallback?: string, vars?: Record<string, unknown>) =>
+      (fallback || k).replace(/\{\{(\w+)\}\}/g, (_m, key) => String(vars?.[key] ?? '')),
 }));
 
 vi.mock(
@@ -22,8 +30,8 @@ vi.mock(
 import { AnalyticsFilterBar } from './filter.bar';
 
 // Must track the component's defaultRange() (today-30d → today): hardcoded
-// dates make the "date" chip appear as soon as real time moves past them,
-// which changes the Filter button's aria-label and breaks the queries below.
+// dates count as applied as soon as real time moves past them, which changes
+// the Filter button's aria-label and breaks the queries below.
 const props = {
   from: dayjs().subtract(30, 'day').format('YYYY-MM-DD'),
   to: dayjs().format('YYYY-MM-DD'),
@@ -35,6 +43,7 @@ const props = {
   campaigns: [],
   selectedCampaigns: [],
   onCampaignsChange: vi.fn(),
+  onClearAll: vi.fn(),
 };
 
 describe('AnalyticsFilterBar', () => {
@@ -54,5 +63,78 @@ describe('AnalyticsFilterBar', () => {
 
     // The real Mantine calendar grid actually mounted (drawer portals to body).
     expect(document.body.querySelector('table')).toBeTruthy();
+  });
+
+  it('always shows the current range and the previous range when comparing', () => {
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-01"
+        to="2026-11-20"
+        compare={true}
+      />
+    );
+    expect(view.getAllByText('Nov 1 – Nov 20, 2026').length).toBeGreaterThan(0);
+    expect(view.getByText('vs Oct 12 – Oct 31, 2026')).toBeTruthy();
+    expect(
+      view.getByRole('button', { name: 'Filter (1 applied)' })
+    ).toBeTruthy();
+  });
+
+  it('reformats memoized ranges when the UI language changes', () => {
+    i18next.resolvedLanguage = 'en';
+    const view = render(
+      <AnalyticsFilterBar {...props} from="2026-11-01" to="2026-11-20" compare />
+    );
+    expect(view.getAllByText('Nov 1 – Nov 20, 2026').length).toBeGreaterThan(0);
+
+    i18next.resolvedLanguage = 'ru';
+    view.rerender(
+      <AnalyticsFilterBar {...props} from="2026-11-01" to="2026-11-20" compare />
+    );
+
+    expect(view.getAllByText('1 нояб. – 20 нояб. 2026 г.').length).toBeGreaterThan(0);
+    expect(view.getByText('vs 12 окт. – 31 окт. 2026 г.')).toBeTruthy();
+  });
+
+  it('enables Clear all for a date-only filter and uses the atomic reset', () => {
+    const onRangeChange = vi.fn();
+    const onClearAll = vi.fn();
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-01"
+        to="2026-11-20"
+        onRangeChange={onRangeChange}
+        onClearAll={onClearAll}
+      />
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Clear all' }));
+    expect(onClearAll).toHaveBeenCalledTimes(1);
+    expect(onRangeChange).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      view.getByRole('button', { name: 'Filter (1 applied)' })
+    );
+    expect(
+      (view.getByRole('button', { name: 'Clear all (1)' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(false);
+  });
+
+  it('shows a visible focus indicator on the compare switch', () => {
+    const view = render(<AnalyticsFilterBar {...props} />);
+
+    fireEvent.click(view.getByRole('button', { name: 'Filter' }));
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Compare to previous period',
+    });
+    const track = checkbox.parentElement?.querySelector('div');
+
+    expect(track?.className).toContain('peer-focus-visible:ring-2');
+    expect(track?.className).toContain('peer-focus-visible:ring-btnPrimary');
+    expect(track?.className).not.toContain('peer-focus:outline-hidden');
   });
 });

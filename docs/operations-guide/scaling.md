@@ -32,7 +32,8 @@ nginx on container port **5000** (the only published port), the NestJS backend o
 and the Next.js frontend prod server on 127.0.0.1:**4200**. nginx routes `/api/*` to the backend
 (stripping the `/api` prefix — the backend serves routes at root), serves `/uploads/*` from the
 uploads volume, and proxies everything else to the frontend. There is no PM2: the entrypoint is a
-plain bash script that starts the three children, traps signals, and exits if any child dies, so the
+plain bash script that applies the committed Prisma migrations first (and exits if they fail), starts
+the three children only once the schema is current, traps signals, and exits if any child dies, so the
 container restart policy restores a healthy stack.
 
 **Install-agnostic frontend URL.** The frontend build bakes `NEXT_PUBLIC_BACKEND_URL` into the
@@ -59,20 +60,34 @@ caveats:
   worker don't exhaust Postgres connections.
 - **Background jobs** run on Inngest, which handles its own concurrency/idempotency — they
   are not duplicated per replica.
+- **Boot-time RBAC seeding** is replica-safe: the system-role seeder serializes on a
+  PostgreSQL transaction-scoped advisory lock, and a partial unique index enforces one
+  system role per key. Concurrent replicas can start against a fresh database without
+  creating duplicate roles.
 - **Collaboration and AI Designer websockets** are **not** multi-replica-safe by default — see below.
 
 ## Collaboration and AI Designer single-instance constraint
 
-The real-time collaboration websocket (`/collaboration`) keeps a live Yjs document per room
-**in process memory** with no shared backing store. If two replicas serve clients editing
-the same document, their in-memory copies diverge and edits are silently lost. The AI Designer
-`/ai-designer` Socket.IO namespace likewise uses the in-memory adapter, and its conductor keeps
-pipeline mutexes, prompt correlation and circuit breakers in process.
+The real-time collaboration websocket keeps a live Yjs document per room **in process memory**
+with no shared backing store. If two replicas serve clients editing the same document, their
+in-memory copies diverge and edits are silently lost. It is a plain `ws` endpoint on the
+backend's HTTP server at the `/collaboration` path — not a Socket.IO namespace.
+
+The AI Designer is a Socket.IO gateway. `/ai-designer` is only the **namespace** carried in the
+handshake; the HTTP and WebSocket traffic goes to the Engine.IO path `<backend path>/socket.io/`
+(e.g. `/api/socket.io/` in the all-in-one image, whose nginx maps `/api/` to the backend, or
+`/socket.io/` when the backend is served at the origin root). A sticky-session rule written for
+`/ai-designer` never matches. The namespace likewise uses the in-memory adapter, and the
+conductor keeps pipeline mutexes, prompt correlation and circuit breakers in process.
 
 Until shared adapters/stores ship, pick one of:
 
-1. **Pin the stateful websockets to a single replica** with sticky sessions (route `/collaboration`
-   and `/ai-designer` to one dedicated backend instance), or
+1. **Pin the stateful websockets to a single replica** with sticky sessions. The public paths to
+   match at the edge are:
+   - `<backend path>/collaboration` — the plain collaboration WebSocket (e.g. `/api/collaboration`
+     in the all-in-one image, or `/collaboration` when the backend is at the origin root).
+   - `<backend path>/socket.io/` — the AI Designer's Engine.IO handshake and upgrade (e.g.
+     `/api/socket.io/`; `/socket.io/` when the backend is at the origin root).
 2. Run a single backend replica for deployments that don't need horizontal scale.
 
 ### `COLLAB_SINGLE_INSTANCE`
@@ -98,7 +113,7 @@ Three endpoints, all unauthenticated and throttle-exempt:
 |---|---|---|---|
 | `GET /health/live` | cheap, no dependencies | always `200` while the process serves | container `HEALTHCHECK`, orchestrator **liveness** probe |
 | `GET /health/ready` | checks DB + Redis | `200` when both are reachable, `503` otherwise with per-dependency status | orchestrator **readiness** probe (gate traffic) |
-| `GET /health` | checks Inngest wiring + last cron runs | `200` summary | operator dashboard / debugging |
+| `GET /health` | checks Inngest wiring, required handlers + last cron runs | `200` summary; a required handler missing from the build is listed in `inngest.missingRequiredFunctions` and sets `inngest.healthy` to `false` | operator dashboard / debugging |
 
 `/health/ready` returns a per-dependency body so you can see which hard dependency is down:
 
@@ -115,6 +130,12 @@ Three endpoints, all unauthenticated and throttle-exempt:
 
 Wire liveness to `/health/live` and readiness to `/health/ready`. Don't use `/health/ready`
 for liveness — a transient DB blip would restart an otherwise healthy process.
+
+The entrypoint applies pending migrations before the backend starts, so `/health/live` doesn't
+answer during an upgrade's migrations. Give the liveness probe a startup allowance longer than the
+release's migrations (a Kubernetes `startupProbe`). With several replicas, roll out one replica first
+and scale up once it is healthy. Prisma lets only one replica apply migrations; the others exit when
+their advisory-lock wait times out and are restarted.
 
 ## Graceful shutdown
 
@@ -164,4 +185,4 @@ When enabled, Node auto-instrumentations (HTTP, Express/Nest, Postgres, Redis, u
 are registered and traces are shut down cleanly on `SIGTERM`/`SIGINT` alongside the
 graceful-shutdown path.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -14,7 +17,8 @@ export class IntegrationRepository {
     private _integration: PrismaRepository<'integration'>,
     private _posts: PrismaRepository<'post'>,
     private _plugs: PrismaRepository<'plugs'>,
-    private _mentions: PrismaRepository<'mentions'>
+    private _mentions: PrismaRepository<'mentions'>,
+    private _transaction: PrismaTransaction
   ) {}
 
   getMentions(platform: string, q: string) {
@@ -145,14 +149,25 @@ export class IntegrationRepository {
    * upstream by the plug flow itself.
    */
   getPlugForSystem(plugId: string) {
-    return this._plugs.model.plugs.findFirst({
-      where: {
-        id: plugId,
-      },
-      include: {
-        integration: true,
-      },
-    });
+    return this._plugs.model.plugs
+      .findFirst({
+        where: {
+          id: plugId,
+        },
+        include: {
+          integration: true,
+        },
+      })
+      .then((plug) => {
+        // The plug worker calls the provider directly with this row. Decrypt the
+        // included integration, exactly like the posts repository does for
+        // publish-time provider calls; otherwise the provider receives `v2:`
+        // ciphertext as the channel token.
+        if (plug?.integration) {
+          decryptIntegrationTokens(plug.integration);
+        }
+        return plug;
+      });
   }
 
   async getPlugs(orgId: string, integrationId: string) {
@@ -174,58 +189,100 @@ export class IntegrationRepository {
   }
 
   async updateIntegration(id: string, params: Partial<Integration>) {
-    const existing = await this._integration.model.integration.findUnique({
-      where: {
-        organizationId_internalId: {
-          organizationId: params.organizationId!,
-          internalId: params.internalId,
-        },
-      },
-    });
+    const organizationId = params.organizationId!;
+    const data: Partial<Integration> = {
+      ...params,
+      // Token-bearing writes must match the create path (v2: via
+      // fixedEncryption) — a plaintext token bricks every reader through
+      // fixedDecryption (observed live: /integrations/list 500'd after a
+      // page save wrote the raw provider token here).
+      ...(params.token
+        ? { token: AuthService.fixedEncryption(params.token) }
+        : {}),
+      ...(params.refreshToken
+        ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
+        : {}),
+      disabled: false,
+      deletedAt: null,
+    };
 
-    if (existing) {
-      await this._posts.model.post.updateMany({
+    // The duplicate lookup and every write are one unit of work: a failed
+    // page replacement must not leave posts moved or the previous matching
+    // channel renamed while the replacement stays uninstalled.
+    return this._transaction.model.$transaction(async (tx) => {
+      const existing = await tx.integration.findUnique({
         where: {
-          integrationId: id,
-          organizationId: params.organizationId!,
-        },
-        data: {
-          deletedAt: new Date(),
+          organizationId_internalId: {
+            organizationId,
+            internalId: params.internalId,
+          },
         },
       });
 
-      await this._integration.model.integration.update({
-        where: {
-          id: existing.id,
-          organizationId: params.organizationId!,
-        },
-        data: {
-          internalId: `deleted_${params.internalId}_${makeId(10)}`,
-          deletedAt: new Date(),
-        },
-      });
-    }
+      // Re-selecting the page this channel already points at is a refresh (for
+      // example after a failed token refresh), not a replacement. Touch no
+      // posts and keep the channel live.
+      if (existing && existing.id === id) {
+        return tx.integration.update({
+          where: { id, organizationId },
+          data,
+        });
+      }
 
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: params.organizationId!,
-      },
-      data: {
-        ...params,
-        // Token-bearing writes must match the create path (v2: via
-        // fixedEncryption) — a plaintext token bricks every reader through
-        // fixedDecryption (observed live: /integrations/list 500'd after a
-        // page save wrote the raw provider token here).
-        ...(params.token
-          ? { token: AuthService.fixedEncryption(params.token) }
-          : {}),
-        ...(params.refreshToken
-          ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
-          : {}),
-        disabled: false,
-        deletedAt: null,
-      },
+      if (existing) {
+        // The page belongs to another channel row (a replacement). Retire that
+        // row, but move its live posts to the surviving channel so they stay
+        // visible and publishable. Never soft-delete posts already attached to
+        // the replacement.
+        //
+        // Per-post rows carry their own integrationId. Move them with the posts
+        // first: the comment sync upserts on (integrationId, platformCommentId),
+        // so leaving them on the retired row would re-create every stored
+        // comment on the live channel and duplicate threads in the inbox.
+        const movedPosts = {
+          integrationId: existing.id,
+          organizationId,
+          deletedAt: null,
+        };
+        await tx.socialComment.updateMany({
+          where: { integrationId: existing.id, post: movedPosts },
+          data: { integrationId: id },
+        });
+        await tx.postAnalyticsSnapshot.updateMany({
+          where: { integrationId: existing.id, post: movedPosts },
+          data: { integrationId: id },
+        });
+
+        await tx.post.updateMany({
+          where: {
+            integrationId: existing.id,
+            organizationId,
+            deletedAt: null,
+          },
+          data: {
+            integrationId: id,
+          },
+        });
+
+        await tx.integration.update({
+          where: {
+            id: existing.id,
+            organizationId,
+          },
+          data: {
+            internalId: `deleted_${params.internalId}_${makeId(10)}`,
+            deletedAt: new Date(),
+          },
+        });
+      }
+
+      return tx.integration.update({
+        where: {
+          id,
+          organizationId,
+        },
+        data,
+      });
     });
   }
 
@@ -267,7 +324,7 @@ export class IntegrationRepository {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const postTimes = timezone
@@ -312,12 +369,18 @@ export class IntegrationRepository {
         rootInternalId: rootInternalId || internalId,
         ...(customInstanceDetails ? { customInstanceDetails } : {}),
         ...(providerConfigId ? { providerConfigId } : {}),
-        providerVersion,
+        // A brand-new row starts on the version the caller connected with
+        // (default v1); an existing row keeps its pin until an explicit
+        // upgrade, so a token/cookie refresh must not reset it.
+        providerVersion: providerVersion ?? 'v1',
         additionalSettings: additionalSettings
           ? JSON.stringify(additionalSettings)
           : '[]',
       },
       update: {
+        ...(provider === 'pinterest' && name.trim()
+          ? { name: name.trim() }
+          : {}),
         ...(additionalSettings
           ? { additionalSettings: JSON.stringify(additionalSettings) }
           : {}),
@@ -344,7 +407,11 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
         refreshNeeded: false,
-        providerVersion,
+        // Only an explicit version (a connect or an explicit upgrade) may
+        // change the pin. Refresh/re-auth callers omit it, so the stored
+        // version survives — see AGENTS.md: rows keep their version until an
+        // explicit upgrade.
+        ...(providerVersion ? { providerVersion } : {}),
       },
     });
 
@@ -471,7 +538,25 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
       },
+      orderBy: { id: 'asc' },
     }).then((integrations) => integrations.map(decryptIntegrationTokens));
+  }
+
+  // Lightweight existence probe for the public is-connected contract: a
+  // channel only counts when it is not soft-deleted, not disabled, finished
+  // connecting, and does not need reauthentication.
+  async hasActiveIntegration(org: string): Promise<boolean> {
+    const row = await this._integration.model.integration.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        disabled: false,
+        refreshNeeded: false,
+        inBetweenSteps: false,
+      },
+      select: { id: true },
+    });
+    return !!row;
   }
 
   // Id-only list for ownership checks — unlike getIntegrationsList this does
@@ -497,6 +582,7 @@ export class IntegrationRepository {
         id: true,
         name: true,
         providerIdentifier: true,
+        providerVersion: true,
         picture: true,
         refreshNeeded: true,
         disabled: true,
@@ -637,15 +723,16 @@ export class IntegrationRepository {
   }
 
 
-  async getPostingTimes(orgId: string, integrationsId?: string) {
+  async getPostingTimes(orgId: string, integrationIds?: string[]) {
     return this._integration.model.integration.findMany({
       where: {
-        ...(integrationsId ? { id: integrationsId } : {}),
+        ...(integrationIds ? { id: { in: integrationIds } } : {}),
         organizationId: orgId,
         disabled: false,
         deletedAt: null,
       },
       select: {
+        id: true,
         postingTimes: true,
       },
     });

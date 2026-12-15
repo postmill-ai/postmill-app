@@ -1,5 +1,5 @@
 import { Integration } from '@prisma/client';
-import { SocialCommentDTO } from './social';
+import { SocialCommentDTO, SocialPublishedPost } from './social';
 
 /**
  * Legacy-named social provider types, relocated into the kernel (step 7.5.2) so
@@ -22,6 +22,13 @@ export interface ClientInformation {
   // Configuration). Sourced from the org config's additionalConfig JSON, or
   // from the platform env app (FACEBOOK_CONFIG_ID).
   configId?: string;
+  // The org's own Telegram comms webhook routing token, when a comms config
+  // exists. Telegram allows either a webhook or getUpdates per bot, never both,
+  // so a channel poll that hits a 409 must know whether the registered webhook
+  // is this org's comms route (safe to detach and retry) or another org's (leave
+  // it alone — detaching would silently break their chat). Only set for
+  // providers that need it (Telegram).
+  commsWebhookToken?: string;
 }
 
 export interface IAuthenticator {
@@ -58,7 +65,8 @@ export interface IAuthenticator {
   changeNickname?(
     id: string,
     accessToken: string,
-    name: string
+    name: string,
+    integration?: Integration
   ): Promise<{ name: string }>;
   changeProfilePicture?(
     id: string,
@@ -69,6 +77,14 @@ export interface IAuthenticator {
     id: string,
     accessToken: string
   ): Promise<{ id: string; url: string }[]>;
+  listPublishedPosts?(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]>;
 }
 
 export interface AnalyticsData {
@@ -109,6 +125,19 @@ export type AuthTokenDetails = {
   }[];
 };
 
+export type DeletePostDetails = {
+  id: string;
+  releaseId: string;
+  parentReleaseId?: string;
+  rootReleaseId?: string;
+  settings?: any;
+  releaseURL?: string | null;
+};
+
+export type DeletePostResult = {
+  status: 'deleted' | 'already_deleted';
+};
+
 export interface ISocialMediaIntegration {
   post(
     id: string,
@@ -117,6 +146,14 @@ export interface ISocialMediaIntegration {
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<PostResponse[]>; // Schedules a new post
+
+  deletePost?(
+    id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<DeletePostResult>;
 
   comment?(
     id: string,

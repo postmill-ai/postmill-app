@@ -140,6 +140,74 @@ describe('CampaignNoteService', () => {
     ).rejects.toThrow(/your own/i);
   });
 
+  it('persists edited mentions and notifies only newly added org members', async () => {
+    const { service, notes, notifications } = makeService({
+      notes: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'n1',
+          campaignId: 'c1',
+          createdById: 'u1',
+          mentions: ['u2', 'u4'],
+        }),
+      },
+      org: {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { user: { id: 'u1' } },
+            { user: { id: 'u2' } },
+            { user: { id: 'u3' } },
+          ],
+        }),
+      },
+    });
+
+    await service.edit(
+      'n1',
+      'c1',
+      'org1',
+      'u1',
+      false,
+      '<p>Edited <span data-mention-id="u2">@Two</span> <span data-mention-id="u3">@Three</span> <span data-mention-id="u1">@Self</span> <span data-mention-id="outsider">@Foreign</span></p>'
+    );
+
+    expect(notes.updateContent).toHaveBeenCalledWith(
+      'n1',
+      'org1',
+      expect.any(String),
+      ['u2', 'u3', 'u1']
+    );
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    expect(notifications.notify.mock.calls[0][0].targetUserIds).toEqual(['u3']);
+  });
+
+  it('keeps mention notification failures best-effort after an edit', async () => {
+    const { service, notes, notifications } = makeService({
+      notes: {
+        findById: vi.fn().mockResolvedValue({
+          id: 'n1',
+          campaignId: 'c1',
+          createdById: 'u1',
+          mentions: [],
+        }),
+      },
+    });
+    notifications.notify.mockRejectedValue(new Error('mail down'));
+    const logger = vi.spyOn((service as any)._logger, 'warn').mockImplementation(() => {});
+
+    await expect(
+      service.edit(
+        'n1',
+        'c1',
+        'org1',
+        'u1',
+        false,
+        '<p>Edited <span data-mention-id="u2">@Two</span></p>'
+      )
+    ).resolves.toEqual({ success: true });
+    expect(notes.updateContent).toHaveBeenCalled();
+    logger.mockRestore();
+  });
+
   it('allows a super-admin to edit any note', async () => {
     const { service, notes } = makeService({
       notes: {

@@ -1,10 +1,13 @@
 import type { VideoClip, VideoOutput } from './designer.store';
 import {
   sourceTimeForClipTime,
+  splitSourceForClip,
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
+import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import { withCaptionClips } from './captions';
+import { canSplitClipAt } from './timeline-split';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 
@@ -20,64 +23,81 @@ export const freezeFrameAt = (
   const track = output.tracks.find((candidate) => candidate.id === trackId);
   const clipIndex = track?.clips.findIndex((clip) => clip.id === clipId);
   if (clipIndex == null || clipIndex < 0 || !track) return false;
+  if (!canSplitClipAt(output, trackId, clipId, state.playheadMs)) return false;
 
   const original = track.clips[clipIndex];
-  const freezeDuration = 2000;
   const splitPoint = Math.max(
     original.startMs + 100,
     Math.min(original.endMs - 100, state.playheadMs)
   );
   if (splitPoint <= original.startMs || splitPoint >= original.endMs) return false;
+  const freezeDuration = Math.min(2000, original.endMs - splitPoint);
+  const resumePoint = splitPoint + freezeDuration;
 
   (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
   const counter = (globalThis as any)._clipCounter;
+  const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
   const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
-  const frozenSourceMs = curveSplit
-    ? sourceTimeForClipTime(original, splitPoint - original.startMs)
-    : (original.trimInMs ?? 0) + (splitPoint - original.startMs);
+  const resumeSourceSplit = splitSourceForClip(original, resumePoint - original.startMs);
+  const resumeCurveSplit = splitSpeedCurveForClip(original, resumePoint - original.startMs);
+  const frozenSourceMs = sourceTimeForClipTime(original, splitPoint - original.startMs);
+  const frozenAppearance = original.keyframes?.length || original.motionPath
+    ? interpolateClipWithMotionPath(original, splitPoint - original.startMs)
+    : undefined;
 
   const first: VideoClip = {
     ...original,
     id: `el-${Date.now()}-${counter}`,
     endMs: splitPoint,
-    ...(curveSplit
-      ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs }
-      : {}),
+    trimInMs: sourceSplit.first.trimInMs,
+    ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
   };
   const freeze: VideoClip = {
+    ...original,
     id: `el-${Date.now()}-${counter + 1}`,
     startMs: splitPoint,
-    endMs: splitPoint + freezeDuration,
-    src: original.src,
-    fileId: original.fileId,
-    x: original.x,
-    y: original.y,
-    width: original.width,
-    height: original.height,
-    rotation: original.rotation,
-    opacity: original.opacity,
-    naturalWidth: original.naturalWidth,
-    naturalHeight: original.naturalHeight,
+    endMs: resumePoint,
+    ...(frozenAppearance
+      ? {
+          x: frozenAppearance.x,
+          y: frozenAppearance.y,
+          width: frozenAppearance.width,
+          height: frozenAppearance.height,
+          rotation: frozenAppearance.rotation,
+          opacity: frozenAppearance.opacity,
+          volume: frozenAppearance.volume,
+        }
+      : {}),
     speed: 0,
     trimInMs: frozenSourceMs,
+    keyframes: undefined,
+    motionPath: undefined,
+    fadeInMs: undefined,
+    fadeOutMs: undefined,
+    transitionIn: undefined,
+    transitionOut: undefined,
+    speedCurve: undefined,
+    freezeAtMs: undefined,
   };
-  const second: VideoClip = {
-    ...original,
-    id: `el-${Date.now()}-${counter + 2}`,
-    startMs: splitPoint + freezeDuration,
-    ...(curveSplit
-      ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-      : { trimInMs: frozenSourceMs }),
-  };
+  const replacement: VideoClip[] = [first, freeze];
+  if (resumePoint < original.endMs) {
+    replacement.push({
+      ...original,
+      id: `el-${Date.now()}-${counter + 2}`,
+      startMs: resumePoint,
+      trimInMs: resumeSourceSplit.second.trimInMs,
+      ...(resumeCurveSplit ? { speedCurve: resumeCurveSplit.second.speedCurve } : {}),
+    });
+  }
 
   const clips = [...track.clips];
-  clips.splice(clipIndex, 1, first, freeze, second);
+  clips.splice(clipIndex, 1, ...replacement);
   return state.commitVideoOutput(outputIndex, {
     ...output,
     tracks: output.tracks.map((candidate) =>
       candidate.id === trackId ? { ...candidate, clips } : candidate
     ),
-  }, 'Freeze frame');
+  }, 'freeze_frame');
 };
 
 export const commitCaptionClips = (
@@ -88,5 +108,5 @@ export const commitCaptionClips = (
   const state = store.getState();
   const output = state.doc.outputs[outputIndex] as VideoOutput;
   const updated = withCaptionClips(output, clips, genId);
-  return state.commitVideoOutput(outputIndex, updated, 'Add captions');
+  return state.commitVideoOutput(outputIndex, updated, 'add_captions');
 };

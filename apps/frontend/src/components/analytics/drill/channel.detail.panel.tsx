@@ -2,12 +2,14 @@
 
 import { FC, useCallback, useState } from 'react';
 import { ChannelDetailResponse, SeriesPoint } from '../utils';
+import { formatAnalyticsDate } from '../date-range';
 import { AreaChart } from '../charts/area.chart';
 import { useChannelMetric } from '../hooks/useChannelMetric';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { RefreshButton } from '../kit/refresh-button';
+import { ErrorState } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface ChannelDetailPanelProps {
@@ -15,11 +17,14 @@ interface ChannelDetailPanelProps {
     integrationId: string;
     name: string;
     identifier: string;
+    providerName?: string;
     picture: string;
   };
   data?: ChannelDetailResponse;
+  error?: Error;
   open: boolean;
   onClose: () => void;
+  onRetry?: () => void;
   from: string;
   to: string;
   compare: boolean;
@@ -28,16 +33,24 @@ interface ChannelDetailPanelProps {
 export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
   channel,
   data,
+  error,
   open,
   onClose,
+  onRetry,
   from,
   to,
   compare,
 }) => {
   const t = useT();
   const [drillMetric, setDrillMetric] = useState<string | null>(null);
+  const drillKpi = data?.kpis.find((kpi) => kpi.metric === drillMetric);
 
-  const { data: metricData, isLoading: metricLoading } = useChannelMetric({
+  const {
+    data: metricData,
+    error: metricError,
+    isLoading: metricLoading,
+    mutate: retryMetric,
+  } = useChannelMetric({
     integrationId: drillMetric ? channel.integrationId : '',
     metric: drillMetric || '',
     from,
@@ -66,25 +79,19 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
     >
         <div className="sticky top-0 bg-newBgColorInner border-b border-newTableBorder px-[20px] py-[14px] flex items-center justify-between z-10">
           <div className="flex items-center gap-[10px]">
-            <ChannelAvatar
-              src={channel.picture}
-              name={channel.name}
+            <ChannelIdentity
               identifier={channel.identifier}
+              providerName={channel.providerName}
+              accountName={channel.name}
               size={28}
             />
-            <div>
-              <h3 className="text-[16px] font-semibold">{channel.name}</h3>
-              <p className="text-[11px] text-newTableText">
-                {channel.identifier}
-              </p>
-            </div>
           </div>
           <div className="flex items-center gap-[4px] shrink-0">
             {channel.integrationId && (
               <RefreshButton integrationId={channel.integrationId} />
             )}
             <button
-              onClick={onClose}
+              onClick={handleClose}
               className="p-[6px] hover:bg-boxHover rounded-[6px] transition-colors shrink-0"
             >
               <svg
@@ -105,7 +112,12 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
         </div>
 
         <div className="p-[20px] space-y-[20px]">
-          {!data && (
+          {!data && !drillMetric && (error ? (
+            <ErrorState
+              title={t('channel_detail_fetch_failed', 'Failed to fetch channel detail')}
+              onRetry={onRetry}
+            />
+          ) : (
             <div className="animate-pulse space-y-[12px]">
               {[1, 2, 3].map((i) => (
                 <div
@@ -114,9 +126,9 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                 />
               ))}
             </div>
-          )}
+          ))}
 
-          {drillMetric && metricData ? (
+          {drillMetric && metricData && drillKpi ? (
             <div>
               <button
                 onClick={() => setDrillMetric(null)}
@@ -136,33 +148,33 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     strokeLinejoin="round"
                   />
                 </svg>
-                {t('back_to_channel', 'Back to {{name}}', { name: channel.name })}
+                {t('back_to_channel', 'Back to {{name}}', { name: channel.name, interpolation: { escapeValue: false } })}
               </button>
 
               <div className="bg-newTableHeader border border-newTableBorder rounded-[10px] p-[14px] mb-[16px]">
                 <span className="text-[13px] font-medium text-newTableText uppercase tracking-wide">
-                  {metricData.label}
+                  {drillKpi.label}
                 </span>
                 <div className="flex items-center justify-between mt-[4px]">
                   <div className="text-[28px] font-semibold tabular-nums">
                     {(() => {
-                      if (metricData.format === 'percent')
-                        return metricData.total.toFixed(1) + '%';
-                      if (metricData.format === 'currency')
+                      if (drillKpi.format === 'percent')
+                        return drillKpi.total.toFixed(1) + '%';
+                      if (drillKpi.format === 'currency')
                         return new Intl.NumberFormat('en-US', {
                           style: 'currency',
                           currency: 'USD',
                           minimumFractionDigits: 0,
-                        }).format(Math.round(metricData.total));
+                        }).format(Math.round(drillKpi.total));
                       return new Intl.NumberFormat().format(
-                        Math.round(metricData.total)
+                        Math.round(drillKpi.total)
                       );
                     })()}
                   </div>
-                  {metricData.percentageChange !== 0 && (
+                  {drillKpi.percentageChange != null && drillKpi.percentageChange !== 0 && (
                     <div
                       className={`flex items-center gap-[4px] text-[12px] font-medium ${
-                        metricData.percentageChange >= 0
+                        drillKpi.percentageChange >= 0
                           ? 'text-(--positive,#32d583)'
                           : 'text-(--negative,#f97066)'
                       }`}
@@ -173,7 +185,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                         viewBox="0 0 12 12"
                         fill="none"
                         className={
-                          metricData.percentageChange >= 0
+                          drillKpi.percentageChange >= 0
                             ? ''
                             : 'rotate-180'
                         }
@@ -185,9 +197,9 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       </svg>
                       <span className="tabular-nums">
                         {Math.abs(
-                          metricData.percentageChange
+                          drillKpi.percentageChange
                         ).toFixed(1)}
-                        {metricData.format === 'percent'
+                        {drillKpi.format === 'percent'
                           ? 'pp'
                           : '%'}
                       </span>
@@ -207,7 +219,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       color={CHART_PALETTE[0]}
                       height={200}
                       format={
-                        metricData.format === 'percent'
+                        drillKpi.format === 'percent'
                           ? 'percent'
                           : 'number'
                       }
@@ -233,17 +245,19 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                             <div className="text-[13px] truncate">
                               {post.content}
                             </div>
-                            <div className="text-[11px] text-newTableText mt-[4px]">
-                              {post.integration.name}
-                              {' · '}
+                            <div className="text-[11px] text-newTableText mt-[4px] flex items-center gap-[4px]">
+                              <ChannelIdentity
+                                variant="compact"
+                                identifier={channel.identifier}
+                                providerName={channel.providerName}
+                                accountName={channel.name}
+                                size={14}
+                              />
+                              <span>·</span>
                               {new Intl.NumberFormat().format(
-                                Math.round(
-                                  post.metrics[
-                                    metricData.metric
-                                  ] || 0
-                                )
+                                Math.round(post.value)
                               )}{' '}
-                              {metricData.label}
+                              {drillKpi.label}
                             </div>
                           </div>
                         ))}
@@ -264,7 +278,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                           className="flex items-center justify-between px-[8px] py-[6px] bg-newBgColorInner rounded-[6px]"
                         >
                           <span className="text-[12px] text-newTableText">
-                            {day.date}
+                            {formatAnalyticsDate(day.date)}
                           </span>
                           <span className="text-[13px] font-medium tabular-nums">
                             {new Intl.NumberFormat().format(
@@ -278,7 +292,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                 )}
             </div>
           ) : (
-            data?.kpis?.map((kpi, i) => {
+            !drillMetric && data?.kpis?.map((kpi, i) => {
               const displayValue = (() => {
                 if (kpi.format === 'percent')
                   return kpi.total.toFixed(1) + '%';
@@ -295,7 +309,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
 
               const series: SeriesPoint[] =
                 (data.series?.[kpi.metric] as SeriesPoint[]) || [];
-              const isPositive = kpi.percentageChange >= 0;
+              const isPositive = (kpi.percentageChange ?? 0) >= 0;
 
               return (
                 <div
@@ -318,7 +332,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                     <span className="text-[13px] font-medium text-newTableText uppercase tracking-wide">
                       {kpi.label}
                     </span>
-                    {kpi.percentageChange !== 0 && (
+                    {kpi.percentageChange != null && kpi.percentageChange !== 0 && (
                       <div
                         className={`flex items-center gap-[4px] text-[12px] font-medium ${
                           isPositive
@@ -365,7 +379,14 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
             })
           )}
 
-          {drillMetric && !metricData && metricLoading && (
+          {drillMetric && !metricData && metricError && (
+            <ErrorState
+              title={t('channel_metric_fetch_failed', 'Failed to fetch channel metric')}
+              onRetry={() => retryMetric()}
+            />
+          )}
+
+          {drillMetric && !metricData && !metricError && metricLoading && (
             <div className="animate-pulse space-y-[12px]">
               <div className="h-[24px] bg-newTableHeader rounded-[6px] w-[120px]" />
               <div className="h-[100px] bg-newTableHeader rounded-[10px]" />
@@ -389,7 +410,13 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                       {post.content}
                     </div>
                     <div className="text-[11px] text-newTableText mt-[4px]">
-                      {post.integration.name}
+                      <ChannelIdentity
+                        variant="compact"
+                        identifier={post.integration.identifier}
+                        providerName={post.integration.providerName}
+                        accountName={post.integration.name}
+                        size={14}
+                      />
                       {data.kpis[0] && (
                         <>
                           {' · '}

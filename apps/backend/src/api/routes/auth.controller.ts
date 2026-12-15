@@ -222,7 +222,11 @@ export class AuthController {
       });
     } catch (e: any) {
       Logger.error('Login failed', e instanceof Error ? e.message : String(e), AuthController.name);
-      response.status(400).send('Invalid credentials');
+      response.status(400).send(
+        e?.message === 'User is not activated'
+          ? 'User is not activated'
+          : 'Invalid credentials'
+      );
     }
   }
 
@@ -283,7 +287,10 @@ export class AuthController {
       datafast_visitor_id
     );
     if (!activate) {
-      return response.status(200).json({ can: false });
+      return response.status(200).json({
+        can: false,
+        reason: activate === null ? 'invalid' : 'already_activated',
+      });
     }
 
     response.cookie('auth', activate, {
@@ -309,23 +316,23 @@ export class AuthController {
   async resendActivation(@Body() body: ResendActivationDto) {
     try {
       await this._authService.resendActivationEmail(body.email);
-      return {
-        success: true,
-      };
     } catch (e: any) {
       this._logger.error(
         `Resend activation failed: ${(e as Error)?.message ?? String(e)}`
       );
-      return {
-        success: false,
-        message: 'Resend activation failed',
-      };
     }
+
+    // Anonymous callers must not be able to tell unknown, pending and
+    // already-activated addresses apart, so this response never varies.
+    return {
+      success: true,
+    };
   }
 
   @Post('/oauth/:provider/exists')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async oauthExists(
+    @Req() req: Request,
     @Body('code') code: string,
     @Body('redirect_uri') redirect_uri: string,
     // OAuth state echoed by the provider callback (X binds its PKCE verifier
@@ -336,12 +343,28 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
-    const { jwt, token, userId, emailRequired } = await this._authService.checkExists(
-      provider,
-      code,
-      redirect_uri,
-      state
+    // Invite links park the signed org payload in an httpOnly cookie. Read it
+    // here like register/login do; an existing OAuth account never reaches the
+    // register form, so this is its only chance to join the inviting org.
+    const getOrgFromCookie = this._authService.getOrgFromCookie(
+      req?.cookies?.org
     );
+    const invite =
+      req?.cookies?.org && !getOrgFromCookie ? false : getOrgFromCookie;
+    if (req?.cookies?.org && !getOrgFromCookie) {
+      clearInviteCookie(response);
+    }
+
+    const { jwt, token, refreshToken, userId, emailRequired, addedOrg } =
+      await this._authService.checkExists(
+        provider,
+        code,
+        redirect_uri,
+        state,
+        invite,
+        ip,
+        userAgent
+      );
 
     if (token) {
       // emailRequired is set when the provider returned no email (e.g. Apple
@@ -361,8 +384,7 @@ export class AuthController {
       expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
     });
 
-    if (userId) {
-      const refreshToken = await this._authService.createSession(userId, ip, userAgent);
+    if (userId && refreshToken) {
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
@@ -374,6 +396,26 @@ export class AuthController {
           : {}),
         expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30),
       });
+    }
+
+    // A valid invite was consumed for an existing account: land the user in
+    // the inviting org and drop the now-spent cookie. New accounts keep the
+    // cookie so the follow-up register request can join them.
+    if (invite && userId) {
+      clearInviteCookie(response);
+      if (typeof addedOrg !== 'boolean' && addedOrg?.organizationId) {
+        response.cookie('showorg', addedOrg.organizationId, {
+          domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+          ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+            ? {
+                secure: true,
+                httpOnly: true,
+                sameSite: 'none',
+              }
+            : {}),
+          expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
+        });
+      }
     }
 
     issueCsrfToken(response);
@@ -395,7 +437,7 @@ export class AuthController {
     @UserAgent() userAgent: string
   ) {
     try {
-      const refreshToken = body.refreshToken || req.cookies?.refresh_token;
+      const refreshToken = body?.refreshToken || req.cookies?.refresh_token;
       if (!refreshToken) {
         throw new HttpException('Refresh token is missing', 400);
       }

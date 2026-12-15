@@ -391,13 +391,13 @@ const AppliedCouponDisplay: FC<{
           type="button"
           onClick={onRemove}
           disabled={isApplying}
-          className="text-[14px] text-textColor/50 hover:text-textColor font-[500] disabled:opacity-50"
+          className="text-[14px] text-newTableText hover:text-textColor font-[500] disabled:opacity-50"
         >
           {t('billing_remove', 'Remove')}
         </button>
       </div>
       {expirationDate && (
-        <p className="text-[13px] text-textColor/50 flex items-center gap-[6px]">
+        <p className="text-[13px] text-newTableText flex items-center gap-[6px]">
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="14"
@@ -564,7 +564,7 @@ export const CouponInput: FC<{ autoApplyCoupon?: string }> = ({
             setShowInput(false);
             setCouponCode('');
           }}
-          className="text-[14px] text-textColor/50 hover:text-textColor transition-colors"
+          className="text-[14px] text-newTableText hover:text-textColor transition-colors"
         >
           {t('billing_cancel', 'Cancel')}
         </button>
@@ -577,7 +577,7 @@ export const CouponInput: FC<{ autoApplyCoupon?: string }> = ({
           onChange={(e) => setCouponCode(e.target.value)}
           placeholder={t('billing_enter_coupon_code', 'Enter coupon code')}
           disabled={isApplying}
-          className="flex-1 h-[44px] px-[16px] rounded-[8px] border border-newColColor bg-newBgColor text-textColor placeholder:text-textColor/50 focus:outline-hidden focus:border-boxFocused disabled:opacity-50"
+          className="flex-1 h-[44px] px-[16px] rounded-[8px] border border-newColColor bg-newBgColor text-textColor placeholder:text-newTableText focus:outline-hidden focus:border-boxFocused disabled:opacity-50"
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();

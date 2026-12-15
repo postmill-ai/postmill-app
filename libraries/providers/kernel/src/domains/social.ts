@@ -1,3 +1,5 @@
+import { Integration } from '@prisma/client';
+
 export interface SocialClientInformation {
   client_id: string;
   client_secret: string;
@@ -45,6 +47,14 @@ export interface SocialMediaContent {
   thumbnailTimestamp?: number;
 }
 
+export interface SocialPublishedPost {
+  id: string;
+  url: string;
+  text: string;
+  publishedAt: string;
+  media: SocialMediaContent[];
+}
+
 export interface SocialPollDetails {
   options: string[];
   duration: number;
@@ -83,6 +93,14 @@ export interface SocialCommentDTO {
   likeCount?: number;
   replyCount?: number;
   likedByMe?: boolean;
+  /**
+   * Provider-asserted ownership. Set when the provider can prove the comment
+   * was authored by the connected account even though the platform author id
+   * is not `Integration.internalId` (Discord stores the guild id there while
+   * its messages carry the bot's user id). Sync treats this as authoritative:
+   * own comments are never counted as unread, classified, or webhooked.
+   */
+  isOwn?: boolean;
   raw?: any;
 }
 
@@ -113,14 +131,34 @@ export interface SocialAuthenticator {
   generateAuthUrl(clientInformation?: SocialClientInformation): Promise<SocialGenerateAuthUrlResponse>;
   analytics?(id: string, accessToken: string, date: number, clientInformation?: SocialClientInformation): Promise<SocialAnalyticsData[]>;
   postAnalytics?(integrationId: string, accessToken: string, postId: string, fromDate: number, clientInformation?: SocialClientInformation): Promise<SocialAnalyticsData[]>;
-  changeNickname?(id: string, accessToken: string, name: string): Promise<{ name: string }>;
+  changeNickname?(
+    id: string,
+    accessToken: string,
+    name: string,
+    integration?: Integration
+  ): Promise<{ name: string }>;
   changeProfilePicture?(id: string, accessToken: string, url: string): Promise<{ url: string }>;
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
+  listPublishedPosts?(id: string, accessToken: string, since: Date, limit: number, integration: any, clientInformation?: SocialClientInformation): Promise<SocialPublishedPost[]>;
 }
+
+export type SocialDeletePostDetails = {
+  id: string;
+  releaseId: string;
+  parentReleaseId?: string;
+  rootReleaseId?: string;
+  settings?: any;
+  releaseURL?: string | null;
+};
+
+export type SocialDeletePostResult = {
+  status: 'deleted' | 'already_deleted';
+};
 
 export interface SocialMediaIntegration {
   post(id: string, accessToken: string, postDetails: SocialPostDetails[], integration: any, clientInformation?: SocialClientInformation): Promise<SocialPostResponse[]>;
   comment?(id: string, postId: string, lastCommentId: string | undefined, accessToken: string, postDetails: SocialPostDetails[], integration: any, clientInformation?: SocialClientInformation): Promise<SocialPostResponse[]>;
+  deletePost?(id: string, accessToken: string, postDetails: SocialDeletePostDetails, integration: any, clientInformation?: SocialClientInformation): Promise<SocialDeletePostResult>;
 }
 
 export interface SocialCommentsIntegration {

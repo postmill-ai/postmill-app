@@ -15,6 +15,7 @@ import {
   PaymentsTier,
   PaymentsUnsupportedOperationError,
   WebhookReceipt,
+  planUnitAmountCents,
 } from '@postmill-ai/provider-kernel';
 import {
   BillingTier,
@@ -58,6 +59,24 @@ interface Binding {
   customerRef: string | null;
 }
 
+interface ReminderSubscription {
+  id: string;
+  organizationId: string;
+  provider: string;
+  period: string;
+  subscriptionTier: BillingTier;
+  trialEndsAt: Date | null;
+  currentPeriodEnd: Date | null;
+  organization: {
+    id: string;
+    paymentId: string | null;
+    paymentProvider: string | null;
+    isTrailing: boolean;
+  };
+}
+
+type UpcomingPaymentEvent = Extract<NormalizedPaymentEvent, { type: 'subscription.renewal_upcoming' }>;
+
 /**
  * Provider-agnostic billing orchestration — what `StripeService` used to be,
  * minus every vendor call. Resolves the provider an org is bound to, drives
@@ -73,6 +92,8 @@ export class PaymentsService {
   // Dunning grace window (C2): how long after a payment failure we keep channels live
   // before the terminal cancellation teardown.
   private readonly GRACE_PERIOD_DAYS = 7;
+  private readonly TRIAL_REMINDER_DAYS = 3;
+  private readonly ANNUAL_REMINDER_DAYS = 7;
   private static readonly TIER_RANK: Record<BillingTier, number> = {
     STARTER: 1,
     PRO: 2,
@@ -295,7 +316,10 @@ export class PaymentsService {
 
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
-   * checkout; an org that already has a subscription row → in-place upgrade.
+   * checkout; an org whose subscription is billed by this provider → in-place
+   * upgrade. Manual (admin-granted) and lifetime rows have no vendor
+   * subscription, so they take the checkout path instead — the plan-change path
+   * must never create a customer.
    * Response shapes are the historical wire contract.
    */
   async startCheckout(
@@ -315,10 +339,14 @@ export class PaymentsService {
     ) as Record<string, string>;
 
     const current = await this._subscriptionService.getSubscription(organizationId);
-    if (current && !current.isLifetime) {
-      const customerRef = await this._ensureCustomer(org, binding);
+    // A manual (admin-granted) row has no vendor subscription. Treat it like a
+    // first purchase: start a fresh checkout (which creates the customer
+    // legitimately) instead of attempting an in-place change at the vendor.
+    // Also never create a customer just to attempt an in-place upgrade.
+    if (current && !current.isLifetime && current.provider !== MANUAL_PROVIDER && binding.customerRef) {
+      const customerRef = this._requireCustomer(binding);
       const result = await this._require(binding, 'changePlan')({
-        customerRef: customerRef!,
+        customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
         period,
@@ -404,10 +432,10 @@ export class PaymentsService {
     // the current tier until `payment.succeeded` applies the pending tier.
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
+    const customerRef = this._requireCustomer(binding);
     const identifier = makeId(10);
     const result = await this._require(binding, 'changePlan')({
-      customerRef: customerRef!,
+      customerRef,
       currentTier,
       plan: this._plan(tier),
       period: (current?.period as PaymentsPeriod) || 'MONTHLY',
@@ -425,13 +453,15 @@ export class PaymentsService {
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    if (!binding.capability.previewProration) {
+    const binding = await this.resolveOrgProvider(org);
+    const customerRef = binding?.customerRef;
+    // Previewing never creates a vendor customer; an org without one has no
+    // current subscription to prorate from.
+    if (!binding || !customerRef || !binding.capability.previewProration) {
       return { price: 0 };
     }
-    const customerRef = await this._ensureCustomer(org, binding);
     const { amountCents } = await binding.capability.previewProration({
-      customerRef: customerRef!,
+      customerRef,
       plan: this._plan(body.billing),
       period: body.period,
     });
@@ -440,22 +470,37 @@ export class PaymentsService {
 
   // ---------------------------------------------------------------- lifecycle
 
-  /** `/billing/cancel` — toggles the period-end cancel (or resumes). */
-  async setToCancel(organizationId: string) {
+  cancelAtPeriodEnd(organizationId: string) {
+    return this._setCancellation(organizationId, true);
+  }
+
+  resumeSubscription(organizationId: string) {
+    return this._setCancellation(organizationId, false);
+  }
+
+  private async _setCancellation(organizationId: string, cancel: boolean) {
     const id = makeId(10);
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef!, 'toggle');
+    const customerRef = this._requireCustomer(binding);
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    const result = await this._require(binding, 'setCancelAtPeriodEnd')(customerRef, cancel);
     if (result.canceledNow) {
       // The vendor already tore it down (payment had failed) — drop our row too.
-      await this._subscriptionService.deleteSubscription(customerRef!, binding.providerId);
-      return { id, cancel_at: new Date() };
+      const accessEndsAt = result.cancelAt ?? new Date();
+      await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
+      if (cancel && current && !current.cancelAt) {
+        await this._notifyCancellation(organizationId, current.subscriptionTier, accessEndsAt);
+      }
+      return { id, cancel_at: accessEndsAt };
     }
     if (!binding.capability.capabilities.periodEndCancel) {
       // The vendor cancelled immediately but access runs to the period end: keep
       // the row with `cancelAt` so the expiry cron tears it down later.
       await this._subscriptionService.setCancelAt(organizationId, result.cancelAt);
+      if (cancel && current && !current.cancelAt && result.cancelAt) {
+        await this._notifyCancellation(organizationId, current.subscriptionTier, result.cancelAt);
+      }
     }
     return { id, cancel_at: result.cancelAt ?? undefined };
   }
@@ -532,7 +577,12 @@ export class PaymentsService {
   async lifetimeDeal(organizationId: string, code: string) {
     const current = await this._subscriptionService.getSubscriptionByOrganizationId(organizationId);
     if (current && !current?.isLifetime) {
-      throw new Error('You already have a non lifetime subscription');
+      // A machine-readable code lets the lifetime page tell "already subscribed"
+      // apart from a claimed/invalid code instead of showing the wrong reason.
+      throw new BadRequestException({
+        error: 'billing_already_subscribed',
+        message: 'You already have a non lifetime subscription',
+      });
     }
     try {
       const testCode = AuthService.fixedDecryption(code);
@@ -540,7 +590,7 @@ export class PaymentsService {
         return { success: false };
       }
       const nextPackage: BillingTier = 'AGENCY';
-      await this._subscriptionService.createOrUpdateSubscription(
+      const granted = await this._subscriptionService.createOrUpdateSubscription(
         false,
         makeId(10),
         organizationId,
@@ -552,7 +602,9 @@ export class PaymentsService {
         organizationId,
         MANUAL_PROVIDER
       );
-      return { success: true };
+      // `false` means a concurrent request reserved the code first; the
+      // repository transaction rolled back this org's grant.
+      return { success: granted !== false };
     } catch (err) {
       this._logger.warn((err as Error)?.message ?? String(err));
       return { success: false };
@@ -563,10 +615,16 @@ export class PaymentsService {
 
   async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
     const org = await this._org(organizationId);
-    // Lifetime orgs have no base vendor subscription for add-on items to ride on.
+    // Add-ons are separate vendor subscriptions that ride on a base
+    // subscription. Without one (never subscribed, base torn down, or a
+    // lifetime/manual grant) there is no local row to hold the extra*
+    // capacity, so the purchase would bill for nothing and create an orphan.
     const subscription = await this._subscriptionService.getSubscription(organizationId);
-    if (subscription?.isLifetime) {
-      throw new BadRequestException('Add-ons are not available for lifetime organizations');
+    if (!subscription) {
+      throw new BadRequestException('Add-ons require an active subscription');
+    }
+    if (subscription.isLifetime || subscription.provider === MANUAL_PROVIDER) {
+      throw new BadRequestException('Add-ons are not available for this subscription');
     }
     const binding = await this._bind(org);
     const customerRef = await this._ensureCustomer(org, binding);
@@ -579,10 +637,15 @@ export class PaymentsService {
 
   async cancelAddon(organizationId: string, type: AddonType) {
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    await this._require(binding, 'cancelAddon')(customerRef!, type);
-    await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+    const binding = await this.resolveOrgProvider(org);
+    // Cancelling never creates a vendor customer. An org that never subscribed,
+    // or holds a manual/lifetime grant, has no add-on to cancel.
+    const customerRef = binding?.customerRef;
+    if (!binding || !customerRef) {
+      return { ok: true };
+    }
+    await this._require(binding, 'cancelAddon')(customerRef, type);
+    await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
     return { ok: true };
   }
 
@@ -706,15 +769,13 @@ export class PaymentsService {
           return { ok: false };
         }
         if (event.requiresCardCheck && org.allowTrial && cap.capabilities.cardCheck && cap.verifyPaymentMethod) {
-          let valid = false;
-          try {
-            valid = await cap.verifyPaymentMethod({
-              customerRef: event.customerRef,
-              providerSubscriptionRef: state.providerSubscriptionRef,
-            });
-          } catch {
-            valid = false;
-          }
+          // `false` is a definitive card rejection (the adapter has already
+          // cancelled the vendor subscription). A thrown error is transient: let
+          // it propagate so the webhook stays unrecorded and the vendor retries.
+          const valid = await cap.verifyPaymentMethod({
+            customerRef: event.customerRef,
+            providerSubscriptionRef: state.providerSubscriptionRef,
+          });
           if (!valid) {
             return { ok: false };
           }
@@ -733,6 +794,9 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
+        const previousCancelAt = state.cancelAt
+          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
+          : null;
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -744,17 +808,40 @@ export class PaymentsService {
           state.cancelAt ? Math.floor(state.cancelAt.getTime() / 1000) : null,
           undefined,
           org.id,
-          providerId
+          providerId,
+          {
+            trialEndsAt: state.trialEndsAt ?? null,
+            currentPeriodEnd: state.currentPeriodEnd ?? state.expiresAt ?? null,
+          }
         );
         if (state.pendingTier && state.pendingTier !== state.tier) {
           await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
         }
+        if (state.cancelAt && !previousCancelAt) {
+          await this._notifyCancellation(org.id, state.tier, state.cancelAt);
+        }
         return result;
       }
       case 'subscription.past_due':
+        return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'payment.failed':
+        if (event.isAddon) {
+          await this._notifyPaymentFailed(
+            providerId,
+            event.customerRef,
+            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+          );
+          return { ok: true };
+        }
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'subscription.canceled': {
+        // The BASE subscription ended (an add-on's own end arrives as
+        // `addons.changed`). Cancel every remaining add-on too, or a
+        // dunning-exhausted / dashboard-cancelled plan keeps charging for extras.
+        // The adapter skips terminal add-ons, so a redelivery or retry after a
+        // partial failure is a no-op. Cancel before dropping the local row: a
+        // vendor failure leaves the event unrecorded and retryable.
+        await cap.cancelAddons?.(event.customerRef);
         await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
         if (org) {
           await this._auditSubscriptionChanged(org.id, 'deleted');
@@ -794,11 +881,232 @@ export class PaymentsService {
         }
         return { ok: true };
       }
+      case 'subscription.renewal_upcoming':
+        return this._sendUpcomingReminder(providerId, event, org);
       case 'addons.changed':
         return this.syncAddonQuantities(providerId, event.customerRef, cap);
       default:
         return { ok: true };
     }
+  }
+
+  private async _sendUpcomingReminder(
+    providerId: string,
+    event: UpcomingPaymentEvent,
+    org: Organization | null,
+  ) {
+    if (!org || !this._config.billingEnabled()) {
+      return { ok: true, reminded: false };
+    }
+    const subscription = await this._subscriptionService.getSubscription(org.id);
+    if (
+      !subscription ||
+      subscription.cancelAt ||
+      subscription.isLifetime ||
+      subscription.provider === MANUAL_PROVIDER ||
+      subscription.provider !== providerId ||
+      !Number.isFinite(event.amountCents) ||
+      Number.isNaN(event.chargeDate.getTime()) ||
+      (event.kind === 'renewal' &&
+        (event.period !== 'YEARLY' ||
+          subscription.period !== 'YEARLY' ||
+          subscription.trialEndsAt?.getTime() === event.chargeDate.getTime()))
+    ) {
+      return { ok: true, reminded: false };
+    }
+
+    const reminderId = `reminder:${providerId}:${subscription.id}:${event.kind}:${event.chargeDate.toISOString()}`;
+    if (!(await this._paymentEventRepository.claim(reminderId, event.type, providerId))) {
+      return { ok: true, reminded: false };
+    }
+
+    try {
+      const team = await this._organizationService.getTeam(org.id);
+      const ownerIds = (team?.users || [])
+        .filter(
+          (member) =>
+            member.roleRef?.key === 'owner' &&
+            member.roleRef.isSystem &&
+            !member.disabled &&
+            member.user.activated !== false,
+        )
+        .map((member) => member.user.id);
+      if (ownerIds.length === 0) {
+        // Nothing was sent, so the claim must not stand. An owner who becomes
+        // active before the charge date should still get this reminder from a
+        // later webhook retry or daily sweep.
+        await this._paymentEventRepository.release(reminderId);
+        return { ok: true, reminded: false };
+      }
+
+      const date = event.chargeDate.toLocaleDateString('en-US', {
+        dateStyle: 'long',
+        timeZone: 'UTC',
+      });
+      const amount = this._formatReminderAmount(event.amountCents, event.currency);
+      const isTrial = event.kind === 'trial_end';
+      const title = isTrial
+        ? `Your Postmill trial ends on ${date}`
+        : `Your Postmill plan renews on ${date}`;
+      const message = `${
+        isTrial ? 'Your free trial' : `Your ${event.tier} plan`
+      } will ${isTrial ? 'end' : 'renew'} on ${date}, with a charge of ${amount} for the ${event.tier} plan. Change or cancel your plan: ${
+        process.env.FRONTEND_URL || ''
+      }/billing`;
+      await this._notificationService.notify({
+        orgId: org.id,
+        category: 'budget',
+        title,
+        message,
+        link: `${process.env.FRONTEND_URL || ''}/billing`,
+        channels: { email: true, push: false, inApp: false, comms: false },
+        override: true,
+        targetUserIds: ownerIds,
+      });
+      return { ok: true, reminded: true };
+    } catch (err) {
+      await this._paymentEventRepository.release(reminderId);
+      throw err;
+    }
+  }
+
+  private _formatReminderAmount(amountCents: number, currency: string): string {
+    try {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: currency.toUpperCase(),
+      }).format(amountCents / 100);
+    } catch {
+      return `${currency.toUpperCase()} ${(amountCents / 100).toFixed(2)}`;
+    }
+  }
+
+  private async _liveReminderState(subscription: ReminderSubscription) {
+    const customerRef = subscription.organization.paymentId;
+    const capability = this._config.tryResolve(subscription.provider);
+    if (!customerRef || !capability?.fetchSubscriptionState) {
+      return null;
+    }
+    const state = await capability.fetchSubscriptionState({ customerRef });
+    return { capability, state };
+  }
+
+  async sendUpcomingReminders(now = new Date()) {
+    if (!this._config.billingEnabled()) {
+      return { checked: 0, synced: 0, reminded: 0, failed: 0 };
+    }
+    const dayMs = 24 * 60 * 60 * 1000;
+    const trialBefore = new Date(now.getTime() + this.TRIAL_REMINDER_DAYS * dayMs);
+    const renewalBefore = new Date(now.getTime() + this.ANNUAL_REMINDER_DAYS * dayMs);
+    let synced = 0;
+    let failed = 0;
+
+    const missing = (await this._subscriptionService.findSubscriptionsMissingSchedule(
+      now,
+    )) as ReminderSubscription[];
+    for (const subscription of missing) {
+      try {
+        // Stamp the check first so a row that fails (or has no live state to
+        // sync) is skipped for the recheck window instead of pinning the
+        // oldest-200 cap forever; successes leave the set via updateSchedule.
+        await this._subscriptionService.markScheduleChecked(subscription.organizationId, now);
+        const live = await this._liveReminderState(subscription);
+        if (!live?.state) {
+          continue;
+        }
+        await this._subscriptionService.updateSchedule(subscription.organizationId, {
+          trialEndsAt: live.state.trialEndsAt ?? null,
+          currentPeriodEnd: live.state.currentPeriodEnd ?? live.state.expiresAt ?? null,
+        });
+        synced += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+
+    const pageSize = 200;
+    let checked = 0;
+    let reminded = 0;
+    let afterId: string | undefined;
+    while (true) {
+      const candidates = (await this._subscriptionService.findReminderCandidates(
+        now,
+        trialBefore,
+        renewalBefore,
+        pageSize,
+        afterId,
+      )) as ReminderSubscription[];
+      checked += candidates.length;
+      for (const subscription of candidates) {
+        try {
+          const live = await this._liveReminderState(subscription);
+          const state = live?.state;
+          if (
+            !live ||
+            !state ||
+            state.cancelAt ||
+            (state.status !== 'active' && state.status !== 'trialing')
+          ) {
+            continue;
+          }
+          const trialEndsAt = state.trialEndsAt ?? null;
+          const currentPeriodEnd = state.currentPeriodEnd ?? state.expiresAt ?? null;
+          await this._subscriptionService.updateSchedule(subscription.organizationId, {
+            trialEndsAt,
+            currentPeriodEnd,
+          });
+
+          const trialDue =
+            state.isTrialing &&
+            trialEndsAt &&
+            trialEndsAt.getTime() >= now.getTime() &&
+            trialEndsAt.getTime() <= trialBefore.getTime();
+          const renewalDue =
+            state.period === 'YEARLY' &&
+            currentPeriodEnd &&
+            currentPeriodEnd.getTime() >= now.getTime() &&
+            currentPeriodEnd.getTime() <= renewalBefore.getTime();
+          const kind = trialDue ? 'trial_end' : renewalDue ? 'renewal' : null;
+          const chargeDate = trialDue ? trialEndsAt : renewalDue ? currentPeriodEnd : null;
+          if (!kind || !chargeDate) {
+            continue;
+          }
+
+          const plan = this._plan(state.tier);
+          const result = await this.applyEvent(
+            subscription.provider,
+            {
+              type: 'subscription.renewal_upcoming',
+              customerRef: subscription.organization.paymentId!,
+              providerSubscriptionRef: state.providerSubscriptionRef,
+              kind,
+              amountCents:
+                state.upcomingAmountCents ?? planUnitAmountCents(plan, state.period),
+              currency: state.upcomingCurrency ?? plan.currency,
+              chargeDate,
+              tier: state.tier,
+              period: state.period,
+            },
+            live.capability,
+          );
+          if (
+            result &&
+            typeof result === 'object' &&
+            'reminded' in result &&
+            result.reminded
+          ) {
+            reminded += 1;
+          }
+        } catch {
+          failed += 1;
+        }
+      }
+      if (candidates.length < pageSize) {
+        break;
+      }
+      afterId = candidates[candidates.length - 1].id;
+    }
+    return { checked, synced, reminded, failed };
   }
 
   /**
@@ -867,6 +1175,25 @@ export class PaymentsService {
     };
   }
 
+  private async _notifyCancellation(
+    organizationId: string,
+    plan: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
+    cancelAt: Date
+  ) {
+    if (!this._config.billingEnabled()) return;
+    try {
+      await this._notificationService.notifySubscriptionCancellation(
+        organizationId,
+        plan,
+        cancelAt
+      );
+    } catch (error) {
+      this._logger.warn(
+        `Failed to send cancellation notification: ${(error as Error)?.message || String(error)}`
+      );
+    }
+  }
+
   // Dunning (C2): a past-due subscription enters a grace window + notifies the org
   // instead of tearing down channels. The terminal cancellation still downgrades.
   private async _enterGracePeriod(
@@ -895,13 +1222,16 @@ export class PaymentsService {
           return { ok: true };
         }
       } catch (err) {
-        // Unverifiable — skip rather than risk a wrongful window; redelivery retries.
+        // A verification outage is not a verified "not past_due". Swallowing it
+        // here would let handleWebhook ledger the failure event and permanently
+        // drop the dunning window. Rethrow so the webhook answers 500, keeps no
+        // processed-event row, and the vendor's redelivery re-runs the guard.
         this._logger.warn(
-          `Could not verify live status of subscription ${providerSubscriptionRef}: ${
+          `Could not verify live status of subscription ${providerSubscriptionRef}; the webhook will retry: ${
             (err as Error)?.message ?? String(err)
           }`
         );
-        return { ok: true };
+        throw err;
       }
     }
 
@@ -914,25 +1244,34 @@ export class PaymentsService {
     const until = new Date(now.getTime() + this.GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
     await this._paymentEventRepository.setGracePeriod(customerRef, providerId, until);
 
-    const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
-    if (org?.id) {
-      try {
-        await this._notificationService.notify({
-          orgId: org.id,
-          category: 'budget',
-          title: 'Payment failed — action needed',
-          message: `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
-          link: (process.env.FRONTEND_URL || '') + '/billing',
-        });
-      } catch (err) {
-        this._logger.warn(
-          `Failed to send dunning notification for customer ${customerRef}: ${
-            (err as Error)?.message ?? String(err)
-          }`
-        );
-      }
-    }
+    await this._notifyPaymentFailed(
+      providerId,
+      customerRef,
+      `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
+    );
     return { ok: true, grace: true };
+  }
+
+  private async _notifyPaymentFailed(providerId: string, customerRef: string, message: string) {
+    const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
+    if (!org?.id) {
+      return;
+    }
+    try {
+      await this._notificationService.notify({
+        orgId: org.id,
+        category: 'budget',
+        title: 'Payment failed — action needed',
+        message,
+        link: (process.env.FRONTEND_URL || '') + '/billing',
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Failed to send dunning notification for customer ${customerRef}: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+    }
   }
 
   // F2(b): record a subscription state transition as a non-fatal audit event.
@@ -966,6 +1305,19 @@ export class PaymentsService {
     let failed = 0;
     for (const sub of expired) {
       const org = sub.organization;
+      // Stamp the check first so a row that can never be torn down (no
+      // paymentId, a provider whose keys were removed, a vendor outage) sorts
+      // behind never-checked rows and rotates through the oldest-200 cap
+      // instead of pinning it and starving newer expired rows.
+      try {
+        await this._subscriptionService.markExpiryChecked(sub.organizationId, now);
+      } catch (err) {
+        failed += 1;
+        this._logger.error(
+          `Expiry check stamp failed for subscription ${sub.id} (${sub.provider}): ${(err as Error)?.message ?? err}`
+        );
+        continue;
+      }
       if (!org?.paymentId || sub.provider === MANUAL_PROVIDER) {
         continue;
       }
@@ -1001,6 +1353,17 @@ export class PaymentsService {
             .map((s) => `${s.id} (org ${s.organizationId}, cancelAt ${s.cancelAt?.toISOString()})`)
             .join('; ')}`
         );
+        // Stamp the sampled rows so the capped observability sample rotates
+        // instead of always showing the same oldest stale rows.
+        for (const row of stale.sample) {
+          try {
+            await this._subscriptionService.markStaleStripeChecked(row.organizationId, now);
+          } catch (stampErr) {
+            this._logger.warn(
+              `Failed to stamp stale-Stripe check for subscription ${row.id}: ${(stampErr as Error)?.message ?? stampErr}`
+            );
+          }
+        }
       }
     } catch (err) {
       this._logger.warn(

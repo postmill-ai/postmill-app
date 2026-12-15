@@ -9,6 +9,7 @@ import { useStockSearch } from './use-stock-search';
 import { AudioPlayer } from './audio-player';
 import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { isContentPackSource } from './content-pack-sources';
 
 const SUGGESTED_SEARCHES = ['Upbeat', 'Cinematic', 'Lo-fi', 'Ambient', 'Corporate'];
 
@@ -67,13 +68,16 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: true,
-        classNames: { modal: 'w-[100%] max-w-[600px] text-textColor' },
+        classNames: { modal: 'w-[100%] max-w-[min(600px,calc(100vw-24px))] text-textColor' },
         children: (
           <SaveToFilesModal
             url={item.downloadUrl || item.url}
             name={`${item.source || 'jamendo'}-${item.id}.mp3`}
             source={item.source || 'jamendo'}
             type="audio"
+            downloadLocation={
+              isContentPackSource(item.source) ? item.id : undefined
+            }
             attribution={item.attribution}
             allowPost={false}
           />
@@ -165,7 +169,7 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
         <div className="flex flex-col items-center justify-center h-[320px] gap-[10px] text-center px-[20px]">
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_audio_for_query', 'No audio for "{{query}}"', { query: debouncedQuery })
+              ? t('no_audio_for_query', 'No audio for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_track', 'Find the perfect track')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">
@@ -215,6 +219,8 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
                     type: 'audio',
                     name: decodeEntities(item.name),
                     source: item.source || 'jamendo',
+                    id: item.id,
+                    stockType: 'audio',
                     attribution: item.attribution as Record<string, unknown> | undefined,
                   }, event)}
                   onClick={() => {
@@ -233,6 +239,8 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
                       type: 'audio',
                       name,
                       source: item.source || 'jamendo',
+                      id: item.id,
+                      stockType: 'audio',
                       attribution: item.attribution as Record<string, unknown> | undefined,
                     });
                     onSelect?.({ url, name });

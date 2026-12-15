@@ -23,6 +23,7 @@ import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/au
 import { ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
+import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { StockMediaService, CONTENT_PACK_CAPABILITY_MAP } from '@postmill-ai/nestjs-libraries/media/stock/stock-media.service';
@@ -41,6 +42,7 @@ import { BulkDeleteMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk
 import { BulkMoveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
 import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.save.media.dto';
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
+import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
 import { SaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.dto';
 import { UploadServerBodyDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.server.dto';
 import { UploadSimpleBodyDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.simple.dto';
@@ -118,7 +120,7 @@ export class FilesController {
           destination: TMP_UPLOAD_DIR,
       }),
       limits: { fileSize: UPLOAD_LIMITS.maxBytes }
-  }))
+  }), TempUploadCleanupInterceptor)
   async uploadServer(
     @GetOrgFromRequest() org: Organization,
     // The pipe must be bound to the FILE param, never via @UsePipes: method-scoped
@@ -150,7 +152,16 @@ export class FilesController {
           originalName,
           folderId,
           file?.size,
-          { internal: body.internal }
+          {
+            internal: body.internal,
+            designId: body.designId,
+            outputId: body.outputId,
+            formatId: body.formatId,
+            pageNumber: body.pageNumber,
+            ...(body.sourceDesignName
+              ? { source: 'designer', sourceDesignName: body.sourceDesignName }
+              : {}),
+          }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
         return saved;
@@ -214,9 +225,14 @@ export class FilesController {
         file?.size,
         {
           internal: body.internal,
-          source: body.source,
+          source: body.sourceDesignName ? 'designer' : body.source,
+          sourceDesignName: body.sourceDesignName,
           attribution: body.attribution,
           aiDesigner: body.aiDesigner,
+          designId: body.designId,
+          outputId: body.outputId,
+          formatId: body.formatId,
+          pageNumber: body.pageNumber,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -459,6 +475,17 @@ export class FilesController {
     return this._fileService.bulkSave(org.id, items);
   }
 
+  @Post('/:id/usage')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  recordUsage(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: RecordFileUsageDto
+  ) {
+    return this._fileService.recordUsage(org.id, id, body.action, body.actionId);
+  }
+
   @Post('/:id/trash')
   @CheckPolicies([AuthorizationActions.Delete, Sections.MEDIA])
   @RequirePermission('media', 'delete')
@@ -498,23 +525,37 @@ export class FilesController {
     const contentPackIdentifiers = this._resolution
       .listManifests('contentpack')
       .map((m) => m.providerId);
-    if (body.source && contentPackIdentifiers.includes(body.source) && body.downloadLocation) {
+    if (body.source && contentPackIdentifiers.includes(body.source)) {
+      // Content-pack search results are previews/comps. Never fall through to a
+      // plain URL import (that stores the unlicensed preview); require the
+      // provider asset id so the licensed download is minted below.
+      if (!body.downloadLocation) {
+        throw new HttpException(
+          'Content pack imports require the provider asset id',
+          400,
+        );
+      }
       const capability = CONTENT_PACK_CAPABILITY_MAP[(body.type || 'photos').toLowerCase()];
       if (!capability) {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);
       }
       try {
-        const { url: licensedUrl } = await this._stockMediaService.importContentPackAsset(
-          org.id,
-          body.source,
-          body.downloadLocation,
-          body.type,
-        );
+        const { url: licensedUrl, attribution } =
+          await this._stockMediaService.importContentPackAsset(
+            org.id,
+            body.source,
+            body.downloadLocation,
+            body.type,
+          );
         // Licensed downloads can be SVG (provider-chosen format); the service
         // rasterizes them to PNG rather than rejecting — never storing raw SVG.
+        // Attribution disclosed by the provider on the download response (e.g.
+        // Vecteezy's requires_attribution/required_attribution_url) is persisted
+        // on the imported file and overrides any client-supplied value.
         return this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
+          ...(attribution ? { attribution: { ...body.attribution, ...attribution } } : {}),
           rasterizeSvg: true,
         });
       } catch (err) {

@@ -128,6 +128,7 @@ export class TemplateStoreRepository {
     idempotencyKey: string;
     mode: string;
     renders: object[];
+    reservedBytes: number;
     expiresAt: Date;
   }) {
     return this._submission.model.templateStoreSubmission.create({
@@ -170,7 +171,7 @@ export class TemplateStoreRepository {
         storeTemplateId: null,
         status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
       },
-      select: { archiveBytes: true, renders: true },
+      select: { archiveBytes: true, renders: true, reservedBytes: true, sourceDoc: true, mode: true },
     });
   }
 
@@ -182,6 +183,17 @@ export class TemplateStoreRepository {
           { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date() } }] },
           { OR: [{ status: { not: 'uploading' } }, { updatedAt: { lte: new Date(Date.now() - 5 * 60_000) } }] },
         ],
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  stalledQueuedSubmissions(olderThan: Date, limit = 50) {
+    return this._submission.model.templateStoreSubmission.findMany({
+      where: {
+        status: 'queued',
+        updatedAt: { lte: olderThan },
       },
       orderBy: { updatedAt: 'asc' },
       take: limit,

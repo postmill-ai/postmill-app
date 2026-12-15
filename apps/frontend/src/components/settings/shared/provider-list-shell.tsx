@@ -3,6 +3,7 @@
 import React, { ReactNode } from 'react';
 import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { formatProviderDate } from './format-provider-date';
 
 export interface ProviderConfigItem {
   id: string;
@@ -39,12 +40,12 @@ export interface ProviderConfigItem {
 
 export interface ProviderListShellProps {
   providers: ProviderConfigItem[];
-  onConfigure: (identifier: string) => void;
+  onConfigure: (identifier: string, provider: ProviderConfigItem) => void;
   /**
    * Reopen the configure modal preset to the latest active version (plan §9.3).
    * Falls back to `onConfigure` when not provided.
    */
-  onUpgrade?: (identifier: string) => void;
+  onUpgrade?: (identifier: string, provider: ProviderConfigItem) => void;
   onSetActive?: (identifier: string) => void;
   onRemove: (identifier: string) => void;
   onToggle?: (identifier: string, enabled: boolean) => void;
@@ -55,9 +56,11 @@ export interface ProviderListShellProps {
   /** When set, the provider name becomes a button that opens an info modal. */
   onProviderNameClick?: (provider: ProviderConfigItem) => void;
   renderBadges?: (provider: ProviderConfigItem) => ReactNode;
+  /** Optional technical content placed with the version pill under More details. */
+  renderDetails?: (provider: ProviderConfigItem) => ReactNode;
   renderActions?: (provider: ProviderConfigItem) => ReactNode;
-  /** Opt-in whole-row click (e.g. open the config modal). Clicks on nested
-   *  buttons/links are ignored so row actions keep working. */
+  /** Opt-in whole-row click (e.g. open the config modal). Nested controls and
+   *  disclosures keep their own behavior. */
   onRowClick?: (provider: ProviderConfigItem) => void;
   addProviderButton?: ReactNode;
   toolbar?: ReactNode;
@@ -85,6 +88,32 @@ const VERSION_LABEL: Record<string, string> = {
   retired: 'Retired',
 };
 
+function ProviderVersionBadge({ provider }: { provider: ProviderConfigItem }) {
+  const t = useT();
+  if (!provider.version) return null;
+  return (
+    <span
+      className={`text-[11px] rounded-[4px] px-[8px] py-[2px] ${
+        VERSION_STYLES[provider.versionStatus || 'active'] ||
+        'bg-newTableHeader text-newTableText'
+      }`}
+      title={t('pinned_to_version', 'Pinned to version {{version}}', {
+        version: provider.version,
+      })}
+    >
+      {provider.version}
+      {provider.versionStatus && provider.versionStatus !== 'active'
+        ? t('version_status_separator', '— {{status}}', {
+            status: t(
+              'version_status_' + provider.versionStatus,
+              VERSION_LABEL[provider.versionStatus],
+            ),
+          })
+        : ''}
+    </span>
+  );
+}
+
 const ProviderListShell: React.FC<ProviderListShellProps> = ({
   providers,
   onConfigure,
@@ -98,6 +127,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
   getProviderHref,
   onProviderNameClick,
   renderBadges,
+  renderDetails,
   renderActions,
   onRowClick,
   addProviderButton,
@@ -141,13 +171,13 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
               <div
                 className={`bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[16px] flex items-center gap-[12px]${
                   onRowClick ? ' cursor-pointer hover:bg-boxHover transition-colors' : ''
-                }`}
+                }${renderDetails ? ' mobile:flex-col mobile:items-start' : ''}`}
                 {...(onRowClick
                   ? {
                       onClick: (e: React.MouseEvent) => {
                         // Nested buttons/links (row actions, banners) keep their
                         // own behavior — only "empty" row clicks open the row.
-                        if ((e.target as HTMLElement).closest('button, a')) return;
+                        if ((e.target as HTMLElement).closest('button, a, details')) return;
                         onRowClick(provider);
                       },
                     }
@@ -236,27 +266,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                       {t('mounted', 'Mounted')}
                     </span>
                   )}
-                  {provider.version && (
-                    <span
-                      className={`text-[11px] rounded-[4px] px-[8px] py-[2px] ${
-                        VERSION_STYLES[provider.versionStatus || 'active'] ||
-                        'bg-newTableHeader text-newTableText'
-                      }`}
-                      title={t('pinned_to_version', 'Pinned to version {{version}}', {
-                        version: provider.version,
-                      })}
-                    >
-                      {provider.version}
-                      {provider.versionStatus && provider.versionStatus !== 'active'
-                        ? t('version_status_separator', '— {{status}}', {
-                            status: t(
-                              'version_status_' + provider.versionStatus,
-                              VERSION_LABEL[provider.versionStatus],
-                            ),
-                          })
-                        : ''}
-                    </span>
-                  )}
+                  {!renderDetails && <ProviderVersionBadge provider={provider} />}
                 </div>
 
                 {provider.versionStatus === 'deprecated' && (
@@ -268,7 +278,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                             'Version {{version}} is deprecated and will be retired on {{date}}. Upgrade to the latest active version to keep it working.',
                             {
                               version: provider.version,
-                              date: new Date(provider.sunsetAt).toLocaleDateString(),
+                              date: formatProviderDate(provider.sunsetAt),
                             },
                           )
                         : t(
@@ -281,7 +291,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                       type="button"
                       className="text-[12px] font-medium rounded-[6px] px-[10px] py-[3px] bg-amber-500/20 text-amber-800 dark:text-amber-400 hover:bg-amber-500/30 transition-colors whitespace-nowrap"
                       onClick={() =>
-                        (onUpgrade ?? onConfigure)(provider.identifier)
+                        (onUpgrade ?? onConfigure)(provider.identifier, provider)
                       }
                     >
                       {t('upgrade', 'Upgrade')}
@@ -300,7 +310,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                     <button
                       type="button"
                       className="text-[12px] font-medium rounded-[6px] px-[10px] py-[3px] bg-red-500/20 text-dangerText hover:bg-red-500/30 transition-colors whitespace-nowrap"
-                      onClick={() => onConfigure(provider.identifier)}
+                      onClick={() => onConfigure(provider.identifier, provider)}
                     >
                       {t('reconfigure', 'Reconfigure')}
                     </button>
@@ -323,6 +333,17 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                     </div>
                   )
                 )}
+                {renderDetails && (
+                  <details className="mt-[6px] text-[12px] text-newTableText">
+                    <summary className="cursor-pointer rounded-[4px] text-btnPrimaryAccent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/40">
+                      {t('more_details', 'More details')}
+                    </summary>
+                    <div className="mt-[8px] flex flex-col items-start gap-[6px]">
+                      <ProviderVersionBadge provider={provider} />
+                      {renderDetails(provider)}
+                    </div>
+                  </details>
+                )}
               </div>
 
               <div className="flex items-center gap-[8px] shrink-0">
@@ -342,7 +363,7 @@ const ProviderListShell: React.FC<ProviderListShellProps> = ({
                   <>
                     <button
                       className="text-[12px] text-btnPrimaryAccent hover:underline"
-                      onClick={() => onConfigure(provider.identifier)}
+                      onClick={() => onConfigure(provider.identifier, provider)}
                     >
                       {provider.isConfigured ? t('edit', 'Edit') : t('configure', 'Configure')}
                     </button>

@@ -1,14 +1,16 @@
 import { SentryComponent } from '@postmill-ai/frontend/components/layout/sentry.component';
 
 export const dynamic = 'force-dynamic';
-// Mantine 7+ ships plain CSS (no more emotion auto-inject); import it before
-// global.scss so the bespoke Tailwind overrides in the pickers win on ties.
-import '@mantine/core/styles.css';
-import '@mantine/dates/styles.css';
 // Tailwind 4 entry (plain CSS — Sass cannot parse @import "tailwindcss"/@theme/
 // @config/@custom-variant). Must precede global.scss, whose @apply rules resolve
-// against it.
+// against it, and must precede Mantine so the layer-order declaration inside it
+// establishes `mantine` above Tailwind's preflight but below utilities.
 import '../tailwind.css';
+// Mantine 7+ ships plain CSS (no more emotion auto-inject). Use the layered
+// core build so its form-element reset cannot override Tailwind utilities, and
+// import it before global.scss so the bespoke picker overrides win on ties.
+import '@mantine/core/styles.layer.css';
+import '@mantine/dates/styles.css';
 import '../global.scss';
 import 'react-tooltip/dist/react-tooltip.css';
 import '@copilotkit/react-ui/styles.css';
@@ -30,6 +32,10 @@ import {
   cookieName,
   fallbackLng,
 } from '@postmill-ai/react/translation/i18n.config';
+import {
+  getLanguageDirection,
+  normalizeSupportedLanguage,
+} from '@postmill-ai/helpers/translation/languages';
 import { HtmlComponent } from '@postmill-ai/frontend/components/layout/html.component';
 import SetTimezone from '@postmill-ai/frontend/components/layout/set.timezone';
 import Script from 'next/script';
@@ -48,7 +54,11 @@ export const metadata = {
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const cookieStore = await cookies();
-  const language = cookieStore.get(cookieName)?.value || fallbackLng;
+  // Normalize so the document language always names a supported locale (and
+  // matches what i18next actually renders), not a stale/regional cookie value.
+  const language =
+    normalizeSupportedLanguage(cookieStore.get(cookieName)?.value) ||
+    fallbackLng;
   const mode = cookieStore.get('mode')?.value || 'dark';
   // Plausible tracking has its own switch now (NEXT_PUBLIC_PLAUSIBLE_DOMAIN) —
   // it was gated on the billing switch, so analytics went dark on any
@@ -59,7 +69,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     (paymentsVars.billingEnabled ? 'postmill.ai' : '');
   const Plausible = plausibleDomain ? PlausibleProvider : Fragment;
   return (
-    <html lang="en">
+    <html lang={language} dir={getLanguageDirection(language)}>
       <head>
         <link rel="icon" href="/favicon.ico" sizes="any" />
         {!!process.env.DATAFAST_WEBSITE_ID && (
@@ -81,6 +91,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           backendUrl={process.env.NEXT_PUBLIC_BACKEND_URL!}
           payments={paymentsVars.payments}
           billingEnabled={paymentsVars.billingEnabled}
+          billingContactEmail={paymentsVars.billingContactEmail}
           discordUrl={process.env.NEXT_PUBLIC_DISCORD_SUPPORT!}
           frontEndUrl={process.env.FRONTEND_URL!}
           isGeneral={!!process.env.IS_GENERAL}

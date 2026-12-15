@@ -1,12 +1,13 @@
 import {
-  AuthTokenDetails, ChannelSetupDescriptor, PostDetails, PostResponse, SocialProvider,
+  AuthTokenDetails, ChannelSetupDescriptor, DeletePostDetails, PostDetails, PostResponse, SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract, ValidityMedia } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Integration } from '@prisma/client';
 import dayjs from 'dayjs';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
 import { metadata as providerMetadata } from './metadata';
@@ -116,7 +117,7 @@ export class PeerTubeProvider extends SocialAbstract implements SocialProvider {
   ): Promise<string | true> {
     if (!firstPost?.length) return 'PeerTube requires a video file';
     if (firstPost.length > 1) return 'PeerTube accepts one video per post';
-    if (!firstPost[0].path.endsWith('.mp4')) return 'PeerTube requires an .mp4 video';
+    if (!hasExtension(firstPost[0].path, 'mp4')) return 'PeerTube requires an .mp4 video';
     return true;
   }
 
@@ -187,6 +188,25 @@ export class PeerTubeProvider extends SocialAbstract implements SocialProvider {
     return { base: instance, username, password };
   }
 
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const { base, username, password } = this.creds(integration);
+    const token = await this.login(base, username, password);
+    const endpoint = postDetails.parentReleaseId
+      ? `${base}/api/v1/videos/${postDetails.rootReleaseId || postDetails.parentReleaseId}/comments/${postDetails.releaseId}`
+      : `${base}/api/v1/videos/${postDetails.releaseId}`;
+    return runSocialDelete(() =>
+      this.fetch(endpoint, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    );
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -243,8 +263,13 @@ export class PeerTubeProvider extends SocialAbstract implements SocialProvider {
     const [c] = postDetails;
     const { base, username, password } = this.creds(integration);
     const token = await this.login(base, username, password);
+    // A thread follow-up replies inside the previous comment's thread; without
+    // lastCommentId the comment starts its own thread under the video.
+    const endpoint = lastCommentId
+      ? `${base}/api/v1/videos/${postId}/comments/${lastCommentId}`
+      : `${base}/api/v1/videos/${postId}/comment-threads`;
     const res = await (
-      await this.fetch(`${base}/api/v1/videos/${postId}/comment-threads`, {
+      await this.fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,

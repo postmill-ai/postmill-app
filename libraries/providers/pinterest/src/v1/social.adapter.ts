@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -20,6 +21,7 @@ import dayjs from 'dayjs';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -50,6 +52,10 @@ export class PinterestProvider
   // production so connect keeps working either way.
   private get apiBase() {
     return process.env.PINTEREST_API_BASE || 'https://api.pinterest.com';
+  }
+
+  private accountName(businessName: string | undefined, username: string) {
+    return businessName?.trim() || username;
   }
 
   override setupDescriptor: ChannelSetupDescriptor = {
@@ -89,11 +95,9 @@ export class PinterestProvider
   override async checkValidity(
     [firstItem]: Array<ValidityMedia[]>
   ): Promise<string | true> {
-    const isMp4 = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) > -1
-    );
+    const isMp4 = firstItem?.find((item) => hasExtension(item?.path, 'mp4'));
     const isPicture = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) === -1
+      (item) => !hasExtension(item?.path, 'mp4')
     );
     if ((firstItem?.length ?? 0) === 0) {
       return 'Requires at least one media';
@@ -110,7 +114,7 @@ export class PinterestProvider
 
     if (
       (firstItem?.length ?? 0) > 1 &&
-      firstItem?.every((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1)
+      firstItem?.every((p) => !hasExtension(p?.path, 'mp4'))
     ) {
       const loadAll = await Promise.all(
         firstItem?.map((p) => this.getImageDimensions(p?.path)) ?? []
@@ -187,7 +191,7 @@ export class PinterestProvider
       })
     ).json();
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity lookups always stay on production: OAuth issues production
       // tokens, and the sandbox rejects them. PINTEREST_API_BASE moves only
       // the data plane (boards/media/pins/analytics).
@@ -201,7 +205,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refreshToken,
       expiresIn: expires_in,
@@ -252,7 +256,7 @@ export class PinterestProvider
 
     this.checkScopes(this.scopes, scope);
 
-    const { id, profile_image, username } = await (
+    const { id, profile_image, username, business_name } = await (
       // Identity on production — see refreshToken above.
       await this.fetch('https://api.pinterest.com/v5/user_account', {
         method: 'GET',
@@ -264,7 +268,7 @@ export class PinterestProvider
 
     return {
       id: id,
-      name: username,
+      name: this.accountName(business_name, username),
       accessToken: access_token,
       refreshToken: refresh_token,
       expiresIn: expires_in,
@@ -343,6 +347,23 @@ export class PinterestProvider
     return new Blob(chunks as BlobPart[], { type });
   }
 
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `${this.apiBase}/v5/pins/${encodeURIComponent(postDetails.releaseId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+        this.identifier
+      )
+    );
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -373,9 +394,9 @@ export class PinterestProvider
       // Download the source media through safeFetch (SSRF-validated). safeFetch
       // returns non-2xx responses without throwing, so guard `ok` before reading
       // (otherwise a 404/403 body would be uploaded as the "video").
-      const mediaResponse = await safeFetch(
-        postDetails?.[0]?.media?.[0]?.path!
-      );
+      // Download the MP4 itself — never media[0], which is the cover image when
+      // the cover is attached first (KAN-1225).
+      const mediaResponse = await safeFetch(findMp4.path!);
       if (!mediaResponse.ok) {
         throw new BadBody(
           'pinterest',
@@ -566,7 +587,9 @@ export class PinterestProvider
         if (typeof item.metrics.PIN_CLICK_RATE !== 'undefined') {
           acc[0].data.push({
             date: item.date,
-            total: item.metrics.PIN_CLICK_RATE,
+            // Pinterest reports PIN_CLICK_RATE as a 0–1 fraction while the
+            // percent metric formatters expect 0–100.
+            total: Math.round(Number(item.metrics.PIN_CLICK_RATE) * 10000) / 100,
           });
 
           acc[1].data.push({

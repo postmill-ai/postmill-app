@@ -4,28 +4,47 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function () {
     return { model: {} };
   }),
+  PrismaTransaction: vi.fn(function () {
+    return { model: {} };
+  }),
 }));
 
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationRepository } from './integration.repository';
 
 describe('IntegrationRepository', () => {
   let repository: IntegrationRepository;
   let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
   let mockPosts: Record<string, ReturnType<typeof vi.fn>>;
+  let mockSocialComments: Record<string, ReturnType<typeof vi.fn>>;
+  let mockPostAnalyticsSnapshots: Record<string, ReturnType<typeof vi.fn>>;
   let mockPlugs: Record<string, ReturnType<typeof vi.fn>>;
+  let transactionRepo: { model: Record<string, ReturnType<typeof vi.fn>> };
 
   beforeEach(() => {
     vi.clearAllMocks();
 
     mockIntegration = {
       findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
       update: vi.fn().mockResolvedValue({ id: 'int-1' }),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
 
     mockPosts = {
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+
+    mockSocialComments = {
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+
+    mockPostAnalyticsSnapshots = {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
 
@@ -45,16 +64,29 @@ describe('IntegrationRepository', () => {
     const mentionsRepo = new (PrismaRepository as any)();
     mentionsRepo.model = { mentions: {} };
 
+    transactionRepo = new (PrismaTransaction as any)();
+    transactionRepo.model = {
+      $transaction: vi.fn(async (work: (tx: any) => unknown) =>
+        work({
+          integration: mockIntegration,
+          post: mockPosts,
+          socialComment: mockSocialComments,
+          postAnalyticsSnapshot: mockPostAnalyticsSnapshots,
+        })
+      ),
+    };
+
     repository = new IntegrationRepository(
       integrationRepo,
       postsRepo,
       plugsRepo,
-      mentionsRepo
+      mentionsRepo,
+      transactionRepo as any
     );
   });
 
   describe('updateIntegration', () => {
-    it('soft-deletes posts scoped to the organization when the integration is found', async () => {
+    it('moves the previous channel posts to the replacement instead of soft-deleting them', async () => {
       mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
 
       await repository.updateIntegration('int-1', {
@@ -65,15 +97,77 @@ describe('IntegrationRepository', () => {
       expect(mockPosts.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            integrationId: 'int-1',
+            integrationId: 'existing-id',
             organizationId: 'org-1',
+            deletedAt: null,
           }),
-          data: { deletedAt: expect.any(Date) },
+          data: { integrationId: 'int-1' },
         })
       );
     });
 
-    it('does not soft-delete posts for a cross-org integration lookup', async () => {
+    it('moves the previous channel post comments and analytics snapshots with the posts', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'internal-1',
+      });
+
+      const movedPosts = {
+        integrationId: 'existing-id',
+        organizationId: 'org-1',
+        deletedAt: null,
+      };
+
+      expect(mockSocialComments.updateMany).toHaveBeenCalledWith({
+        where: { integrationId: 'existing-id', post: movedPosts },
+        data: { integrationId: 'int-1' },
+      });
+      expect(mockPostAnalyticsSnapshots.updateMany).toHaveBeenCalledWith({
+        where: { integrationId: 'existing-id', post: movedPosts },
+        data: { integrationId: 'int-1' },
+      });
+
+      // Per-post rows must move before the posts themselves, while their
+      // post.integrationId still points at the retired channel.
+      expect(mockSocialComments.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPosts.updateMany.mock.invocationCallOrder[0]
+      );
+      expect(
+        mockPostAnalyticsSnapshots.updateMany.mock.invocationCallOrder[0]
+      ).toBeLessThan(mockPosts.updateMany.mock.invocationCallOrder[0]);
+    });
+
+    it('treats re-selecting the same page as a refresh: keeps posts and the channel live', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'int-1' });
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'internal-1',
+        name: 'Refreshed',
+      });
+
+      expect(mockPosts.updateMany).not.toHaveBeenCalled();
+      expect(mockSocialComments.updateMany).not.toHaveBeenCalled();
+      expect(mockPostAnalyticsSnapshots.updateMany).not.toHaveBeenCalled();
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'int-1', organizationId: 'org-1' },
+          data: expect.objectContaining({
+            name: 'Refreshed',
+            deletedAt: null,
+            disabled: false,
+          }),
+        })
+      );
+      expect(mockIntegration.update.mock.calls[0][0].data.internalId).toBe(
+        'internal-1'
+      );
+    });
+
+    it('does not touch posts for a cross-org integration lookup', async () => {
       mockIntegration.findUnique.mockResolvedValue(null);
 
       await repository.updateIntegration('int-1', {
@@ -82,9 +176,47 @@ describe('IntegrationRepository', () => {
       });
 
       expect(mockPosts.updateMany).not.toHaveBeenCalled();
+      expect(mockSocialComments.updateMany).not.toHaveBeenCalled();
+      expect(mockPostAnalyticsSnapshots.updateMany).not.toHaveBeenCalled();
     });
 
-    it('scopes both the duplicate soft-delete and the revival update by organizationId', async () => {
+    it('runs the duplicate lookup and every write in one transaction', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'internal-1',
+        name: 'Revived',
+      });
+
+      expect(transactionRepo.model.$transaction).toHaveBeenCalledTimes(1);
+      // Within the callback: findExisting → per-post move → post reassignment → duplicate update → revival.
+      expect(mockIntegration.findUnique).toHaveBeenCalledTimes(1);
+      expect(mockSocialComments.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockPostAnalyticsSnapshots.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockPosts.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('propagates a failed replacement update after the destructive writes so the transaction rolls back', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
+      mockIntegration.update
+        .mockResolvedValueOnce({ id: 'existing-id' })
+        .mockRejectedValueOnce(new Error('replacement update failed'));
+
+      await expect(
+        repository.updateIntegration('int-1', {
+          organizationId: 'org-1',
+          internalId: 'internal-1',
+          name: 'Revived',
+        })
+      ).rejects.toThrow('replacement update failed');
+
+      expect(mockPosts.updateMany).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('scopes both the duplicate retirement and the revival update by organizationId', async () => {
       mockIntegration.findUnique.mockResolvedValue({ id: 'existing-id' });
 
       await repository.updateIntegration('int-1', {
@@ -213,6 +345,29 @@ describe('IntegrationRepository', () => {
         })
       );
     });
+
+    it('returns the included integration with decrypted tokens', async () => {
+      const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+      const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+      mockPlugs.findFirst.mockResolvedValue({
+        id: 'plug-1',
+        integration: {
+          id: 'int-1',
+          token: encryptedToken,
+          refreshToken: encryptedRefreshToken,
+        },
+      });
+
+      const plug = await repository.getPlugForSystem('plug-1');
+
+      expect(encryptedToken).toMatch(/^v2:/);
+      expect(encryptedRefreshToken).toMatch(/^v2:/);
+      expect(plug?.integration).toEqual({
+        id: 'int-1',
+        token: 'decrypted-access-token',
+        refreshToken: 'decrypted-refresh-token',
+      });
+    });
   });
 
   describe('createOrUpdateIntegration — rootInternalId', () => {
@@ -242,6 +397,90 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('createOrUpdateIntegration — Pinterest display name', () => {
+    const connect = (provider: string, name: string) =>
+      repository.createOrUpdateIntegration(
+        undefined, false, 'org-1', name, undefined, 'social', 'internal-1', provider,
+        'tok', '', 3600, 'user',
+      );
+
+    beforeEach(() => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('updates a trimmed Pinterest account name on reconnect', async () => {
+      await connect('pinterest', '  Solstice Supply Co.  ');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update.name).toBe('Solstice Supply Co.');
+    });
+
+    it('does not overwrite another provider’s stored name', async () => {
+      await connect('instagram-standalone', 'Provider-renamed account');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update).not.toHaveProperty('name');
+    });
+
+    it('does not replace a Pinterest name with blank input', async () => {
+      await connect('pinterest', '   ');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update).not.toHaveProperty('name');
+    });
+  });
+
+  describe('createOrUpdateIntegration — provider version pin', () => {
+    const connect = (providerVersion?: string) =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'Name',
+        undefined,
+        'social',
+        'internal-1',
+        'skool',
+        'tok',
+        '',
+        3600,
+        'user',
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        providerVersion
+      );
+
+    beforeEach(() => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('creates a new row on the requested version and defaults to v1', async () => {
+      await connect();
+      let { create } = mockIntegration.upsert.mock.calls[0][0];
+      expect(create.providerVersion).toBe('v1');
+
+      mockIntegration.upsert.mockClear();
+      await connect('v2');
+      ({ create } = mockIntegration.upsert.mock.calls[0][0]);
+      expect(create.providerVersion).toBe('v2');
+    });
+
+    it('does not reset the stored version when a refresh omits it', async () => {
+      await connect();
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      // A refresh/re-auth caller passes no version: the update must leave the
+      // row's pin untouched (AGENTS.md: rows keep their version until an
+      // explicit upgrade) instead of writing the v1 default.
+      expect(update).not.toHaveProperty('providerVersion');
+    });
+
+    it('writes an explicitly supplied version so a connect can pin v2', async () => {
+      await connect('v2');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update.providerVersion).toBe('v2');
+    });
+  });
+
   describe('findByMetaUser', () => {
     it('matches live rows of the given providers by root or internal id, across orgs', async () => {
       await repository.findByMetaUser(['facebook', 'instagram'], 'fb-9');
@@ -252,6 +491,74 @@ describe('IntegrationRepository', () => {
           OR: [{ rootInternalId: 'fb-9' }, { internalId: 'fb-9' }],
         },
       });
+    });
+  });
+
+  describe('getPostingTimes', () => {
+    it('scopes selected channels by organization and active state', async () => {
+      await repository.getPostingTimes('org-1', ['int-1', 'int-2']);
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['int-1', 'int-2'] },
+          organizationId: 'org-1',
+          disabled: false,
+          deletedAt: null,
+        },
+        select: { id: true, postingTimes: true },
+      });
+    });
+
+    it('keeps the unfiltered organization-wide lookup for legacy callers', async () => {
+      await repository.getPostingTimes('org-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          disabled: false,
+          deletedAt: null,
+        },
+        select: { id: true, postingTimes: true },
+      });
+    });
+  });
+
+  describe('getIntegrationsList', () => {
+    it('returns channels in deterministic id order', async () => {
+      await repository.getIntegrationsList('org-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+        orderBy: { id: 'asc' },
+      });
+    });
+  });
+
+  describe('hasActiveIntegration', () => {
+    it('scopes the probe to the organization and usable channel state', async () => {
+      mockIntegration.findFirst.mockResolvedValue({ id: 'int-1' });
+
+      await expect(repository.hasActiveIntegration('org-1')).resolves.toBe(true);
+
+      expect(mockIntegration.findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          disabled: false,
+          refreshNeeded: false,
+          inBetweenSteps: false,
+        },
+        select: { id: true },
+      });
+    });
+
+    it('returns false when no channel matches', async () => {
+      mockIntegration.findFirst.mockResolvedValue(null);
+
+      await expect(repository.hasActiveIntegration('org-1')).resolves.toBe(false);
     });
   });
 

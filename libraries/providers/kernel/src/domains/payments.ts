@@ -36,7 +36,7 @@ export interface PaymentsCapabilityFlags {
   portal: boolean;
   /** `previewProration` — the vendor can quote the immediate charge of a plan change. */
   proration: boolean;
-  /** `upsertAddon` / `cancelAddon` / `listAddonQuantities`. */
+  /** `upsertAddon` / `cancelAddon` / `cancelAddons` / `listAddonQuantities`. */
   addons: boolean;
   /** `listCharges` + `refund`. */
   refunds: boolean;
@@ -83,6 +83,13 @@ export interface NormalizedSubscriptionState {
   pendingTier?: PaymentsTier | null;
   /** Store-side entitlement expiry, when the vendor exposes it. */
   expiresAt?: Date | null;
+  /** End of the current free trial, when the vendor exposes it. */
+  trialEndsAt?: Date | null;
+  /** End of the current paid billing period, when the vendor exposes it. */
+  currentPeriodEnd?: Date | null;
+  /** Vendor-reported next charge; the orchestrator falls back to the plan price. */
+  upcomingAmountCents?: number;
+  upcomingCurrency?: string;
 }
 
 interface NormalizedEventBase {
@@ -145,8 +152,20 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.failed';
       providerSubscriptionRef?: string;
+      /** Add-on failures notify the billing contact without entering organization dunning. */
+      isAddon?: boolean;
     })
-  | (NormalizedEventBase & { type: 'addons.changed' });
+  | (NormalizedEventBase & { type: 'addons.changed' })
+  | (NormalizedEventBase & {
+      type: 'subscription.renewal_upcoming';
+      kind: 'trial_end' | 'renewal';
+      amountCents: number;
+      currency: string;
+      chargeDate: Date;
+      tier: PaymentsTier;
+      period: PaymentsPeriod;
+      providerSubscriptionRef?: string;
+    });
 
 export interface WebhookReceipt {
   /** Vendor event id — recorded for idempotency (Stripe `evt_…`, PayPal `WH-…`, Apple notificationUUID, Pub/Sub messageId). */
@@ -302,8 +321,9 @@ export interface PaymentsCapability {
     period: PaymentsPeriod;
   }): Promise<{ amountCents: number }>;
   /**
-   * `true` schedules the cancel, `false` resumes, `'toggle'` flips the live
-   * vendor state (the `/billing/cancel` contract). `canceledNow` means the
+   * `true` schedules the cancel and `false` resumes; the application service
+   * always uses these explicit actions. `'toggle'` remains available at the
+   * adapter boundary for compatibility. `canceledNow` means the
    * adapter cancelled immediately (e.g. the last payment already failed) and
    * the orchestrator must drop the subscription row.
    */
@@ -320,6 +340,13 @@ export interface PaymentsCapability {
   // ---- add-ons ----
   upsertAddon?(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void>;
   cancelAddon?(customerRef: string, type: string): Promise<void>;
+  /**
+   * Immediately cancel every add-on subscription that is not already terminal
+   * (`canceled`, `incomplete_expired`). Used when the base subscription ends so
+   * separately billed add-ons do not keep charging. Must be idempotent: a repeat
+   * call with no live add-ons left resolves without touching the vendor.
+   */
+  cancelAddons?(customerRef: string): Promise<void>;
   /** Packs per add-on type (keys are `ADDONS` keys); absent types mean 0. */
   listAddonQuantities?(customerRef: string): Promise<Record<string, number>>;
 
@@ -331,12 +358,23 @@ export interface PaymentsCapability {
   ): Promise<{ refunded: string[]; failed: string[] }>;
 
   // ---- orchestrator hooks ----
-  /** Authorise-and-void card check; false ⇒ the adapter already cancelled the vendor subscription. */
+  /**
+   * Authorise-and-void card check. `false` is a definitive rejection (a decline,
+   * or a request the vendor will never accept for this payment method) and means
+   * the adapter already cancelled the vendor subscription. Transient
+   * vendor/network failures must throw so the webhook stays unrecorded and
+   * retryable; only a definitive rejection may cancel the trial.
+   */
   verifyPaymentMethod?(input: {
     customerRef: string;
     providerSubscriptionRef: string;
   }): Promise<boolean>;
-  /** Live vendor state, used to guard dunning transitions against out-of-order webhooks. */
+  /**
+   * Live vendor state, used to guard dunning transitions against out-of-order
+   * webhooks. `null` means the vendor definitively has no such subscription;
+   * a lookup or verification outage MUST reject so the webhook stays retryable
+   * rather than being acknowledged as a successful no-op.
+   */
   fetchSubscriptionState?(input: {
     customerRef: string;
     providerSubscriptionRef?: string;

@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FormData } from 'undici';
-import { TemplateStoreSubmissionService } from './template-store-submission.service';
+import { TemplateStoreSubmissionService, TEMPLATE_STORE_QUEUED_TIMEOUT_MS } from './template-store-submission.service';
 
 const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
@@ -48,6 +48,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     archivePath: 'archive.pdesign',
     archiveSha256: sha256(archive),
     archiveBytes: archive.length,
+    reservedBytes: 0,
     renders: [],
     attempts: 0,
     nextAttemptAt: null,
@@ -59,6 +60,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const repository = {
     findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', scopes: 'profile:read templates:publish' })),
     pendingSubmissions: vi.fn(async () => [submission]),
+    stalledQueuedSubmissions: vi.fn(async () => []),
     expiredSubmissions: vi.fn(async () => []),
     cleanupPendingSubmissions: vi.fn(async () => []),
     findSubmission: vi.fn(async () => submission),
@@ -116,6 +118,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const designs = { getDesign: vi.fn() };
   const designerDocs = { validate: vi.fn((doc) => doc) };
   const jobsReady = vi.fn(async () => undefined);
+  const notifications = { notify: vi.fn(async () => undefined) };
   const service = new TemplateStoreSubmissionService(
     repository as any,
     store as any,
@@ -125,9 +128,85 @@ function fixture(overrides: Record<string, unknown> = {}) {
     storage as any,
     exports as any,
     video as any,
-    brands as any
+    brands as any,
+    notifications as any
   );
-  return { service, submission, repository, local, bound, storage, files, store, exports, video, brands, designs, designerDocs, jobsReady };
+  return { service, submission, repository, local, bound, storage, files, store, exports, video, brands, designs, designerDocs, jobsReady, notifications };
+}
+
+const activeSubmissionStatuses = [
+  'queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits',
+];
+
+function createFlowFixture() {
+  const f = fixture();
+  const rows: any[] = [];
+  f.designs.getDesign.mockImplementation(async (_org: string, designId: string) => ({
+    id: designId,
+    name: designId,
+    doc: {
+      version: 17,
+      mode: 'video',
+      outputs: [{ id: `${designId}-output`, durationMs: 1000, bitrateKbps: 4, tracks: [] }],
+    },
+  }));
+  f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+  f.repository.activeSubmissionForDesign.mockImplementation(async (_org: string, designId: string) =>
+    rows.find((row) => row.designId === designId && activeSubmissionStatuses.includes(row.status)) || null
+  );
+  f.repository.createSubmission.mockImplementation(async (data: any) => {
+    const row = {
+      ...f.submission,
+      archiveBytes: 0,
+      status: 'queued',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...data,
+      id: `sub-${rows.length + 1}`,
+    };
+    rows.push(row);
+    return row;
+  });
+  f.repository.findSubmission.mockImplementation(async (_org: string, id: string) =>
+    rows.find((row) => row.id === id) || f.submission
+  );
+  f.repository.findSubmissionById.mockImplementation(async (id: string) =>
+    rows.find((row) => row.id === id) || f.submission
+  );
+  f.repository.transitionSubmission.mockImplementation(async (_org: string, id: string, expected: string[], data: any) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    if (!row || !expected.includes(row.status)) return { count: 0 };
+    Object.assign(row, data);
+    return { count: 1 };
+  });
+  f.repository.updateSubmission.mockImplementation(async (_org: string, id: string, data: any) => {
+    const row = rows.find((candidate) => candidate.id === id);
+    if (!row) return f.submission;
+    Object.assign(row, data);
+    return row;
+  });
+  f.repository.activeArtifactSubmissions.mockImplementation(async () => rows
+    .filter((row) => !['failed', 'cancelled', 'needs_reconciliation'].includes(row.status) && !row.storeTemplateId)
+    .map((row) => ({
+      archiveBytes: row.archiveBytes || 0,
+      renders: row.renders || [],
+      reservedBytes: row.reservedBytes || 0,
+      sourceDoc: row.sourceDoc,
+      mode: row.mode,
+    }))
+  );
+  f.video.enqueueRender.mockImplementation(async (_org: string, args: any) => ({ id: `job-${args.outputIndex}` }));
+  return { f, rows };
+}
+
+function videoSubmissionBody(designId: string) {
+  return {
+    designId,
+    name: designId,
+    categories: ['coffee'],
+    offers: [{ licenseType: 'non_exclusive', priceCents: 100 }],
+    sellerAgreementVersion: 'agreement-1',
+  } as any;
 }
 
 beforeEach(() => {
@@ -136,6 +215,10 @@ beforeEach(() => {
   inngestState.sent.length = 0;
   delete process.env.TEMPLATE_STORE_MAX_PART_BYTES;
   delete process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('TemplateStoreSubmissionService exact-byte intake', () => {
@@ -256,6 +339,153 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
   });
 });
 
+
+describe('TemplateStoreSubmissionService organization artifact reservations', () => {
+  it('records source and projected render bytes on the active intent', async () => {
+    const { f, rows } = createFlowFixture();
+
+    await f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-1'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reservedBytes).toBeGreaterThan(540);
+    expect(f.repository.createSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ reservedBytes: rows[0].reservedBytes })
+    );
+  });
+
+  it('rejects a second pending submission when reservations exceed the organization allowance', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const { f, rows } = createFlowFixture();
+
+    await f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-1'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    );
+
+    await expect(f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-2'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    )).rejects.toThrow('temporary artifact allowance');
+    expect(rows).toHaveLength(1);
+    expect(f.repository.createSubmission).toHaveBeenCalledTimes(1);
+    expect(f.video.enqueueRender).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes concurrent cross-design submissions against the same allowance', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const { f, rows } = createFlowFixture();
+
+    const outcomes = await Promise.allSettled([
+      f.service.create(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        videoSubmissionBody('design-1'),
+        'video',
+        vi.fn(async () => undefined),
+        f.jobsReady
+      ),
+      f.service.create(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        videoSubmissionBody('design-2'),
+        'video',
+        vi.fn(async () => undefined),
+        f.jobsReady
+      ),
+    ]);
+
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+    const rejected = outcomes.find((outcome) => outcome.status === 'rejected');
+    expect(rejected).toBeDefined();
+    expect(String((rejected as PromiseRejectedResult).reason?.message)).toContain('temporary artifact allowance');
+    expect(rows).toHaveLength(1);
+    expect(f.repository.createSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts projected renders for legacy active rows without a recorded reservation', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const f = fixture();
+    f.repository.activeArtifactSubmissions.mockResolvedValue([{
+      archiveBytes: 0,
+      renders: [{ outputId: 'legacy-output', status: 'pending' }],
+      reservedBytes: 0,
+      mode: 'video',
+      sourceDoc: {
+        version: 17,
+        mode: 'video',
+        outputs: [{ id: 'legacy-output', durationMs: 1000, bitrateKbps: 4, tracks: [] }],
+      },
+    }]);
+    f.designs.getDesign.mockResolvedValue({
+      id: 'design-2',
+      name: 'Second',
+      doc: {
+        version: 17,
+        mode: 'video',
+        outputs: [{ id: 'second-output', durationMs: 1000, bitrateKbps: 4, tracks: [] }],
+      },
+    });
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await expect(f.service.create(
+      { id: 'org-1' } as any,
+      { id: 'user-1' } as any,
+      videoSubmissionBody('design-2'),
+      'video',
+      vi.fn(async () => undefined),
+      f.jobsReady
+    )).rejects.toThrow('temporary artifact allowance');
+    expect(f.repository.createSubmission).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reservation through stalled cleanup and rechecks it when resumed', async () => {
+    process.env.TEMPLATE_STORE_MAX_SUBMISSION_BYTES = '900';
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      archiveBytes: 0,
+      reservedBytes: 600,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.reservedBytes).toBe(600);
+
+    f.repository.activeArtifactSubmissions.mockResolvedValue([{
+      archiveBytes: 0,
+      renders: [],
+      reservedBytes: 600,
+      sourceDoc: { version: 17, mode: 'image', outputs: [] },
+      mode: 'image',
+    }]);
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id))
+      .rejects.toThrow('temporary artifact allowance');
+    expect(f.submission.status).toBe('failed');
+
+    f.repository.activeArtifactSubmissions.mockResolvedValue([]);
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+    expect(f.submission.status).toBe('queued');
+  });
+});
 
 describe('TemplateStoreSubmissionService reviewed recovery', () => {
   it.each([429, 502, 503])('keeps artifacts and replays after HTTP %s without extending expiry', async (status) => {
@@ -701,6 +931,101 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
   });
 
+  it('advances a queued image submission through packaging and upload to pending review', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('ready');
+    expect(f.exports.buildBundleForDoc).toHaveBeenCalledOnce();
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.submission.storeTemplateId).toBe('store-template-1');
+    expect(f.store.request).toHaveBeenCalledWith(
+      'org-1',
+      '/templates',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'idempotency-key': 'stable-key' },
+      }),
+    );
+  });
+
+  it('redispatches a recovered queued intent and stops after it reaches pending review', async () => {
+    inngestState.enabled = true;
+    const f = fixture({ status: 'queued', archivePath: null });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
+    expect(inngestState.sent).toHaveLength(1);
+    expect(inngestState.sent[0]).toMatchObject({
+      name: 'template-store/submit',
+      data: { submissionId: 'sub-1' },
+    });
+
+    f.submission.status = 'pending_review';
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('fails an unconsumed queued intent after the progress window and stops redispatching it', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.submission.nextAttemptAt).toBeNull();
+    expect(f.submission.errorMessage).toMatch(/re-sync/);
+    expect(f.submission.errorMessage).toMatch(/queue may be busy/);
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('does not fail a queued intent that is still inside the progress window', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS + 60_000),
+    });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
+    expect(f.submission.status).toBe('queued');
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('resumes a failed unconsumed intent so an operator can recover it after re-syncing Inngest', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+    });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('queued');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.errorMessage).toBeNull();
+    expect(inngestState.sent).toHaveLength(1);
+    expect(inngestState.sent[0]).toMatchObject({
+      name: 'template-store/submit',
+      data: { submissionId: 'sub-1' },
+    });
+  });
+
   it('still dispatches active intents when jobs are enabled', async () => {
     inngestState.enabled = true;
     const f = fixture();
@@ -720,6 +1045,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
 
 describe('TemplateStoreSubmissionService preflight', () => {
   it('returns output geometry, page counts, rights signals, external hosts and missing assets', async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.postmill.ai');
     const f = fixture();
     const doc = {
       version: 17,
@@ -730,6 +1056,7 @@ describe('TemplateStoreSubmissionService preflight', () => {
         children: [
           { fileId: 'file-1', src: 'https://cdn.stock.example/photo.jpg', fontFamily: 'Custom Sans' },
           { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/local.png' },
+          { fileId: 'missing-3', src: 'https://cdn.third-party.example/uploads/photo.jpg' },
           { fontFamily: 'System Serif' },
         ],
         pages: [{ children: [] }, { children: [] }],
@@ -762,13 +1089,62 @@ describe('TemplateStoreSubmissionService preflight', () => {
         stock: true,
         customFonts: true,
         fontFamilies: ['Custom Sans'],
-        externalHosts: ['cdn.stock.example'],
+        externalHosts: ['cdn.stock.example', 'cdn.third-party.example'],
       },
-      missingAssets: ['missing-2'],
+      missingAssets: ['missing-2', 'missing-3'],
       videoExports: { required: 0, available: 0 },
     });
     expect(allowance).not.toHaveBeenCalled();
     expect(f.brands.getCustomFonts).toHaveBeenCalledWith('org-1', 'brand-1');
+  });
+
+  it('treats upload paths as local only on this instance origin', async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.postmill.ai');
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [
+          { src: 'https://app.postmill.ai/uploads/local.png' },
+          { src: 'https://app.postmill.ai/api/uploads/local-api.png' },
+          { src: 'https://app.postmill.ai/download/local.png' },
+          { src: 'https://cdn.third-party.example/uploads/photo.jpg' },
+          { src: 'https://cdn.third-party.example/api/uploads/photo.jpg' },
+          { src: 'https://app.postmill.ai.evil.example/uploads/photo.jpg' },
+        ],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+
+    const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
+    expect(result.rights).toEqual({
+      stock: false,
+      customFonts: false,
+      fontFamilies: [],
+      externalHosts: ['app.postmill.ai', 'app.postmill.ai.evil.example', 'cdn.third-party.example'],
+    });
+  });
+
+  it('does not treat an absolute upload URL as local when the instance origin is unknown', async () => {
+    vi.stubEnv('FRONTEND_URL', '');
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [
+          { src: 'https://app.postmill.ai/uploads/local.png' },
+          { src: 'https://cdn.third-party.example/api/uploads/photo.jpg' },
+        ],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+
+    const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
+    expect(result.rights.externalHosts).toEqual(['app.postmill.ai', 'cdn.third-party.example']);
   });
 
   it('limits rights.fontFamilies to bundled custom fonts even when the document uses other families', async () => {
@@ -819,5 +1195,136 @@ describe('TemplateStoreSubmissionService preflight', () => {
     ]);
     expect(result.videoExports).toEqual({ required: 2, available: null });
     expect(allowance).toHaveBeenCalledOnce();
+  });
+});
+
+describe('TemplateStoreSubmissionService terminal outcome notices', () => {
+  const notifyOptions = (title: string) => expect.objectContaining({
+    orgId: 'org-1',
+    category: 'media',
+    title,
+    targetUserIds: ['user-1'],
+    link: '/media/designer?designId=design-1',
+  });
+
+  it('notifies the submitter once when the store accepts the package for review', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.notifications.notify).not.toHaveBeenCalled();
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your design is pending review'));
+    expect(f.notifications.notify.mock.calls[0][0].message).toContain('“Launch”');
+    // No channel cap: the media category's email/push/in-app preferences decide.
+    expect(f.notifications.notify.mock.calls[0][0].channels).toBeUndefined();
+    expect(f.notifications.notify.mock.calls[0][0].metadata).toEqual({
+      templateStoreSubmissionId: 'sub-1',
+      sellDesignOutcome: 'accepted',
+      sellDesignStatus: 'pending_review',
+    });
+  });
+
+  it('still records the accepted submission when the notice cannot be delivered', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+    f.notifications.notify.mockRejectedValue(new Error('email transport is down'));
+
+    await f.service.processOne(f.submission.id);
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.submission.storeTemplateId).toBe('store-template-1');
+  });
+
+  it('notifies the submitter when the queued handler never consumes the submission', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your Sell Design submission failed'));
+    expect(f.notifications.notify.mock.calls[0][0].message).toMatch(/did not start in time/);
+    expect(f.notifications.notify.mock.calls[0][0].message).not.toMatch(/re-sync/);
+  });
+
+  it('notifies the submitter when an expired submission needs reconciliation', async () => {
+    const f = fixture({ status: 'ready' });
+    f.repository.expiredSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Check your Sell Design submission'));
+    expect(f.notifications.notify.mock.calls[0][0].message).toMatch(/expired before the store confirmed/);
+  });
+
+  it('announces a store approval noticed on a later read exactly once', async () => {
+    const f = fixture({
+      status: 'pending_review',
+      storeTemplateId: 'store-1',
+      listingEnrichedAt: new Date(),
+      listingJson: null,
+    });
+    f.store.request.mockResolvedValue(response(200, { status: 'live', processingError: null }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(f.submission.status).toBe('live');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your design is live'));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+  });
+
+  it('announces a store rejection on a later read', async () => {
+    const f = fixture({
+      status: 'pending_review',
+      storeTemplateId: 'store-1',
+      listingEnrichedAt: new Date(),
+      listingJson: null,
+    });
+    f.store.request.mockResolvedValue(response(200, { status: 'rejected', processingError: 'Policy' }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your design was not approved'));
+  });
+
+  it('does not announce non-terminal or unrecognized store states', async () => {
+    const f = fixture({
+      status: 'pending_review',
+      storeTemplateId: 'store-1',
+      listingEnrichedAt: new Date(),
+      listingJson: null,
+    });
+    f.store.request.mockResolvedValue(response(200, { status: 'future_state', processingError: null }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('future_state');
+    expect(f.notifications.notify).not.toHaveBeenCalled();
   });
 });

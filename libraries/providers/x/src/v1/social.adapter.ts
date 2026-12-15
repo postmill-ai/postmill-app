@@ -5,9 +5,11 @@ import {
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
@@ -25,8 +27,11 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { stripLinks as removeLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
+import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -188,7 +193,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     title: 'Auto Repost Posts',
     disabled: !!process.env.DISABLE_X_ANALYTICS,
     description:
-      'When a post reached a certain number of likes, repost it to increase engagement (1 week old posts)',
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -268,7 +273,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     title: 'Auto plug post',
     disabled: !!process.env.DISABLE_X_ANALYTICS,
     description:
-      'When a post reached a certain number of likes, add another post to it so you followers get a notification about your promotion',
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -276,7 +281,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         name: 'likesAmount',
         type: 'number',
         placeholder: 'Amount of likes',
-        description: 'The amount of likes to trigger the repost',
+        description: 'The amount of likes to trigger the plug',
         validation: /^\d+$/,
       },
       {
@@ -473,6 +478,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       await Promise.all(
         postDetails.flatMap((p) =>
           p?.media?.flatMap(async (m) => {
+            // The query string is not part of the filename: a `clip.mp4?x=1`
+            // URL must be sniffed (and uploaded) as a video.
+            const mediaPath = m.path ? stripUrlQuery(m.path) : '';
             return {
               id: await this.runInConcurrent(
                 async () =>
@@ -480,7 +488,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                     hasExtension(m.path, 'mp4')
                       ? Buffer.from(await readOrFetch(m.path))
                       : await sharp(await readOrFetch(m.path), {
-                          animated: lookup(m.path) === 'image/gif',
+                          animated: lookup(mediaPath) === 'image/gif',
                         })
                           .resize({
                             width: 1000,
@@ -488,7 +496,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                           .gif()
                           .toBuffer(),
                     {
-                      media_type: (lookup(m.path) || '') as any,
+                      media_type: (lookup(mediaPath) || '') as any,
                     }
                   ),
                 true
@@ -508,6 +516,21 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       return acc;
     }, {} as Record<string, string[]>);
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const client = await this.getClient(
+      accessToken,
+      clientInformation?.client_id || '',
+      clientInformation?.client_secret || ''
+    );
+    return runSocialDelete(() => client.v2.deleteTweet(postDetails.releaseId));
   }
 
   async post(
@@ -715,6 +738,78 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     return allTweets;
   };
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]> {
+    const client = await this.getClient(
+      accessToken,
+      clientInformation?.client_id || '',
+      clientInformation?.client_secret || ''
+    );
+    const timeline = await client.v2.userTimeline(id, {
+      'tweet.fields': ['created_at', 'text', 'attachments', 'referenced_tweets'],
+      expansions: ['attachments.media_keys'],
+      'media.fields': ['type', 'url', 'preview_image_url', 'variants', 'alt_text'],
+      exclude: ['replies', 'retweets'],
+      start_time: since.toISOString(),
+      max_results: Math.min(Math.max(limit, 5), 100),
+    });
+    const response = timeline.data as any;
+    const mediaByKey = new Map<string, any>(
+      (response?.includes?.media || []).map((media: any) => [media.media_key, media])
+    );
+
+    return (response?.data || [])
+      .filter((tweet: any) => {
+        const publishedAt = dayjs(tweet.created_at);
+        const isReplyOrRepost = (tweet.referenced_tweets || []).some((ref: any) =>
+          ['replied_to', 'retweeted'].includes(ref.type)
+        );
+        return (
+          tweet.id &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since)) &&
+          !isReplyOrRepost
+        );
+      })
+      .slice(0, limit)
+      .map((tweet: any) => {
+        const media = (tweet.attachments?.media_keys || [])
+          .map((key: string) => mediaByKey.get(key))
+          .filter(Boolean)
+          .map((item: any) => {
+            const variants = (item.variants || [])
+              .filter((variant: any) => variant.content_type === 'video/mp4' && variant.url)
+              .sort((a: any, b: any) => (b.bit_rate || 0) - (a.bit_rate || 0));
+            const isVideo = item.type === 'video' || item.type === 'animated_gif';
+            const path = isVideo
+              ? variants[0]?.url || item.preview_image_url
+              : item.url;
+            if (!path) return null;
+            return {
+              type: isVideo ? ('video' as const) : ('image' as const),
+              path,
+              alt: item.alt_text || undefined,
+              thumbnail: isVideo ? item.preview_image_url || undefined : undefined,
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          id: tweet.id,
+          url: `https://twitter.com/i/web/status/${tweet.id}`,
+          text: tweet.text || '',
+          publishedAt: dayjs(tweet.created_at).toISOString(),
+          media,
+        };
+      });
+  }
 
   async analytics(
     id: string,
@@ -970,11 +1065,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (result?.data?.data || []).map((tweet: any) => {
         const user = users[tweet.author_id] || {};
+        const repliedToId = tweet.referenced_tweets?.find(
+          (ref: any) => ref.type === 'replied_to'
+        )?.id;
         return {
           platformCommentId: tweet.id,
-          parentPlatformCommentId: tweet.referenced_tweets?.find(
-            (ref: any) => ref.type === 'replied_to'
-          )?.id,
+          // A reply straight to the post references the post itself as its
+          // parent. That is a top-level reply, not a child of a comment, so it
+          // must not be nested under the (unrendered) post id.
+          parentPlatformCommentId:
+            repliedToId && repliedToId !== postId ? repliedToId : undefined,
           author: {
             id: tweet.author_id || '',
             name: user.name || user.username || '',

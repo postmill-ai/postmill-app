@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Must be hoisted above the XProvider import.
@@ -5,7 +6,28 @@ vi.mock('twitter-api-v2', () => ({
   TwitterApi: vi.fn(),
 }));
 
+// Media bytes come through readOrFetch (safeFetch for URLs, readFileSync for
+// local-storage paths) — stub it at the module boundary.
+const readOrFetchMock = vi.fn(async (..._args: unknown[]) => Buffer.from([1, 2, 3, 4]));
+vi.mock('@postmill-ai/helpers/utils/read.or.fetch', () => ({
+  readOrFetch: (...args: unknown[]) => readOrFetchMock(...args),
+}));
+
+// Keep real sharp in the image path but make it observable.
+vi.mock('sharp', () => ({
+  default: vi.fn(() => ({
+    resize: vi.fn(function (this: any) {
+      return this;
+    }),
+    gif: vi.fn(function (this: any) {
+      return this;
+    }),
+    toBuffer: vi.fn().mockResolvedValue(Buffer.from('resized-image')),
+  })),
+}));
+
 import { TwitterApi } from 'twitter-api-v2';
+import sharp from 'sharp';
 import { XProvider } from './social.adapter';
 
 describe('XProvider analytics pagination', () => {
@@ -135,5 +157,190 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(10);
+  });
+});
+
+
+describe('XProvider.deletePost', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('deletes the stored tweet id', async () => {
+    const deleteTweet = vi.fn().mockResolvedValue({ data: { deleted: true } });
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { deleteTweet } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.deletePost(
+      'account',
+      'access:secret',
+      { id: 'post-1', releaseId: 'tweet-1' },
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(deleteTweet).toHaveBeenCalledWith('tweet-1');
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('maps a missing tweet to already_deleted', async () => {
+    const deleteTweet = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { status: 404 }));
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { deleteTweet } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.deletePost(
+      'account',
+      'access:secret',
+      { id: 'post-1', releaseId: 'tweet-1' },
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(result).toEqual({ status: 'already_deleted' });
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('XProvider.listPublishedPosts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('maps owned posts and media while applying date and reply filters', async () => {
+    const userTimeline = vi.fn().mockResolvedValue({
+      data: {
+        data: [
+          {
+            id: 'tweet-1',
+            text: 'hello',
+            created_at: '2026-02-15T12:00:00.000Z',
+            attachments: { media_keys: ['media-1'] },
+          },
+          {
+            id: 'reply-1',
+            text: 'reply',
+            created_at: '2026-02-15T11:00:00.000Z',
+            referenced_tweets: [{ type: 'replied_to', id: 'parent' }],
+          },
+          {
+            id: 'old-1',
+            text: 'old',
+            created_at: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        includes: {
+          media: [{
+            media_key: 'media-1',
+            type: 'video',
+            preview_image_url: 'https://img.example.com/poster.jpg',
+            alt_text: 'demo',
+            variants: [
+              { content_type: 'video/mp4', url: 'https://video.example.com/low.mp4', bit_rate: 100 },
+              { content_type: 'video/mp4', url: 'https://video.example.com/high.mp4', bit_rate: 200 },
+            ],
+          }],
+        },
+      },
+    });
+    vi.mocked(TwitterApi).mockImplementation(function () {
+      return { v2: { userTimeline } } as any;
+    });
+    const provider = new XProvider();
+    const since = new Date('2026-02-01T00:00:00.000Z');
+
+    const result = await provider.listPublishedPosts(
+      'user-1',
+      'token:secret',
+      since,
+      50,
+      {} as any,
+      { client_id: 'app', client_secret: 'secret', instanceUrl: '' }
+    );
+
+    expect(userTimeline).toHaveBeenCalledWith('user-1', expect.objectContaining({
+      start_time: since.toISOString(),
+      max_results: 50,
+      exclude: ['replies', 'retweets'],
+    }));
+    expect(result).toEqual([{
+      id: 'tweet-1',
+      url: 'https://twitter.com/i/web/status/tweet-1',
+      text: 'hello',
+      publishedAt: '2026-02-15T12:00:00.000Z',
+      media: [{
+        type: 'video',
+        path: 'https://video.example.com/high.mp4',
+        alt: 'demo',
+        thumbnail: 'https://img.example.com/poster.jpg',
+      }],
+    }]);
+  });
+});
+
+describe('XProvider plug metadata', () => {
+  it('uses corrected repost and auto-plug copy', () => {
+    const plugs = Reflect.getMetadata(
+      'custom:plug',
+      XProvider.prototype
+    ) as any[];
+    const repost = plugs.find((p) => p.methodName === 'autoRepostPost');
+    const plug = plugs.find((p) => p.methodName === 'autoPlugPost');
+
+    expect(repost.description).toBe(
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)'
+    );
+    expect(plug.description).toBe(
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion'
+    );
+    expect(
+      plug.fields.find((field: any) => field.name === 'likesAmount').description
+    ).toBe('The amount of likes to trigger the plug');
+  });
+});
+
+describe('XProvider media upload', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readOrFetchMock.mockResolvedValue(Buffer.from('media-bytes'));
+  });
+
+  it('uploads a clip.mp4 URL with a query string as video, not through sharp', async () => {
+    const provider = new XProvider();
+    const uploadMedia = vi.fn().mockResolvedValue('media-123');
+    const client = { v2: { uploadMedia } } as any;
+
+    const result = await (provider as any).uploadMedia(client, [
+      { id: 'post-1', media: [{ path: 'https://host/clip.mp4?x=1' }] },
+    ]);
+
+    expect(sharp).not.toHaveBeenCalled();
+    expect(readOrFetchMock).toHaveBeenCalledWith('https://host/clip.mp4?x=1');
+    expect(uploadMedia).toHaveBeenCalledWith(Buffer.from('media-bytes'), {
+      media_type: 'video/mp4',
+    });
+    expect(result).toEqual({ 'post-1': ['media-123'] });
+  });
+
+  it('still sends image URLs through sharp and keeps GIF animation', async () => {
+    const provider = new XProvider();
+    const uploadMedia = vi.fn().mockResolvedValue('media-456');
+    const client = { v2: { uploadMedia } } as any;
+
+    await (provider as any).uploadMedia(client, [
+      { id: 'post-2', media: [{ path: 'https://host/anim.gif?x=1' }] },
+    ]);
+
+    expect(sharp).toHaveBeenCalledWith(Buffer.from('media-bytes'), {
+      animated: true,
+    });
+    expect(uploadMedia).toHaveBeenCalledWith(Buffer.from('resized-image'), {
+      media_type: 'image/gif',
+    });
   });
 });

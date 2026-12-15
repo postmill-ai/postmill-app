@@ -1,10 +1,15 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { lockProviderActivation } from '@postmill-ai/nestjs-libraries/database/prisma/provider-activation.lock';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
 export class OrgAiSettingsRepository {
   constructor(
     private _aiOrgProviderConfig: PrismaRepository<'aIOrgProviderConfig'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getByOrg(orgId: string) {
@@ -67,13 +72,20 @@ export class OrgAiSettingsRepository {
   }
 
   async setActive(orgId: string, identifier: string, version = 'v1') {
-    await this._aiOrgProviderConfig.model.aIOrgProviderConfig.updateMany({
-      where: { organizationId: orgId, isActive: true },
-      data: { isActive: false },
-    });
-    return this._aiOrgProviderConfig.model.aIOrgProviderConfig.update({
-      where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
-      data: { isActive: true, enabled: true },
+    return this._transaction.model.$transaction(async (tx) => {
+      // Lock the org first so concurrent activations cannot both clear the old
+      // active row and then commit different targets. The lock plus the
+      // transaction also means a failed target update rolls the clear back,
+      // preserving the previously active provider.
+      await lockProviderActivation(tx, orgId);
+      await tx.aIOrgProviderConfig.updateMany({
+        where: { organizationId: orgId, isActive: true },
+        data: { isActive: false },
+      });
+      return tx.aIOrgProviderConfig.update({
+        where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
+        data: { isActive: true, enabled: true },
+      });
     });
   }
 }

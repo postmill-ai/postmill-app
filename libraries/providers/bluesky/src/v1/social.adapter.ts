@@ -2,12 +2,15 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ChannelSetupDescriptor,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentAuthor,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
+import { BlueskyDto } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import {
   BadBody,
@@ -30,13 +33,38 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import sharp from 'sharp';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { timer } from '@postmill-ai/helpers/utils/timer';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
+import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
 import { metadata as providerMetadata } from './metadata';
+
+/**
+ * Channel-aware fetch used by the Bluesky adapter. It is `SocialAbstract.fetch`
+ * bound to the Bluesky identifier (SSRF-safe dispatcher, per-channel VPN egress,
+ * timeout + retry) with support for a per-call timeout override.
+ */
+type ChannelFetch = (
+  input: RequestInfo | URL,
+  init?: RequestInit & { timeoutMs?: number; validateRedirects?: boolean }
+) => Promise<Response>;
+
+/**
+ * Post media URLs are user-influenced, so they must be public HTTPS before they
+ * reach the channel transport. Media requests also set `validateRedirects` so
+ * the transport checks every hop while retaining per-channel VPN egress.
+ */
+async function assertSafeMediaUrl(url: string): Promise<void> {
+  if (!(await isSafePublicHttpsUrl(url))) {
+    throw new Error('Blocked URL');
+  }
+}
 
 // S-19: validate decoded callback payload before use.
 function validateBlueskyCallback(value: unknown): { service: string; identifier: string; password: string } {
@@ -73,13 +101,16 @@ function validateBlueskyCallback(value: unknown): { service: string; identifier:
     password: body.password,
   };
 }
-async function reduceImageBySize(url: string, maxSizeKB = 976) {
+async function reduceImageBySize(
+  url: string,
+  fetchImpl: ChannelFetch,
+  maxSizeKB = 976
+) {
   try {
-    // Routed through safeFetch so the image download is validated as a public
-    // HTTPS URL and re-validated per redirect hop. This is a post media URL
-    // (not a provider API host), so it does not use SocialAbstract.fetch();
-    // per-channel VPN egress is therefore not applied. See README "Known proxy gap".
-    const response = await safeFetch(url);
+    // The post image is user-influenced: require public HTTPS initially and at
+    // every redirect while using the channel transport (VPN egress + SSRF guard).
+    await assertSafeMediaUrl(url);
+    const response = await fetchImpl(url, { validateRedirects: true });
     if (!response.ok) {
       throw new Error(`Failed to fetch image: ${response.statusText}`);
     }
@@ -118,7 +149,8 @@ async function reduceImageBySize(url: string, maxSizeKB = 976) {
 
 async function uploadVideo(
   agent: AtpAgent,
-  videoPath: string
+  videoPath: string,
+  fetchImpl: ChannelFetch
 ): Promise<AppBskyEmbedVideo.Main> {
   // The service-auth audience must be the account's OWN PDS, not the login
   // entryway: accounts on sharded bsky.network PDSes (e.g.
@@ -127,7 +159,7 @@ async function uploadVideo(
   // DID doc; fall back to the entryway host.
   async function pdsServiceDid(): Promise<string> {
     try {
-      const res = await safeFetch(
+      const res = await fetchImpl(
         `https://plc.directory/${agent.session!.did}`
       );
       if (res.ok) {
@@ -157,11 +189,10 @@ async function uploadVideo(
   async function downloadVideo(
     url: string
   ): Promise<{ video: Buffer; size: number }> {
-    // Known proxy gap: VPN egress not applied (module-scope helper, no `this`).
-    // SSRF is still covered — this uses safeFetch (isSafePublicHttpsUrl +
-    // per-hop re-validation) — but the per-channel VPN dispatcher is skipped.
-    // This is a post media (video) download, not a provider API call.
-    const response = await safeFetch(url);
+    // The post video is user-influenced: require public HTTPS initially and at
+    // every redirect while using the channel transport (VPN egress + SSRF guard).
+    await assertSafeMediaUrl(url);
+    const response = await fetchImpl(url, { validateRedirects: true });
     if (!response.ok) {
       throw new Error(`Failed to fetch video: ${response.statusText}`);
     }
@@ -177,14 +208,12 @@ async function uploadVideo(
     'https://video.bsky.app/xrpc/app.bsky.video.uploadVideo'
   );
   uploadUrl.searchParams.append('did', agent.session!.did);
-  uploadUrl.searchParams.append('name', videoPath.split('/').pop()!);
+  uploadUrl.searchParams.append(
+    'name',
+    stripUrlQuery(videoPath).split('/').pop()!
+  );
 
-  // Known proxy gap: module-scope helper (no `this`) so SocialAbstract.fetch()
-  // (timeout/retry + per-channel VPN egress) is unreachable here. Routed through
-  // safeFetch so it still gets ssrfSafeDispatcher + per-hop re-validation; the
-  // per-channel VPN selection does not apply to the Bluesky video upload. Fixed
-  // first-party host (low SSRF risk). See README "Known proxy gap".
-  const uploadResponse = await safeFetch(uploadUrl.toString(), {
+  const uploadResponse = await fetchImpl(uploadUrl.toString(), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${serviceAuth.token}`,
@@ -192,6 +221,10 @@ async function uploadVideo(
       'Content-Length': video.size.toString(),
     },
     body: video.video,
+    // The video is downloaded first and then uploaded in one request, so a
+    // large video over a slow link can exceed the default 30 s budget. Give
+    // this single request the same 5 min ceiling `safeFetch` allows.
+    timeoutMs: 300_000,
   });
 
   const jobStatus = (await uploadResponse.json()) as AppBskyVideoDefs.JobStatus;
@@ -204,7 +237,10 @@ async function uploadVideo(
     );
   }
   let blob: BlobRef | undefined = jobStatus.blob;
-  const videoAgent = new AtpAgent({ service: 'https://video.bsky.app' });
+  const videoAgent = new AtpAgent({
+    service: 'https://video.bsky.app',
+    fetch: fetchImpl,
+  });
 
   // Bluesky video blob processing can hang; cap both attempts and wall-clock
   // time so a stuck job fails terminally instead of polling forever.
@@ -257,6 +293,17 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // Bluesky has moderate rate limits
   identifier = 'bluesky';
   name = 'Bluesky';
+  dto = BlueskyDto;
+  private readonly agentFetch: typeof globalThis.fetch = (input, init) =>
+    this.fetch(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+      init,
+      this.identifier
+    );
   toolTip = "We don’t currently support two-factor authentication. If it’s enabled on Bluesky, you’ll need to disable it."
   isBetweenSteps = false;
 
@@ -287,7 +334,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     if (
       posts?.some(
         (p) =>
-          p?.some((a) => (a?.path?.indexOf?.('mp4') ?? -1) > -1) &&
+          p?.some((a) => hasExtension(a?.path, 'mp4')) &&
           (p?.length ?? 0) > 1
       )
     ) {
@@ -359,12 +406,9 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     }
 
     try {
-      // Known proxy gap: the @atproto/api BskyAgent owns its own HTTP client and
-      // cannot accept a custom undici dispatcher, so all agent traffic (login,
-      // getProfile, post, comments) bypasses both ssrfSafeDispatcher and
-      // per-channel VPN egress. Not faked. See README "Known proxy gap".
       const agent = new BskyAgent({
         service: body.service,
+        fetch: this.agentFetch,
       });
 
       const {
@@ -405,12 +449,9 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     const body = JSON.parse(
       AuthService.fixedDecryption(integration.customInstanceDetails)
     );
-    // Known proxy gap: this is the shared chokepoint for the BskyAgent used by
-    // every posting path. @atproto/api cannot accept a custom undici dispatcher,
-    // so all of its traffic bypasses ssrfSafeDispatcher + per-channel VPN egress.
-    // Not faked. See README "Known proxy gap".
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     try {
@@ -438,7 +479,10 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     // Upload images
     const images = await Promise.all(
       imageMedia.map(async (p) => {
-        const { buffer, width, height } = await reduceImageBySize(p.path);
+        const { buffer, width, height } = await reduceImageBySize(
+          p.path,
+          this.agentFetch
+        );
         return {
           width,
           height,
@@ -450,7 +494,11 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     // Upload videos (only one video per post is supported by Bluesky)
     let videoEmbed: AppBskyEmbedVideo.Main | null = null;
     if (videoMedia.length > 0) {
-      videoEmbed = await uploadVideo(agent, videoMedia[0].path);
+      videoEmbed = await uploadVideo(
+        agent,
+        videoMedia[0].path,
+        this.agentFetch
+      );
     }
 
     // Determine embed based on media types
@@ -472,6 +520,16 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     }
 
     return { embed, images };
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const agent = await this.getAgent(integration);
+    return runSocialDelete(() => agent.deletePost(postDetails.releaseId));
   }
 
   async post(
@@ -604,6 +662,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   // `replies`). Flatten it so nested replies aren't dropped.
   private flattenBlueskyReplies(
     replies: any[],
+    rootPostId: string,
     out: SocialCommentDTO[] = [],
     depth = 0,
     maxDepth = 6
@@ -614,9 +673,13 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       const post = r?.post;
       if (!post) continue;
 
+      const parentUri = post.record?.reply?.parent?.uri;
       out.push({
         platformCommentId: post.uri,
-        parentPlatformCommentId: post.record?.reply?.parent?.uri || undefined,
+        // A reply straight to the synced post references the post as its
+        // parent; only replies to another reply are nested.
+        parentPlatformCommentId:
+          parentUri && parentUri !== rootPostId ? parentUri : undefined,
         author: {
           id: post.author?.did || '',
           name: post.author?.displayName || post.author?.handle || '',
@@ -633,7 +696,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, out, depth + 1, maxDepth);
+        this.flattenBlueskyReplies(r.replies, rootPostId, out, depth + 1, maxDepth);
       }
     }
 
@@ -658,7 +721,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
-      const comments = this.flattenBlueskyReplies(replies);
+      const comments = this.flattenBlueskyReplies(replies, postId);
 
       return { comments };
     } catch (err) {
@@ -764,31 +827,20 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         await agent.like(commentId, commentCid);
         return { liked: true };
       } else {
-        // Page through likes — the caller's like may not be on the first page.
-        // Most likes are recent; cap at 5 pages to bound API cost.
-        const myDid = agent.session?.did;
-        let likesCursor: string | undefined;
-        for (let page = 0; page < 5; page++) {
-          const likes = await agent.app.bsky.feed.getLikes({
-            uri: commentId,
-            cursor: likesCursor,
-          });
+        // The authenticated thread view already carries this account's like
+        // record, so resolve it directly instead of paging a like listing that
+        // can be arbitrarily long (KAN-1226). Report the unlike only after
+        // deleteLike resolves, or when Bluesky reports the account has no like.
+        const thread = await agent.getPostThread({
+          uri: commentId,
+          depth: 0,
+          parentHeight: 0,
+        });
 
-          // @ts-ignore
-          const myLike = likes.data.likes?.find(
-            // @ts-ignore
-            (l: any) => l.actor?.did === myDid
-          );
-
-          if (myLike) {
-            // @ts-ignore
-            await agent.deleteLike(myLike.uri);
-            break;
-          }
-
-          // @ts-ignore
-          likesCursor = likes.data.cursor;
-          if (!likesCursor) break;
+        // @ts-ignore
+        const myLike: string | undefined = thread.data.thread.post?.viewer?.like;
+        if (myLike) {
+          await agent.deleteLike(myLike);
         }
 
         return { liked: false };
@@ -805,7 +857,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     identifier: 'bluesky-autoRepostPost',
     title: 'Auto Repost Posts',
     description:
-      'When a post reached a certain number of likes, repost it to increase engagement (1 week old posts)',
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -828,6 +880,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     );
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     await agent.login({
@@ -859,7 +912,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     identifier: 'bluesky-autoPlugPost',
     title: 'Auto plug post',
     description:
-      'When a post reached a certain number of likes, add another post to it so you followers get a notification about your promotion',
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -867,7 +920,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         name: 'likesAmount',
         type: 'number',
         placeholder: 'Amount of likes',
-        description: 'The amount of likes to trigger the repost',
+        description: 'The amount of likes to trigger the plug',
         validation: /^\d+$/,
       },
       {
@@ -889,6 +942,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     );
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     await agent.login({
@@ -945,6 +999,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
 
     const agent = new BskyAgent({
       service: body.service,
+      fetch: this.agentFetch,
     });
 
     await agent.login({
@@ -967,13 +1022,94 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     return `@${idOrHandle}`;
   }
 
-  // Unauthenticated public appview agent for read-only analytics. Known proxy
-  // gap: @atproto/api owns its HTTP client and cannot accept a custom undici
-  // dispatcher, so this read bypasses ssrfSafeDispatcher + per-channel VPN
-  // egress — the same documented gap as the posting agent. Fixed first-party
-  // host, public API only (no credentials).
   private getPublicAgent(): AtpAgent {
-    return new AtpAgent({ service: 'https://public.api.bsky.app' });
+    return new AtpAgent({
+      service: 'https://public.api.bsky.app',
+      fetch: this.agentFetch,
+    });
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration
+  ): Promise<SocialPublishedPost[]> {
+    const agent = await this.getAgent(integration);
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
+
+    while (posts.length < limit && !reachedDateBoundary) {
+      const response = await agent.app.bsky.feed.getAuthorFeed({
+        actor: id,
+        limit: Math.min(limit, 100),
+        filter: 'posts_no_replies',
+        ...(cursor ? { cursor } : {}),
+      });
+
+      for (const item of response.data.feed || []) {
+        const post = item.post;
+        const publishedAt = dayjs(post?.record?.createdAt as string | undefined);
+        const repostIndexedAt = item.reason && 'indexedAt' in item.reason
+          ? item.reason.indexedAt
+          : undefined;
+        const repostedAt = typeof repostIndexedAt === 'string'
+          ? dayjs(repostIndexedAt)
+          : undefined;
+        if (repostedAt?.isValid() && repostedAt.isBefore(dayjs(since))) {
+          reachedDateBoundary = true;
+          break;
+        }
+        if (!post?.uri || item.reason || post.record?.reply || !publishedAt.isValid()) {
+          continue;
+        }
+        if (publishedAt.isBefore(dayjs(since))) {
+          reachedDateBoundary = true;
+          break;
+        }
+        posts.push(item);
+        if (posts.length === limit) break;
+      }
+
+      const nextCursor = response.data.cursor;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return posts
+      .slice(0, limit)
+      .map((item: any) => {
+        const post = item.post;
+        const recordEmbed = post.embed?.media ? post.embed.media : post.embed;
+        const images = (recordEmbed?.images || [])
+          .map((image: any) => ({
+            type: 'image' as const,
+            path: image.fullsize || image.thumb,
+            alt: image.alt || undefined,
+          }))
+          .filter((image: any) => image.path);
+        const isVideo = recordEmbed?.$type === 'app.bsky.embed.video#view';
+        const videoPath = recordEmbed?.playlist || recordEmbed?.thumbnail;
+        const videos = isVideo && videoPath
+          ? [{
+              type: 'video' as const,
+              path: videoPath,
+              thumbnail: recordEmbed.thumbnail || undefined,
+            }]
+          : [];
+
+        return {
+          id: post.uri,
+          url: `https://bsky.app/profile/${post.author?.did || id}/post/${post.uri.split('/').pop()}`,
+          text: this.blueskyContentWithLinks(post.record),
+          publishedAt: dayjs(post.record.createdAt).toISOString(),
+          media: [...images, ...videos],
+        };
+      });
   }
 
   async analytics(

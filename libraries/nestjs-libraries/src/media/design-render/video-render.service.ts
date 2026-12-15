@@ -1,14 +1,23 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
-import { FfmpegVideoEncoderService } from './ffmpeg-video-encoder.service';
+import {
+  FfmpegVideoEncoderService,
+  posterCaptureFrameNumber,
+  posterSeekSeconds,
+} from './ffmpeg-video-encoder.service';
 import { PodmanRenderService } from './podman-render.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-job-token';
 import { isPodmanRenderEnabled, getRenderTimeoutMs } from './render-config';
 import { DesignRenderJobSpec, MergeRenderJobSpec, renderWorkDir, renderOutputName } from './render-job-spec';
+import {
+  RENDER_MISCONFIGURED_FINGERPRINT,
+  RENDER_UNAVAILABLE_MESSAGE,
+  RenderMisconfiguredError,
+} from './render-misconfigured.error';
 import {
   renderPayloadKey,
   renderProgressKey,
@@ -24,7 +33,13 @@ import {
   MAX_CLIPS_PER_TRACK,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { capCompositionDuration } from '@postmill-ai/nestjs-libraries/media/designer-doc/composition-cap';
+import { sanitizeDownloadName } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
+import {
+  MAX_SPEED,
+  MIN_SPEED,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { preloadRenderMedia } from './render-assets';
+import { resolveCompositionFileSources } from './composition-file-sources';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import * as fs from 'fs';
@@ -47,10 +62,11 @@ export const TEMPLATE_PREVIEW_SCALE = 0.5;
 
 /**
  * Credit sentinel for renders that must never consume a `video_export`
- * credit (template previews). Distinct from NULL on purpose: merge jobs run
- * with a NULL creditType and ARE charged — a null-means-free rule would
- * silently unmeter them. The VIDEO_EXPORTS in-flight gate counts only
- * `creditType: 'video_export'` rows, so 'none' jobs never hold a slot either.
+ * credit (template previews). Kept distinct from NULL on purpose:
+ * `processRenderJob` charges every job whose creditType is not this sentinel,
+ * so a null-means-free rule would silently unmeter any null-credit render.
+ * The VIDEO_EXPORTS in-flight gate counts only `creditType: 'video_export'`
+ * rows, so 'none' jobs never hold a slot either.
  */
 export const NO_CREDIT = 'none';
 
@@ -111,17 +127,54 @@ function mergePayloadKey(jobId: string): string {
   return `video-render:merge:${jobId}`;
 }
 
+/**
+ * Short-lived single-winner marker for a merge. It only needs to outlive the
+ * window between the winner's `GETDEL` and its `processing` write: once the job
+ * is processing, a duplicate is rejected by the initial status check. If the
+ * winner dies before writing, the marker expires so the pending-job sweep can
+ * re-render instead of the job staying stuck until the payload's 24 h TTL.
+ */
+const MERGE_CLAIM_TTL_SECONDS = Math.ceil(LIVE_RUNNER_PROGRESS_WINDOW_MS / 1000);
+
+function mergeClaimKey(jobId: string): string {
+  return `video-render:merge-claim:${jobId}`;
+}
+
 /** Deterministic media/render event id so a re-dispatch inside the same minute dedups. */
 function renderEventId(jobId: string): string {
   return `media-render-${jobId}-${Math.floor(Date.now() / 60000)}`;
 }
 
 /**
+ * A clip speed is either the freeze hold sentinel (0 — the Freeze Frame feature
+ * writes it) or a normal playback rate in the document schema's 0.1–10 range.
+ * Anything else (negative, non-finite, or coerced from a non-number) must never
+ * reach the FFmpeg atempo chain: negative/Infinite tempos cannot converge.
+ */
+function isValidClipSpeed(speed: unknown): boolean {
+  return (
+    typeof speed === 'number' &&
+    Number.isFinite(speed) &&
+    (speed === 0 || (speed >= MIN_SPEED && speed <= MAX_SPEED))
+  );
+}
+
+function isValidSpeedCurvePointSpeed(speed: unknown): boolean {
+  return (
+    typeof speed === 'number' &&
+    Number.isFinite(speed) &&
+    speed >= MIN_SPEED &&
+    speed <= MAX_SPEED
+  );
+}
+
+/**
  * Bound-check an attacker-controlled video composition before it drives Puppeteer/FFmpeg.
  * Rejects out-of-range dims/fps/track/clip counts (a `100000x100000` viewport or `fps:100000`
- * exhausts memory / produces millions of screenshots — a resource DoS). Mirrors the bounds in
- * designer-doc.schema.ts (StrictVideoOutputSchema) without full strict-parsing so legitimate
- * extra fields on the composition are not rejected.
+ * exhausts memory / produces millions of screenshots — a resource DoS) and invalid clip
+ * speeds (a negative/Infinite tempo makes the audio atempo chain grow without bound).
+ * Mirrors the bounds in designer-doc.schema.ts (StrictVideoOutputSchema) without full
+ * strict-parsing so legitimate extra fields on the composition are not rejected.
  */
 function validateVideoComposition(composition: any): void {
   const width = composition?.width;
@@ -155,6 +208,26 @@ function validateVideoComposition(composition: any): void {
         `Composition track has ${clips.length} clips (max ${MAX_CLIPS_PER_TRACK})`,
       );
     }
+    for (const clip of clips) {
+      if (clip?.speed !== undefined && !isValidClipSpeed(clip.speed)) {
+        throw new BadRequestException(
+          `Clip ${clip?.id ?? '<unknown>'} speed ${String(clip.speed)} is invalid ` +
+            `(expected 0 for a freeze hold or ${MIN_SPEED}..${MAX_SPEED})`,
+        );
+      }
+      const curve = Array.isArray(clip?.speedCurve) ? clip.speedCurve : [];
+      for (const point of curve) {
+        if (
+          point?.speed !== undefined &&
+          !isValidSpeedCurvePointSpeed(point.speed)
+        ) {
+          throw new BadRequestException(
+            `Clip ${clip?.id ?? '<unknown>'} speed curve point speed ${String(point.speed)} is invalid ` +
+              `(expected ${MIN_SPEED}..${MAX_SPEED})`,
+          );
+        }
+      }
+    }
   }
 }
 
@@ -181,6 +254,9 @@ function baseUrl(): string {
 @Injectable()
 export class VideoRenderService {
   private readonly logger = new Logger(VideoRenderService.name);
+  // A missing render image is one server misconfiguration, not one incident per
+  // failed job: report it at most once per process.
+  private misconfiguredReported = false;
 
   constructor(
     private _lifecycle: MediaJobLifecycleService,
@@ -190,6 +266,74 @@ export class VideoRenderService {
     private _fileService: FileService,
     private _designService: DesignService,
   ) {}
+
+  /**
+   * Turn a render failure into the job error stored for the user.
+   *
+   * A missing Podman worker image is an operator misconfiguration, not a
+   * per-job render failure: report it at most once per process with a fixed
+   * Sentry fingerprint (never `captureException` per job) and store a generic,
+   * actionable message instead of the raw Podman stderr. Everything else keeps
+   * its specific message and is captured as an individual render failure.
+   */
+  private renderFailure(jobId: string, err: unknown, op?: 'merge'): string {
+    if (err instanceof RenderMisconfiguredError) {
+      if (!this.misconfiguredReported) {
+        this.misconfiguredReported = true;
+        Sentry.captureMessage(err.message, {
+          level: 'error',
+          fingerprint: [RENDER_MISCONFIGURED_FINGERPRINT],
+          tags: { subsystem: 'video-render', ...(op ? { op } : {}) },
+        });
+      }
+      return RENDER_UNAVAILABLE_MESSAGE;
+    }
+
+    this.logger.error(
+      op === 'merge'
+        ? `Merge render failed: ${jobId}: ${(err as Error).message}`
+        : `Video render failed: ${jobId}: ${(err as Error).message}`,
+    );
+    Sentry.captureException(err, {
+      tags: { subsystem: 'video-render', ...(op ? { op } : {}) },
+    });
+    return (err as Error).message.slice(0, 1000);
+  }
+
+  /**
+   * A doc can carry a visible media clip whose only reference is `fileId`
+   * (`src` and `fileId` are independently optional in the schema). Every
+   * renderer draws from `src`, so a fileId-only clip used to export as a
+   * silent hole while preflight accepted the `fileId` as proof of media.
+   * Resolve those references through the org-owned File row before the payload
+   * is stored; refuse the export when a reference cannot be resolved so the
+   * omission is reported instead of silently shipped.
+   */
+  private async _resolveFileIdOnlySources(orgId: string, composition: any): Promise<any> {
+    const { composition: resolved, unresolved } = await resolveCompositionFileSources(
+      composition,
+      async (fileId) => {
+        const file = await this._fileService.getFileById(orgId, fileId);
+        return file ? { path: file.path, type: file.type } : null;
+      },
+    );
+    if (unresolved.length) {
+      const names = unresolved
+        .slice(0, 5)
+        .map((ref) =>
+          ref.background
+            ? `background (file ${ref.fileId})`
+            : `clip ${ref.clipId || 'without an id'} (file ${ref.fileId})`,
+        )
+        .join(', ');
+      const more = unresolved.length > 5 ? ` and ${unresolved.length - 5} more` : '';
+      throw new BadRequestException(
+        `Media for ${names}${more} could not be resolved in this organization. ` +
+          'Re-add the media or remove the clip before exporting.',
+      );
+    }
+    return resolved;
+  }
 
   async enqueueRender(
     orgId: string,
@@ -208,13 +352,15 @@ export class VideoRenderService {
       posterUrl?: string;
       posterTimeMs?: number;
       folderId?: string;
+      sourceDesignName?: string;
       templateStoreSubmissionId?: string;
+      idempotencyKey?: string;
     },
   ) {
-    const composition = body.composition || {};
+    const inputComposition = body.composition || {};
     const scale = body.scale || 1;
-    const fps = body.fps || composition.fps || 30;
-    const durationMs = composition.durationMs || 10000;
+    const fps = body.fps || inputComposition.fps || 30;
+    const durationMs = inputComposition.durationMs || 10000;
     if (durationMs > MAX_DURATION_MS) {
       throw new Error(
         `Composition duration ${durationMs}ms exceeds the 180 s hard cap`,
@@ -232,11 +378,15 @@ export class VideoRenderService {
     // Bounds apply to the EFFECTIVE render: a 2× 1080×1080 @60fps job must pass
     // (2160 ≤ MAX_DIMENSION, 60 ≤ MAX_FPS) while a 2× near-max canvas is rejected.
     validateVideoComposition({
-      ...composition,
-      width: Math.round((composition.width || 0) * scale),
-      height: Math.round((composition.height || 0) * scale),
+      ...inputComposition,
+      width: Math.round((inputComposition.width || 0) * scale),
+      height: Math.round((inputComposition.height || 0) * scale),
       fps,
     });
+
+    // `fileId` alone is not a renderable source — resolve it before the payload
+    // is stored so the export cannot silently skip the clip.
+    const composition = await this._resolveFileIdOnlySources(orgId, inputComposition);
 
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
@@ -244,11 +394,22 @@ export class VideoRenderService {
       operation: 'video',
       costUsd: 0,
       creditType: 'video_export',
+      idempotencyKey: body.idempotencyKey,
     });
+    if (body.idempotencyKey && (
+      job.provider !== 'chromium-ffmpeg' ||
+      job.operation !== 'video' ||
+      job.creditType !== 'video_export'
+    )) {
+      throw new ConflictException('Idempotency key is already used by another media job');
+    }
+    if (job.status !== 'pending') {
+      return { id: job.id, status: job.status };
+    }
 
     const payload = {
       organizationId: orgId,
-      composition: body.composition,
+      composition,
       outputIndex: body.outputIndex,
       format: body.format,
       quality: body.quality,
@@ -259,6 +420,7 @@ export class VideoRenderService {
       posterUrl: body.posterUrl,
       posterTimeMs: body.posterTimeMs,
       folderId: body.folderId,
+      sourceDesignName: body.sourceDesignName,
       templateStoreSubmissionId: body.templateStoreSubmissionId,
       enqueuedAt: new Date().toISOString(),
     };
@@ -302,6 +464,10 @@ export class VideoRenderService {
       fps,
     });
 
+    // Same fileId-only resolution as a real export — a template saved from an
+    // imported doc must not preview with a silently missing clip.
+    const resolved = await this._resolveFileIdOnlySources(orgId, capped);
+
     const job = await this._lifecycle.createPendingJob({
       organizationId: orgId,
       provider: 'chromium-ffmpeg',
@@ -312,7 +478,7 @@ export class VideoRenderService {
 
     const payload = {
       organizationId: orgId,
-      composition: capped,
+      composition: resolved,
       format: 'webp-animated',
       scale,
       fps,
@@ -486,6 +652,11 @@ export class VideoRenderService {
       const format = ['webm', 'gif', 'webp-animated'].includes(input.format)
         ? input.format
         : 'mp4';
+      const posterTimestampMs = Math.round(
+        format === 'webp-animated'
+          ? ((posterCaptureFrameNumber(durationMs, fps, input.posterTimeMs) - 1) / fps) * 1000
+          : posterSeekSeconds(durationMs, input.posterTimeMs) * 1000,
+      );
       const options = {
         fps,
         scale,
@@ -573,6 +744,9 @@ export class VideoRenderService {
         durationSeconds: durationMs / 1000,
         fps,
         provider: 'chromium-ffmpeg',
+        ...(!isInternal && input.sourceDesignName
+          ? { source: 'designer', sourceDesignName: input.sourceDesignName }
+          : {}),
       };
 
       if (!isInternal && input.posterUrl) {
@@ -600,9 +774,16 @@ export class VideoRenderService {
             thumbnailBuffer,
             input.folderId ?? undefined,
             {
+              ...(input.sourceDesignName
+                ? {
+                    baseName: sanitizeDownloadName(
+                      `${input.sourceDesignName} - ${renderComposition.name || `output-${(input.outputIndex ?? 0) + 1}`}`,
+                    ),
+                  }
+                : {}),
               poster: {
                 customPath: input.posterUrl,
-                timestamp: input.posterTimeMs ?? 0,
+                timestamp: posterTimestampMs,
               },
             },
           );
@@ -615,13 +796,10 @@ export class VideoRenderService {
         await this.linkTemplatePreview(orgId, jobId, input.templateId);
       }
     } catch (err) {
-      this.logger.error(
-        `Video render failed: ${jobId}: ${(err as Error).message}`,
-      );
-      Sentry.captureException(err, { tags: { subsystem: 'video-render' } });
+      const error = this.renderFailure(jobId, err);
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
-        error: (err as Error).message.slice(0, 1000),
+        error,
       });
     } finally {
       if (claimed) {
@@ -647,11 +825,30 @@ export class VideoRenderService {
     const orgId = job.organizationId;
 
     const workDir = renderWorkDir(jobId);
+    let claimed = false;
 
     try {
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
+      // Take the single-winner marker BEFORE consuming the payload. A duplicate
+      // that loses GETDEL cannot tell "another runner consumed it" from "the
+      // payload expired"; both used to read the runner's own `processing` write
+      // and skip, leaving a lost-payload job stuck. The marker expires on its
+      // own, so a crashed winner never strands the job behind it.
+      claimed =
+        (await ioRedis.set(
+          mergeClaimKey(jobId),
+          '1',
+          'EX',
+          MERGE_CLAIM_TTL_SECONDS,
+          'NX',
+        )) !== null;
+      if (!claimed) {
+        this.logger.log(
+          `Merge ${jobId} already claimed by another runner; skipping duplicate`,
+        );
+        return;
+      }
 
-      // Atomic single-winner claim (see processVideoRender): a loser skips silently.
+      // Atomic single-winner payload claim (see processVideoRender): a loser skips silently.
       const raw = await ioRedis.getdel(mergePayloadKey(jobId));
       if (!raw) {
         const current = await this._aiSettings.getMediaJobById(orgId, jobId);
@@ -663,6 +860,10 @@ export class VideoRenderService {
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
+      // Write `processing` only after the claim and payload are won. Writing it
+      // first made the status check above read this runner's own write, so a
+      // genuinely lost merge payload looked like a duplicate and never failed.
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
       const input = JSON.parse(raw) as {
         clips: Array<{ trimStart?: number; trimEnd?: number }>;
         transitions: Array<{ type: string; duration?: number }>;
@@ -706,13 +907,23 @@ export class VideoRenderService {
         throw new Error('Lifecycle service failed to store merge artifact');
       }
     } catch (err) {
-      this.logger.error(`Merge render failed: ${jobId}: ${(err as Error).message}`);
-      Sentry.captureException(err, { tags: { subsystem: 'video-render', op: 'merge' } });
+      const error = this.renderFailure(jobId, err, 'merge');
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
-        error: (err as Error).message.slice(0, 1000),
+        error,
       });
     } finally {
+      if (claimed) {
+        // Only the winner releases the marker; a loser must never delete the
+        // winner's claim. The TTL clears it if this delete fails.
+        try {
+          await ioRedis.del(mergeClaimKey(jobId));
+        } catch (err) {
+          this.logger.warn(
+            `Failed to release merge claim for ${jobId}: ${(err as Error).message}`,
+          );
+        }
+      }
       this.cleanupWorkDir(workDir);
     }
   }

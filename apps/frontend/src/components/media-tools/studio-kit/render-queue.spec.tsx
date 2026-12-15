@@ -116,6 +116,31 @@ describe('RenderQueue', () => {
     expect(screen.queryByRole('button', { name: 'Copy Link' })).toBeNull();
   });
 
+  it('offers transcript actions when a completed stt job has its stored document', () => {
+    render(
+      <RenderQueue
+        jobs={[job({ id: 's1', operation: 'stt', artifactUrl: '/uploads/transcript.txt' })]}
+        isLoading={false}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'To composer' })).toBeTruthy();
+  });
+
+  it('hides transcript actions on an artifact-less completed stt job', () => {
+    // Synchronous STT can finish without a stored transcript (auto-caption's
+    // word-timing path). Offering Copy / To composer there only fetches null and
+    // warns "Could not load transcript".
+    render(
+      <RenderQueue
+        jobs={[job({ id: 's1', operation: 'stt', status: 'completed', artifactUrl: null })]}
+        isLoading={false}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'To composer' })).toBeNull();
+  });
+
   it('previews a video-operation job as an image when the stored file is one', () => {
     // A legacy or provider-specific video job can store an image artifact. The File
     // is content-classified as 'image' — key the preview off that, not the requested

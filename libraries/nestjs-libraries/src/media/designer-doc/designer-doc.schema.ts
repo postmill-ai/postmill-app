@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { parseDesignerFilterToken } from '../design-render/filter-tokens';
 import { MAX_MOTION_BLUR_SAMPLES } from './motion-blur';
 import { isSvgMarkupSrc } from './svg-src';
+import { isDesignerSrc } from './renderable-src';
 import {
   DESIGNER_DOC_VERSION,
   MAX_CLIPS_PER_TRACK,
@@ -45,6 +46,36 @@ const strictNum = (min: number, max: number) =>
 const lenientNum = (min: number, max: number, fallback: number) =>
   z.number().finite().catch(fallback).transform((v) => clamp(v, min, max));
 
+/**
+ * Clip playback rate. `0` is a Freeze Frame hold — the renderers hold the
+ * source frame at `trimInMs` for the clip's timeline duration (see
+ * `designer-doc/speed-curve`). Every MOVING clip stays in 0.1–10, so a
+ * sub-minimum value is still rejected/clamped rather than silently becoming a
+ * hold: only an exact `0` opts into the freeze semantics.
+ */
+const MOVING_CLIP_MIN_SPEED = 0.1;
+const CLIP_MAX_SPEED = 10;
+const isClipSpeed = (v: number) => v === 0 || (v >= MOVING_CLIP_MIN_SPEED && v <= CLIP_MAX_SPEED);
+
+export const StrictClipSpeedSchema = z
+  .number()
+  .finite()
+  .min(0)
+  .max(CLIP_MAX_SPEED)
+  .refine(isClipSpeed, {
+    message: 'speed must be 0 (held frame) or between 0.1 and 10',
+  });
+
+const lenientClipSpeed = () =>
+  z
+    .number()
+    .finite()
+    .optional()
+    .catch(undefined)
+    .transform((v) =>
+      v === undefined ? undefined : v === 0 ? 0 : clamp(v, MOVING_CLIP_MIN_SPEED, CLIP_MAX_SPEED)
+    );
+
 // Fields that are optional in strict stay optional in lenient: parse
 // validates and clamps what is present but stamps NOTHING onto elements that
 // never had it. The old `lenientNum(..., 16)` applied unconditionally, so
@@ -76,16 +107,10 @@ export const ColorSchema = z.string().max(MAX_COLOR_LEN);
 
 export const SrcSchema = z
   .string()
+  // Shared with the fileId resolver (composition-file-sources.ts) so a stored
+  // File.path that is not loadable can never be injected as a doc `src`.
   .refine(
-    (s) =>
-      s.startsWith('data:') ||
-      /^https?:\/\//.test(s) ||
-      // Same-origin relative upload path — the local storage adapter returns
-      // exactly this shape when FRONTEND_URL is unset. Restricted to the
-      // /uploads/ prefix (not any root-relative URL) so an attacker-controlled
-      // doc can't point the renderer at an arbitrary same-origin route.
-      /^\/uploads\//.test(s) ||
-      isSvgMarkupSrc(s),
+    isDesignerSrc,
     'src must be a data: or http(s) URL, a same-origin /uploads/ path, or raw SVG markup (icon elements only)'
   )
   .refine(
@@ -544,6 +569,8 @@ export interface DesignerElement {
   align?: 'left' | 'center' | 'right' | 'justify';
   /** Vertical alignment of the wrapped text block inside the element box. */
   verticalAlign?: 'top' | 'middle' | 'bottom';
+  /** Optional-additive doc v18: editable text source rendered one grapheme per line. */
+  textOrientation?: 'horizontal' | 'vertical';
   lineHeight?: number;
   letterSpacing?: number;
   /**
@@ -800,6 +827,8 @@ export interface VideoClip {
   rotation?: number;
   opacity?: number;
   text?: string;
+  /** Optional-additive doc v18: horizontal source or grapheme-wise vertical layout. */
+  textOrientation?: 'horizontal' | 'vertical';
   fontFamily?: string;
   fontSize?: number;
   // drift-resolved: fontWeight present in frontend, absent server copy
@@ -841,6 +870,10 @@ export interface VideoClip {
   naturalHeight?: number;
   transitionIn?: ClipTransition;
   transitionOut?: ClipTransition;
+  /**
+   * Playback rate: 0.1–10 for moving clips, or exactly 0 for a Freeze Frame
+   * hold (the renderers hold the frame at `trimInMs` for the clip duration).
+   */
   speed?: number;
   /**
    * CapCut-style speed ramp (optional-additive on v7): piecewise-linear speed
@@ -1408,6 +1441,7 @@ const elementCommon = {
   fill: ColorSchema.optional(),
   align: z.enum(['left', 'center', 'right', 'justify']).optional(),
   verticalAlign: z.enum(['top', 'middle', 'bottom']).optional(),
+  textOrientation: z.enum(['horizontal', 'vertical']).optional(),
   textPath: z.string().max(MAX_TEXT_LEN).optional(),
   textTransform: z.enum(['none', 'uppercase', 'lowercase', 'capitalize']).optional(),
   paragraphSpacing: z.number().min(0).max(500).optional(),
@@ -1842,6 +1876,7 @@ const clipCommon = {
     })
     .optional(),
   text: z.string().max(MAX_TEXT_LEN).optional(),
+  textOrientation: z.enum(['horizontal', 'vertical']).optional(),
   // TTS provenance (script + voice + optional tone/provider pin) for
   // voiceover clips — additive, so docs saved before the field existed keep
   // validating unchanged.
@@ -1920,7 +1955,7 @@ const clipStrictOptionalNumeric = {
   fadeOutMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
   naturalWidth: strictNum(0, MAX_DIMENSION).optional(),
   naturalHeight: strictNum(0, MAX_DIMENSION).optional(),
-  speed: strictNum(0.1, 10).optional(),
+  speed: StrictClipSpeedSchema.optional(),
   freezeAtMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
 };
 
@@ -1956,7 +1991,7 @@ const clipLenientNumeric = {
   fadeOutMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
   naturalWidth: lenientOptionalNum(0, MAX_DIMENSION),
   naturalHeight: lenientOptionalNum(0, MAX_DIMENSION),
-  speed: lenientOptionalNum(0.1, 10),
+  speed: lenientClipSpeed(),
   freezeAtMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
 };
 

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
+import { createHash } from 'crypto';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -26,6 +27,7 @@ import {
   SubscriptionLimitColumns,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { PlanInterface } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -45,6 +47,7 @@ export interface DashboardSummaryResponse {
     publishDate: Date;
     channelName: string | null;
     providerIdentifier: string | null;
+    providerName: string | null;
   }>;
   commentUnreadCount: number;
   aiProviderActive: boolean;
@@ -159,14 +162,18 @@ export class DashboardService {
     private _webhooksService: WebhooksService,
     private _brandsRepository: BrandsRepository,
     private _watchlistRepository: WatchlistRepository,
+    private _integrationManager: IntegrationManager,
   ) {}
 
   private _summaryCacheKey(orgId: string, userId: string) {
     return `dashboard:summary:${orgId}:${userId}`;
   }
 
-  private _attentionCacheKey(orgId: string, userId: string) {
-    return `dashboard:attention:${orgId}:${userId}`;
+  private _attentionCacheKey(orgId: string, userId: string, permittedKinds: AttentionKind[]) {
+    const permissionHash = createHash('sha256')
+      .update(JSON.stringify([...permittedKinds].sort()))
+      .digest('hex');
+    return `dashboard:attention:${orgId}:${userId}:${permissionHash}`;
   }
 
   async getSummary(
@@ -253,12 +260,17 @@ export class DashboardService {
         publishDate: p.publishDate,
         channelName: p.integration?.name ?? null,
         providerIdentifier: p.integration?.providerIdentifier ?? null,
+        providerName: p.integration?.providerIdentifier
+          ? this._integrationManager.getSocialProviderName(
+              p.integration.providerIdentifier
+            )
+          : null,
       })),
       commentUnreadCount: commentUnread?.unreadCount ?? 0,
       aiProviderActive: !!aiConfig,
       mediaProviderActive,
       storageProviderActive,
-      teamMembers: team?.users?.length ?? 0,
+      teamMembers: team?.users?.filter((u) => !u.disabled).length ?? 0,
     };
   }
 
@@ -447,7 +459,7 @@ export class DashboardService {
     planUsage?: PlanUsageSnapshot,
     timezone?: string,
   ): Promise<DashboardAttentionResponse> {
-    const cacheKey = this._attentionCacheKey(orgId, userId);
+    const cacheKey = this._attentionCacheKey(orgId, userId, permittedKinds);
 
     try {
       const cached = await this._redisService.get(cacheKey);
@@ -514,6 +526,11 @@ export class DashboardService {
                   error: p.error,
                   channelName: p.integration?.name,
                   providerIdentifier: p.integration?.providerIdentifier,
+                  providerName: p.integration?.providerIdentifier
+                    ? this._integrationManager.getSocialProviderName(
+                        p.integration.providerIdentifier
+                      )
+                    : null,
                 })),
               },
             },

@@ -28,10 +28,9 @@ import { startMcp } from '@postmill-ai/nestjs-libraries/chat/start.mcp';
 import { isDev } from '@postmill-ai/helpers/utils/is.dev';
 import { CollaborationGateway } from './services/collaboration/collaboration.gateway';
 import { AiDesignerGateway } from './api/gateways/ai-designer.gateway';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
-import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
-import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { createGracefulShutdown } from './services/graceful-shutdown';
+import { startParentProcessGuard } from './services/parent-process-guard';
+import { CORS_EXPOSED_HEADERS } from './cors.config';
 
 // v3.6.0 added BigInt columns (e.g. Organization.localStorageQuotaBytes,
 // StorageProviderConfig.quotaBytes). Express serializes responses with
@@ -46,11 +45,10 @@ import { createGracefulShutdown } from './services/graceful-shutdown';
 // `nest start --watch` spawns this process through a wrapper shell and on
 // recompile kills only that shell — the old server is orphaned (reparented to
 // init), keeps the port, and serves stale code while leaking ~700 MB per edit.
-// Exit when our parent dies so the freshly compiled instance can bind.
+// Exit when our parent dies so the freshly compiled instance can bind. Starting
+// under init is valid in a container and is not a parent-death event.
 if (isDev()) {
-  setInterval(() => {
-    if (process.ppid === 1) process.exit(0);
-  }, 2000).unref();
+  startParentProcessGuard();
 }
 
 async function start() {
@@ -71,10 +69,7 @@ async function start() {
         'x-copilotkit-runtime-client-gql-version',
       ],
       exposedHeaders: [
-        'reload',
-        'onboarding',
-        'activate',
-        'x-copilotkit-runtime-client-gql-version',
+        ...CORS_EXPOSED_HEADERS,
         ...(process.env.NODE_ENV === 'development' && process.env.NOT_SECURED ? ['auth', 'showorg', 'impersonate'] : []),
       ],
       origin: [
@@ -205,10 +200,11 @@ async function start() {
   ) {
     new Logger('Bootstrap').warn(
       'COLLAB_SINGLE_INSTANCE=false but COLLAB_REDIS_ADAPTER is not set. The /collaboration ' +
-        'and /ai-designer websockets keep per-room state in memory; running multiple replicas ' +
-        'without a shared Redis adapter will silently diverge and lose edits or AI Designer ' +
-        'sessions. Pin these namespaces to one replica (sticky sessions) or configure a Redis ' +
-        'adapter. See docs/operations-guide/scaling.md and docs/developer-docs/designer.md.'
+        'WebSocket and the /ai-designer Socket.IO namespace keep per-room state in memory; ' +
+        'running multiple replicas without a shared Redis adapter will silently diverge and ' +
+        'lose edits or AI Designer sessions. Pin /collaboration and the Engine.IO path ' +
+        '(/socket.io/) to one replica (sticky sessions) or configure a Redis adapter. See ' +
+        'docs/operations-guide/scaling.md and docs/developer-docs/designer.md.'
     );
   }
 
@@ -230,23 +226,9 @@ async function start() {
     );
 
     const server = app.getHttpServer();
-    const collabGateway = app.get(CollaborationGateway);
-    const usersService = app.get(UsersService);
-    const organizationService = app.get(OrganizationService);
-    collabGateway.initialize(server, async (token: string) => {
-      try {
-        const payload = AuthService.verifyJWT(token) as { id: string; exp?: number } | null;
-        // Session tokens must carry `exp` (v1.0.0) — legacy exp-less JWTs are rejected.
-        if (!payload?.id || typeof payload.exp !== 'number') return null;
-        const user = await usersService.getUserById(payload.id);
-        if (!user) return null;
-        const orgs = await organizationService.getOrgsByUserId(user.id);
-        if (!orgs?.length) return null;
-        return { userId: user.id, orgId: orgs[0].id };
-      } catch {
-        return null;
-      }
-    });
+    // The gateway resolves socket auth through AuthContextResolver (shared with
+    // HTTP), so inactive users and disabled org memberships are rejected there.
+    app.get(CollaborationGateway).initialize(server);
 
     Logger.log(`🚀 Backend is running on: http://localhost:${port}`);
   } catch (e) {

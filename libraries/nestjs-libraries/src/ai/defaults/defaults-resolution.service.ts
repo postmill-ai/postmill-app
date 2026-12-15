@@ -4,7 +4,12 @@ import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/pri
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
 import { RuntimeContextFactory } from '@postmill-ai/nestjs-libraries/providers/runtime-context.factory';
-import { ProviderKernel, ProviderMetadata, AiCapability } from '@postmill-ai/provider-kernel';
+import {
+  ProviderKernel,
+  ProviderMetadata,
+  AiCapability,
+  type ModelListSource,
+} from '@postmill-ai/provider-kernel';
 import { MediaProviderAdapter } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
 import {
   AI_MODEL_CATEGORIES,
@@ -12,7 +17,7 @@ import {
   AiMediaCategory,
   AiModelCategory,
 } from './default-categories';
-import { getOrCacheModelList } from './defaults-cache';
+import { getOrCacheModelListWithSource } from './defaults-cache';
 
 export interface ResolvedDefault {
   providerId: string;
@@ -229,7 +234,7 @@ export class DefaultsResolutionService {
       return undefined;
     }
 
-    const models = await this._listModels(candidate, category, orgId);
+    const { models } = await this._listModels(candidate, category, orgId);
     if (!models || models.length === 0) {
       return undefined;
     }
@@ -264,10 +269,24 @@ export class DefaultsResolutionService {
     if (!model) {
       return false;
     }
-    const models = await this._listModels(candidate, category, orgId);
+    const { models, source } = await this._listModels(candidate, category, orgId);
     if (!models || models.length === 0) {
       // Cannot verify against the current catalog; conservatively keep the stored default
       // rather than discarding a user choice due to a transient listModels failure.
+      return true;
+    }
+    if (source === 'fallback') {
+      // The live catalog could not be fetched, so this is the adapter's static
+      // fallback — not evidence the stored model was retired. Never reject a
+      // stored default because it is missing from a partial catalog; that is
+      // exactly the silent-swap bug this guard prevents (KAN-1514).
+      if (!models.some((m: { id: string }) => m.id === model)) {
+        this._logger.warn(
+          `Stored default model "${model}" for ${candidate.providerId}@${candidate.version} ` +
+            `(org ${orgId}, category ${category}) is absent from the static fallback catalog; ` +
+            `keeping it because the live catalog could not be fetched.`,
+        );
+      }
       return true;
     }
     return models.some((m: { id: string }) => m.id === model);
@@ -286,7 +305,7 @@ export class DefaultsResolutionService {
     candidate: CandidateProvider,
     category: string,
     orgId: string,
-  ): Promise<Array<{ id: string }> | undefined> {
+  ): Promise<{ models: Array<{ id: string }> | undefined; source: ModelListSource }> {
     // Resolve the capability to call listModels. AI providers expose listModels on the AI adapter;
     // media providers expose it on the media adapter. Use the org's actual credentials where
     // available so dynamic provider catalogs can be fetched authentically.
@@ -307,11 +326,12 @@ export class DefaultsResolutionService {
       if (isMediaCandidate) {
         const media = capability as MediaProviderAdapter | undefined;
         if (!media?.listModels) {
-          // No live catalog: fall back to the committed static model list.
-          return this._staticMediaModels(candidate, category);
+          // Provider exposes no live catalog: the committed static list IS its
+          // catalog, so it is authoritative (not a failed-fetch fallback).
+          return { models: this._staticMediaModels(candidate, category), source: 'live' };
         }
         const operation = this._categoryToOperation(category);
-        const live = await getOrCacheModelList(
+        const { models: live, source } = await getOrCacheModelListWithSource(
           'media',
           candidate.providerId,
           candidate.version,
@@ -321,23 +341,30 @@ export class DefaultsResolutionService {
         );
         // A transient empty live catalog should not hide a static fallback.
         if (!live || live.length === 0) {
-          return this._staticMediaModels(candidate, category) || live;
+          return {
+            models: this._staticMediaModels(candidate, category) || live,
+            source: 'fallback',
+          };
         }
-        return live;
+        return { models: live, source };
       }
 
       const ai = capability as Pick<AiCapability, 'listModels'> | undefined;
       if (!ai?.listModels) {
-        return undefined;
+        return { models: undefined, source: 'fallback' };
       }
-      return getOrCacheModelList('ai', candidate.providerId, candidate.version, credentials, () =>
-        ai.listModels!(credentials),
+      return getOrCacheModelListWithSource(
+        'ai',
+        candidate.providerId,
+        candidate.version,
+        credentials,
+        () => ai.listModels!(credentials),
       );
     } catch (err) {
       this._logger.warn(
         `listModels failed for ${candidate.providerId}@${candidate.version} category ${category}: ${(err as Error).message}`,
       );
-      return this._staticMediaModels(candidate, category);
+      return { models: this._staticMediaModels(candidate, category), source: 'fallback' };
     }
   }
 

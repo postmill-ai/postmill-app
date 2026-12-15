@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
+import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
@@ -9,7 +10,7 @@ const mockDeleteDialog = vi.fn();
 // with synthetic responses instead of standing up a real fetch.
 let capturedAfterRequest: (
   url: string,
-  options: RequestInit,
+  options: FetchRequestInit,
   response: any
 ) => Promise<boolean>;
 
@@ -30,6 +31,12 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
   useReturnUrl: () => ({ getAndClear: () => null }),
+}));
+
+const signOutMock = vi.hoisted(() => ({ signOutUrl: vi.fn() }));
+vi.mock('@postmill-ai/frontend/lib/return-url', () => ({
+  signOutUrl: signOutMock.signOutUrl,
+  sameOriginPath: () => null,
 }));
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
@@ -53,7 +60,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     },
 }));
 
-import LayoutContext from './layout.context';
+import LayoutContext, { setClientCookie } from './layout.context';
 
 const makeResponse = (
   status: number,
@@ -141,6 +148,48 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
     expect(mockShow).not.toHaveBeenCalled();
     expect(result).toBe(true);
   });
+
+  it('does not toast the rate-limit warning for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/hashtags',
+      {},
+      makeResponse(429, {}, { error: 'BudgetExceeded', message: 'org_budget_exceeded' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+});
+
+describe('LayoutContext afterRequest — payment required', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockResolvedValue(false);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('leaves the original response body readable after dismissing the payment prompt', async () => {
+    const body = { message: 'Your plan has reached its brand kit limit.' };
+    const response = new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      body.message,
+      'Move to billing',
+      'Payment Required'
+    );
+    await expect(response.json()).resolves.toEqual(body);
+  });
 });
 
 describe('LayoutContext afterRequest — no workspace', () => {
@@ -167,6 +216,62 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
     expect(result).toBe(false);
     expect(window.location.pathname).toBe('/no-workspace');
+  });
+});
+
+describe('LayoutContext afterRequest — session expiry keeps the page', () => {
+  // window.location is not writable in jsdom; swap in a stub so the navigation
+  // the 401 handler performs can be asserted.
+  const location = {
+    pathname: '/posts/post/post-123',
+    search: '?from=calendar',
+    href: '',
+    origin: 'https://app.example.com',
+    reload: vi.fn(),
+  };
+  const originalLocation = window.location;
+
+  beforeEach(() => {
+    signOutMock.signOutUrl.mockReset().mockReturnValue('/auth/logout?returnUrl=stub');
+    Object.defineProperty(window, 'location', {
+      value: location,
+      writable: true,
+      configurable: true,
+    });
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  it('signs out through a URL that remembers the current page', async () => {
+    const result = await capturedAfterRequest('/user/self', {}, makeResponse(401));
+
+    expect(result).toBe(true);
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
+  });
+
+  it('keeps the same destination when clearing the cookie forces a re-login', () => {
+    setClientCookie('auth', '', -10);
+
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
   });
 });
 
@@ -248,5 +353,143 @@ describe('LayoutContext afterRequest — auth headers vs the sign-in popup', () 
     await capturedAfterRequest('/auth/register', {}, makeResponse(200, { onboarding: 'true' }));
 
     expect(ssoMock.completeSsoPopup).toHaveBeenCalledWith({ action: 'onboarding' });
+  });
+});
+
+
+describe('LayoutContext afterRequest — background preflight feedback', () => {
+  beforeEach(() => {
+    mockShow.mockReset();
+    mockDeleteDialog.mockReset();
+    mockDeleteDialog.mockResolvedValue(false);
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  it('keeps an opted-in background 402 quiet', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      { suppressPaymentDialog: true },
+      makeResponse(402, {}, { message: 'Limit reached' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).not.toHaveBeenCalled();
+  });
+
+  it('preserves the payment dialog for an explicit preflight request', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      {},
+      makeResponse(402, {}, { message: 'Limit reached' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an opted-in background 429 quiet', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      { suppressRateLimitToast: true },
+      makeResponse(429, { 'retry-after': '3540' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+
+  it('preserves the rate-limit toast for an explicit preflight request', async () => {
+    const result = await capturedAfterRequest(
+      '/posts/preflight',
+      {},
+      makeResponse(429, { 'retry-after': '42' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).toHaveBeenCalledWith(
+      'Too many requests. Please try again in 42 seconds.',
+      'warning'
+    );
+  });
+});
+
+// The public-preview exemption is a route check. It used to be a raw
+// `window.location.href.includes('/p/')`, so a preview returnUrl in the auth
+// page's query disabled every global handler there — sign-in completed on the
+// backend but the page stayed on its loading state.
+describe('LayoutContext afterRequest — public preview exemption', () => {
+  beforeEach(() => {
+    ssoMock.isPopup = false;
+    ssoMock.completeSsoPopup.mockClear();
+    ssoMock.navigateAfterAuth.mockClear();
+    mockShow.mockClear();
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    window.history.pushState({}, '', '/');
+    vi.restoreAllMocks();
+  });
+
+  it('completes auth on the auth page when only the returnUrl query points at /p/', async () => {
+    // CommentsComponents builds this URL by interpolating the preview's full
+    // href, so the slashes stay literal in the query.
+    window.history.pushState({}, '', '/auth?returnUrl=https://app.example.com/p/post-id');
+
+    const result = await capturedAfterRequest(
+      '/auth/login',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).toHaveBeenCalledWith('reload', expect.any(Function));
+  });
+
+  it('keeps global handlers active when an unrelated route carries /p/ in its query', async () => {
+    // The 429 toast window is module state and an earlier block toasts on the
+    // real clock: step past that window.
+    const later = Date.now() + 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    window.history.pushState({}, '', '/dashboard?next=/p/post-id');
+
+    await capturedAfterRequest('/user/self', {}, makeResponse(429));
+
+    expect(mockShow).toHaveBeenCalledTimes(1);
+  });
+
+  it('still exempts the real public preview route, query string included', async () => {
+    window.history.pushState({}, '', '/p/post-id?share=true');
+
+    const result = await capturedAfterRequest(
+      '/public/posts/post-id',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
+    expect(ssoMock.completeSsoPopup).not.toHaveBeenCalled();
+  });
+
+  it('still exempts the provider bridge route', async () => {
+    window.history.pushState({}, '', '/provider/github/callback');
+
+    const result = await capturedAfterRequest(
+      '/provider/github/callback',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
   });
 });

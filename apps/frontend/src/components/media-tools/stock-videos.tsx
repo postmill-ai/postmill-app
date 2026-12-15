@@ -67,7 +67,7 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: true,
-        classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
+        classNames: { modal: 'w-[100%] max-w-[min(1100px,calc(100vw-24px))] text-textColor' },
         children: <StockPreviewModal item={video} type="video" />,
         size: '80%',
       }),
@@ -208,7 +208,7 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_videos_for_query', 'No videos for "{{query}}"', { query: debouncedQuery })
+              ? t('no_videos_for_query', 'No videos for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_clip', 'Find the perfect clip')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">
@@ -244,6 +244,8 @@ export const StockVideos: FC<StockVideosProps> = ({ mode = 'browse', onSelect, o
                 thumbnail: video.thumbUrl,
                 type: 'video' as const,
                 source: video.source,
+                id: video.id,
+                stockType: 'video' as const,
                 attribution: video.attribution,
                 name: video.description || undefined,
               };

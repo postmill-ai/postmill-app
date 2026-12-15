@@ -5,6 +5,14 @@ import useSWR from 'swr';
 import { ScheduleTimeline } from './schedule.timeline';
 
 const mockPush = vi.fn();
+let mockCanCreatePosts = true;
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockCanCreatePosts,
+  }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -22,15 +30,18 @@ vi.mock('swr', () => ({
   default: vi.fn(),
 }));
 
-vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
-  EmptyState: ({ title, description }: { title: string; description: string }) => (
+vi.mock('@postmill-ai/frontend/components/analytics/kit/states', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@postmill-ai/frontend/components/analytics/kit/states')>()),
+  TabSkeleton: ({ variant }: { variant: string }) => (
+    <div data-testid="tab-skeleton" data-variant={variant} />
+  ),
+}));
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: ({ title, description }: { title: string; description: string }) => (
     <div data-testid="empty-state">
       <span data-testid="empty-title">{title}</span>
       <span data-testid="empty-description">{description}</span>
     </div>
-  ),
-  TabSkeleton: ({ variant }: { variant: string }) => (
-    <div data-testid="tab-skeleton" data-variant={variant} />
   ),
 }));
 
@@ -48,6 +59,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 describe('ScheduleTimeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCanCreatePosts = true;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: undefined,
       error: undefined,
@@ -71,6 +83,22 @@ describe('ScheduleTimeline', () => {
     expect(skeleton.getAttribute('data-variant')).toBe('list');
   });
 
+  it('renders an error with retry when the request fails without cached data', () => {
+    const mutate = vi.fn();
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load schedule'),
+      isLoading: false,
+      mutate,
+    });
+
+    render(<ScheduleTimeline />);
+
+    expect(screen.getByText('Something went wrong')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('renders the empty state when there are no schedule days', () => {
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: { days: [], gaps: [] },
@@ -82,7 +110,7 @@ describe('ScheduleTimeline', () => {
     render(<ScheduleTimeline />);
 
     expect(screen.getByTestId('empty-state')).toBeTruthy();
-    expect(screen.getByTestId('empty-title').textContent).toBe('No schedule data');
+    expect(screen.getByTestId('empty-title').textContent).toBe('No upcoming posts');
     expect(screen.getByTestId('empty-description').textContent).toBe(
       'Create a post to fill your calendar.'
     );
@@ -111,6 +139,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-06T09:00:00Z',
             channelName: 'Channel A',
             providerIdentifier: 'twitter',
+            providerName: 'X',
           },
           {
             id: 'post-2',
@@ -125,6 +154,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-07T10:00:00Z',
             channelName: 'Channel B',
             providerIdentifier: 'linkedin',
+            providerName: 'LinkedIn',
           },
         ]}
       />
@@ -149,12 +179,9 @@ describe('ScheduleTimeline', () => {
     expect(screen.getByText('Untitled')).toBeTruthy();
     expect(screen.getByText('Solo post')).toBeTruthy();
 
-    // Avatars receive the right props
-    const avatars = screen.getAllByTestId('channel-avatar');
-    expect(avatars.length).toBe(3);
-    expect(avatars[0].getAttribute('data-identifier')).toBe('twitter');
-    expect(avatars[0].getAttribute('data-name')).toBe('Channel A');
-    expect(avatars[2].getAttribute('data-identifier')).toBe('linkedin');
+    expect(screen.getByText('X · Channel A')).toBeTruthy();
+    expect(screen.getByText('Unavailable platform · Unnamed channel')).toBeTruthy();
+    expect(screen.getByText('LinkedIn · Channel B')).toBeTruthy();
   });
 
   it('opens the post a chip stands for', () => {
@@ -174,6 +201,7 @@ describe('ScheduleTimeline', () => {
             publishDate: '2026-07-06T09:00:00Z',
             channelName: 'Channel A',
             providerIdentifier: 'twitter',
+            providerName: 'X',
           },
         ]}
       />
@@ -187,7 +215,7 @@ describe('ScheduleTimeline', () => {
   it('highlights gap days and navigates to the composer when Fill is clicked', () => {
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: {
-        days: [{ date: '2026-07-08', count: 0 }],
+        days: [{ date: '2026-07-08', count: 0 }, { date: '2026-07-09', count: 1 }],
         gaps: ['2026-07-08'],
       },
       error: undefined,
@@ -204,5 +232,89 @@ describe('ScheduleTimeline', () => {
 
     expect(mockPush).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith('/posts/post?date=2026-07-08T10:00:00');
+  });
+
+  it('hides the Fill mutation from a read-only viewer', () => {
+    mockCanCreatePosts = false;
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: [
+          { date: '2026-07-08', count: 1 },
+          { date: '2026-07-09', count: 0 },
+        ],
+        gaps: ['2026-07-09'],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(<ScheduleTimeline />);
+    // A non-empty day keeps the timeline rendered instead of the empty state.
+    expect(screen.getByRole('region', { name: 'Upcoming schedule' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull();
+  });
+
+  it('provides scroll controls and disables them at the reachable boundaries', () => {
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: Array.from({ length: 7 }, (_, index) => ({
+          date: `2026-07-${String(index + 1).padStart(2, '0')}`,
+          count: index,
+        })),
+        gaps: [],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(<ScheduleTimeline />);
+    const scroller = screen.getByRole('region', { name: 'Upcoming schedule' });
+    const scrollBy = vi.fn();
+    Object.defineProperties(scroller, {
+      clientWidth: { configurable: true, value: 300 },
+      scrollWidth: { configurable: true, value: 700 },
+      scrollLeft: { configurable: true, value: 0, writable: true },
+      scrollBy: { configurable: true, value: scrollBy },
+    });
+    fireEvent(window, new Event('resize'));
+
+    const previous = screen.getByRole('button', { name: 'Previous days' }) as HTMLButtonElement;
+    const next = screen.getByRole('button', { name: 'Next days' }) as HTMLButtonElement;
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
+
+    fireEvent.click(next);
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: 240 });
+
+    scroller.scrollLeft = 400;
+    fireEvent.scroll(scroller);
+    expect(previous.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
+
+    fireEvent.click(previous);
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: -240 });
+  });
+
+  it('does not show scroll controls when every day already fits', () => {
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: { days: [{ date: '2026-07-06', count: 1 }], gaps: [] },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(<ScheduleTimeline />);
+    const scroller = screen.getByRole('region', { name: 'Upcoming schedule' });
+    Object.defineProperties(scroller, {
+      clientWidth: { configurable: true, value: 300 },
+      scrollWidth: { configurable: true, value: 300 },
+      scrollLeft: { configurable: true, value: 0 },
+    });
+    fireEvent(window, new Event('resize'));
+
+    expect(screen.queryByRole('button', { name: 'Previous days' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Next days' })).toBeNull();
   });
 });

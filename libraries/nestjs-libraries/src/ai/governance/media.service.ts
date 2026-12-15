@@ -15,9 +15,11 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { BudgetService } from './budget.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { parseDataUrl } from '@postmill-ai/nestjs-libraries/upload/data.url';
 import { readValidatedImageSource } from '@postmill-ai/nestjs-libraries/media/image-source';
 import { compositeMagicGrabBackground } from '@postmill-ai/nestjs-libraries/media/magic-grab-composite';
@@ -250,6 +252,7 @@ export class AiMediaService {
     @Optional() private _storageService?: StorageService,
     @Optional() private _fileService?: FileService,
     @Optional() private _brandsService?: BrandsService,
+    @Optional() private _notificationService?: NotificationService,
   ) {}
 
   async getJob(id: string, orgId: string) {
@@ -732,7 +735,13 @@ export class AiMediaService {
     if (url.startsWith('data:image/')) return url;
     const res = await safeFetch(url);
     if (!res.ok) throw new Error(`Image download failed (${res.status})`);
-    const buffer = Buffer.from(await res.arrayBuffer());
+    // Provider results have no declared length we can trust, so stream with a
+    // running cap instead of buffering an arbitrarily large body first.
+    const buffer = await readResponseCapped(
+      res,
+      IMAGE_SOURCE_MAX_BYTES,
+      'Image exceeds the size limit'
+    );
     const mime = res.headers.get('content-type')?.split(';')[0] || 'image/png';
     return `data:${mime};base64,${buffer.toString('base64')}`;
   }
@@ -748,18 +757,28 @@ export class AiMediaService {
     }
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const { bytes, ext, mime } = await readValidatedImageSource(url);
+    // Check the hosted quota against the real byte count BEFORE writing. The
+    // file save below checks again with the same bytes; passing them also lets
+    // the row carry a size for cloud URLs, which cannot be stat()-ed.
+    await this._storageService.assertWithinQuota(orgId, bytes.length);
     const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
-    const saved = await this._fileService.saveFile(
-      orgId,
-      fileName,
-      path,
-      fileName,
-      undefined,
-      undefined,
-      { internal: options.internal },
-    );
-    return { id: saved.id, path: saved.path, name: saved.name };
+    try {
+      const saved = await this._fileService.saveFile(
+        orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+        { internal: options.internal },
+      );
+      return { id: saved.id, path: saved.path, name: saved.name };
+    } catch (err) {
+      // The object is already written; a failed row save must not leave it orphaned.
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
   }
 
   async listVoicesCached(
@@ -837,6 +856,24 @@ export class AiMediaService {
       'audio/mpeg',
     );
     const saved = await this._fileService.saveFile(options.orgId, fileName, path, fileName);
+    // TTS is synchronous: the artifact is saved before this response returns, so
+    // unlike an async media job there is no later lifecycle completion to notify
+    // the user. The Designer can be unmounted (or switched away) by then, which
+    // suppresses its toast, so record a persistent in-app notice here — the one
+    // point where the file is known to be in Files.
+    try {
+      await this._notificationService?.notify({
+        orgId: options.orgId,
+        category: 'media',
+        title: 'Voiceover ready',
+        message: 'Your generated voiceover is ready in Files.',
+        link: '/files',
+        metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+    }
     return { id: saved.id, path: saved.path, name: saved.name };
   }
 
@@ -1207,25 +1244,25 @@ export class AiMediaService {
     if (!model) {
       throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
     }
-    const url = await model.generate(prompt, {
+    const generated = await model.generateWithMetadata(prompt, {
       size: size || (options?.aspect ? AiMediaService.FACADE_ASPECT_SIZE[options.aspect] : undefined),
       signal: options?.signal,
     });
 
-    const aiConfig = await this._aiModelProvider.resolveConfigForScope('utility', options?.orgId);
-    if (!aiConfig) {
-      throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
-    }
+    // Attribute the job (and the cost-ledger/provenance built from it) to the
+    // provider/model that actually generated the image — the facade may have
+    // served it from the configured image fallback rather than the org's
+    // active provider, so re-resolving the active config here would mislabel it.
     await this._persistJob({
       operation: 'image',
-      provider: aiConfig.providerId,
-      model: aiConfig.modelId,
+      provider: generated.providerId,
+      model: generated.modelId,
       orgId: options?.orgId,
       userId: options?.userId,
-      artifactUrl: url,
+      artifactUrl: generated.image,
     });
 
-    return { multi: false, image: url, images: [url] };
+    return { multi: false, image: generated.image, images: [generated.image] };
   }
 
   async generateImage(
@@ -1438,6 +1475,7 @@ export class AiMediaService {
   ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'stt');
 
+    let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToText) continue;
       await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
@@ -1447,34 +1485,61 @@ export class AiMediaService {
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        await this._persistJob({
-          operation: 'stt',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          userId: options?.userId,
-        });
-
-        // §11.1: persist the transcript as a document under documents/ (best-effort).
+        // §11.1: persist the transcript as a document under documents/ (best-effort)
+        // BEFORE writing the job row, so the completed row references its stored
+        // transcript. The media queue's Copy / To composer actions fetch
+        // `artifactUrl`; a row written without it renders actions that always fail
+        // ("Could not load transcript"). A failed store leaves the row artifact-less
+        // and the queue hides those actions for it.
+        let transcriptPath: string | undefined;
         if (options?.orgId && this._lifecycle) {
           try {
-            await this._lifecycle.storeTranscript({
+            const stored = await this._lifecycle.storeTranscript({
               organizationId: options.orgId,
               provider: candidate.adapter.identifier,
               text,
             });
+            transcriptPath = stored.path;
           } catch (err) {
             this._logger.warn(`Transcript storage failed (non-fatal): ${(err as Error).message}`);
           }
         }
 
+        // A job-history write failure must not look like a provider failure: the
+        // shared catch below would call the next STT candidate (another charge)
+        // and store a second transcript. Once the provider has produced the
+        // text, log the failed row write and return it — the transcript is still
+        // in Files; only the queue card is missing.
+        try {
+          await this._persistJob({
+            operation: 'stt',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            artifactUrl: transcriptPath,
+          });
+        } catch (err) {
+          this._logger.warn(
+            `Media job history write failed for ${candidate.adapter.identifier} STT (non-fatal): ${(err as Error).message}`,
+          );
+        }
+
         return text;
       } catch (err) {
+        lastError = err as Error;
         this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} STT failed: ${(err as Error).message} — trying next`,
+          `Media provider ${candidate.adapter.identifier} STT failed: ${lastError.message} — trying next`,
         );
       }
     }
 
+    // Candidates resolved but every CALL failed (e.g. an upstream timeout): the
+    // provider IS configured — rethrow the real error (mirrors textToSpeech)
+    // instead of misreporting it as "not available" (a 409 telling the user to
+    // configure a provider they already have).
+    if (lastError) {
+      throw lastError;
+    }
     throw new CapabilityNotAvailable(
       'Speech-to-text is not available. Configure an STT-capable media provider (Deepgram or OpenAI) in Settings > Media.',
       'speech',
@@ -1523,9 +1588,9 @@ export class AiMediaService {
   // ── Image edits (synchronous) ──
 
   // Inline cap for an image-edit input handed to an external provider as a
-  // data URI. Uploads cap images at 10 MB (base64 inflates ~4/3), and the
-  // upstream 50 MB prediction-body limit accommodates that comfortably — much
-  // larger than the vision critic's 2 MB prompt bound.
+  // data URI. This independent bound leaves room for base64 inflation (~4/3)
+  // under the upstream 50 MB prediction-body limit — much larger than the
+  // vision critic's 2 MB prompt bound.
   private static readonly MEDIA_EDIT_MAX_INLINE_BYTES = IMAGE_SOURCE_MAX_BYTES;
 
   // The provider downloads image/mask URLs from ITS infrastructure, so a
@@ -1740,9 +1805,20 @@ export class AiMediaService {
     if (!response.ok) throw new BadRequestException('A Magic Grab image could not be downloaded.');
     const declared = Number(response.headers.get('content-length'));
     if (declared > cap) throw new BadRequestException('A Magic Grab image is too large.');
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > cap) throw new BadRequestException('A Magic Grab image is too large.');
-    return buffer;
+    try {
+      // Stream with a running cap: content-length is advisory and absent on
+      // chunked bodies, so never buffer the whole response before rejecting.
+      return await readResponseCapped(
+        response,
+        cap,
+        'A Magic Grab image is too large.'
+      );
+    } catch (err) {
+      if ((err as Error)?.message === 'A Magic Grab image is too large.') {
+        throw new BadRequestException('A Magic Grab image is too large.');
+      }
+      throw err;
+    }
   }
 
   private async _prepareMagicGrabMask(maskUrl: string, orgId: string): Promise<string> {

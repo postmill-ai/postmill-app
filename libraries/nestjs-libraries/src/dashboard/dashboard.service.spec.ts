@@ -17,6 +17,7 @@ const user = { id: 'user-1' } as any;
 function buildService(overrides: {
   redis?: Partial<RedisService>;
   posts?: Partial<PostsService>;
+  organization?: Partial<OrganizationService>;
 } = {}) {
   const postsService = {
     getTotalCount: vi.fn().mockResolvedValue(12),
@@ -49,6 +50,7 @@ function buildService(overrides: {
 
   const organizationService = {
     getTeam: vi.fn().mockResolvedValue({ users: [{}, {}, {}] }),
+    ...overrides.organization,
   } as unknown as OrganizationService;
 
   const orgAiSettingsService = {
@@ -111,6 +113,10 @@ function buildService(overrides: {
     countByOrg: vi.fn().mockResolvedValue(6),
   } as any;
 
+  const integrationManager = {
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
+  } as any;
+
   const service = new DashboardService(
     postsService,
     integrationService,
@@ -129,6 +135,7 @@ function buildService(overrides: {
     webhooksService,
     brandsRepository,
     watchlistRepository,
+    integrationManager,
   );
 
   return {
@@ -177,6 +184,26 @@ describe('DashboardService', () => {
     expect(result.storageProviderActive).toBe(false);
     expect(result.teamMembers).toBe(3);
     expect(result.upcomingPosts).toHaveLength(1);
+    expect(result.upcomingPosts[0].providerName).toBe('X');
+  });
+
+  it('counts only enabled memberships in the summary', async () => {
+    const { service } = buildService({
+      organization: {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { disabled: false },
+            { disabled: true },
+            { disabled: false },
+            { disabled: true },
+          ],
+        }),
+      },
+    });
+
+    const result = await service.getSummary(org, user);
+
+    expect(result.teamMembers).toBe(2);
   });
 
   it('returns cached summary without invoking domain services', async () => {
@@ -331,6 +358,28 @@ describe('DashboardService.getAttention', () => {
     expect(integrationService.getHealthSummary).not.toHaveBeenCalled();
   });
 
+  it('does not return cached items after their permission is revoked', async () => {
+    const cache = new Map<string, string>();
+    const { service, socialCommentsService } = buildService({
+      redis: {
+        get: vi.fn().mockImplementation((key) => Promise.resolve(cache.get(key) ?? null)),
+        set: vi.fn().mockImplementation((key, value) => {
+          cache.set(key, value);
+          return Promise.resolve('OK');
+        }),
+      },
+    });
+    socialCommentsService.getInboxUnreadCount = vi.fn().mockResolvedValue({ unreadCount: 3 });
+
+    const elevated = await service.getAttention('org-1', 'user-1', ['unread-comments']);
+    expect(elevated.items.map((item) => item.kind)).toEqual(['unread-comments']);
+
+    const restricted = await service.getAttention('org-1', 'user-1', []);
+
+    expect(restricted.items).toEqual([]);
+    expect(cache.size).toBe(2);
+  });
+
   it('caches and single-flights attention', async () => {
     const { service, postsService, redisService } = buildService({
       posts: {
@@ -346,7 +395,7 @@ describe('DashboardService.getAttention', () => {
     ]);
 
     expect(redisService.set).toHaveBeenCalledWith(
-      `dashboard:attention:org-1:user-1`,
+      expect.stringMatching(/^dashboard:attention:org-1:user-1:[a-f0-9]{64}$/),
       expect.any(String),
       60,
     );

@@ -1,4 +1,5 @@
 'use client';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { useForm, SubmitHandler, FormProvider } from 'react-hook-form';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -89,25 +90,43 @@ export function Login() {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
-    const login = await fetchData('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...data,
-        provider: 'LOCAL',
-      }),
-    });
-    if (login.status === 400) {
-      const errorMessage = await login.text();
-      if (errorMessage === 'User is not activated') {
-        setNotActivated(true);
-      } else {
-        form.setError('email', {
-          message: errorMessage,
-        });
+    let signedIn = false;
+    try {
+      const login = await fetchData('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...data,
+          provider: 'LOCAL',
+        }),
+      });
+      if (login.status === 400) {
+        const errorMessage = await login.text();
+        if (errorMessage === 'User is not activated') {
+          setNotActivated(true);
+        } else {
+          form.setError('email', {
+            message: errorMessage,
+          });
+        }
+        return;
       }
-      setLoading(false);
-    } else {
-      localStorage.setItem('lastLogin', new Date().toISOString());
+      const result = login.ok ? await login.json().catch(() => null) : null;
+      if (result?.login !== true) {
+        form.setError('email', {
+          message: t('error_occurred', 'An error occurred. Please try again.'),
+        });
+        return;
+      }
+      storageSet('local', 'lastLogin', new Date().toISOString());
+      signedIn = true;
+    } catch {
+      form.setError('email', {
+        message: t('error_occurred', 'An error occurred. Please try again.'),
+      });
+    } finally {
+      if (!signedIn) {
+        setLoading(false);
+      }
     }
   };
 
@@ -141,7 +160,11 @@ export function Login() {
 
   return (
     <FormProvider {...form}>
-      <form className="flex-1 flex" onSubmit={form.handleSubmit(onSubmit)}>
+      <form
+        className="flex-1 flex"
+        method="post"
+        onSubmit={form.handleSubmit(onSubmit)}
+      >
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">

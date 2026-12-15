@@ -114,7 +114,7 @@ export const VoiceoverClipSection: FC<VoiceoverClipSectionProps> = ({
 
   return (
     <div className="pt-1 border-t border-studioBorder space-y-2">
-      <div className="text-[11px] text-textColor/50">{t('designer_voiceover_section', 'Voiceover')}</div>
+      <div className="text-[11px] text-newTableText">{t('designer_voiceover_section', 'Voiceover')}</div>
       <textarea
         value={script}
         onChange={(e) => setScript(e.target.value)}

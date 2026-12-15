@@ -20,6 +20,7 @@ import dayjs from 'dayjs';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
+import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -28,7 +29,7 @@ interface DraftItem {
   group: string;
   content: string;
   state: string;
-  publishDate: string;
+  publishDate: string | null;
   integration?: {
     id: string;
     name: string;
@@ -96,7 +97,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const {
     integrations,
+    brandId,
+    campaignId,
+    date,
+    tags,
     reset,
+    setAllIntegrations,
+    setBrandId,
+    setCampaignId,
+    setDate,
+    setTags,
     setGlobalValue,
     setGlobalValueText,
     addGlobalValueMedia,
@@ -105,7 +115,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
+      brandId: state.brandId,
+      campaignId: state.campaignId,
+      date: state.date,
+      tags: state.tags,
       reset: state.reset,
+      setAllIntegrations: state.setAllIntegrations,
+      setBrandId: state.setBrandId,
+      setCampaignId: state.setCampaignId,
+      setDate: state.setDate,
+      setTags: state.setTags,
       setGlobalValue: state.setGlobalValue,
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
@@ -207,6 +226,11 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
 
       reset();
+      setAllIntegrations(integrations);
+      setBrandId(brandId);
+      setCampaignId(campaignId);
+      setDate(date);
+      setTags(tags);
       for (const post of posts) {
         const integration = integrations.find(
           (i) => i.id === post?.integration?.id
@@ -218,6 +242,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
       const values = (posts[0]?.value || []).map((v: any) => ({
         id: makeId(10),
+        key: makeId(10),
         content:
           (v.content || '').indexOf('<p>') > -1
             ? v.content
@@ -226,24 +251,29 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                 .map((line: string) => `<p>${line}</p>`)
                 .join(''),
         delay: v.delay || 0,
-        media: (v.image || v.media || []).map((m: any) => ({
-          id: m.id,
-          path: m.path,
-          thumbnail: m.thumbnail,
-        })),
+        media: (v.image || v.media || []).map(serializeComposerMedia),
       }));
 
       setGlobalValue(
         values.length
           ? values
-          : [{ content: '', id: makeId(10), delay: 0, media: [] }]
+          : [{ content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] }]
       );
       setCurrent('global');
       onClose();
     },
     [
       integrations,
+      brandId,
+      campaignId,
+      date,
+      tags,
       reset,
+      setAllIntegrations,
+      setBrandId,
+      setCampaignId,
+      setDate,
+      setTags,
       addOrRemoveSelectedIntegration,
       setGlobalValue,
       setCurrent,
@@ -254,7 +284,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   const insertSignature = useCallback(
     (sig: SignatureItem) => {
       if (!useLaunchStore.getState().global.length) {
-        setGlobalValue([{ content: '', id: makeId(10), delay: 0, media: [] }]);
+        setGlobalValue([
+          { content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] },
+        ]);
       }
       const current = useLaunchStore.getState().global[0];
       const prefix = current?.content ? '\n\n' : '';
@@ -325,7 +357,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
         activeKey={tab}
         onSelect={(key) => setTab(key as typeof tab)}
         ariaLabel={t('more_tabs', 'More tabs')}
-        listAriaLabel={t('library', 'Library')}
+        listAriaLabel={t('templates_and_drafts', 'Templates & drafts')}
         className="mb-[16px]"
       />
 
@@ -416,7 +448,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                         {draft.integration?.name || t('no_channel', 'No channel')}
                       </span>
                       <span className="text-[12px] text-newTableText">
-                        · {dayjs(draft.publishDate).format('MMM D, YYYY')}
+                        · {draft.publishDate
+                          ? dayjs(draft.publishDate).format('MMM D, YYYY')
+                          : t('no_date', 'No date')}
                       </span>
                     </div>
                   </div>

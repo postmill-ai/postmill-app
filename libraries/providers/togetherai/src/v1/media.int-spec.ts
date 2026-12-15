@@ -58,6 +58,19 @@ describe('togetherai media adapter (sync image + async video)', () => {
     expect(out.image).toBe('https://cdn.together/img.png');
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ data: [{ url: 'https://cdn.together/img.png' }] }));
+    const adapter: any = togetheraiMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'tg-key',
+        model: 'black-forest-labs/FLUX.1-schnell',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('Together AI does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('rejects a missing key, a video without a model, and unsupported avatar generation', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = togetheraiMediaModule.create(ctx as any);

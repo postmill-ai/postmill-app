@@ -68,6 +68,7 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   artifact_invalid: t('sell_error_artifact_invalid', 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.'),
   submission_expired: t('sell_error_submission_expired', 'The submission expired before the store confirmed an outcome. Reconcile it in the selling dashboard before creating another one.'),
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
+  handler_unavailable: t('sell_error_handler_unavailable', 'The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.'),
 } as Record<string, string>)[errorCode || ''];
 
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
@@ -90,7 +91,7 @@ const Preview = ({ src, name, outputs, mode }: { src?: string; name: string; out
     </div>
     <div className="border-t border-studioBorder/50 pt-[16px] mobile:border-t-0 mobile:pt-0 mobile:min-w-0">
       <div className="text-[17px] font-[650] leading-[1.35] text-textColor break-words">{name}</div>
-      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {outputs === 1 ? t('sell_format_one', 'format') : t('sell_format_other', 'formats')}</div>
+      <div className="mt-[6px] text-[12px] text-newTableText">{mode === 'video' ? t('sell_mode_video', 'Video design') : t('sell_mode_image', 'Image design')} · {outputs} {t('sell_format', outputs === 1 ? 'format' : 'formats', { count: outputs })}</div>
     </div>
   </aside>
   );
@@ -101,14 +102,18 @@ export const ResultView = ({
   onClose,
   onNew,
   onRetry,
+  onResume,
   retrying = false,
+  resuming = false,
   actionError = '',
 }: {
   submission: SellDesignSubmission;
   onClose: () => void;
   onNew: () => void;
   onRetry: () => void;
+  onResume?: () => void;
   retrying?: boolean;
+  resuming?: boolean;
   actionError?: string;
 }) => {
   const t = useT();
@@ -141,6 +146,7 @@ export const ResultView = ({
       <div className="mt-[24px] flex flex-wrap gap-[10px]">
         {status === 'live' && <a href={liveUrl} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] bg-btnPrimary px-[18px] text-[13px] text-white">{t('sell_view_live', 'View live listing')}</a>}
         <a href={selling} target="_blank" rel="noreferrer" className="inline-flex h-[40px] items-center rounded-[8px] border border-newTableBorder bg-btnSimple px-[18px] text-[13px] text-btnText">{t('sell_view_selling', 'View selling dashboard')}</a>
+        {status === 'failed' && submission.errorCode === 'handler_unavailable' && onResume && <Button loading={resuming} onClick={onResume}>{t('sell_resume', 'Resume submission')}</Button>}
         {NEW_ATTEMPT_STATUSES.has(status) && <Button onClick={onNew}>{status === 'needs_reconciliation' ? t('sell_new_attempt_anyway', 'Start a new submission anyway') : ['suspended', 'delisted', 'deleted'].includes(status) ? t('sell_new_version', 'Submit a new version') : t('sell_new_attempt', 'Start a new submission')}</Button>}
         {status === 'needs_reconciliation' && <Button secondary loading={retrying} onClick={onRetry}>{t('sell_refresh_status', 'Refresh status')}</Button>}
         <Button secondary onClick={onClose}>{t('sell_back_design', 'Back to design')}</Button>
@@ -419,7 +425,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               <h2 className="mt-[10px] text-[25px] font-[700] tracking-[-0.02em] text-textColor">
                 {submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
               </h2>
-              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', 'You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.')}</p>
+              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', "You can close this window. The submission continues on the server, and we'll notify you when it is accepted by the store or fails.")}</p>
               <div className="mt-[22px] flex flex-col gap-[10px]">
                 {renders.map((render, index) => (
                   <div key={render.outputId} className="flex items-center justify-between gap-[12px] border-b border-newTableBorder pb-[8px] text-[12px]"><span className="text-textColor">{outputName(render.outputId, index)}</span><span className="text-newTableText">{renderStatusLabel(render.status, t)}</span></div>
@@ -446,7 +452,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               </div>
             </div>
           )}
-          {screen === 'result' && submission && <ResultView submission={submission} onClose={onClose} onNew={resetNew} onRetry={refreshStatus} retrying={actionPending === 'status'} actionError={actionError || (polledSubmission.error ? t('sell_status_retry_error', 'The latest status could not be loaded. Check the connection and try again.') : '')} />}
+          {screen === 'result' && submission && <ResultView submission={submission} onClose={onClose} onNew={resetNew} onRetry={refreshStatus} onResume={resume} resuming={actionPending === 'resume'} retrying={actionPending === 'status'} actionError={actionError || (polledSubmission.error ? t('sell_status_retry_error', 'The latest status could not be loaded. Check the connection and try again.') : '')} />}
         </div>
       </main>
     </div>

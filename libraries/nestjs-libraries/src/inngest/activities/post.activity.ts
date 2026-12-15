@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { Integration, Post, State } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -18,17 +20,16 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
-import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
-import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
-import { VpnDispatcherService } from '@postmill-ai/nestjs-libraries/vpn/vpn-dispatcher.service';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { v4 as uuidv4 } from 'uuid';
 import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governance/circuit-breaker.service';
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import type { Dispatcher } from 'undici';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import dayjs from 'dayjs';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
@@ -45,7 +46,6 @@ function slimPost(post: any) {
     title,
     parentPostId,
     deletedAt,
-    createdAt,
     updatedAt,
     comments,
     errors,
@@ -78,15 +78,14 @@ export class PostActivity {
 
   constructor(
     private _postService: PostsService,
+    private _organizationService: OrganizationService,
     private _notificationService: NotificationService,
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
     private _webhookService: WebhooksService,
     private _subscriptionService: SubscriptionService,
-    private _orgProviderConfigService: OrgProviderConfigService,
-    private _orgVpnConfigService: OrgVpnConfigService,
-    private _vpnDispatcherService: VpnDispatcherService,
+    private _channelEgressService: ChannelEgressService,
     // layering: sanctioned leaf-read — UTM append only needs the campaign's
     // utmEnabled flag; CampaignsService depends on PostsService, so routing up
     // through the service layer would create a NestJS dependency-injection cycle.
@@ -103,43 +102,102 @@ export class PostActivity {
     return this._postsRepository.claimForPublish(id, orgId);
   }
 
+  async claimForRepeat(
+    id: string,
+    orgId: string,
+    repeatGeneration: number,
+    occurrenceDate: Date
+  ) {
+    return this._postsRepository.claimForRepeat(
+      id,
+      orgId,
+      repeatGeneration,
+      occurrenceDate
+    );
+  }
+
+  async isOrganizationPaused(orgId: string) {
+    const organization = await this._organizationService.getPauseState(orgId);
+    return !!organization?.pausedAt;
+  }
+
   // Resolve the per-channel VPN proxy dispatcher (or undefined) for a publish.
   // Non-fatal: any resolution failure falls back to direct egress so a VPN
   // misconfig never blocks a post.
-  private async _resolveVpnDispatcher(
-    integration: Integration
-  ): Promise<Dispatcher | undefined> {
-    try {
-      const selection = await this._orgProviderConfigService.getVpnSelectionForIntegration(
-        integration.organizationId,
-        integration.providerConfigId,
-        integration.providerIdentifier
-      );
-      if (!selection) return undefined;
-
-      const resolved = await this._orgVpnConfigService.resolveProxyForChannel(
-        integration.organizationId,
-        selection.identifier,
-        selection.regionId,
-        selection.vpnVersion
-      );
-      if (!resolved) return undefined;
-
-      return this._vpnDispatcherService.get(
-        integration.organizationId,
-        selection.identifier,
-        resolved
-      );
-    } catch (err) {
-      this.logger.warn(
-        `VPN dispatcher resolution failed for integration ${integration.id}: ${(err as Error)?.message}`
-      );
-      return undefined;
-    }
+  private async _resolveVpnDispatcher(integration: Integration) {
+    return this._channelEgressService.resolve(integration);
   }
 
   async getIntegrationById(orgId: string, id: string) {
     return this._integrationService.getIntegrationById(orgId, id);
+  }
+
+  async importPublishedPosts(payload: {
+    integrationId: string;
+    organizationId: string;
+  }): Promise<{ fetched: number; inserted: number; skipped: number }> {
+    const empty = { fetched: 0, inserted: 0, skipped: 0 };
+    const integration = await this._integrationService.getIntegrationById(
+      payload.organizationId,
+      payload.integrationId
+    );
+    if (!integration || integration.type !== 'social') return empty;
+
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined
+    );
+    if (!provider?.listPublishedPosts) return empty;
+
+    try {
+      const vpnDispatcher = await this._resolveVpnDispatcher(integration);
+      return await runWithVpnDispatcher(vpnDispatcher, async () => {
+        let token = integration.token;
+        if (
+          integration.tokenExpiration &&
+          dayjs(integration.tokenExpiration).isBefore(dayjs())
+        ) {
+          const refreshed = await this._refreshIntegrationService.refresh(integration);
+          if (!refreshed) return empty;
+          token = refreshed.accessToken;
+          if (provider.refreshWait) await timer(10000);
+        }
+
+        const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
+          integration,
+          await this._integrationManager.requireClientInformation(
+            integration.providerIdentifier,
+            integration.organizationId,
+            integration.providerConfigId
+          ).catch(() => undefined)
+        );
+        const posts = await provider.listPublishedPosts(
+          integration.internalId,
+          token,
+          dayjs().subtract(30, 'day').toDate(),
+          50,
+          integration,
+          clientInformation
+        );
+        const result = await this._postsRepository.importPublishedPosts(
+          integration.organizationId,
+          integration.id,
+          integration.providerIdentifier,
+          posts
+        );
+        return { fetched: posts.length, ...result };
+      });
+    } catch (err) {
+      this.logger.error(
+        `PostActivity: published-post import failed for integration ${integration.id}:`,
+        {
+          integrationId: integration.id,
+          providerId: integration.providerIdentifier,
+          error: (err as Error)?.message,
+        }
+      );
+      return empty;
+    }
   }
 
   // 2.5: the integration carried in step state has been slimmed of its decrypted
@@ -362,15 +420,42 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      lastPostId,
-      integration.token,
-      commentPayload,
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        lastPostId,
+        integration.token,
+        commentPayload,
+        integration,
+        clientInformation
+      )
     );
+  }
+
+  async postThreadFinisher(
+    postId: string,
+    lastPostId: string | undefined,
+    integration: Integration,
+    post: Post
+  ) {
+    const settings = JSON.parse(post.settings || '{}');
+    if (
+      !['x', 'threads', 'bluesky'].includes(integration.providerIdentifier) ||
+      !settings.active_thread_finisher ||
+      typeof settings.thread_finisher !== 'string' ||
+      !settings.thread_finisher.trim()
+    ) {
+      return [];
+    }
+
+    return this.postComment(postId, lastPostId, integration, [
+      {
+        ...post,
+        content: settings.thread_finisher,
+        image: '[]',
+      },
+    ]);
   }
 
   async postFirstComment(
@@ -394,31 +479,33 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      undefined,
-      integration.token,
-      [
-        {
-          id: makeId(10),
-          message: stripHtmlValidation(
-            getIntegration.editor,
-            firstComment,
-            true,
-            false,
-            !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-            getIntegration.mentionFormat
-          ),
-          // Providers whose comments need the original post's targeting (e.g.
-          // Discord's settings.channel for the thread's parent channel) must
-          // see it — an empty settings object 404s the thread creation.
-          settings: originalSettings || {},
-          media: [],
-        },
-      ],
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        undefined,
+        integration.token,
+        [
+          {
+            id: makeId(10),
+            message: stripHtmlValidation(
+              getIntegration.editor,
+              firstComment,
+              true,
+              false,
+              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+              getIntegration.mentionFormat
+            ),
+            // Providers whose comments need the original post's targeting (e.g.
+            // Discord's settings.channel for the thread's parent channel) must
+            // see it — an empty settings object 404s the thread creation.
+            settings: originalSettings || {},
+            media: [],
+          },
+        ],
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -559,21 +646,37 @@ export class PostActivity {
       this._socialBreaker.recordSuccess(breakerKey);
     } catch (err) {
       // Only count infra-class failures (timeouts, 5xx, network) toward the breaker.
-      // A BadBodyError is a permanent per-post content/4xx rejection (NonRetriableError) —
-      // it does NOT mean the provider is down, so a batch of legitimately-bad posts must
-      // not open the breaker and delay this org's good posts. Leave the breaker untouched.
-      if (!(err instanceof BadBodyError)) {
+      // BadBodyError is a permanent per-post content/4xx rejection and
+      // RefreshTokenError is a channel-level auth failure — neither says the
+      // provider is down. Counting them would let one revoked token (or a batch
+      // of legitimately-bad posts) open the provider×org breaker and fast-fail
+      // every other healthy channel of that provider in the org.
+      if (
+        !(err instanceof BadBodyError) &&
+        !(err instanceof RefreshTokenError)
+      ) {
         this._socialBreaker.recordFailure(breakerKey);
       }
       throw err;
     }
 
+    // KAN-912: the provider has already accepted the post, so nothing here may
+    // fail the step — a retry would publish it again. The streak event is
+    // best-effort; a failed send must not surface as a publish failure.
     if (isInngestEnabled()) {
-      await inngest.send({
-        name: 'streak/start',
-        data: { organizationId: integration.organizationId },
-        id: `streak_${integration.organizationId}`,
-      });
+      try {
+        await inngest.send({
+          name: 'streak/start',
+          data: { organizationId: integration.organizationId },
+          id: `streak_${integration.organizationId}`,
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
     } else {
       this.logger.debug(
         `Inngest disabled; skipping streak/start for org ${integration.organizationId}`
@@ -710,6 +813,9 @@ export class PostActivity {
 
     const post = await this._postService.getPostByForWebhookId(postId, orgId);
     const root = Array.isArray(post) ? post[0] : post;
+    // Multi-destination posts store a comma-joined releaseURL; keep `url` a
+    // usable single URL and expose every permalink in `urls`.
+    const releaseUrls = splitReleaseUrls(root?.releaseURL);
 
     // D4: stable, documented minimal subset — never ship the raw Prisma row.
     const envelope = {
@@ -721,7 +827,8 @@ export class PostActivity {
         providerIdentifier: root?.integration?.providerIdentifier ?? null,
         integrationName: root?.integration?.name ?? null,
         content: root?.content ?? null,
-        url: root?.releaseURL ?? null,
+        url: releaseUrls[0] ?? null,
+        urls: releaseUrls,
         state: root?.state ?? null,
         publishDate: root?.publishDate
           ? new Date(root.publishDate).toISOString()
@@ -829,9 +936,8 @@ export class PostActivity {
     );
 
     try {
-      const refresh = await this._refreshIntegrationService.refresh(
-        integration,
-        cause
+      const refresh = await this._channelEgressService.run(integration, () =>
+        this._refreshIntegrationService.refresh(integration, cause)
       );
       if (!refresh) {
         return false;

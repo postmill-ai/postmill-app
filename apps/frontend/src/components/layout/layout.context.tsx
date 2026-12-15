@@ -3,9 +3,11 @@
 import { ReactNode, useCallback } from 'react';
 import { SWRConfig } from 'swr';
 import { FetchWrapperComponent } from '@postmill-ai/helpers/utils/custom.fetch';
+import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { signOutUrl } from '@postmill-ai/frontend/lib/return-url';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -26,7 +28,10 @@ export function setClientCookie(cname: string, cvalue: string, exdays: number) {
     return;
   }
   if (cname === 'auth') {
-    window.location.href = '/auth/logout';
+    window.location.href = signOutUrl(
+      window.location.pathname,
+      window.location.search
+    );
     return;
   }
   const d = new Date();
@@ -43,6 +48,18 @@ export const setCookie = setClientCookie;
 const RATE_LIMIT_TOAST_WINDOW_MS = 15000;
 let lastRateLimitToastAt = 0;
 
+// The public post preview (/p/<id>) and the provider bridge opt out of the
+// global response handlers below (logout, billing, trial, rate limit, auth
+// completion). Match the route, not the full URL: `/auth?returnUrl=<…/p/<id>>`
+// is the auth page and must still process the `reload` header, or signing in
+// from a preview leaves the page stuck on its loading state.
+function isResponseHandlingExempt(pathname: string): boolean {
+  return (
+    /^\/p\/[^/]+(?:\/|$)/.test(pathname) ||
+    pathname.startsWith('/provider/')
+  );
+}
+
 function LayoutContextInner(params: { children: ReactNode }) {
   const returnUrl = useReturnUrl();
   // useReturnUrl returns a fresh object per render, but its getAndClear member is a
@@ -55,8 +72,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
     async (url: string, options: RequestInit, response: Response) => {
       if (
         typeof window !== 'undefined' &&
-        (window.location.href.includes('/p/') ||
-          window.location.pathname.startsWith('/provider/'))
+        isResponseHandlingExempt(window.location.pathname)
       ) {
         return true;
       }
@@ -65,7 +81,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
       if (logout && !isSecured) {
         setClientCookie('showorg', '', -10);
         setClientCookie('impersonate', '', -10);
-        window.location.href = '/auth/logout';
+        window.location.href = signOutUrl(
+          window.location.pathname,
+          window.location.search
+        );
         return true;
       }
       const authAction = response?.headers?.get('onboarding')
@@ -108,7 +127,13 @@ function LayoutContextInner(params: { children: ReactNode }) {
           setClientCookie('showorg', '', -10);
           setClientCookie('impersonate', '', -10);
         }
-        window.location.href = '/auth/logout';
+        // Session expired or was revoked: remember the page that made the
+        // failing request so sign-in can resume it (the proxy forwards this
+        // return URL to /auth/login).
+        window.location.href = signOutUrl(
+          window.location.pathname,
+          window.location.search
+        );
       }
       if (response.status === 406) {
         if (
@@ -129,7 +154,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
       }
 
       if (response.status === 402) {
-        const paymentMessage = (await response.json()).message;
+        if ((options as FetchRequestInit).suppressPaymentDialog) {
+          return true;
+        }
+        const paymentMessage = (await response.clone().json()).message;
         if (
           await deleteDialog(
             t('payment_required_message', '{{message}}', {
@@ -149,6 +177,17 @@ function LayoutContextInner(params: { children: ReactNode }) {
       // silently render an error/empty state — and never navigate: a 429 on a
       // background poll is not a reason to move someone off the page they're on.
       if (response.status === 429) {
+        if ((options as FetchRequestInit).suppressRateLimitToast) {
+          return true;
+        }
+        // An exhausted AI budget is a 429 too, but it is an org-state answer
+        // with its own message — not throttling. The component renders it.
+        const budgetExceeded = await response
+          .clone()
+          .json()
+          .then((body: any) => body?.error === 'BudgetExceeded')
+          .catch(() => false);
+        if (budgetExceeded) return true;
         const now = Date.now();
         if (now - lastRateLimitToastAt > RATE_LIMIT_TOAST_WINDOW_MS) {
           lastRateLimitToastAt = now;

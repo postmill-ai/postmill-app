@@ -20,12 +20,14 @@ export interface CapabilityBadgesProps {
   meta: Record<string, CapabilityMeta>;
   /** Optional leading badge(s), e.g. the AI "Hub" pill. */
   leading?: React.ReactNode;
+  translationPrefix?: string;
 }
 
 export const CapabilityBadges: React.FC<CapabilityBadgesProps> = ({
   keys,
   meta,
   leading,
+  translationPrefix = 'provider_capability_',
 }) => {
   const t = useT();
   if (!leading && (!keys || keys.length === 0)) return null;
@@ -42,7 +44,7 @@ export const CapabilityBadges: React.FC<CapabilityBadgesProps> = ({
             }`}
           >
             {m?.label
-              ? t('provider_capability_' + key, m.label)
+              ? t(translationPrefix + key, m.label)
               : titleCase(key)}
           </span>
         );

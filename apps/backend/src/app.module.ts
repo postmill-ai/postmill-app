@@ -16,6 +16,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { AgentModule } from '@postmill-ai/nestjs-libraries/agent/agent.module';
 import { SentryModule } from '@sentry/nestjs/setup';
 import { PROVIDER_NOT_CONFIGURED_FILTER } from '@postmill-ai/nestjs-libraries/integrations/provider-not-configured.filter';
+import { TOOL_CALL_ERROR_FILTER } from '@postmill-ai/nestjs-libraries/integrations/tool-call-error.filter';
 import { SHORT_LINK_PROVIDER_FILTER } from '@postmill-ai/nestjs-libraries/short-linking/short-link-provider.filter';
 import { ChatModule } from '@postmill-ai/nestjs-libraries/chat/chat.module';
 import { InngestModule } from '@postmill-ai/nestjs-libraries/inngest/inngest.module';
@@ -93,6 +94,7 @@ const scheduleModule = featureFlags.isEnabled('cron')
       useClass: SentryReportFilter,
     },
     PROVIDER_NOT_CONFIGURED_FILTER,
+    TOOL_CALL_ERROR_FILTER,
     PAYMENTS_UNSUPPORTED_FILTER,
     SHORT_LINK_PROVIDER_FILTER,
     ProvidersBootstrap,

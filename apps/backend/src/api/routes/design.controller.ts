@@ -66,6 +66,7 @@ import {
   UpdateTemplateFolderDto,
 } from '@postmill-ai/nestjs-libraries/dtos/design/template-folder.dto';
 import { ValidateDocDto } from '@postmill-ai/nestjs-libraries/dtos/design/validate-doc.dto';
+import { GetFilesByIdsQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { ApplyOpsDto } from '@postmill-ai/nestjs-libraries/dtos/design/apply-ops.dto';
 import { RenderProgressDto } from '@postmill-ai/nestjs-libraries/dtos/design/render-progress.dto';
 import { reportRenderProgress, renderPayloadKey } from '@postmill-ai/nestjs-libraries/media/design-render/render-progress';
@@ -80,7 +81,10 @@ import {
   DESIGN_IMPORT_MAX_BYTES,
   DesignImportValidationPipe,
 } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
 import type { Response } from 'express';
+import { Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import * as fs from 'fs';
 import { diskStorage } from 'multer';
 import { tmpdir } from 'os';
@@ -107,6 +111,14 @@ const galleryLimit = (value?: string, fallback = 24) => {
 const galleryQuery = (value?: string) => value?.trim().slice(0, 200) || undefined;
 const gallerySort = (value?: string): DesignerGallerySort | undefined =>
   value === 'newest' || value === 'name' || value === 'recent' ? value : undefined;
+const previewOutputIndex = (value?: string) => {
+  if (value === undefined) return 0;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new BadRequestException('Invalid template output index');
+  }
+  return parsed;
+};
 
 @ApiTags('Design')
 @Controller('/media/designs')
@@ -174,6 +186,28 @@ export class DesignController {
     return batch;
   }
 
+  @Get('/exported-formats')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  async getExportedFormatsBatch(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: GetFilesByIdsQueryDto,
+  ) {
+    const ids = [...new Set((query.ids || '').split(',').map((id) => id.trim()).filter(Boolean))];
+    if (ids.length > 100) throw new BadRequestException('At most 100 file ids may be requested');
+    return { results: await this._designService.getExportedFormatsBatch(org.id, ids) };
+  }
+
+  @Get('/exported-formats/:fileId')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  getExportedFormats(
+    @GetOrgFromRequest() org: Organization,
+    @Param('fileId') fileId: string,
+  ) {
+    return this._designService.getExportedFormats(org.id, fileId);
+  }
+
   @Get('/:id')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
   @RequirePermission('media', 'read')
@@ -229,7 +263,7 @@ export class DesignController {
   @UseInterceptors(FileInterceptor('file', {
     storage: diskStorage({ destination: TMP_UPLOAD_DIR }),
     limits: { fileSize: DESIGN_IMPORT_MAX_BYTES },
-  }))
+  }), TempUploadCleanupInterceptor)
   async import(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -779,6 +813,27 @@ export class DesignTemplateController {
     );
   }
 
+  @Get('/:id/preview')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  @ApiQuery({ name: 'outputIndex', required: false, schema: { type: 'integer', minimum: 0, default: 0 } })
+  @ApiOkResponse({ content: { 'image/png': { schema: { type: 'string', format: 'binary' } } } })
+  async preview(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Res() res: Response,
+    @Query('outputIndex') outputIndex?: string,
+  ): Promise<void> {
+    const png = await this._designService.renderTemplatePreview(
+      org.id,
+      id,
+      previewOutputIndex(outputIndex),
+    );
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.end(png);
+  }
+
   @Get('/:id')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
   @RequirePermission('media', 'read')
@@ -927,21 +982,23 @@ export class DesignerProxyController {
         res.setHeader('Content-Length', contentLength);
       }
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      const reader = upstream.body?.getReader();
-      if (reader) {
-        const pump = async () => {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) {
-              if (!res) return;
-              res.end();
+      if (upstream.body) {
+        let streamedBytes = 0;
+        const limiter = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            streamedBytes += chunk.length;
+            if (streamedBytes > maxSize) {
+              callback(new Error('Image too large'));
               return;
             }
-            if (!res) return;
-            res.write(value);
-          }
-        };
-        pump().catch(() => { if (res) res.end(); });
+            callback(null, chunk);
+          },
+        });
+        try {
+          await pipeline(Readable.fromWeb(upstream.body as any), limiter, res);
+        } catch {
+          if (!res.destroyed) res.destroy();
+        }
       } else {
         res.end();
       }

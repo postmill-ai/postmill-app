@@ -10,10 +10,11 @@ import SafeImage from '@postmill-ai/react/helpers/safe.image';
 export const PlatformAvatar: FC<{
   picture?: string | null;
   identifier?: string | null;
+  providerName?: string | null;
   size?: number;
   selected?: boolean;
   alt?: string;
-}> = ({ picture, identifier, size = 42, selected = false, alt }) => {
+}> = ({ picture, identifier, providerName, size = 42, selected = false, alt }) => {
   return (
     <div
       className={clsx(
@@ -29,7 +30,7 @@ export const PlatformAvatar: FC<{
           selected ? 'border-[#000]' : 'border-transparent'
         )}
         style={{ minWidth: size, minHeight: size, width: size, height: size }}
-        alt={alt || identifier || ''}
+        alt={alt || providerName || identifier || ''}
         width={size}
         height={size}
       />
@@ -45,7 +46,7 @@ export const PlatformAvatar: FC<{
         <SafeImage
           src={`/icons/platforms/${identifier}.png`}
           className="rounded-[4px] absolute z-10 bottom-0 inset-e-[-5px] min-w-[16px] min-h-[16px]"
-          alt={identifier}
+          alt={providerName || identifier}
           width={16}
           height={16}
         />

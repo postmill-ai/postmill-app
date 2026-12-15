@@ -7,7 +7,6 @@ import dayjs from 'dayjs';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
 import {
   DataTable,
@@ -17,9 +16,7 @@ import {
 import { PlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
 import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { useCampaignDrafts } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
-import { Composer } from '@postmill-ai/frontend/components/composer/composer';
-import { CloseModalButton } from '@postmill-ai/frontend/components/shared/close-modal-button';
-import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const ListIcon = (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -53,15 +50,18 @@ const stripHtml = (html?: string) => {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 };
 
-export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }> = ({
-  campaignId,
-  onMutate,
-}) => {
+export const PlanningWorkspace: FC<{
+  campaignId: string;
+  onMutate: () => void;
+  embedded?: boolean;
+  approvalFilter?: 'all' | 'pending';
+}> = ({ campaignId, onMutate, embedded = false, approvalFilter = 'all' }) => {
   const t = useT();
   const fetch = useFetch();
   const toast = useToaster();
-  const modals = useModals();
   const router = useRouter();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const { data, error, mutate } = useCampaignDrafts(campaignId);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -83,19 +83,34 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
   const [viewOverride, setViewOverride] = useState<'list' | 'card' | null>(null);
   const view = viewOverride ?? (isMobile ? 'card' : 'list');
 
-  const groups = useMemo(() => Object.entries(data || {}), [data]);
+  const groups = useMemo(
+    () =>
+      Object.entries(data || {})
+        .map(([group, posts]) => [
+          group,
+          approvalFilter === 'pending'
+            ? posts.filter((post) => (post.approvalStatus || 'pending') === 'pending')
+            : posts,
+        ] as [string, DraftPost[]])
+        .filter(([, posts]) => posts.length > 0),
+    [data, approvalFilter]
+  );
   const flatPosts = useMemo(
     () => groups.flatMap(([, posts]) => posts) as DraftPost[],
     [groups]
   );
 
-  useEffect(() => {
-    // Drop stale selections when drafts reload.
-    setSelectedIds((prev) => prev.filter((id) => flatPosts.some((p) => p.id === id)));
-  }, [flatPosts]);
+  const validSelectedIds = useMemo(
+    () =>
+      canUpdate
+        ? selectedIds.filter((id) => flatPosts.some((post) => post.id === id))
+        : [],
+    [canUpdate, selectedIds, flatPosts]
+  );
 
   const handleApprove = useCallback(
     async (postId: string) => {
+      if (!canUpdate) return;
       const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/approve`, {
         method: 'POST',
       });
@@ -107,11 +122,12 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
       mutate();
       onMutate();
     },
-    [campaignId, fetch, mutate, onMutate, t, toast]
+    [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]
   );
 
   const handleReject = useCallback(
     async (postId: string) => {
+      if (!canUpdate) return;
       const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/reject`, {
         method: 'POST',
       });
@@ -123,11 +139,11 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
       mutate();
       onMutate();
     },
-    [campaignId, fetch, mutate, onMutate, t, toast]
+    [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]
   );
 
   const runPromote = useCallback(async (postIds: string[]) => {
-    if (!postIds.length) return;
+    if (!canUpdate || !postIds.length) return;
     setPromoting(true);
     const res = await fetch(`/campaigns/${campaignId}/promote`, {
       method: 'POST',
@@ -159,54 +175,9 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     setSelectedIds((prev) => prev.filter((id) => !postIds.includes(id)));
     mutate();
     onMutate();
-  }, [campaignId, fetch, mutate, onMutate, t, toast]);
+  }, [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]);
 
-  const handlePromote = useCallback(() => runPromote(selectedIds), [runPromote, selectedIds]);
-
-  const openNewDraft = useCallback(async () => {
-    const listRes = await fetch('/integrations/list');
-    if (!listRes.ok) {
-      toast.show(t('failed_load_integrations', 'Failed to load channels'), 'warning');
-      return;
-    }
-    const { integrations } = await listRes.json();
-    if (!integrations?.length) {
-      toast.show(t('no_integrations', 'No channels available'), 'warning');
-      return;
-    }
-
-    useLaunchStore.getState().setCampaignId(campaignId);
-    const dayjs = (await import('dayjs')).default;
-
-    const close = () => {
-      useLaunchStore.getState().setCampaignId(null);
-      modals.closeAll();
-    };
-    modals.openModal({
-      fullScreen: true,
-      removeLayout: true,
-      size: '100%',
-      height: '100%',
-      withCloseButton: false,
-      children: (
-        <div className="relative w-full h-full">
-          <CloseModalButton onClick={close} />
-          <Composer
-            date={dayjs()}
-            integrations={integrations}
-            allIntegrations={integrations}
-            mutate={() => {
-              mutate();
-              onMutate();
-            }}
-            reopenModal={() => {}}
-            customClose={close}
-            padding="p-0"
-          />
-        </div>
-      ),
-    });
-  }, [campaignId, fetch, modals, mutate, onMutate, t, toast]);
+  const handlePromote = useCallback(() => runPromote(validSelectedIds), [runPromote, validSelectedIds]);
 
   const blockedMessages = useMemo(() => {
     return blockedResults.map((r) => {
@@ -225,17 +196,19 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     });
   }, [blockedResults, flatPosts, t]);
 
-  const toggleSelect = (id: string) =>
+  const toggleSelect = (id: string) => {
+    if (!canUpdate) return;
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+  };
 
   // Bulk action shown when drafts are selected. Rendered inline in the header on
   // desktop and on its own row on mobile. (Open-in-composer is per-draft only —
   // it lives in each row/card's kebab, since it can't act on a multi-selection.)
   const renderSelectionActions = () => (
     <Button type="button" onClick={handlePromote} loading={promoting}>
-      {t('promote_selected', 'Promote {{count}}', { count: selectedIds.length })}
+      {t('promote_selected', 'Promote {{count}}', { count: validSelectedIds.length })}
     </Button>
   );
 
@@ -297,13 +270,15 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
       });
     }
     const approvalItems: KebabMenuItem[] = [];
-    if (status !== 'approved') {
-      approvalItems.push({ label: t('approve', 'Approve'), onClick: () => handleApprove(post.id) });
+    if (canUpdate) {
+      if (status !== 'approved') {
+        approvalItems.push({ label: t('approve', 'Approve'), onClick: () => handleApprove(post.id) });
+      }
+      if (status !== 'rejected') {
+        approvalItems.push({ label: t('reject', 'Reject'), onClick: () => handleReject(post.id), danger: true });
+      }
+      approvalItems.push({ label: t('promote', 'Promote'), onClick: () => runPromote([post.id]) });
     }
-    if (status !== 'rejected') {
-      approvalItems.push({ label: t('reject', 'Reject'), onClick: () => handleReject(post.id), danger: true });
-    }
-    approvalItems.push({ label: t('promote', 'Promote'), onClick: () => runPromote([post.id]) });
     if (items.length && approvalItems.length) items.push({ divider: true });
     items.push(...approvalItems);
     if (!items.length) return null;
@@ -313,7 +288,7 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
   const renderCards = (posts: DraftPost[]) => (
     <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-[12px]">
       {posts.map((post) => {
-        const selected = selectedIds.includes(post.id);
+        const selected = canUpdate && validSelectedIds.includes(post.id);
         return (
           <div
             key={post.id}
@@ -324,12 +299,14 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
           >
             <div className="flex items-center justify-between gap-[8px]">
               <label className="flex items-center gap-[8px] min-w-0 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={selected}
-                  onChange={() => toggleSelect(post.id)}
-                  className="shrink-0 accent-btnPrimary w-[15px] h-[15px]"
-                />
+                {canUpdate && (
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggleSelect(post.id)}
+                    className="shrink-0 accent-btnPrimary w-[15px] h-[15px]"
+                  />
+                )}
                 {post.integration ? (
                   <>
                     <PlatformAvatar
@@ -368,8 +345,10 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     const groupIds = posts.map((p) => p.id);
     const handleGroupSelectionChange = (ids: string[]) => {
       setSelectedIds((prev) => [
-        ...prev.filter((id) => !groupIds.includes(id)),
-        ...ids,
+        ...new Set([
+          ...prev.filter((id) => !groupIds.includes(id)),
+          ...ids,
+        ]),
       ]);
     };
 
@@ -425,15 +404,10 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
         ]}
         data={posts}
         keyExtractor={(post) => post.id}
-        selectedIds={selectedIds}
-        onSelectionChange={handleGroupSelectionChange}
+        selectedIds={validSelectedIds}
+        onSelectionChange={canUpdate ? handleGroupSelectionChange : undefined}
         emptyState={{
           title: t('no_drafts_in_group', 'No drafts in {{group}}', { group }),
-          action: (
-            <Button type="button" onClick={openNewDraft}>
-              {t('new_draft', 'New Draft')}
-            </Button>
-          ),
         }}
       />
     );
@@ -443,25 +417,26 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor flex flex-col gap-[16px]">
       <div className="flex items-center justify-between gap-[12px]">
         <h3 className="text-[16px] font-semibold text-textColor">
-          {t('planning_workspace', 'Planning Workspace')}
+          {embedded
+            ? approvalFilter === 'pending'
+              ? t('in_review', 'In review')
+              : t('post_drafts', 'Post Drafts')
+            : t('planning_workspace', 'Planning Workspace')}
         </h3>
         <div className="flex items-center gap-[8px]">
           {/* Desktop: selection actions inline. On mobile they move to their own
               row below (see the mobile bar), so they don't crowd the header. */}
-          {selectedIds.length > 0 && (
+          {canUpdate && validSelectedIds.length > 0 && (
             <div className="hidden lg:flex items-center gap-[8px]">
               {renderSelectionActions()}
             </div>
           )}
-          <Button type="button" onClick={openNewDraft}>
-            {t('new_draft', 'New Draft')}
-          </Button>
           {groups.length > 0 && viewToggle('flex')}
         </div>
       </div>
 
       {/* Mobile: selection actions on their own row, kept together. */}
-      {selectedIds.length > 0 && (
+      {canUpdate && validSelectedIds.length > 0 && (
         <div className="flex lg:hidden items-center gap-[8px] flex-wrap">
           {renderSelectionActions()}
         </div>
@@ -495,11 +470,10 @@ export const PlanningWorkspace: FC<{ campaignId: string; onMutate: () => void }>
       {!error && data && groups.length === 0 && (
         <div className="flex flex-col items-center gap-[12px] py-[32px]">
           <p className="text-[13px] text-newTableText">
-            {t('no_drafts', 'No drafts yet')}
+            {approvalFilter === 'pending'
+              ? t('no_drafts_in_review', 'No drafts are waiting for review.')
+              : t('no_drafts', 'No drafts yet')}
           </p>
-          <Button type="button" onClick={openNewDraft}>
-            {t('new_draft', 'New Draft')}
-          </Button>
         </div>
       )}
 

@@ -68,7 +68,7 @@ export const OrgBudgetCard: React.FC = () => {
   const toaster = useToaster();
   const permissions = usePermissions();
   const { mutate: mutateGlobal } = useSWRConfig();
-  const { data, isLoading, mutate } = useOrgAiBudget();
+  const { data, error, isValidating, mutate } = useOrgAiBudget();
   const [value, setValue] = useState<BudgetLimitsValue>(() => toFormValue(undefined));
   const [saving, setSaving] = useState(false);
 
@@ -81,6 +81,10 @@ export const OrgBudgetCard: React.FC = () => {
   const readOnly = permissions.isResolved && !permissions.hasPermission('settings', 'update');
 
   const handleSave = useCallback(async () => {
+    // Never write from an unloaded form: its initial value is all-empty, and
+    // persisting that would clear existing caps. The form only renders with
+    // real data, but keep the guard as a second line of defence.
+    if (!data) return;
     setSaving(true);
     try {
       const res = await fetch('/settings/ai/budget', {
@@ -100,7 +104,7 @@ export const OrgBudgetCard: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [fetch, value, mutate, mutateGlobal, toaster, t]);
+  }, [fetch, value, data, mutate, mutateGlobal, toaster, t]);
 
   return (
     <div
@@ -119,9 +123,22 @@ export const OrgBudgetCard: React.FC = () => {
         </div>
       </div>
 
-      {isLoading && !data ? (
+      {!data && !error ? (
         <div className="text-newTextColor/60 text-[14px]">{t('loading', 'Loading')}</div>
-      ) : (
+      ) : null}
+
+      {error && !data ? (
+        <div role="alert" className="flex flex-col items-start gap-[8px]">
+          <span className="text-[14px] text-dangerText">
+            {t('ai_org_budget_load_failed', 'Failed to load organization budget')}
+          </span>
+          <Button type="button" secondary loading={isValidating} onClick={() => void mutate()}>
+            {t('try_again', 'Try again')}
+          </Button>
+        </div>
+      ) : null}
+
+      {data ? (
         <>
           <BudgetLimitsFields
             value={value}
@@ -146,7 +163,7 @@ export const OrgBudgetCard: React.FC = () => {
             </Button>
           </div>
         </>
-      )}
+      ) : null}
     </div>
   );
 };

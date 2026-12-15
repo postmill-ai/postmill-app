@@ -58,7 +58,7 @@ Every optional feature is a **flag with a method behind it**:
 |---|---|---|
 | `portal` | `manageUrl` | "Manage billing" is hidden |
 | `proration` | `previewProration` | plan change quotes 0 |
-| `addons` | `upsertAddon`, `cancelAddon`, `listAddonQuantities` | add-on packs hidden |
+| `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` | add-on packs hidden |
 | `refunds` | `refund` | refunds return 400 |
 | `chargesHistory` | `listCharges` | invoice list empty |
 | `promoCodes` | `checkDiscount`, `applyDiscount` | no coupon offer |
@@ -66,6 +66,12 @@ Every optional feature is a **flag with a method behind it**:
 | `cardCheck` | `verifyPaymentMethod` | no authorise-and-void on trial start |
 | `planChange` | `changePlan` | plan switches return 400 |
 | `periodEndCancel` | semantics of `setCancelAtPeriodEnd` | see below |
+
+`verifyPaymentMethod` must return `false` only after a definitive rejection (a decline, or a
+request the vendor will never accept for this payment method); detach the card and cancel the
+vendor subscription first. A transient vendor or network failure must throw instead, so the
+payment webhook stays unrecorded and the vendor can retry the activation; treating an outage as an
+invalid card permanently drops a legitimate trial.
 
 A conformance helper (`runPaymentsConformance`) fails your package's tests if a flag is on and its
 method is missing, so the orchestrator can trust the flags. Honest flags are the whole game: a
@@ -82,11 +88,17 @@ vendor's but not yours (another app on the same account, the other store environ
 
 | Event | Meaning |
 |---|---|
-| `subscription.activated` / `subscription.updated` | A subscription exists with `state` `{ tier, period, status, identifier, providerSubscriptionRef, isTrialing, cancelAt?, pendingTier? }` |
+| `subscription.activated` / `subscription.updated` | A subscription exists with `state` `{ tier, period, status, identifier, providerSubscriptionRef, isTrialing, cancelAt?, pendingTier?, trialEndsAt?, currentPeriodEnd? }` |
 | `subscription.past_due` / `payment.failed` | Open the 7-day dunning grace window (and notify the org) |
-| `subscription.canceled` | Tear the subscription down (limits fall back to Starter) |
+| `subscription.canceled` | The **base** subscription ended: cancel every remaining add-on (`cancelAddons`), then tear the subscription down (limits fall back to Starter). An add-on's own end is `addons.changed`, never this event |
 | `payment.succeeded` | Track the purchase; apply a pending downgrade if one is due |
 | `addons.changed` | Re-read add-on quantities from the vendor |
+| `subscription.renewal_upcoming` | Email the organization's owners a trial-ending or annual-renewal reminder (`kind` `trial_end`/`renewal`, `amountCents`, `currency`, `chargeDate`, `tier`, `period`); each reminder is claimed once in the payment-event ledger |
+
+A `payment.failed` with `isAddon: true` only notifies the org and leaves grace and the plan alone;
+omit `isAddon` if your vendor has no add-ons.
+
+You only emit `subscription.renewal_upcoming` if your vendor sends advance notice by webhook (Stripe maps `customer.subscription.trial_will_end` and `invoice.upcoming`). For every other non-Stripe provider, the daily `payments-renewal-reminders` job calls your optional `fetchSubscriptionState`, stores `trialEndsAt` / `currentPeriodEnd` on the subscription, and raises the event itself 3 days before a trial ends and 7 days before a yearly renewal. Return those dates from `fetchSubscriptionState` when the vendor exposes them.
 
 Each event carries `customerRef` — the vendor's stable reference for this customer (a Stripe
 customer id, a PayPal subscription id, an App Store original transaction id). It becomes
@@ -99,7 +111,9 @@ then on.
 ### Cancellation semantics
 
 `setCancelAtPeriodEnd(customerRef, true | false | 'toggle')` returns
-`{ cancelAt, cancelAtPeriodEnd, canceledNow }`.
+`{ cancelAt, cancelAtPeriodEnd, canceledNow }`. The orchestrator always passes an explicit `true`
+(cancel) or `false` (resume, `POST /billing/resume`); `'toggle'` remains only for adapter
+compatibility.
 
 - Vendors that can keep a cancelled subscription alive until the period end (Stripe) set
   `periodEndCancel: true`, flip the vendor flag and let the vendor's terminal webhook do the
@@ -158,4 +172,4 @@ that a row appears in the payment-event ledger (`StripeEvent` table — it now s
 provider). An organization is bound to the provider it subscribed through; switching providers is
 cancel + resubscribe.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
