@@ -748,7 +748,12 @@ export class MediaController {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    const text = await this._aiMediaService.speechToText(audio, { orgId: org.id });
+    const text = await this._aiMediaService.speechToText(audio, {
+      orgId: org.id,
+      // An explicit transcribe request also files the transcript under documents/;
+      // storing it emits a persistent "ready in Files" notice (see storeTranscript).
+      persistTranscript: true,
+    });
     return { text };
   }
 
