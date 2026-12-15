@@ -336,6 +336,18 @@ describe('AnalyticsService', () => {
       expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', []);
       expect(result.byChannel.map((channel) => channel.integrationId)).toEqual(['i1', 'i2']);
     });
+
+    it('clamps an excessive window to MAX_RANGE_DAYS before computing', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      const result = await service.getOverview(
+        mockOrg as any,
+        '2020-01-01',
+        '2024-01-01',
+        [],
+        false,
+      );
+      expect(result.range).toEqual({ from: '2022-11-27', to: '2024-01-01' });
+    });
   });
 
   describe('getOverview (single-flight, G5)', () => {
