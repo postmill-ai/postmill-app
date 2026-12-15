@@ -1177,11 +1177,13 @@ export class InstagramProvider
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    _integration: Integration
+    _integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost = 'graph.facebook.com'
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
       const pageAccessToken = instagramPageAccessToken(accessToken);
-      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      let url = `https://${graphHost}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1247,12 +1249,14 @@ export class InstagramProvider
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost = 'graph.facebook.com'
   ) {
     try {
       const pageAccessToken = instagramPageAccessToken(accessToken);
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
+        `https://${graphHost}/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
         {
           method: 'POST',
           headers: {
