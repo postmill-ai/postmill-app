@@ -439,10 +439,18 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Every MCP request must hold `mcp:read` (`DEFAULT_MCP_SCOPES`); that is the only required
   scope. `mcpsettings.allowedScopes` is an allow-list **ceiling**: `createMcpScopeStrategy`
   (`libraries/nestjs-libraries/src/chat/start.mcp.ts`) strips any token scope outside it
-  before the scopes reach `access.scopes`, which the per-tool gate (`requireWrite` in
-  `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always inside the ceiling; unset
-  `allowedScopes` = no ceiling. Never turn `allowedScopes` back into a required set — that
-  locks read-only `pos_` tokens and non-admin API keys out of MCP entirely.
+  before the scopes reach `access.scopes`, which the per-tool gate
+  (`requireToolPermission` in `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always
+  inside the ceiling; unset `allowedScopes` = no ceiling. Never turn `allowedScopes` back
+  into a required set — that locks read-only `pos_` tokens and non-admin API keys out of
+  MCP entirely.
+- Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
+  **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
+  effective role permissions once per turn; every registered tool enforces the exact
+  resource/action its REST counterpart requires via `TOOL_PERMISSIONS`
+  (`chat/tools/tool-permissions.ts`). A missing policy or unresolved permission set fails
+  closed. `posts:create` on `/copilot/agent` only admits the route — it is not a blanket
+  grant for delete/update/read tools.
 
 ## Sentry / logs — no secrets or PII
 
@@ -518,8 +526,8 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
-  `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
-  Mastra tools run in `access.mode: 'user'`, which permits writes.
+  `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` to admit the route;
+  each Mastra tool then enforces its own resource/action (`TOOL_PERMISSIONS`, above).
 - Channel OAuth-start GETs are state-changing and use `ChannelOAuthGuard`: new connections
   require `channels:create`, reconnects require `channels:update`, and the reconnect row ID or
   provider `internalId` must resolve in the current org before Redis state is minted. This guard
