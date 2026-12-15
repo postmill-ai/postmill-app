@@ -355,7 +355,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      duplicate that loses `GETDEL` skip without touching the job, while a genuinely
      missing payload on a pending job fails with "No pending merge payload found".
      `processing` is written only after both the marker and the payload are won; the
-     marker expires on its own so a crashed winner cannot strand the job.
+     marker expires on its own so a crashed winner cannot strand the job. The shared
+     workdir has the same ownership rule: only a runner that actually took the payload
+     removes it, so a duplicate loser (even one that wins an expired marker) cannot
+     delete the winner's assets, raw clips, mounts, or output.
    - Podman path (`isPodmanRenderEnabled()`): writes the spec into
      `renderWorkDir(jobId)` = `os.tmpdir()/postmill-render-work/<jobId>`, then
      `PodmanRenderService.run(workDir, spec, renderTimeoutMs)`.
@@ -486,8 +489,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      mp4/webm, because players/platforms treat video-only files inconsistently.
    - Stores the artifact via `MediaJobLifecycleService.completeJobWithBuffer` (org
      storage, mime/metadata, thumbnail); on error marks the job `failed` (error truncated
-     to 1000 chars), reports to Sentry (`subsystem: video-render`), and always removes
-     the workdir in `finally`.
+     to 1000 chars), reports to Sentry (`subsystem: video-render`), and removes the
+     workdir in `finally` only when this runner owns the claim — a duplicate loser leaves
+     the winner's shared workdir untouched.
 5. **Safety-net sweep** — `apps/backend/src/inngest/functions/media-jobs-poll.ts`
    (`media-jobs-poll`, every minute, `concurrency: 1`) →
    `MediaJobsActivity.processPendingMediaJobs`: re-enqueues **stale** still-pending local

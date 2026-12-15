@@ -805,15 +805,16 @@ export class VideoRenderService {
     } finally {
       if (claimed) {
         // The render concluded (success or failure) — release the payload and the
-        // claim marker. Never touch these keys when we lost the claim race: they
-        // belong to the winning runner, which may still be rendering.
+        // claim marker. Never touch these keys or the shared workdir when we lost
+        // the claim race: they belong to the winning runner, which may still be
+        // rendering.
         await this.releasePayload(jobId);
+        this.cleanupWorkDir(workDir);
+        // The pre-downloaded assets dir (render-assets.ts) is separate from the
+        // encoder tmpdir on the in-process path; it is the same dir as workDir on
+        // the podman path (cleanup is force:true — a second removal is a no-op).
+        this.cleanupWorkDir(renderWorkDir(jobId));
       }
-      this.cleanupWorkDir(workDir);
-      // The pre-downloaded assets dir (render-assets.ts) is separate from the
-      // encoder tmpdir on the in-process path; it is the same dir as workDir on
-      // the podman path (cleanup is force:true — a second removal is a no-op).
-      this.cleanupWorkDir(renderWorkDir(jobId));
     }
   }
 
@@ -827,6 +828,7 @@ export class VideoRenderService {
 
     const workDir = renderWorkDir(jobId);
     let claimed = false;
+    let ownsWorkDir = false;
 
     try {
       // Take the single-winner marker BEFORE consuming the payload. A duplicate
@@ -861,6 +863,10 @@ export class VideoRenderService {
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
+      // Only the runner that actually took the payload owns the shared workdir.
+      // A duplicate that wins an expired claim marker but loses GETDEL must not
+      // delete the active winner's raw clips, trim temps, or output.
+      ownsWorkDir = true;
       // Write `processing` only after the claim and payload are won. Writing it
       // first made the status check above read this runner's own write, so a
       // genuinely lost merge payload looked like a duplicate and never failed.
@@ -925,7 +931,11 @@ export class VideoRenderService {
           );
         }
       }
-      this.cleanupWorkDir(workDir);
+      // A GETDEL loser must not delete the winner's shared workdir (raw clips,
+      // trim temps, and output all live there).
+      if (ownsWorkDir) {
+        this.cleanupWorkDir(workDir);
+      }
     }
   }
 
