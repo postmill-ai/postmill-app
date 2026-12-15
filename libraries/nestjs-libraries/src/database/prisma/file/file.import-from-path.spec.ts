@@ -183,6 +183,58 @@ describe('FileService.bulkSave — cross-provider cleanup (KAN-1886)', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it('discards every unsaved item copy when the first row fails', async () => {
+    const { service, repository } = setup();
+    repository.saveFile.mockRejectedValue(new Error('db down'));
+    const cleanups = [
+      vi.fn().mockResolvedValue(undefined),
+      vi.fn().mockResolvedValue(undefined),
+      vi.fn().mockResolvedValue(undefined),
+    ];
+
+    await expect(
+      service.bulkSave(
+        'org-1',
+        cleanups.map((cleanup, index) => ({
+          name: `export-${index}.png`,
+          path: `${COPIED_PATH}?${index}`,
+          folderId: 'folder-b',
+          fileSize: 4,
+          cleanup,
+        })),
+      ),
+    ).rejects.toThrow('db down');
+
+    expect(repository.saveFile).toHaveBeenCalledTimes(1);
+    for (const cleanup of cleanups) {
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('discards the failing item and later copies but keeps earlier saved rows', async () => {
+    const { service, repository } = setup();
+    repository.saveFile
+      .mockResolvedValueOnce({ id: 'file-1' })
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce({ id: 'file-3' });
+    const earlier = vi.fn().mockResolvedValue(undefined);
+    const failing = vi.fn().mockRejectedValue(new Error('cleanup failed'));
+    const later = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: `${COPIED_PATH}?a`, folderId: 'folder-b', fileSize: 4, cleanup: earlier },
+        { name: 'b.png', path: `${COPIED_PATH}?b`, folderId: 'folder-b', fileSize: 4, cleanup: failing },
+        { name: 'c.png', path: `${COPIED_PATH}?c`, folderId: 'folder-b', fileSize: 4, cleanup: later },
+      ]),
+    ).rejects.toThrow('db down');
+
+    expect(repository.saveFile).toHaveBeenCalledTimes(2);
+    expect(earlier).not.toHaveBeenCalled();
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
   it('saves a cross-provider item at the copied path', async () => {
     const { service, repository } = setup();
     const cleanup = vi.fn().mockResolvedValue(undefined);

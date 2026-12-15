@@ -925,7 +925,8 @@ export class FileService {
     // lock, so Promise.all would just queue N transactions on that lock while
     // holding N pool connections. Save in order and fail fast.
     const saved = [];
-    for (const item of items) {
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
       try {
         saved.push(
           await this.saveFile(
@@ -938,9 +939,19 @@ export class FileService {
           )
         );
       } catch (err) {
-        // A cross-provider item already copied its bytes into the folder's
-        // provider; don't leave that copy behind when the row fails.
-        await item.cleanup?.();
+        // Every cross-provider item from the failing index onward already
+        // copied its bytes into the folder's provider and will never get a
+        // File row. Discard those copies best-effort without masking the
+        // original row failure; earlier saved rows keep their copies.
+        for (const unsaved of items.slice(index)) {
+          try {
+            await unsaved.cleanup?.();
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `bulkSave: could not discard copied object for org=${org}: ${(cleanupErr as Error).message}`
+            );
+          }
+        }
         throw err;
       }
     }
