@@ -1399,6 +1399,9 @@ export const createDesignerStore = (
       duplicateElements: (ids) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         const children = activePageChildren();
+        // One remap per selection: copies of elements that shared a reflow group
+        // must share one NEW group, not get a separate group per element.
+        const groupRemap: Record<string, string> = {};
         const selectedIds: string[] = [];
         const copiedIds = new Map<string, string>();
         const copies = [...new Set(ids)].flatMap((id) => {
@@ -1410,7 +1413,6 @@ export const createDesignerStore = (
           const sourceIds = [id, ...subtree];
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
           idMap.forEach((copyId, sourceId) => copiedIds.set(sourceId, copyId));
-          const groupRemap: Record<string, string> = {};
           selectedIds.push(idMap.get(id) as string);
 
           return children
@@ -1532,6 +1534,9 @@ export const createDesignerStore = (
               id: idMap.get(sourceElement.id)!,
               originId: genId(),
               parentId: el.parentId ? idMap.get(el.parentId) ?? el.parentId : el.parentId,
+              // Re-point a background at the pasted product, dropping the link
+              // when the product isn't part of the paste, like duplicate.
+              ...(el.productSceneProductId ? { productSceneProductId: idMap.get(el.productSceneProductId) } : {}),
             };
           });
         } else {
