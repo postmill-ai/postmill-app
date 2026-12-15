@@ -77,8 +77,8 @@ export class NotificationsController {
 
   /**
    * Record rows that a partially failed save-media batch did persist. The notice
-   * is private to the uploader (`Notifications.userId`), not an org event, so it
-   * never lands in another member's list.
+   * is private to the uploader (`Notifications.targetUserId`), not an org event, so
+   * it never lands in another member's list.
    */
   @Post('/media-saved')
   @Throttle({ default: { limit: 120, ttl: 3600000 } })

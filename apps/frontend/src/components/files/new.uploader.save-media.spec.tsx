@@ -52,7 +52,9 @@ vi.mock('@uppy/core', () => {
 
     addFile(file: any) {
       const id = file.id || `file-${++this.counter}`;
-      this.files[id] = { ...file, id };
+      const stored = { ...file, id };
+      this.files[id] = stored;
+      this.emit('file-added', stored);
       return id;
     }
 
@@ -184,7 +186,16 @@ const refusal = (status: number, body: Record<string, unknown>) =>
   response({ ok: false, status, body });
 
 const limitsResponse = () =>
-  Promise.resolve({ ok: true, json: async () => ({}) });
+  Promise.resolve({
+    ok: true,
+    json: async () => ({
+      maxBytes: 1024 * 1024 * 1024,
+      image: { maxBytes: 10 * 1024 * 1024 },
+      video: { maxBytes: 1024 * 1024 * 1024 },
+      audio: { maxBytes: 50 * 1024 * 1024 },
+      document: { maxBytes: 50 * 1024 * 1024 },
+    }),
+  });
 
 // Route /files/limits to a benign response and let the test decide what each
 // /files/save-media call answers.
@@ -437,16 +448,17 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
   };
 
   it('delivers persisted siblings, releases the lock, warns, and records a durable saved notice', async () => {
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
-    await act(async () => {});
     installSaveHandler(({ name }) => {
       if (name === 'b.png') return Promise.reject(new TypeError('Failed to fetch'));
       return Promise.resolve(
         response({ ok: true, status: 200, body: savedMedia(name) })
       );
     });
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png']);
+    expect(h.locked).toBe(true);
     await runBatch(uppy, ['a.png', 'b.png']);
 
     expect(onUploadSuccess).toHaveBeenCalledWith([
@@ -468,11 +480,12 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
   });
 
   it('releases the lock and reports failures when every save rejects', async () => {
+    installSaveHandler(() => Promise.reject(new TypeError('Failed to fetch')));
     const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await act(async () => {});
-    installSaveHandler(() => Promise.reject(new TypeError('Failed to fetch')));
 
     addFiles(uppy, ['a.png', 'b.png']);
+    expect(h.locked).toBe(true);
     await runBatch(uppy, ['a.png', 'b.png']);
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
@@ -486,8 +499,6 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
   });
 
   it('treats a non-JSON body as a failed save instead of a row', async () => {
-    const { uppy, onUploadSuccess } = renderUploader();
-    await act(async () => {});
     installSaveHandler(({ name }) => {
       if (name === 'b.png') {
         return Promise.resolve({
@@ -502,6 +513,8 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
         response({ ok: true, status: 200, body: savedMedia(name) })
       );
     });
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png']);
     await runBatch(uppy, ['a.png', 'b.png']);
@@ -517,11 +530,11 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
   });
 
   it('still delivers the full batch in original order when every save persists', async () => {
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
-    await act(async () => {});
     installSaveHandler(({ name }) =>
       Promise.resolve(response({ ok: true, status: 200, body: savedMedia(name) }))
     );
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
 
     addFiles(uppy, ['b.png', 'a.png']);
     await runBatch(uppy, ['b.png', 'a.png']);
@@ -537,8 +550,6 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
   });
 
   it('still delivers saved rows when the durable notice request fails', async () => {
-    const { uppy, onUploadSuccess } = renderUploader();
-    await act(async () => {});
     h.fetch = vi.fn((url: string, init?: any) => {
       if (url === '/files/limits') return limitsResponse();
       if (url === '/files/save-media') {
@@ -553,6 +564,8 @@ describe('useUppyUploader Transloadit partial save batches (KAN-2082)', () => {
       }
       return Promise.resolve({ ok: true, json: async () => ({}) });
     });
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png']);
     await runBatch(uppy, ['a.png', 'b.png']);

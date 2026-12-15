@@ -321,7 +321,7 @@ describe('NotificationsRepository — two-member organization', () => {
     metadata: Record<string, any> | null;
     createdAt: Date;
     deletedAt: Date | null;
-    reads: { userId: string; readAt: Date }[];
+    reads: { userId: string; readAt: Date | null; deletedAt?: Date | null }[];
   };
 
   const makeStore = (rows: Row[]) => {
@@ -339,6 +339,20 @@ describe('NotificationsRepository — two-member organization', () => {
       if (where.reads?.none?.userId && row.reads.some((r) => r.userId === where.reads.none.userId)) {
         return false;
       }
+      if (where.reads?.some) {
+        const some = where.reads.some;
+        if (
+          !row.reads.some(
+            (r) =>
+              r.userId === some.userId &&
+              (some.deletedAt === undefined || r.deletedAt == null) &&
+              (!Object.prototype.hasOwnProperty.call(some, 'readAt') ||
+                r.readAt === some.readAt)
+          )
+        ) {
+          return false;
+        }
+      }
       return true;
     };
 
@@ -346,6 +360,7 @@ describe('NotificationsRepository — two-member organization', () => {
       rows,
       notifications: {
         create: vi.fn(async ({ data }: any) => {
+          const { reads, ...rest } = data;
           const row: Row = {
             id: `notif-${rows.length + 1}`,
             title: null,
@@ -353,8 +368,11 @@ describe('NotificationsRepository — two-member organization', () => {
             metadata: null,
             createdAt: new Date(),
             deletedAt: null,
-            reads: [],
-            ...data,
+            ...rest,
+            reads: (reads?.create ?? []).map((r: any) => ({
+              userId: r.userId,
+              readAt: r.readAt ?? null,
+            })),
             targetUserId: data.targetUserId ?? null,
           };
           rows.push(row);
@@ -386,6 +404,7 @@ describe('NotificationsRepository — two-member organization', () => {
     await repository.createNotification({
       organizationId: 'org-1',
       targetUserId: 'uploader',
+      recipientUserIds: ['uploader'],
       type: 'media',
       title: 'Files were added to your media library',
       content: 'These uploads were saved to Files: a.png.',

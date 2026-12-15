@@ -3,6 +3,7 @@ export type SaveMediaArtifact = {
   originalName: string;
   path: string;
   order: number;
+  folderId?: string;
 };
 
 export type SaveMediaFailure = {
@@ -48,6 +49,9 @@ export async function saveMediaBatch<T = unknown>(
             name: artifact.name,
             originalName: artifact.originalName,
             path: artifact.path,
+            // Without the folder the server files the row at the library root,
+            // so refreshing the open folder never shows the completed upload.
+            ...(artifact.folderId ? { folderId: artifact.folderId } : {}),
           }),
         });
         if (!response.ok) {
