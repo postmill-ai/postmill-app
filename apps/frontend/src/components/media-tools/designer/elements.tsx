@@ -37,7 +37,11 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/stroke-style';
 import { getBuffer } from './raster-layers';
 import { applyElementPatch } from '@postmill-ai/nestjs-libraries/media/designer-doc/apply-linked';
-import { buildLayerTree, type LayerNode } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  buildLayerTree,
+  effectivelyLockedIds,
+  type LayerNode,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import {
   expandSymbols,
   type SymbolDefinition,
@@ -548,6 +552,8 @@ interface ImageNodeProps {
   onSelect: SelectHandler;
   onContextMenu?: (elementId: string, clientX: number, clientY: number) => void;
   interactive: boolean;
+  /** True when the layer is locked itself or inherits a locked parent group. */
+  locked?: boolean;
 }
 
 /**
@@ -618,7 +624,7 @@ export const shapeMaskClipFunc = (
   };
 };
 
-const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, interactive }) => {
+const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, interactive, locked }) => {
   const loaded = useLoadedImage(element.src);
   // A raster layer draws from its live paint buffer while it is being edited —
   // the uploaded `src` only catches up when the stroke commits, so rendering
@@ -730,7 +736,7 @@ const ImageNode: FC<ImageNodeProps> = ({ element, onSelect, onContextMenu, inter
       height={element.height}
       rotation={element.rotation}
       opacity={element.opacity}
-      draggable={!element.locked && interactive && layerListensForHits(element)}
+      draggable={!locked && !element.locked && interactive && layerListensForHits(element)}
       listening={layerListensForHits(element)}
       clipFunc={clipFunc}
       onClick={(e) => onSelect(element.id, e)}
@@ -808,9 +814,11 @@ interface IconNodeProps {
   onSelect: SelectHandler;
   onContextMenu?: (elementId: string, clientX: number, clientY: number) => void;
   interactive: boolean;
+  /** True when the layer is locked itself or inherits a locked parent group. */
+  locked?: boolean;
 }
 
-const IconNode: FC<IconNodeProps> = ({ element, onSelect, onContextMenu, interactive }) => {
+const IconNode: FC<IconNodeProps> = ({ element, onSelect, onContextMenu, interactive, locked }) => {
   const imageRef = useRef<Konva.Image>(null);
   const [imageObj, setImageObj] = useState<HTMLImageElement | null>(null);
 
@@ -839,7 +847,7 @@ const IconNode: FC<IconNodeProps> = ({ element, onSelect, onContextMenu, interac
       height={element.height}
       rotation={element.rotation}
       opacity={element.opacity}
-      draggable={!element.locked && interactive}
+      draggable={!locked && !element.locked && interactive}
       onClick={(e) => onSelect(element.id, e)}
       onTap={(e) => onSelect(element.id, e)}
       onContextMenu={(e) => {
@@ -1083,7 +1091,8 @@ const SymbolHitRect: FC<{
   onSelect: SelectHandler;
   onContextMenu?: (elementId: string, clientX: number, clientY: number) => void;
   interactive: boolean;
-}> = ({ instance, onSelect, onContextMenu, interactive }) => (
+  locked?: boolean;
+}> = ({ instance, onSelect, onContextMenu, interactive, locked }) => (
   <Rect
     id={instance.id}
     x={instance.x}
@@ -1094,7 +1103,7 @@ const SymbolHitRect: FC<{
     // Invisible paint but a real hit surface: Konva's hit graph keys on the
     // shape, not the fill's alpha.
     fill="rgba(0,0,0,0)"
-    draggable={!instance.locked && interactive}
+    draggable={!locked && !instance.locked && interactive}
     onClick={(e) => onSelect(instance.id, e)}
     onTap={(e) => onSelect(instance.id, e)}
     onContextMenu={(e) => {
@@ -1139,6 +1148,11 @@ export const CanvasElements: FC<ElementsProps> = ({
   // server renderer follows.
   const expanded = useMemo(() => expandSymbols(projected, symbols), [projected, symbols]);
   const tree = useMemo(() => buildLayerTree(expanded), [expanded]);
+  // Lock is inherited: a layer inside a locked group cannot be dragged or
+  // transformed even though its own `locked` flag is false. Resolve the whole
+  // set once per render, then every node (and its Transformer binding) reads it.
+  const lockedIds = useMemo(() => effectivelyLockedIds(expanded), [expanded]);
+  const instanceLockedIds = useMemo(() => effectivelyLockedIds(projected), [projected]);
 
   // Re-render when ANY bitmap in the tree finishes loading (or fails). Each
   // AdjustmentScope derives its cache key from the load state of the images
@@ -1174,6 +1188,7 @@ export const CanvasElements: FC<ElementsProps> = ({
 
   const renderLeaf = (sourceEl: DesignerElement): ReactNode => {
         const el = projectTextOrientation(sourceEl);
+        const locked = lockedIds.has(el.id);
         // A styled layer draws inside StyledLayer, which owns the blend and the
         // opacity so they apply to the finished stack rather than to the bare
         // layer — the server's `ignoreBlend`, for the same reason.
@@ -1208,7 +1223,7 @@ export const CanvasElements: FC<ElementsProps> = ({
           // Dash, cap and join map straight onto Konva; arrowheads do not, and
           // are drawn as their own Shape below.
           ...konvaStrokeProps(el.strokeStyle),
-          draggable: !el.locked && interactive,
+          draggable: !locked && interactive,
           onClick: (e: Konva.KonvaEventObject<MouseEvent>) => onSelect(el.id, e),
           onTap: (e: Konva.KonvaEventObject<TouchEvent>) => onSelect(el.id, e),
           onContextMenu: (e: Konva.KonvaEventObject<MouseEvent>) => {
@@ -1515,7 +1530,7 @@ export const CanvasElements: FC<ElementsProps> = ({
           }
 
           case 'image':
-            return <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} />;
+            return <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} locked={locked} />;
 
           case 'shape': {
             const grad = gradientFillProps(el.fillGradient, el.width, el.height);
@@ -1721,9 +1736,9 @@ export const CanvasElements: FC<ElementsProps> = ({
           case 'raster':
           case 'icon':
             return el.type === 'raster' ? (
-              <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} />
+              <ImageNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} locked={locked} />
             ) : (
-              <IconNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} />
+              <IconNode key={el.id} element={el} onSelect={onSelect} onContextMenu={onContextMenu} interactive={interactive} locked={locked} />
             );
 
           default:
@@ -1759,6 +1774,7 @@ export const CanvasElements: FC<ElementsProps> = ({
                 <LayerGroup
                   key={el.id}
                   element={el}
+                  locked={lockedIds.has(el.id)}
                   // A cached group freezes its composite too: the key tracks
                   // the geometry of every visible leaf inside it, so a dragged
                   // member's group re-rasterises with it — and only that group.
@@ -1811,6 +1827,7 @@ export const CanvasElements: FC<ElementsProps> = ({
                     onSelect={onSelect}
                     onContextMenu={onContextMenu}
                     interactive={interactive}
+                    locked={instanceLockedIds.has(hitInstance.id)}
                   />
                 )}
                 <StyledLeaf element={el} geometryNonce={geometryNonce}>
