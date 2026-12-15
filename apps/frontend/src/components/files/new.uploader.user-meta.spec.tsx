@@ -233,6 +233,9 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     const uppy = h.instances[0];
 
     await act(async () => {
+      await uppy.emit('file-added', { id: 'file-1', name: 'a.png' });
+    });
+    await act(async () => {
       await uppy.emit(
         'complete',
         transloaditComplete([{ id: 'file-1', name: 'a.png', userMeta: null }])

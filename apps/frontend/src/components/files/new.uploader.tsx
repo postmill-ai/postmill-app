@@ -24,6 +24,11 @@ import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/d
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
+// The composer lock is a single shared flag, so an uploader may only lower it
+// while its own acquisition is still the latest one. This stops an unmount or
+// stale settlement from releasing a lock a newer uploader has since raised.
+let composerLockGeneration = 0;
+
 type UploadLimits = {
   maxBytes: number;
   image: { maxBytes: number };
@@ -259,20 +264,47 @@ export function useUppyUploader(props: {
   setLockedRef.current = setLocked;
   tRef.current = t;
 
+  // The Uppy instance deliberately outlives this component so an in-flight
+  // batch can still persist its media after the composer closes. These flags
+  // make the listeners it owns stop touching composer state once the host is
+  // gone, so a late `complete` cannot clear a newer composer's lock.
+  const isMountedRef = useRef(true);
+  const holdsLockRef = useRef(false);
+  const lockGenerationRef = useRef(0);
+
+  const releaseComposerLock = (allowUnmounted = false) => {
+    if (!holdsLockRef.current) return;
+    holdsLockRef.current = false;
+    // After unmount the cleanup already released this uploader's lock. A late
+    // listener must not release the lock a newer composer has since acquired.
+    if (
+      (allowUnmounted || isMountedRef.current) &&
+      lockGenerationRef.current === composerLockGeneration
+    ) {
+      setLockedRef.current(false);
+    }
+  };
+
   const uppyRef = useRef<Uppy | null>(null);
   // Set while the owning component is unmounted (thread item deleted, channel
   // switched, composer closed). Cancels any in-flight upload and makes late
   // Uppy callbacks no-ops instead of appending media somewhere else.
   const disposedRef = useRef(false);
 
+  // Unmounting must release a lock this uploader still holds: on the Files
+  // page the host can disappear without the composer's reset(), and a pinned
+  // lock would block the next composer. If another uploader acquired the lock
+  // after this one, leave it alone; only the latest acquisition may lower it.
   useEffect(() => {
     // Reset on setup so React StrictMode's mount/cleanup/remount cycle does not
     // leave the instance permanently disposed.
+    isMountedRef.current = true;
     disposedRef.current = false;
     return () => {
+      isMountedRef.current = false;
       disposedRef.current = true;
       uppyRef.current?.cancelAll();
-      setLockedRef.current(false);
+      releaseComposerLock(true);
     };
   }, []);
 
@@ -384,7 +416,24 @@ export function useUppyUploader(props: {
     }
     // Set additional metadata when a file is added
     uppy.on('file-added', (file) => {
-      setLockedRef.current(true);
+      // Uppy can receive a file after its host has unmounted. Only a live
+      // uploader may take the shared lock: a detached one has an inert release
+      // path, so acquiring it would leave the composer locked forever.
+      if (isMountedRef.current) {
+        // A re-add while this uploader already holds the lock can still own a
+        // stale generation if a newer uploader has acquired it since. Merely
+        // re-raising the flag would make this uploader's settlement inert, so
+        // take a fresh acquisition and stay the releaser.
+        if (
+          !holdsLockRef.current ||
+          lockGenerationRef.current !== composerLockGeneration
+        ) {
+          composerLockGeneration += 1;
+          lockGenerationRef.current = composerLockGeneration;
+          holdsLockRef.current = true;
+        }
+        setLockedRef.current(true);
+      }
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
@@ -396,7 +445,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
-        setLockedRef.current(false);
+        releaseComposerLock();
         fileOrderIndex = 0;
       }
       callbacksRef.current.onEnd();
@@ -453,7 +502,7 @@ export function useUppyUploader(props: {
         // @ts-ignore
         const allRes = result.transloadit?.[0]?.results;
         if (!allRes) {
-          setLockedRef.current(false);
+          releaseComposerLock();
           fileOrderIndex = 0;
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
@@ -523,7 +572,7 @@ export function useUppyUploader(props: {
           .flatMap((result) => (result.file ? [] : [result.name]));
 
         if (disposedRef.current) return;
-        setLockedRef.current(false);
+        releaseComposerLock();
         fileOrderIndex = 0;
 
         // Warn before invoking host callbacks so a throwing callback cannot
@@ -566,7 +615,7 @@ export function useUppyUploader(props: {
       }
 
       if (disposedRef.current) return;
-      setLockedRef.current(false);
+      releaseComposerLock();
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
