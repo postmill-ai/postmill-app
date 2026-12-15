@@ -200,15 +200,30 @@ export const CommentCard: FC<CommentCardProps> = ({
         method: 'POST',
         body: JSON.stringify({ like: next }),
       });
-      if (!res.ok) throw new Error('like failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        throw new Error(
+          body?.code === 'legacy_linkedin_comment_id'
+            ? 'legacy_linkedin_comment_id'
+            : 'like_failed'
+        );
+      }
       const json = await res.json().catch(() => null);
       if (json && typeof json.likeCount === 'number') setLikeCount(json.likeCount);
-    } catch {
+    } catch (err) {
       // Revert the optimistic update, then surface the failure — providers
       // rethrow reaction errors, so a silent revert leaves users guessing.
       setLiked(!next);
       setLikeCount((c) => Math.max(0, c + (next ? -1 : 1)));
-      showToast(t('like_failed', "Couldn't update like — please try again"), 'warning');
+      showToast(
+        err instanceof Error && err.message === 'legacy_linkedin_comment_id'
+          ? t(
+              'like_failed_legacy_linkedin_comment_id',
+              "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead."
+            )
+          : t('like_failed', "Couldn't update like — please try again"),
+        'warning'
+      );
     }
   }, [fetch, postId, comment.id, liked, showToast, t]);
 
