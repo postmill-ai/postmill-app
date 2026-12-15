@@ -80,8 +80,12 @@ export function Register({ initialError }: { initialError?: string } = {}) {
   const [state] = useState(getQuery?.get('state') || '');
   // A provider that denied/cancelled consent returns error (+ optional
   // error_description) and no code. Read it here so the callback never falls
-  // through to the spinner or the local signup form.
-  const [callbackError] = useState(getQuery?.get('error') || '');
+  // through to the spinner or the local signup form. The native form fallback
+  // reuses `error` for a fixed local error code; leave those to RegisterAfter.
+  const queryError = getQuery?.get('error') || '';
+  const [callbackError] = useState(
+    nativeAuthErrorMessage(queryError) ? '' : queryError,
+  );
   // A denial has no code to exchange, and a provider callback with neither a
   // code nor an error is broken — both must finish on an outcome instead of
   // spinning forever. Compute the message once, without touching browser-only
