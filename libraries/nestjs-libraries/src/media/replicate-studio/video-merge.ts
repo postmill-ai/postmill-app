@@ -38,6 +38,16 @@ const MAX_CLIPS = 6;
 const MAX_CLIP_SIZE = 500 * 1024 * 1024;
 const MAX_TOTAL_SIZE = 1024 * 1024 * 1024;
 
+/**
+ * A File row resolved to the object to read plus the folder that decides which
+ * storage adapter owns it. `folderId` is required (not optional) so callers
+ * cannot silently fall back to base storage again.
+ */
+export interface ResolvedClipFile {
+  path: string;
+  folderId: string | null;
+}
+
 const TRANSITION_MAP: Record<string, string> = {
   fade: 'fade',
   'xfade-wipe': 'wiperight',
@@ -52,14 +62,18 @@ async function resolveClipBuffer(
   index: number,
   orgId: string,
   storageService: StorageService,
-  resolveFileId: (fileId: string) => Promise<string>,
+  resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
   maxBytes: number,
   tooLargeReason: string,
 ): Promise<Buffer> {
   if (clip.fileId) {
-    const filePath = await resolveFileId(clip.fileId);
-    const adapter = await storageService.resolveAdapterForFolder(null, orgId);
-    return adapter.readFile(filePath);
+    const file = await resolveFileId(clip.fileId);
+    // Walk the File's folder ancestry to its mount root: a clip stored in an
+    // organization-owned (mounted) provider must be read through that provider,
+    // not the platform base adapter. Base storage is only the fallback for files
+    // whose folder chain carries no storageProviderId.
+    const adapter = await storageService.resolveAdapterForFolder(file.folderId, orgId);
+    return adapter.readFile(file.path);
   }
 
   if (clip.url) {
@@ -324,7 +338,7 @@ export async function resolveClipsToFiles(
   clips: Clip[],
   orgId: string,
   storageService: StorageService,
-  resolveFileId: (fileId: string) => Promise<string>,
+  resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
   workDir: string,
 ): Promise<LocalMergeInput[]> {
   if (clips.length === 0) {
@@ -378,7 +392,7 @@ export async function mergeClips(
   transitions: Transition[],
   orgId: string,
   storageService: StorageService,
-  resolveFileId: (fileId: string) => Promise<string>,
+  resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
 ): Promise<Buffer> {
   const tmpDir = await mkdtemp(join(tmpdir(), 'replicate-merge-'));
   try {
