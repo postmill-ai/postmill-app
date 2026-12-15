@@ -20,6 +20,7 @@ const FIRST_REGISTRATION_LOCK_KEY = 'postmill:first-registration';
 // it instead of guessing from a boolean.
 export type InviteJoinFailureReason =
   | 'invitation_already_used'
+  | 'invitation_join_failed'
   | 'workspace_plan_requires_upgrade';
 
 @Injectable()

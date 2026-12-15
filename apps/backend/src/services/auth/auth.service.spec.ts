@@ -1148,6 +1148,85 @@ describe('AuthService (backend)', () => {
       expect(result.inviteError).toBe('invitation_already_used');
       expect(result.jwt).toBe('jwt:user-1');
     });
+
+    it('logs in but returns why an invite could not be joined', async () => {
+      const invite = {
+        orgId: 'org-9',
+        role: 'ADMIN' as const,
+        id: 'invite-1',
+        roleId: 'role-admin',
+      };
+      usersService.getUserByEmail.mockResolvedValue({ ...existingUser });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      organizationService.addUserToOrg.mockResolvedValue(false);
+      organizationService.getInviteJoinFailureReason.mockResolvedValue(
+        'invitation_already_used'
+      );
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeLoginBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-9',
+        'ADMIN',
+        'role-admin'
+      );
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).toHaveBeenCalledWith('invite-1', 'org-9');
+      expect(result.addedOrg).toBe(false);
+      expect(result.inviteError).toBe('invitation_already_used');
+      expect(result.jwt).toBe('jwt:user-1');
+    });
+
+    it('logs in and reports a generic invite failure when a stale invite join throws', async () => {
+      const invite = {
+        orgId: 'org-9',
+        role: 'ADMIN' as const,
+        id: 'invite-1',
+        roleId: 'deleted-role',
+      };
+      usersService.getUserByEmail.mockResolvedValue({ ...existingUser });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      organizationService.addUserToOrg.mockRejectedValue(
+        new BadRequestException('Role not found in organization')
+      );
+      const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+
+      try {
+        const result = await service.routeAuth(
+          Provider.LOCAL,
+          makeLoginBody(),
+          'ip',
+          'ua',
+          invite
+        );
+
+        expect(result.addedOrg).toBe(false);
+        expect(result.inviteError).toBe('invitation_join_failed');
+        expect(result.jwt).toBe('jwt:user-1');
+        expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
+        expect(usersService.createSession).toHaveBeenCalledWith(
+          expect.objectContaining({ userId: 'user-1' })
+        );
+        expect(
+          organizationService.getInviteJoinFailureReason
+        ).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Invite join failed at login'),
+          AuthService.name
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   describe('routeAuth — provider login/registration', () => {
