@@ -54,6 +54,10 @@ vi.mock('@postmill-ai/frontend/components/composer/no-channels-banner', () => ({
   ComposerNoChannelsBanner: () => null,
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+}));
+
 const channel = (id: string) =>
   ({
     id,
