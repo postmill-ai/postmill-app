@@ -445,8 +445,22 @@ export function useUppyUploader(props: {
       });
 
       if (transloaditRef.current.length > 0) {
+        // The Transloadit plugin records one assembly per upload, but a
+        // completion can arrive with an empty list (for example when no
+        // assembly was created). There is nothing to save; release the lock
+        // instead of dereferencing an absent assembly and leaving the composer
+        // locked forever.
         // @ts-ignore
-        const allRes = result.transloadit[0].results;
+        const allRes = result.transloadit?.[0]?.results;
+        if (!allRes) {
+          setLockedRef.current(false);
+          fileOrderIndex = 0;
+          toastRef.current.show(
+            tRef.current('upload_failed', 'Upload failed'),
+            'warning'
+          );
+          return;
+        }
         const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
           // @ts-ignore
           Object.values(allRes).flatMap((p: any[]) => {
