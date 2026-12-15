@@ -26,6 +26,12 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  /**
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,

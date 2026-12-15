@@ -46,8 +46,6 @@ describe('customFetch afterRequest', () => {
       baseUrl: 'https://api.postmill.test',
       afterRequest: async (_url, _options, current) => {
         if (current.status !== 402) return true;
-        // LayoutContext clones the body for the dialog message, opens /billing
-        // in a new tab, then returns false.
         const { message } = await current.clone().json();
         return moveToBilling(message);
       },
@@ -66,6 +64,83 @@ describe('customFetch afterRequest', () => {
     });
   });
 
+  it('settles with the response after the user accepts the 402 payment prompt', async () => {
+    const response = makeResponse(402, {
+      message: 'Hosted storage limit reached.',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const moveToBilling = vi.fn((_message: string) => false);
+    const fetchWithBilling = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 402) return true;
+        const { message } = await current.clone().json();
+        return moveToBilling(message);
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithBilling('/files/save-media', { method: 'POST' })
+    );
+
+    expect(moveToBilling).toHaveBeenCalledWith('Hosted storage limit reached.');
+    expect(settled).toBe(response);
+    expect(settled.ok).toBe(false);
+    await expect(settled.json()).resolves.toEqual({
+      message: 'Hosted storage limit reached.',
+    });
+  });
+
+  it('settles with the response after the 406 finish-trial dialog is dismissed', async () => {
+    const response = makeResponse(406, { message: 'Finish the trial.' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const finishTrialDialog = vi.fn((_status: number) => false);
+    const fetchWithTrial = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 406) return true;
+        return finishTrialDialog(current.status);
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithTrial('/files/save-media', { method: 'POST' })
+    );
+
+    expect(finishTrialDialog).toHaveBeenCalledWith(406);
+    expect(settled).toBe(response);
+    expect(settled.ok).toBe(false);
+    await expect(settled.json()).resolves.toEqual({
+      message: 'Finish the trial.',
+    });
+  });
+
+  it('settles with the response after a 403 NO_WORKSPACE redirect', async () => {
+    const response = makeResponse(403, { error: 'NO_WORKSPACE' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const redirect = vi.fn((_error: string) => false);
+    const fetchWithWorkspace = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 403) return true;
+        const { error } = await current.clone().json();
+        return redirect(error);
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithWorkspace('/files/save-media', { method: 'POST' })
+    );
+
+    expect(redirect).toHaveBeenCalledWith('NO_WORKSPACE');
+    expect(settled).toBe(response);
+    expect(settled.ok).toBe(false);
+    await expect(settled.json()).resolves.toEqual({ error: 'NO_WORKSPACE' });
+  });
+
   it('returns the response when afterRequest keeps the caller in the flow', async () => {
     const response = makeResponse(402, { message: 'Limit reached' });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
@@ -77,6 +152,20 @@ describe('customFetch afterRequest', () => {
 
     await expect(
       settleWithin(fetchWithDismiss('/brands', { method: 'POST' }))
+    ).resolves.toBe(response);
+  });
+
+  it('returns a successful response when afterRequest keeps the caller in the flow', async () => {
+    const response = makeResponse(200, { id: 'file-1', path: '/media/file-1' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchInFlow = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => true,
+    });
+
+    await expect(
+      settleWithin(fetchInFlow('/files/save-media', { method: 'POST' }))
     ).resolves.toBe(response);
   });
 
@@ -92,5 +181,18 @@ describe('customFetch afterRequest', () => {
     await expect(
       settleWithin(fetchWithRedirect('/user/self', { method: 'GET' }))
     ).resolves.toBe(response);
+  });
+
+  it('returns the response when no afterRequest is configured', async () => {
+    const response = makeResponse(402, { message: 'Limit reached' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const plainFetch = customFetch({
+      baseUrl: 'https://api.postmill.test',
+    });
+
+    await expect(settleWithin(plainFetch('/files/save-media'))).resolves.toBe(
+      response
+    );
   });
 });
