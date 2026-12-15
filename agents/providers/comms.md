@@ -73,8 +73,12 @@ invariant existed.
 
 ## Platform apps (env-configured, shared across orgs)
 
-Mirrors the channels env-fallback idea but comms-scoped
-(`libraries/nestjs-libraries/src/comms/comms-platform-env.ts`): slack = OAuth
+Mirrors the channels platform-app idea but comms-scoped
+(`libraries/nestjs-libraries/src/comms/comms-platform-env.ts`). Unlike the channels
+per-request env path, comms env credentials are copied into the org's encrypted
+`CommsProviderConfig` row only on an explicit one-click connect (org-scoped
+resolution never falls back to env; only the shared platform webhook verifies
+signatures with the env credentials): slack = OAuth
 (`SLACK_ID`/`SLACK_SECRET`/`SLACK_SIGNING_SECRET`), discord/telegram/line = one-click env
 credentials (`DISCORD_CLIENT_ID`/`DISCORD_BOT_TOKEN`/`DISCORD_PUBLIC_KEY`, `TELEGRAM_COMMS_TOKEN`,
 `LINE_CHANNEL_ACCESS_TOKEN`/`LINE_CHANNEL_SECRET`). All vars present ⇒ `platformConfigured` ⇒
