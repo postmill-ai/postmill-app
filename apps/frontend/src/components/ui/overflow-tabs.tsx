@@ -104,6 +104,13 @@ export interface OverflowTabsProps {
   /** Cap desktop inline items; mobile keeps its independent three-item limit. */
   maxVisible?: number;
   className?: string;
+  /**
+   * Extra classes for the scrolling track. Use vertical padding (and a matching
+   * negative margin to keep the bar's height) when an item renders a control
+   * that overhangs the track's top or bottom edge and would otherwise be
+   * clipped by `overflow-y-hidden` — e.g. the composer's channel remove badge.
+   */
+  trackClassName?: string;
 }
 
 /** How many items stay inline in the folded layout. */
@@ -161,6 +168,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
   showSectionLabels,
   maxVisible,
   className,
+  trackClassName,
 }) => {
   const { visible, overflow } = splitOverflowItems(items, activeKey);
   const desktop = splitOverflowItems(items, activeKey, maxVisible);
@@ -376,7 +384,8 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           'flex-1',
           wrap
             ? 'min-w-0 overflow-visible'
-            : 'overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden'
+            : 'overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden',
+          trackClassName
         )}
         data-slot="tabs-track"
         {...(semantics === 'tabs'

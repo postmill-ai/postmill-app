@@ -139,6 +139,21 @@ describe('OverflowTabs', () => {
     expect(tail?.textContent).toContain('true');
   });
 
+  it('applies optional track classes for items that overhang the track', () => {
+    render(
+      <OverflowTabs
+        items={items(3)}
+        activeKey="k0"
+        ariaLabel="Tabs"
+        trackClassName="py-[10px] -my-[10px]"
+      />
+    );
+
+    const track = screen.getByRole('tablist');
+    expect(track.className).toContain('py-[10px]');
+    expect(track.className).toContain('-my-[10px]');
+  });
+
   it('can wrap pills without a forced minimum row width or horizontal scrolling', () => {
     render(
       <OverflowTabs items={items(6)} activeKey="k0" variant="pill" wrap ariaLabel="More tabs" />
