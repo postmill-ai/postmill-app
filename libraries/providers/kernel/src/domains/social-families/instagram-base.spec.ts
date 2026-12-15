@@ -460,6 +460,74 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('KAN-1215 — Facebook-login composite access tokens', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    it('fetchComments sends only the page-token component', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ data: [], paging: {} })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'page-token___user-token',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain('access_token=page-token');
+      expect(url).not.toContain('user-token');
+      expect(url).not.toContain('___');
+    });
+
+    it('fetchComments leaves a standalone (uncomposited) token unchanged', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ data: [], paging: {} })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'standalone-token',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain('access_token=standalone-token');
+    });
+
+    it('replyToComment sends only the page-token component', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ id: 'reply-1' }));
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.replyToComment(
+        'ig-1',
+        'page-token___user-token',
+        'media-1',
+        'parent-1',
+        'Thanks!',
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toBe(
+        'https://graph.facebook.com/v20.0/parent-1/replies?access_token=page-token'
+      );
+      expect(url).not.toContain('___');
+      expect(url).not.toContain('user-token');
+    });
+  });
+
   describe('generateAuthUrl — FBfB config_id', () => {
     const FRONTEND = 'https://app.example.com';
 
