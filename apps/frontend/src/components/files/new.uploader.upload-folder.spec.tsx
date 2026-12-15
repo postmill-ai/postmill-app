@@ -319,8 +319,12 @@ describe('useUppyUploader Transloadit save-media folder', () => {
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith(
-      expect.stringContaining('Could not copy the file to the destination storage'),
+      expect.stringContaining('Could not save the uploaded media'),
       'warning'
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(
+      expect.stringContaining('Could not copy the file to the destination storage'),
+      expect.anything()
     );
   });
 });
