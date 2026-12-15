@@ -35,6 +35,47 @@ describe('runway media adapter', () => {
     expect(body.seed).toBe(7);
   });
 
+  // The studio's Duration select submits strings ('5'/'10'). Runway's 2024-11-06
+  // image_to_video schema declares `duration` as an integer, so the adapter must coerce
+  // it instead of letting the input spread override the numeric default.
+  it('sends the studio string duration as an integer', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'task-123' }));
+    const adapter: any = runwayMediaModule.create(ctx as any);
+
+    await adapter.generateVideo('a cat surfing', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      input: { promptImage: 'https://img/me.png', duration: '10' },
+    });
+
+    const body = JSON.parse(recs[0].body);
+    expect(body.duration).toBe(10);
+    expect(typeof body.duration).toBe('number');
+  });
+
+  it('rounds a fractional durationSeconds and falls back to 5 when duration is unusable', async () => {
+    const fractional = makeCtx(() => res({ id: 'task-1' }));
+    const a1: any = runwayMediaModule.create(fractional.ctx as any);
+    await a1.generateVideo('x', {
+      apiKey: 'runway-key',
+      durationSeconds: 7.6,
+      input: { promptImage: 'https://img/me.png' },
+    });
+    const rounded = JSON.parse(fractional.recs[0].body);
+    expect(rounded.duration).toBe(8);
+    expect(Number.isInteger(rounded.duration)).toBe(true);
+
+    for (const duration of [undefined, '', 'not-a-number']) {
+      const { recs, ctx } = makeCtx(() => res({ id: 'task-1' }));
+      const adapter: any = runwayMediaModule.create(ctx as any);
+      await adapter.generateVideo('x', {
+        apiKey: 'runway-key',
+        input: { promptImage: 'https://img/me.png', duration },
+      });
+      expect(JSON.parse(recs[0].body).duration).toBe(5);
+    }
+  });
+
   it('defaults gen3a_turbo to its documented landscape ratio instead of 1280:720', async () => {
     const { recs, ctx } = makeCtx(() => res({ id: 'task-123' }));
     const adapter: any = runwayMediaModule.create(ctx as any);

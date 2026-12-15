@@ -19,6 +19,19 @@ import {
 
 const BASE = 'https://api.dev.runwayml.com/v1';
 const API_VERSION = '2024-11-06';
+const DEFAULT_VIDEO_DURATION = 5;
+
+// Runway's image_to_video schema (version 2024-11-06) declares `duration` as an integer.
+// The studio's Duration select submits the strings '5'/'10' and the public API's
+// `durationSeconds` may be fractional, so normalize before building the body: round to
+// the nearest second and fall back to the default when the value is absent or unusable.
+function normalizeVideoDuration(value: unknown): number {
+  if (value === undefined || value === null || value === '') return DEFAULT_VIDEO_DURATION;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return DEFAULT_VIDEO_DURATION;
+  const seconds = Math.round(parsed);
+  return seconds > 0 ? seconds : DEFAULT_VIDEO_DURATION;
+}
 
 type RatioOrientation = 'wide' | 'tall' | 'square';
 
@@ -161,14 +174,16 @@ export class RunwayAdapter implements MediaProviderAdapter {
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     // Source image arrives as the native `promptImage` field in `options.input` (the
     // studio's media picker) or the legacy `options.sourceUrl`. Other native params
-    // (duration, ratio, seed) ride `options.input` straight into the body.
+    // (ratio, seed) ride `options.input` straight into the body; `duration` is normalized
+    // below because its studio select value is a string.
     const input = (options?.input || {}) as Record<string, unknown>;
-    const { promptImage: inputImage, ratio: inputRatio, ...rest } = input;
+    const { promptImage: inputImage, ratio: inputRatio, duration: inputDuration, ...rest } = input;
     const promptImage =
       (typeof inputImage === 'string' ? inputImage : undefined) || options?.sourceUrl;
     if (!promptImage) {
       throw new Error('Runway video generation requires a source image');
     }
+    const duration = normalizeVideoDuration(inputDuration ?? options?.durationSeconds);
     const model = options?.model || 'gen4_turbo';
     const res = await this._fetch(`${BASE}/image_to_video`, {
       method: 'POST',
@@ -177,7 +192,7 @@ export class RunwayAdapter implements MediaProviderAdapter {
         promptImage,
         promptText: prompt,
         model,
-        duration: options?.durationSeconds || 5,
+        duration,
         ratio: resolveVideoRatio(
           model,
           options,
