@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed; fixed `0_init` baseline (June 2026) + later timestamped migrations |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -136,7 +136,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 `agents/backend.md`. Connection-pool tuning via env `DATABASE_CONNECTION_LIMIT` /
 `DATABASE_POOL_TIMEOUT` (appended to `DATABASE_URL` by `PrismaService` when set).
 
-## Data model overview (96 models — read `schema.prisma` for ground truth)
+## Data model overview (read `schema.prisma` for ground truth)
 
 | Domain | Key models |
 |---|---|
