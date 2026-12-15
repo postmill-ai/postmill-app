@@ -143,6 +143,26 @@ const renderNewComposer = (date?: dayjs.Dayjs) =>
     </ExistingDataContextProvider>
   );
 
+const renderTemplateComposer = (inter?: number) =>
+  render(
+    <ExistingDataContextProvider value={{} as any}>
+      <Composer
+        allIntegrations={[channel]}
+        integrations={[channel]}
+        set={{
+          ...(inter === undefined ? {} : { inter }),
+          posts: [
+            {
+              integration: { id: channel.id },
+              settings: {},
+              value: [{ content: 'Template body' }],
+            },
+          ],
+        }}
+      />
+    </ExistingDataContextProvider>
+  );
+
 const expectLoadedPost = async () => {
   await waitFor(() => {
     expect(useLaunchStore.getState().internal).toEqual([
@@ -188,6 +208,27 @@ describe('Composer existing-data initialization', () => {
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
     expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(false);
   });
+
+  it('restores a positive repeat interval when opening a template', async () => {
+    renderTemplateComposer(7);
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBe(7);
+  });
+
+  it.each([0, -3])(
+    'loads a template with a nonpositive interval (%i days) as no repeat',
+    async (inter) => {
+      renderTemplateComposer(inter);
+
+      await waitFor(() =>
+        expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+      );
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
 
   it('preserves loaded posts when a stale selection mounts the editor first', async () => {
     useLaunchStore

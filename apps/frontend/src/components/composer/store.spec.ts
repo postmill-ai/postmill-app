@@ -442,3 +442,21 @@ describe('useLaunchStore Designer assignments', () => {
     expect(store.getState().designManualSelections).toEqual({});
   });
 });
+
+
+describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
+  it('keeps ids pinned to slot position while content shifts up', () => {
+    const store = useLaunchStore;
+    store.getState().setGlobalValue([
+      { id: 'id-1', content: 'A', delay: 0, media: [] },
+      { id: 'id-2', content: 'B', delay: 0, media: [] },
+      { id: 'id-3', content: 'C', delay: 0, media: [] },
+    ]);
+
+    store.getState().deleteGlobalValue(1);
+
+    const global = store.getState().global;
+    expect(global.map((g) => g.id)).toEqual(['id-1', 'id-2']);
+    expect(global.map((g) => g.content)).toEqual(['A', 'C']);
+  });
+});

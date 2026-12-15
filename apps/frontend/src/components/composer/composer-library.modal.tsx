@@ -21,6 +21,7 @@ import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import { applyTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import { toPositiveRepeatInterval } from '@postmill-ai/frontend/components/composer/repeat-interval';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -230,6 +231,15 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const applyTemplate = useCallback(
     (template: TemplateItem) => {
+      let templateRepeater: number | undefined;
+      try {
+        const parsed = JSON.parse(template.content || '{}');
+        if (!Array.isArray(parsed)) {
+          templateRepeater = toPositiveRepeatInterval(parsed?.inter);
+        }
+      } catch {
+        // applyTemplateContent handles malformed template content.
+      }
       applyTemplateContent(template.content, integrations, {
         reset,
         addOrRemoveSelectedIntegration,
@@ -239,9 +249,10 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
         setCurrent,
       });
       // applyTemplateContent resets the store first; restore the composer
-      // session context afterwards so the active brand/campaign/date/tags,
-      // channel list, and repeat interval survive applying a template.
-      if (repeater) setRepeater(repeater);
+      // session context afterwards. A template's own valid interval wins over
+      // the interval that happened to be open in the composer.
+      if (templateRepeater) setRepeater(templateRepeater);
+      else if (repeater) setRepeater(repeater);
       setAllIntegrations(integrations);
       setBrandId(brandId);
       setCampaignId(campaignId);

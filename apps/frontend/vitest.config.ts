@@ -161,6 +161,7 @@ export default defineConfig({
       'src/components/composer/editor.spec.{ts,tsx}',
       'src/components/composer/editor.media.spec.{ts,tsx}',
       'src/components/composer/composer.spec.{ts,tsx}',
+      'src/components/composer/composer-library.modal.spec.{ts,tsx}',
       'src/components/composer/text-style-picker.spec.{ts,tsx}',
       'src/components/composer/editor.spec.{ts,tsx}',
       'src/components/composer/editor.second-batch.spec.{ts,tsx}',
