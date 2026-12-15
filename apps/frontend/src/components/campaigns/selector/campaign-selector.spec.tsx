@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 
-const { campaigns, hookData, mockFetch, mockToast, mockMutate } = vi.hoisted(
+const { campaigns, hookData, mockFetch, mockToast, mockMutate, permissions } = vi.hoisted(
   () => ({
     campaigns: [
       { id: 'c1', name: 'Spring launch', color: '#2b5cd3', archived: false },
@@ -13,6 +13,7 @@ const { campaigns, hookData, mockFetch, mockToast, mockMutate } = vi.hoisted(
     mockFetch: vi.fn(),
     mockToast: vi.fn(),
     mockMutate: vi.fn(),
+    permissions: { resolved: true, canUpdate: true },
   })
 );
 
@@ -30,6 +31,13 @@ vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () =>
   useCampaigns: () => ({ data: hookData.all ?? campaigns }),
   useCampaignsForEntity: () => ({ data: hookData.tagged }),
 }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissions.resolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update' ? permissions.canUpdate : false,
+  }),
+}));
 
 import { CampaignSelector } from './campaign-selector';
 
@@ -41,6 +49,8 @@ describe('CampaignSelector keyboard and pointer access', () => {
     vi.clearAllMocks();
     hookData.all = undefined;
     hookData.tagged = [];
+    permissions.resolved = true;
+    permissions.canUpdate = true;
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
   });
 
@@ -209,5 +219,25 @@ describe('CampaignSelector keyboard and pointer access', () => {
     } finally {
       document.removeEventListener('keydown', documentKeyDown);
     }
+  });
+
+  it('keeps tagged campaigns readable but hides tagging controls without posts:update', () => {
+    permissions.canUpdate = false;
+    hookData.tagged = [campaigns[0]];
+    renderSelector();
+
+    expect(screen.getByText('Spring launch')).toBeTruthy();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+  });
+
+  it('retains tagging controls while permissions are unresolved', () => {
+    permissions.resolved = false;
+    permissions.canUpdate = false;
+    hookData.tagged = [campaigns[0]];
+    renderSelector();
+
+    expect(screen.getByRole('combobox')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
   });
 });

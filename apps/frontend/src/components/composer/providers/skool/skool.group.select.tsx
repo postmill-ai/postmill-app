@@ -1,7 +1,8 @@
 'use client';
 
-import { FC, useEffect, useState } from 'react';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { FC, useState } from 'react';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { Select } from '@postmill-ai/react/form/select';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -16,11 +17,15 @@ export const SkoolGroupSelect: FC<{
 }> = (props) => {
   const { onChange, name } = props;
   const t = useT();
-  const customFunc = useCustomProviderFunction();
-  const [groups, setGroups] = useState([]);
+  const {
+    items: groups,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('groups');
   const { getValues } = useSettings();
   const [currentGroup, setCurrentGroup] = useState<string | undefined>(
-    () => getValues()[props.name]
+    () => getValues()[props.name],
   );
   const onChangeInner = (event: {
     target: {
@@ -31,9 +36,15 @@ export const SkoolGroupSelect: FC<{
     setCurrentGroup(event.target.value);
     onChange(event);
   };
-  useEffect(() => {
-    customFunc.get('groups').then((data) => setGroups(data));
-  }, []);
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!groups.length) {
     return null;
   }

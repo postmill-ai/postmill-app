@@ -73,6 +73,49 @@ describe('DataExportTab', () => {
     );
   });
 
+  it('shows a jobs error without automatic retries and recovers on demand', async () => {
+    let attempts = 0;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/org-portability/jobs') {
+        attempts += 1;
+        return attempts === 1
+          ? response({ message: 'Too many requests' }, false)
+          : response([completedJob]);
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    renderTab();
+    expect(await screen.findByText('Failed to load data')).toBeTruthy();
+    expect(screen.getByText('Could not load organization exports.')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(attempts).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Create download link' })).toBeTruthy();
+    expect(attempts).toBe(2);
+  });
+
+  it('stops polling a pending export once the jobs request fails', async () => {
+    let attempts = 0;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url !== '/org-portability/jobs') throw new Error(`Unexpected fetch ${url}`);
+      attempts += 1;
+      return attempts === 1
+        ? response([{ ...completedJob, status: 'processing' }])
+        : response({ message: 'Too many requests' }, false);
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, errorRetryInterval: 10 }}>
+        <DataExportTab />
+      </SWRConfig>,
+    );
+    expect(await screen.findByText('Failed to load data', undefined, { timeout: 4000 })).toBeTruthy();
+    expect(attempts).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    expect(attempts).toBe(2);
+  }, 15000);
+
   it('hides the export workflow from non-owners without fetching jobs', async () => {
     role = 'admin';
     renderTab();

@@ -188,8 +188,11 @@ The one-paragraph version of the conventions — details and recipes in the link
 - **Channel credentials:** per-org `OrgProviderConfiguration` (encrypted) always wins; the platform
   env OAuth-app fallback is live, per-request, never persisted, and **channels only** — AI,
   short-link, and other provider credentials do NOT get an env fallback. Resolution funnels through
-  `IntegrationManager.getClientInformation`. Channels can opt into VPN-region proxy egress
-  (SOCKS5/HTTP-CONNECT only).
+  `IntegrationManager.getClientInformation`. **Comms platform apps are the explicit, opt-in
+  exception to "channels-only":** an operator-configured shared app is copied into the org's
+  encrypted `CommsProviderConfig.credentials` only when a user clicks connect
+  (`CommsConfigService.platformConnect` / Slack OAuth), then resolved from that row — never a
+  per-request env fallback. Channels can opt into VPN-region proxy egress (SOCKS5/HTTP-CONNECT only).
 
 ### Numbers stated once (do not let them drift)
 
@@ -229,7 +232,10 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   extends active sessions. Legacy unbound tokens expire at their existing `exp`
   without renewal; legacy exp-less session tokens are rejected. Invite cookies
   require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
-  rejected. IDs/secrets use CSPRNG.
+  rejected.
+  `POST /enterprise/create-user` uses only a separate `ENTERPRISE_PROVISIONING_SECRET`, requires
+  `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fails closed when unconfigured.
+  IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
   `authenticatedController` array get it automatically). The **global validation pipe rejects unknown
   fields** (`whitelist` + `forbidNonWhitelisted`) — declare new optional fields on their DTO.

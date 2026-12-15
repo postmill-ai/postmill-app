@@ -38,6 +38,8 @@ import {
   PROVIDER_CAPABILITIES,
   ProviderCapability,
 } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const RATE_LIMIT_PATTERN = /rate[_ -]?limit|ratelimited|too many requests/i;
 
@@ -119,6 +121,7 @@ export class IntegrationManager {
     private _integrationRepository: IntegrationRepository,
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
+    private _channelEgressService: ChannelEgressService,
   ) {}
 
   // Raw social provider singletons, sourced through ProviderResolutionService so
@@ -608,6 +611,7 @@ export class IntegrationManager {
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
               providerName: this.getSocialProviderName(p.providerIdentifier),
+              providerConfigId: p.providerConfigId,
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
               isCustomFields: !!findIntegration.customFields,
@@ -779,13 +783,25 @@ export class IntegrationManager {
       throw new Error('Function not found');
     }
 
+    // Scope the provider call to the channel's VPN exit (undefined = direct
+    // egress). Dynamic tool dispatch (POST /integrations/function, plus mention
+    // autocomplete through the same chokepoint) runs outside publish, so it
+    // shares the publish path's per-channel egress resolution. The
+    // refresh-and-retry path re-enters callTool, which resolves the dispatcher
+    // again before retrying.
+    const vpnDispatcher = await this._channelEgressService.resolve(
+      getIntegration
+    );
+
     try {
       // @ts-ignore
-      return await integrationProvider[name](
-        getIntegration.token,
-        data,
-        getIntegration.internalId,
-        getIntegration
+      return await runWithVpnDispatcher(vpnDispatcher, () =>
+        integrationProvider[name](
+          getIntegration.token,
+          data,
+          getIntegration.internalId,
+          getIntegration
+        )
       );
     } catch (err) {
       if (err instanceof RefreshTokenError) {

@@ -8,19 +8,26 @@ import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { IMAGE_SOURCE_MAX_BYTES } from '@postmill-ai/nestjs-libraries/media/image-source.limits';
 
 const mockImageModelGenerate = vi.fn().mockResolvedValue('https://cdn.example.com/image.png');
+const mockImageModelGenerateWithMetadata = vi.fn().mockResolvedValue({
+  image: 'https://cdn.example.com/image.png',
+  providerId: 'openai',
+  modelId: 'dall-e-3',
+});
 const mockImageModel = vi.fn().mockResolvedValue({
   generate: mockImageModelGenerate,
+  generateWithMetadata: mockImageModelGenerateWithMetadata,
 });
 const mockGenerateTextWithModel = vi.fn().mockResolvedValue('{"x":0.5,"y":0.5}');
+const mockResolveConfigForScope = vi.fn().mockResolvedValue({
+  providerId: 'openai',
+  modelId: 'dall-e-3',
+});
 
 vi.mock('@postmill-ai/nestjs-libraries/ai/ai-model.provider', () => ({
   AIModelProvider: class MockProvider {
     imageModel = mockImageModel;
     generateTextWithModel = mockGenerateTextWithModel;
-    resolveConfigForScope = vi.fn().mockResolvedValue({
-      providerId: 'openai',
-      modelId: 'dall-e-3',
-    });
+    resolveConfigForScope = mockResolveConfigForScope;
   },
 }));
 
@@ -201,7 +208,15 @@ describe('AiMediaService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockImageModelGenerate.mockResolvedValue('https://cdn.example.com/image.png');
-    mockImageModel.mockResolvedValue({ generate: mockImageModelGenerate });
+    mockImageModelGenerateWithMetadata.mockResolvedValue({
+      image: 'https://cdn.example.com/image.png',
+      providerId: 'openai',
+      modelId: 'dall-e-3',
+    });
+    mockImageModel.mockResolvedValue({
+      generate: mockImageModelGenerate,
+      generateWithMetadata: mockImageModelGenerateWithMetadata,
+    });
     mockGenerateTextWithModel.mockResolvedValue('{"x":0.5,"y":0.5}');
     mockGetSettings.mockResolvedValue(null);
     mockCreateMediaJob.mockResolvedValue({ id: 'job-1' });
@@ -220,22 +235,22 @@ describe('AiMediaService', () => {
     it('passes size option through to the facade model', async () => {
       const service = bareService();
       await service.generateImage('a cat', { size: '512x512' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '512x512' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '512x512' });
     });
 
     it('maps the aspect hint to a gpt-image size on the facade model', async () => {
       const service = bareService();
       await service.generateImage('a cat', { aspect: 'wide' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '1536x1024' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '1536x1024' });
 
       await service.generateImage('a cat', { aspect: 'tall' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '1024x1536' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '1024x1536' });
     });
 
     it('lets an explicit size win over the aspect hint on the facade model', async () => {
       const service = bareService();
       await service.generateImage('a cat', { size: '512x512', aspect: 'wide' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '512x512' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '512x512' });
     });
 
     it('records a media job with cost + creditType when orgId is provided', async () => {
@@ -262,6 +277,52 @@ describe('AiMediaService', () => {
       const service = bareService();
       await service.generateImage('a cat');
       expect(mockCreateMediaJob).not.toHaveBeenCalled();
+    });
+
+    it('attributes the job, cost ledger and provenance to the provider that actually served a fallback image', async () => {
+      // The facade selected the configured image fallback (the org's active
+      // provider is text-only). Re-resolving the active config here would
+      // label the fallback artifact as the active provider — the bug this
+      // covers — so the service must use the generation metadata instead.
+      mockResolveConfigForScope.mockResolvedValueOnce({
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-20250514',
+      });
+      mockImageModelGenerateWithMetadata.mockResolvedValueOnce({
+        image: 'https://cdn.example.com/fallback.png',
+        providerId: 'openai',
+        modelId: 'gpt-image-1',
+      });
+      mockGetSettings.mockResolvedValue({
+        ragSettings: {
+          provenance: {
+            enabled: true,
+            signingKey: { source: { kind: 'pem-inline', privateKey: 'k', certificate: 'c' }, algorithm: 'es256' },
+          },
+        },
+      });
+
+      const service = bareService();
+      await service.generateImage('a cat', { orgId: 'org-123', userId: 'user-1' });
+
+      expect(mockResolveConfigForScope).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'openai',
+          artifactUrl: 'https://cdn.example.com/fallback.png',
+        }),
+      );
+      expect(mockCharge).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'openai', modelId: 'gpt-image-1' }),
+      );
+      expect(mockSign).toHaveBeenCalledWith(
+        'https://cdn.example.com/fallback.png',
+        expect.objectContaining({
+          assertions: expect.arrayContaining([
+            expect.objectContaining({ kind: 'c2pa.model', providerId: 'openai', modelId: 'gpt-image-1' }),
+          ]),
+        }),
+      );
     });
 
     it('records media generation spend in the AI budget ledger when orgId is provided', async () => {
@@ -305,7 +366,7 @@ describe('AiMediaService', () => {
     });
 
     it('passes through the model error when generate fails', async () => {
-      mockImageModelGenerate.mockRejectedValueOnce(new Error('API rate limit exceeded'));
+      mockImageModelGenerateWithMetadata.mockRejectedValueOnce(new Error('API rate limit exceeded'));
       const service = bareService();
       await expect(service.generateImage('a cat')).rejects.toThrow('API rate limit exceeded');
     });
@@ -843,7 +904,7 @@ describe('AiMediaService', () => {
       await expect(service.speechToText(Buffer.from('audio'))).rejects.toThrow(CapabilityNotAvailable);
     });
 
-    it('transcribes via an STT-capable adapter and stores the transcript document (§11.1)', async () => {
+    it('transcribes via an STT-capable adapter and links the job to the stored transcript (§11.1)', async () => {
       const adapter = makeAdapter('deepgram', { stt: true }, {
         speechToText: vi.fn().mockResolvedValue('the transcript'),
       });
@@ -857,8 +918,14 @@ describe('AiMediaService', () => {
         provider: 'deepgram',
         text: 'the transcript',
       });
+      // The completed queue row must reference the stored document, or its Copy /
+      // To composer actions fetch nothing and warn "Could not load transcript".
       expect(mockCreateMediaJob).toHaveBeenCalledWith(
-        expect.objectContaining({ provider: 'deepgram', operation: 'stt' }),
+        expect.objectContaining({
+          provider: 'deepgram',
+          operation: 'stt',
+          artifactUrl: '/uploads/t.txt',
+        }),
       );
     });
 
@@ -871,6 +938,42 @@ describe('AiMediaService', () => {
 
       const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
       expect(result).toBe('text');
+      // No document to point at: the row is persisted artifact-less and the queue
+      // hides the transcript actions for it.
+      expect(mockCreateMediaJob.mock.calls[0][0].artifactUrl).toBeUndefined();
+    });
+
+    it('does not retry another provider or store a duplicate transcript when the job row write fails', async () => {
+      const deepgram = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('first transcript'),
+      });
+      const openai = makeAdapter('openai', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('second transcript'),
+      });
+      const { service, lifecycle } = setup([deepgram, openai]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      // The provider already produced (and charged for) the text: a failed
+      // history write is non-fatal, so the first result is returned unchanged.
+      expect(result).toBe('first transcript');
+      expect(deepgram.speechToText).toHaveBeenCalledTimes(1);
+      expect(openai.speechToText).not.toHaveBeenCalled();
+      expect(lifecycle.storeTranscript).toHaveBeenCalledTimes(1);
+      expect(mockCreateMediaJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns the transcript when the job row write fails and no fallback provider exists', async () => {
+      const deepgram = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('only transcript'),
+      });
+      const { service } = setup([deepgram]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result).toBe('only transcript');
     });
 
     it('surfaces the real provider failure instead of claiming STT is unavailable', async () => {

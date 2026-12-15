@@ -163,6 +163,24 @@ describe('LayersPanel', () => {
     expect(mask.getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('does not dirty or add history when committing an unchanged layer name', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element('one', { name: 'One' }));
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<LayersPanel store={store} />);
+
+    fireEvent.doubleClick(row('one'));
+    const rename = row('one').querySelector('input')!;
+    fireEvent.change(rename, { target: { value: '  One  ' } });
+    fireEvent.keyDown(rename, { key: 'Enter' });
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('preserves drag/drop reordering for unlocked rows', () => {
     const store = createDesignerStore();
     store.getState().addElement(element('one'));

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { FC, useCallback, useRef } from 'react';
+import React, { FC, useRef } from 'react';
 import { ColorSwatch, SegmentedControl, Slider } from './index';
 import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import { structurallyEqual } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { trySetPointerCapture } from '../pointer-capture';
 import { defaultGradient } from '../gradient-draft';
@@ -53,17 +54,24 @@ export const GradientEditor: FC<{
   // changes nothing, so committing it would push an empty history entry —
   // the same guard Slider keeps with its `changed` ref.
   const moved = useRef(false);
+  // The ramp captured at pointer-down and the latest ramp emitted during the
+  // drag. Silent drag writes replace the inspector's live value on every tick,
+  // so the gesture must be derived from and compared against the drag-start
+  // snapshot rather than that already-updated live prop.
+  const dragStart = useRef<DesignerGradient | null>(null);
+  const dragLatest = useRef<DesignerGradient | null>(null);
 
-  const patch = useCallback(
-    (next: Partial<DesignerGradient>) => onChange({ ...gradient, ...next }),
-    [gradient, onChange]
-  );
+  const patch = (next: Partial<DesignerGradient>) => onChange({ ...gradient, ...next });
 
   // Discrete edits (add/remove stop, type switch, stop colour) are not part of
   // a drag/slider gesture: write silently, then commit one history entry —
-  // otherwise Undo skips them and they fold into the next commit.
+  // otherwise Undo skips them and they fold into the next commit. Re-clicking
+  // an already-active option or picking the same colour leaves the ramp
+  // unchanged, so it writes and commits nothing.
   const commitPatch = (next: Partial<DesignerGradient>) => {
-    patch(next);
+    const merged = { ...gradient, ...next };
+    if (structurallyEqual(merged, gradient)) return;
+    onChange(merged);
     onCommit?.();
   };
 
@@ -95,28 +103,53 @@ export const GradientEditor: FC<{
 
   const offsetFromEvent = (clientX: number): number => {
     const rect = stripRef.current?.getBoundingClientRect();
-    if (!rect || !rect.width) return 0;
-    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    if (!rect) return 0;
+    // Layout-less environments (jsdom, or a strip not yet measured) report a
+    // zero width; fall back to the viewport width so a pointer drag still maps
+    // to a non-degenerate offset instead of collapsing every position to 0.
+    const width = rect.width || (typeof window !== 'undefined' ? window.innerWidth : 0);
+    if (!width) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / width));
   };
 
   const onPointerDown = (index: number) => (e: React.PointerEvent) => {
     e.preventDefault();
     dragging.current = index;
     moved.current = false;
+    dragStart.current = gradient;
+    dragLatest.current = gradient;
     trySetPointerCapture(e.target as HTMLElement, e.pointerId);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
     if (dragging.current === null) return;
     moved.current = true;
-    setStop(dragging.current, { offset: offsetFromEvent(e.clientX) });
+    const base = dragLatest.current ?? dragStart.current ?? gradient;
+    const next = {
+      ...base,
+      stops: base.stops.map((s, i) =>
+        i === dragging.current ? { ...s, offset: offsetFromEvent(e.clientX) } : s
+      ),
+    };
+    dragLatest.current = next;
+    onChange(next);
   };
 
   const endDrag = () => {
     if (dragging.current === null) return;
     dragging.current = null;
-    if (!moved.current) return;
+    if (!moved.current) {
+      dragStart.current = null;
+      dragLatest.current = null;
+      return;
+    }
     moved.current = false;
+    dragStart.current = null;
+    dragLatest.current = null;
+    // A moved drag always ends through onCommit: pushHistory compares the
+    // finished ramp with the drag-start snapshot at the history cursor and
+    // either pushes the change or adopts a value-identical live doc in place
+    // without adding an entry (keeping `doc === history[historyIndex]`).
     onCommit?.();
   };
 

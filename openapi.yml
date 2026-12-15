@@ -4919,6 +4919,21 @@ paths:
           description: ""
       tags:
         - Notifications
+  /notifications/designer-export-complete:
+    post:
+      operationId: NotificationsController_designerExportComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DesignerExportCompleteDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
   /notifications/{id}:
     delete:
       operationId: NotificationsController_deleteNotification
@@ -13403,6 +13418,15 @@ components:
       required:
         - provider
         - payload
+    DesignerExportCompleteDto:
+      type: object
+      properties:
+        count:
+          type: number
+          minimum: 1
+          maximum: 1000
+      required:
+        - count
     ChannelTogglesDto:
       type: object
       properties:

@@ -35,6 +35,12 @@ export interface NotifyOptions {
   digest?: boolean;
   override?: boolean;
   targetUserIds?: string[];
+  /**
+   * Restrict the shared in-app row to one member. Use when the notice is
+   * personal activity (e.g. the caller's own export) rather than an org event.
+   * Email/push fan-out still follows `targetUserIds`.
+   */
+  inAppTargetUserId?: string;
   html?: string;
 }
 
@@ -116,8 +122,12 @@ export class NotificationService {
     return this._notificationRepository.markAllAsRead(organizationId, userId);
   }
 
-  async deleteNotification(id: string, organizationId: string) {
-    return this._notificationRepository.deleteNotification(id, organizationId);
+  async deleteNotification(id: string, organizationId: string, userId: string) {
+    return this._notificationRepository.deleteNotification(
+      id,
+      organizationId,
+      userId
+    );
   }
 
   private _defaultChannels(): ChannelToggles {
@@ -149,6 +159,7 @@ export class NotificationService {
       digest = false,
       override = false,
       targetUserIds,
+      inAppTargetUserId,
       html,
     } = options;
 
@@ -197,6 +208,7 @@ export class NotificationService {
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
         organizationId: orgId,
+        targetUserId: inAppTargetUserId,
         type: category,
         title,
         content: message,
@@ -547,6 +559,34 @@ export class NotificationService {
       metadata: { provider, reason: 'quota' },
       targetUserIds: ownerIds,
       channels: { email: true, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * A Designer static export finished after its dialog closed. The files are
+   * already in the Files library, but the dialog can no longer show its
+   * results list, so leave the initiator a persistent in-app notice (the
+   * frontend also shows an immediate toast with a Files link).
+   *
+   * The row is addressed to the caller (`inAppTargetUserId`) rather than the
+   * whole organization, because this is the caller's own activity.
+   */
+  async notifyDesignerExportCompleted(
+    orgId: string,
+    userId: string,
+    count: number
+  ) {
+    const noun = count === 1 ? 'file' : 'files';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Designer export finished',
+      message: `${count} exported ${noun} finished saving to Files after the export dialog closed.`,
+      link: '/files',
+      metadata: { count, source: 'designer-export' },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
     });
   }
 

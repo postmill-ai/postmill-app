@@ -203,7 +203,14 @@ super-admin branch to the billing path.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
+- **Billing mutation errors are translated client-side.** Never toast `body.message` — it is
+  English-only Nest text. `billingErrorMessage` (`components/billing/billing-error.ts`) logs the
+  server message and returns translated copy, selecting a specific message from a stable server
+  `code` (e.g. `PAYMENTS_UNSUPPORTED`) when one is known.
 - **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
+- **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
+  org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
+  is a no-op `{ ok: true }` and the provider is not called.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

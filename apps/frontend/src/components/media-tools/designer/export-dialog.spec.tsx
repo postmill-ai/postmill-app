@@ -517,9 +517,14 @@ describe('ExportDialog static export recovery', () => {
     dialog.unmount();
     await waitFor(() => expect(renderSignal?.aborted).toBe(true));
     expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalledWith(
+      '/notifications/designer-export-complete',
+      expect.anything(),
+    );
   });
 
-  it('lets an active upload settle on unmount and cancels only the remaining queue', async () => {
+  it('lets an active upload settle on unmount, reports the saved file, and cancels only the remaining queue', async () => {
     let finishUpload!: (value: { id: string; path: string }) => void;
     mocks.upload.mockImplementationOnce(() => new Promise((resolve) => { finishUpload = resolve; }));
     const dialog = render(
@@ -539,12 +544,26 @@ describe('ExportDialog static export recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
     await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
     dialog.unmount();
+    const objectUrlsBeforeSettle = vi.mocked(URL.createObjectURL).mock.calls.length;
     expect(renderSignal?.aborted).toBe(false);
     finishUpload({ id: 'a', path: '/files/a.jpg' });
     await waitFor(() => expect(renderSignal?.aborted).toBe(true));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'Exported 1 file',
+      'success',
+      '/files',
+      'Open in Files',
+    ));
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(
+      '/notifications/designer-export-complete',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ count: 1 }),
+      }),
+    ));
     expect(mocks.upload).toHaveBeenCalledTimes(1);
     expect(mocks.render).toHaveBeenCalledTimes(1);
-    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(objectUrlsBeforeSettle);
   });
 });
 

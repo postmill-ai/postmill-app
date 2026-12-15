@@ -813,7 +813,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   from an earlier snapshot. Materialized-save adoption keeps the `history` ARRAY identity for paid async
   result guards, replacing its current snapshot only when that snapshot is exactly `sentDoc`; a silent
   edit therefore keeps its pre-edit Undo snapshot. Saved indices become `-1` when branching or eviction
-  discards the saved doc.
+  discards the saved doc. `pushHistory` refuses a snapshot that is value-identical to the entry at the
+  cursor — a stop dragged away and released at its original offset, or the already-active gradient type
+  clicked again — so a no-op write never leaves an Undo that changes nothing. The comparison rides
+  structural sharing (it compares references before descending) and never serializes the document.
+  A suppressed write adopts the live doc as the cursor snapshot in place, so the
+  `doc === history[historyIndex]` identity `markSaved` and the remove-format Undo depend on survives
+  without adding an entry or changing the history ARRAY identity.
 
 - **Autosave adopts materialized assets.** Create/update responses carry the validated document with
   large inline rasters replaced by stored URLs. `designer-autosave.ts` adopts that document only when
@@ -1081,10 +1087,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   failed, and pending-upload UI state so stale bytes cannot cross formats. External document edits
   do not reset an open dialog or revoke completed downloads on the done step. Preview/final render
   cancellation is AbortController-backed, but uploads are never aborted by dialog close. Once the
-  current upload settles, the remaining queue stops and a cancelled batch returns without a success
-  toast, partial completion state, or draft creation. Partial exports stay visible with per-output
-  retry and an explicit Use completed exports action; draft
-  creation still requires that explicit action when any output failed. Every user-facing reliability
+  current upload settles, the remaining queue stops. If files had already been uploaded, a cancelled
+  batch reports them with a global toast (linking to Files) plus a persistent in-app notification
+  from `POST /notifications/designer-export-complete`, addressed only to the initiator; it does not
+  update the closed dialog's partial
+  state or create drafts. Partial exports in an open dialog stay visible with per-output retry and an
+  explicit Use completed exports action; draft creation still requires that explicit action when any
+  output failed. Every user-facing reliability
   string, including oversize fallback, retry UI, and plural forms, must have an entry in all 16
   locale catalogs.
 - **Designer exports retain source provenance.** Static uploads and ordinary video renders stamp

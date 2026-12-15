@@ -76,6 +76,45 @@ function getCsrfToken(): string | undefined {
   return token || undefined;
 }
 
+/**
+ * Split NEXT_PUBLIC_BACKEND_URL into what socket.io needs.
+ *
+ * `io('<origin><path>/<namespace>')` treats everything after the origin as the
+ * namespace, not as the Engine.IO path: with the bundled image's
+ * `http://host/api` URL the client would dial the `/api/ai-designer` namespace
+ * while still requesting `/socket.io/` — which nginx sends to Next.js — so the
+ * socket never connects. Keep the URL at the bare origin + namespace and move
+ * the backend's path prefix into the engine `path` option instead, so requests
+ * go to `<prefix>/socket.io` (e.g. `/api/socket.io`) and nginx forwards them to
+ * the backend's `/socket.io/`.
+ */
+export function resolveAiDesignerSocketEndpoint(backendUrl: string): {
+  url: string;
+  path: string;
+} {
+  const trimmed = (backendUrl || '').trim();
+  if (!trimmed) {
+    return { url: '/ai-designer', path: '/socket.io' };
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const basePath = parsed.pathname.replace(/\/+$/, '');
+    return {
+      url: `${parsed.origin}/ai-designer`,
+      path: `${basePath}/socket.io`,
+    };
+  } catch {
+    // Relative backend URLs (same-origin deployments) are valid for io(); keep
+    // the path prefix on the engine path and dial the namespace relatively.
+    const basePath = trimmed.replace(/\/+$/, '');
+    return {
+      url: '/ai-designer',
+      path: `${basePath.startsWith('/') ? basePath : `/${basePath}`}/socket.io`,
+    };
+  }
+}
+
 export interface UseAiDesignerSocketOptions {
   /** Existing session to auto-join on connect/reconnect. */
   sessionId?: string | null;
@@ -108,7 +147,11 @@ export function useAiDesignerSocket(
 
     connectErrorNotifiedRef.current = false;
 
-    const socket = io(`${backendUrl}/ai-designer`, {
+    const endpoint = resolveAiDesignerSocketEndpoint(backendUrl);
+    const socket = io(endpoint.url, {
+      // Engine.IO path includes the backend's path prefix (e.g. /api/socket.io)
+      // so nginx routes the handshake to NestJS instead of Next.js.
+      path: endpoint.path,
       withCredentials: true,
       // Polling-first with silent auto-upgrade to WebSocket (socket.io default order).
       // WS-first surfaced a failed upgrade ("Invalid frame header") as a connect_error

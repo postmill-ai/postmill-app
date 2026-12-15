@@ -184,6 +184,11 @@ export const RenderQueue: FC<RenderQueueProps> = ({
         const meta = statusMeta(job.status);
         const highlighted = !!highlightJobId && job.id === highlightJobId;
         const isStt = job.operation === 'stt';
+        // A synchronous STT row can finish without a stored transcript (e.g. the
+        // auto-caption word-timing path). Copy / To composer fetch the document at
+        // `artifactUrl`, so offering them on an artifact-less row only produces a
+        // "Could not load transcript" warning.
+        const hasTranscript = isStt && !!job.artifactUrl;
         // The stored File is classified by content; the requested operation is only
         // a hint — a legacy or provider-specific video-operation job can land an image
         // artifact. Prefer the classified type; fall back to the operation until the
@@ -238,7 +243,7 @@ export const RenderQueue: FC<RenderQueueProps> = ({
                 {t(meta.labelKey, meta.label)}
               </span>
             </div>
-            {job.status === 'completed' && isStt && (
+            {job.status === 'completed' && hasTranscript && (
               <div className="flex gap-[6px] px-[10px] pb-[10px]">
                 <button
                   type="button"

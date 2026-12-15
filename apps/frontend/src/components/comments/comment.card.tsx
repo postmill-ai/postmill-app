@@ -3,9 +3,11 @@
 import { FC, useCallback, useState } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
 import { CommentComposer } from '@postmill-ai/frontend/components/launches/post-detail/comment.composer';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -26,6 +28,8 @@ export interface InboxComment {
   isOwn: boolean;
   likeCount?: number;
   likedByMe?: boolean;
+  /** Provider supports liking comments (`commentsCapabilities.like`). */
+  canLike?: boolean;
   assigneeId?: string | null;
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
@@ -281,7 +285,10 @@ export const CommentCard: FC<CommentCardProps> = ({
               }`}
               title={t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
             />
-            {dayjs(comment.platformCreatedAt).fromNow()}
+            {dayjsForLanguage(
+              comment.platformCreatedAt,
+              i18next.resolvedLanguage
+            ).fromNow()}
           </span>
         </div>
 
@@ -293,7 +300,7 @@ export const CommentCard: FC<CommentCardProps> = ({
             {comment.handledBy?.profile?.name ||
               comment.handledBy?.email ||
               t('comment_inbox.a_teammate', 'a teammate')}{' '}
-            · {dayjs(comment.handledAt).fromNow()}
+            · {dayjsForLanguage(comment.handledAt, i18next.resolvedLanguage).fromNow()}
           </p>
         )}
 
@@ -322,7 +329,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         )}
 
         <div className="flex items-center gap-[14px] flex-wrap">
-          {enableLike && postId && (
+          {enableLike && comment.canLike !== false && postId && (
             <button
               type="button"
               onClick={toggleLike}

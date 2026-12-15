@@ -20,8 +20,11 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('dayjs', () => {
   const fromNow = vi.fn(() => '2 days ago');
-  const dayjsMock = vi.fn(() => ({ fromNow })) as any;
+  const instance = { fromNow, locale: vi.fn() } as any;
+  instance.locale.mockReturnValue(instance);
+  const dayjsMock = vi.fn(() => instance) as any;
   dayjsMock.extend = vi.fn();
+  dayjsMock.locale = vi.fn();
   return { default: dayjsMock };
 });
 
@@ -309,6 +312,24 @@ describe('CommentThread', () => {
       />
     );
     expect(screen.getByText('J')).toBeTruthy();
+  });
+
+  it('hides the like button when the provider does not support likes', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        canLike: false,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Dev.to"
+      />
+    );
+    expect(screen.queryByLabelText('Like')).toBeNull();
   });
 
   it('like button triggers POST to like endpoint', async () => {

@@ -32,6 +32,7 @@ import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 
 type TierKey = PlanInterface['current'];
 
@@ -383,7 +384,7 @@ export const MainBillingComponent: FC<{
           const body = await res.json().catch(() => null);
           if (!res.ok || !body) {
             toast.show(
-              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
               'warning'
             );
             return;
@@ -458,7 +459,7 @@ export const MainBillingComponent: FC<{
           const body = await res.json().catch(() => null);
           if (!res.ok || !body) {
             toast.show(
-              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
               'warning'
             );
             return;
@@ -525,7 +526,7 @@ export const MainBillingComponent: FC<{
       if (!res.ok) {
         setLoading(false);
         toast.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
+          billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
           'warning'
         );
         return;

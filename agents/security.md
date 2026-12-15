@@ -156,6 +156,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
   strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
   purpose claim; any `purpose` other than `invite` is rejected.
+- **Enterprise provisioning is a separate credential domain.** `POST /enterprise/create-user`
+  verifies HS256 with `ENTERPRISE_PROVISIONING_SECRET`, never `JWT_SECRET`; it requires
+  `purpose: 'enterprise-provision'`, `iat`/`exp`, and a positive lifetime of at most five minutes.
+  The secret must be at least 32 characters and different from `JWT_SECRET`; unset or invalid
+  configuration disables provisioning. Session, reset, activation, invite, wrong-purpose, expired,
+  and session-secret-signed tokens cannot reach `createMaxUser`. The endpoint also requires a
+  non-empty `id`, a valid `email`, and a 1–64 character `saasName` restricted to letters, digits,
+  `_`, and `-` (alphanumeric at both ends); missing or literal `undefined` values are rejected.
+  Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController.createUser`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
@@ -294,7 +303,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Sensitive routes carry tighter per-minute `@Throttle()` overrides (login 10/min,
   register 5/min, AI 10-30/min, billing native verify 10/min — comment :62-68). Endpoints the
   frontend **polls** at a few seconds (job status, notifications) must raise the hourly cap
-  instead — a 5s poll is 720/h and blows the 600/h default on its own.
+  instead — a 5s poll is 720/h and blows the 600/h default on its own. Organization export
+  status (`GET /org-portability/jobs`) polls every 2s while a job is active (1,800/h) and
+  carries a 3,600/h per-(handler, org) override; its hook also pauses polling on failure and
+  surfaces a retry instead of revalidating a throttled bucket.
 - CopilotKit `/copilot/chat` is policy-, guardrail- and budget-gated:
   `@CheckPolicies([AuthorizationActions.Create, Sections.MCP])`, `AiGuardMiddleware`
   (reads user messages out of the `{ method, params, body }` single-route envelope), and the
@@ -443,7 +455,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   of internal prefixes. Disabled Knowledge is a typed client error and optional for visual generation,
   not an internal server error.
 
-## Channel credentials — org config wins, env fallback is channels-only
+## Credential resolution — org config wins, env fallback is channels-only
 
 - Resolution funnels through `IntegrationManager.getClientInformation(integration,
   orgId, configId?, requireEnabledConfig = false)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts`):
@@ -454,9 +466,23 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - New connections opt into `requireEnabledConfig`: an explicitly selected config must
   exist in the org, match the provider, and be enabled before any env fallback.
   Reconnect and maintenance callers retain the default disabled-config exception.
-- The env path is **live, per-request, presence-based, never persisted** to a tenant
-  row — and **channels only**. AI, short-link, and other provider domains get NO env
-  fallback (their creds come from encrypted org config rows via the kernel).
+- The channels env path is **live, per-request, presence-based, never persisted** to a
+  tenant row — and **channels only**. AI, short-link, and other provider domains get NO
+  env fallback (their creds come from encrypted org config rows via the kernel).
+- **Comms platform apps are the explicit, opt-in exception to "channels-only" — not an
+  implicit env fallback.** When the operator configures a comms provider's platform app
+  (`COMMS_PLATFORM_ENV_MAPPINGS`, `libraries/nestjs-libraries/src/comms/comms-platform-env.ts`),
+  a user clicking Connect copies those credentials into the org's encrypted
+  `CommsProviderConfig.credentials` and enables the row
+  (`CommsConfigService.platformConnect` and
+  `CommsConfigService.handleSlackOAuthCallback` in
+  `libraries/nestjs-libraries/src/comms/comms-config.service.ts`). Resolution then
+  reads that persisted per-org row. Without the user action nothing is copied.
+  Org-scoped comms resolution (outbound delivery, the per-org token webhook) reads
+  only the persisted row and never falls back to env. The shared platform webhook
+  (`CommsPlatformWebhookService.handle`) uses the env credentials per request only to
+  verify inbound signatures, under `orgId: 'platform'`. AI, short-link, and other
+  domains still get no env fallback.
 - CI guard: `tools/security/check-provider-credentials.mjs` scans the
   `libraries/nestjs-libraries/src/integrations/social` shims, the shared social
   base classes in `libraries/providers/kernel/src/domains/social-families`, and
@@ -563,4 +589,6 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - [ ] No secrets/PII in Sentry breadcrumbs, logs, or stored errors.
 - [ ] New gated routes chose the right gate(s): `@CheckPolicies` (402) and/or `@RequirePermission` (403); `isSuperAdmin` not treated as a billing bypass.
 - [ ] Plan-granting and refund routes are operator-only (`SuperAdminGuard` + explicit super-admin check), not merely `billing:manage` — signed lifetime-code redemption excepted.
-- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback.
+- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback;
+      comms platform connect stays explicit and persists an encrypted per-org row (never a
+      per-request env fallback).

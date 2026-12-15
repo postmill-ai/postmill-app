@@ -10,6 +10,7 @@ import {
   useCampaignsForEntity,
 } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { CampaignEntitySlug } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 // One reusable tagger, mounted in every entity edit UI. Tags/untags a campaign
 // onto the given (entityType, entityId). When entityId is falsy (item not saved
@@ -24,6 +25,8 @@ export const CampaignSelector: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const { data: allCampaigns } = useCampaigns();
   const { data: tagged } = useCampaignsForEntity(entityType, entityId);
 
@@ -58,7 +61,7 @@ export const CampaignSelector: FC<{
   }, [activeIndex, listOpen, listboxId]);
 
   const add = async (campaignId: string) => {
-    if (!entityId || busy) return;
+    if (!entityId || busy || !canUpdate) return;
     // A keyboard-activated option unmounts when the campaign leaves `options`,
     // so remember whether focus was in the list and restore it to the input.
     const focusInOptions =
@@ -85,7 +88,7 @@ export const CampaignSelector: FC<{
   };
 
   const remove = async (campaignId: string) => {
-    if (!entityId || busy) return;
+    if (!entityId || busy || !canUpdate) return;
     setBusy(true);
     try {
       const r = await fetch(`/campaigns/${campaignId}/items/${entityType}/${entityId}`, {
@@ -191,7 +194,11 @@ export const CampaignSelector: FC<{
   return (
     <div className="flex flex-col gap-[6px]">
       {!compact && (
-        <label htmlFor={id} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
+        canUpdate ? (
+          <label htmlFor={id} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
+        ) : (
+          <span className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</span>
+        )
       )}
       {!entityId ? (
         <div className="text-[12px] text-newTableText">
@@ -211,90 +218,94 @@ export const CampaignSelector: FC<{
                     style={{ backgroundColor: c.color || '#2b5cd3' }}
                   />
                   {c.name}
-                  <button
-                    type="button"
-                    onClick={() => remove(c.id)}
-                    className="text-newTableText hover:text-textColor"
-                    aria-label={t('remove', 'Remove')}
-                  >
-                    ×
-                  </button>
+                  {canUpdate && (
+                    <button
+                      type="button"
+                      onClick={() => remove(c.id)}
+                      className="text-newTableText hover:text-textColor"
+                      aria-label={t('remove', 'Remove')}
+                    >
+                      ×
+                    </button>
+                  )}
                 </span>
               ))}
             </div>
           )}
-          <div
-            ref={containerRef}
-            className="relative"
-          >
-            <input
-              ref={inputRef}
-              id={id}
-              type="text"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={listOpen}
-              aria-controls={listOpen ? listboxId : undefined}
-              aria-activedescendant={
-                listOpen && activeOption
-                  ? `${listboxId}-option-${activeIndex}`
-                  : undefined
-              }
-              aria-haspopup="listbox"
-              value={query}
-              placeholder={t('add_to_campaign', 'Add to campaign…')}
-              onFocus={() => {
-                openWithFirstOption();
-              }}
-              onBlur={handleBlur}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setOpen(true);
-                setActiveIndex(0);
-              }}
-              onKeyDown={handleInputKeyDown}
-              className="w-full h-[38px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[13px] text-textColor placeholder-newTableText outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/60"
-            />
-            {listOpen && (
-              <div
-                id={listboxId}
-                role="listbox"
-                aria-label={label || t('campaigns', 'Campaigns')}
-                className="absolute z-20 mt-[4px] w-full max-h-[200px] overflow-y-auto rounded-[8px] border border-newTableBorder bg-newBgColorInner shadow-lg"
-              >
-                {options.map((c, index) => (
-                  <button
-                    key={c.id}
-                    id={`${listboxId}-option-${index}`}
-                    type="button"
-                    role="option"
-                    aria-selected={index === activeIndex}
-                    onMouseDown={(e) => {
-                      // Keep focus on the input so the list does not unmount
-                      // before the click/native keyboard activation runs.
-                      e.preventDefault();
-                    }}
-                    onClick={() => add(c.id)}
-                    onFocus={() => setActiveIndex(index)}
-                    onBlur={handleBlur}
-                    onKeyDown={handleOptionKeyDown}
-                    className={`flex items-center gap-[8px] w-full text-left px-[12px] py-[7px] text-[13px] text-textColor transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60 ${
-                      index === activeIndex ? 'bg-boxHover' : 'hover:bg-boxHover'
-                    }`}
-                  >
-                    <span
-                      className="w-[8px] h-[8px] rounded-full shrink-0"
-                      style={{ backgroundColor: c.color || '#2b5cd3' }}
-                    />
-                    {c.name}
-                    {c.archived && (
-                      <span className="text-[10px] text-newTableText">({t('archived', 'archived')})</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          {canUpdate && (
+            <div
+              ref={containerRef}
+              className="relative"
+            >
+              <input
+                ref={inputRef}
+                id={id}
+                type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={listOpen}
+                aria-controls={listOpen ? listboxId : undefined}
+                aria-activedescendant={
+                  listOpen && activeOption
+                    ? `${listboxId}-option-${activeIndex}`
+                    : undefined
+                }
+                aria-haspopup="listbox"
+                value={query}
+                placeholder={t('add_to_campaign', 'Add to campaign…')}
+                onFocus={() => {
+                  openWithFirstOption();
+                }}
+                onBlur={handleBlur}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setOpen(true);
+                  setActiveIndex(0);
+                }}
+                onKeyDown={handleInputKeyDown}
+                className="w-full h-[38px] px-[12px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[13px] text-textColor placeholder-newTableText outline-hidden focus-visible:ring-2 focus-visible:ring-btnPrimary/60"
+              />
+              {listOpen && (
+                <div
+                  id={listboxId}
+                  role="listbox"
+                  aria-label={label || t('campaigns', 'Campaigns')}
+                  className="absolute z-20 mt-[4px] w-full max-h-[200px] overflow-y-auto rounded-[8px] border border-newTableBorder bg-newBgColorInner shadow-lg"
+                >
+                  {options.map((c, index) => (
+                    <button
+                      key={c.id}
+                      id={`${listboxId}-option-${index}`}
+                      type="button"
+                      role="option"
+                      aria-selected={index === activeIndex}
+                      onMouseDown={(e) => {
+                        // Keep focus on the input so the list does not unmount
+                        // before the click/native keyboard activation runs.
+                        e.preventDefault();
+                      }}
+                      onClick={() => add(c.id)}
+                      onFocus={() => setActiveIndex(index)}
+                      onBlur={handleBlur}
+                      onKeyDown={handleOptionKeyDown}
+                      className={`flex items-center gap-[8px] w-full text-left px-[12px] py-[7px] text-[13px] text-textColor transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60 ${
+                        index === activeIndex ? 'bg-boxHover' : 'hover:bg-boxHover'
+                      }`}
+                    >
+                      <span
+                        className="w-[8px] h-[8px] rounded-full shrink-0"
+                        style={{ backgroundColor: c.color || '#2b5cd3' }}
+                      />
+                      {c.name}
+                      {c.archived && (
+                        <span className="text-[10px] text-newTableText">({t('archived', 'archived')})</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
