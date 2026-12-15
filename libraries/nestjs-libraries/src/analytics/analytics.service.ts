@@ -517,7 +517,7 @@ export class AnalyticsService {
       const clicks = Math.max(0, snap.clicks - previous);
       previousByLink.set(snap.shortLinkId, snap.clicks);
 
-      const dateKey = dayjs(snap.date).format('YYYY-MM-DD');
+      const dateKey = dayjs.utc(snap.date).format('YYYY-MM-DD');
       const current = dateMap.get(dateKey) || 0;
       dateMap.set(dateKey, current + clicks);
     }
