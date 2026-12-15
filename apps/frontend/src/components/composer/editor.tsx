@@ -742,7 +742,11 @@ export const Editor: FC<{
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
       const attached = appendImages?.(result) !== false;
-      uppy.clear();
+      // Do not clear the whole Uppy instance here. A second batch can still be
+      // queued or uploading, and clearing removes it from Uppy's state so its
+      // own completion is never delivered (the requests keep running and the
+      // media lands in Files with no notice). The uploader already removes the
+      // completed batch's successful files.
       if (!attached) {
         toaster.show(
           t(

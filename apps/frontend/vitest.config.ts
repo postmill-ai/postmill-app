@@ -157,6 +157,7 @@ export default defineConfig({
       'src/components/composer/composer.spec.{ts,tsx}',
       'src/components/composer/text-style-picker.spec.{ts,tsx}',
       'src/components/composer/editor.spec.{ts,tsx}',
+      'src/components/composer/editor.second-batch.spec.{ts,tsx}',
       'src/components/composer/store.spec.{ts,tsx}',
       'src/components/composer/design-format-*.spec.{ts,tsx}',
       'src/components/composer/providers/**/*.spec.{ts,tsx}',
