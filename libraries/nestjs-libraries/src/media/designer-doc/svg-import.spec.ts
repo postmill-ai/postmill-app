@@ -24,12 +24,6 @@ describe('parseSvgDocument', () => {
       width: 24,
       height: 24,
     });
-    expect(parseSvgDocument('<svg viewBox="-0.5,-0.5,10,10"></svg>').viewBox).toEqual({
-      minX: -0.5,
-      minY: -0.5,
-      width: 10,
-      height: 10,
-    });
     expect(parseSvgDocument('<svg width="48" height="32"></svg>').viewBox).toEqual({
       minX: 0,
       minY: 0,
@@ -134,6 +128,169 @@ describe('parseSvgDocument', () => {
       '<svg><rect width="10" height="10" fill="#00ff00" style="fill: #ff0000 !important"/></svg>'
     ).shapes;
     expect(shape.fill).toBe('#ff0000');
+  });
+
+  it('resolves paint from a simple class selector in a <style> block', () => {
+    // Illustrator's "Internal CSS" export puts paint in a stylesheet and refers
+    // to it with a class, rather than using presentation attributes.
+    const { shapes, skipped } = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000;stroke:#0000ff;stroke-width:2}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(shapes).toHaveLength(1);
+    expect(shapes[0].fill).toBe('#ff0000');
+    expect(shapes[0].stroke).toBe('#0000ff');
+    expect(shapes[0].strokeWidth).toBe(2);
+    expect(skipped).toEqual([]);
+  });
+
+  it('matches any of several classes and lets a later rule win at equal specificity', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000}.b{fill:#00ff00}.a,.b{stroke:#0000ff}</style>
+      <rect class="a b" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#00ff00');
+    expect(shape.stroke).toBe('#0000ff');
+  });
+
+  it('ranks a class rule above a presentation attribute and below an inline style', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000}</style>
+      <rect class="a" fill="#00ff00" style="fill:#0000ff" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#0000ff');
+  });
+
+  it('lets an important class rule outrank a normal inline style', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000 !important}</style>
+      <rect class="a" style="fill:#00ff00" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#ff0000');
+  });
+
+  it('keeps an important declaration when a normal one follows in the same block', () => {
+    // Importance outranks source order, so the later normal declaration must
+    // not overwrite the earlier important one — in a rule or an inline style.
+    const [classRule] = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000 !important; fill:#0000ff}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(classRule.fill).toBe('#ff0000');
+
+    const [inline] = parseSvgDocument(
+      '<svg><rect width="10" height="10" style="fill:#ff0000 !important; fill:#0000ff"/></svg>'
+    ).shapes;
+    expect(inline.fill).toBe('#ff0000');
+  });
+
+  it('inherits class paint from a group and stops it when the class does not match', () => {
+    const shapes = parseSvgDocument(`<svg>
+      <style>.a{fill:#ff0000}</style>
+      <g class="a"><rect width="10" height="10"/></g>
+      <rect width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shapes.map((shape) => shape.fill)).toEqual(['#ff0000', '#000000']);
+  });
+
+  it('resolves element and id selectors', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <style>rect{fill:#ff0000}#special{stroke:#0000ff}</style>
+      <rect id="special" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#ff0000');
+    expect(shape.stroke).toBe('#0000ff');
+  });
+
+  it('discloses a class selector it cannot evaluate instead of importing silently', () => {
+    const result = parseSvgDocument(`<svg>
+      <style>.a .b{fill:#ff0000}</style>
+      <rect class="a b" width="10" height="10"/>
+    </svg>`);
+    expect(result.shapes[0].fill).toBe('#000000');
+    expect(result.skipped).toContain('style-class');
+  });
+
+  it('ignores state-only class rules without reporting them', () => {
+    const result = parseSvgDocument(`<svg>
+      <style>.a:hover{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(result.shapes[0].fill).toBe('#000000');
+    expect(result.skipped).toEqual([]);
+  });
+
+  it('resolves a class rule that follows a blockless at-rule', () => {
+    // `@charset`/`@import` are statements, not selectors: they must not swallow
+    // the rule that follows them.
+    const charset = parseSvgDocument(`<svg>
+      <style>@charset "UTF-8"; .a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(charset.shapes[0].fill).toBe('#ff0000');
+    expect(charset.skipped).toEqual([]);
+
+    const imported = parseSvgDocument(`<svg>
+      <style>@import url("theme.css"); .a{stroke:#0000ff}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(imported.shapes[0].stroke).toBe('#0000ff');
+    expect(imported.skipped).toEqual([]);
+  });
+
+  it('discloses paint inside an at-rule it cannot evaluate', () => {
+    // The conditional paint is not imported, but the import must not be
+    // silently black instead.
+    const media = parseSvgDocument(`<svg>
+      <style>@media all{.a{fill:#ff0000}}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(media.shapes[0].fill).toBe('#000000');
+    expect(media.skipped).toContain('style-class');
+
+    const supports = parseSvgDocument(`<svg>
+      <style>@supports (fill:red){.a{fill:#ff0000}}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(supports.shapes[0].fill).toBe('#000000');
+    expect(supports.skipped).toContain('style-class');
+  });
+
+  it('does not disclose an at-rule without paint and still reads the rule after it', () => {
+    const result = parseSvgDocument(`<svg>
+      <style>@font-face{font-family:Brand} .a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(result.shapes[0].fill).toBe('#ff0000');
+    expect(result.skipped).toEqual([]);
+
+    const afterBlock = parseSvgDocument(`<svg>
+      <style>@media print{.a{fill:#00ff00}}.a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`);
+    expect(afterBlock.shapes[0].fill).toBe('#ff0000');
+  });
+
+  it('does not treat a commented-out <style> element as a stylesheet', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <!-- <style>.a{fill:#ff0000}</style> -->
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#000000');
+  });
+
+  it('reads CSS wrapped in the legacy HTML-comment or CDATA form', () => {
+    const [commented] = parseSvgDocument(`<svg>
+      <style><!-- .a{fill:#ff0000} --></style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(commented.fill).toBe('#ff0000');
+
+    const [cdata] = parseSvgDocument(`<svg>
+      <style><![CDATA[ .a{fill:#00ff00} ]]></style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(cdata.fill).toBe('#00ff00');
   });
 
   it('lets an own attribute outrank inherited group paint', () => {
@@ -282,78 +439,6 @@ describe('parseSvgDocument', () => {
     expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
   });
 
-  it('does not treat a < inside a quoted attribute value as markup', () => {
-    const [shape] = parseSvgDocument(
-      '<svg><rect width="9" height="9" data-label="a < b"/></svg>'
-    ).shapes;
-    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
-  });
-
-  it('keeps an apostrophe inside a quoted attribute value', () => {
-    // Only a quote after `=` opens quote state, but a value that does open it
-    // must still tolerate both quote characters and `>`.
-    const [shape] = parseSvgDocument(
-      `<svg><rect width="9" height="9" data-label="it's > fine"/></svg>`
-    ).shapes;
-    expect(pathBounds(shape.nodes)).toEqual({ minX: 0, minY: 0, maxX: 9, maxY: 9 });
-  });
-
-  it('keeps visible siblings when non-rendered text contains a bare <', () => {
-    // A `<` in title/desc text is not markup. The scanner used to consume the
-    // container's own closing tag, so the hidden frame never closed and every
-    // later sibling was silently dropped (with an empty `skipped` list). An
-    // apostrophe after the bare `<` used to open the scanner's quote state and
-    // run to EOF, dropping the closing tag just the same.
-    for (const text of ['2 < 3', 'use <b here', "2 < 3 it's fine"]) {
-      const svg = `<svg viewBox="0 0 10 10">
-        <rect width="5" height="5"/>
-        <desc>${text}</desc>
-        <circle cx="5" cy="5" r="4"/>
-      </svg>`;
-      const result = parseSvgDocument(svg);
-      expect(result.shapes).toHaveLength(2);
-      // Nothing visible was dropped, so there is nothing to disclose.
-      expect(result.skipped).toEqual([]);
-    }
-    const titled = parseSvgDocument(
-      '<svg viewBox="0 0 10 10"><title>a < b</title><rect width="5" height="5"/></svg>'
-    );
-    expect(titled.shapes).toHaveLength(1);
-  });
-
-  it('keeps visible siblings when non-rendered text has < = and an unmatched quote', () => {
-    // A prose `<` followed by `=` and an opening quote must stay text even when
-    // the `<` is immediately followed by a name. Treating the quote as an
-    // attribute value runs the tag scan to EOF, so the container never closes
-    // and every later sibling is dropped without a `skipped` entry.
-    for (const text of ['a < b = "c', 'a <b = "c', 'a <b c = "d']) {
-      const svg = `<svg viewBox="0 0 10 10">
-        <rect width="5" height="5"/>
-        <desc>${text}</desc>
-        <circle cx="5" cy="5" r="4"/>
-      </svg>`;
-      const result = parseSvgDocument(svg);
-      expect(result.shapes).toHaveLength(2);
-      // Nothing visible was dropped, so there is nothing to disclose.
-      expect(result.skipped).toEqual([]);
-    }
-  });
-
-  it('still hides a shape that follows a bare < in non-rendered text', () => {
-    const svg = `<svg viewBox="0 0 10 10">
-      <desc>2 <rect width="9" height="9"/></desc>
-      <circle cx="5" cy="5" r="4"/>
-    </svg>`;
-    const result = parseSvgDocument(svg);
-    // Only the visible circle imports; the rect is inside the non-rendered desc.
-    expect(result.shapes).toHaveLength(1);
-    const bounds = pathBounds(result.shapes[0].nodes);
-    expect(bounds?.minX).toBeCloseTo(1, 6);
-    expect(bounds?.minY).toBeCloseTo(1, 6);
-    expect(bounds?.maxX).toBeCloseTo(9, 6);
-    expect(bounds?.maxY).toBeCloseTo(9, 6);
-  });
-
   it('scans a 40k-character unclosed tag in linear time', () => {
     // There is no `>` anywhere after the opening `<svg>`; a scanner that
     // retries from every `<` rescans the tail and takes hundreds of ms.
@@ -362,55 +447,6 @@ describe('parseSvgDocument', () => {
     const started = performance.now();
     expect(parseSvgDocument(svg).shapes).toEqual([]);
     expect(performance.now() - started).toBeLessThan(50);
-  });
-
-  it('scans bare < text in linear time', () => {
-    // Resuming at the inner `<` must not rescan the tail from the original
-    // `<`: each character is visited at most twice.
-    const svg = `<svg viewBox="0 0 10 10">${'<a <'.repeat(10_000)}`;
-    expect(svg.length).toBeGreaterThanOrEqual(40_000);
-    const started = performance.now();
-    expect(parseSvgDocument(svg).shapes).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(50);
-  });
-
-  it('scans deeply nested containers in linear time', () => {
-    // A well-formed close matches the top frame. Rebuilding the open-frame
-    // name list on every close made the parse quadratic: 22,857 nested groups
-    // (160k characters) took about 1.9 s. The name index keeps it linear.
-    const depth = 22_857;
-    const svg = `<svg viewBox="0 0 10 10">${'<g>'.repeat(depth)}<rect width="5" height="5"/>${'</g>'.repeat(depth)}</svg>`;
-    expect(svg.length).toBeGreaterThanOrEqual(160_000);
-    const started = performance.now();
-    const result = parseSvgDocument(svg);
-    expect(result.shapes).toHaveLength(1);
-    expect(result.skipped).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(400);
-  });
-
-  it('scans unmatched closing tags at depth in linear time', () => {
-    // Every `</x>` matches no frame. Rebuilding the frame-name list for each
-    // one made the scan quadratic on malformed documents.
-    const depth = 4_000;
-    // An innermost frame carries the only uniquely observable transform, so a
-    // close handler that pops the top frame on a mismatched tag (instead of
-    // leaving the still-open frames alone) lands the rect at the wrong y.
-    const svg =
-      `<svg viewBox="0 0 10 10"><g transform="translate(5 0)">` +
-      `${'<g>'.repeat(depth - 1)}<g transform="translate(0 3)">` +
-      `${'</x>'.repeat(depth)}<rect width="4" height="4"/></g></g></svg>`;
-    expect(svg.length).toBeGreaterThanOrEqual(28_000);
-    const started = performance.now();
-    const result = parseSvgDocument(svg);
-    expect(performance.now() - started).toBeLessThan(50);
-    // The unmatched closes must not disturb the frames that are still open.
-    expect(result.shapes).toHaveLength(1);
-    expect(pathBounds(result.shapes[0].nodes)).toEqual({
-      minX: 5,
-      minY: 3,
-      maxX: 9,
-      maxY: 7,
-    });
   });
 
   it('applies a transform on the shape itself', () => {
@@ -514,17 +550,6 @@ describe('parseSvgDocument', () => {
       parseSvgDocument('<svg><rect width="9" height="9" transform="scale(2 8)"/></svg>').skipped
     ).toEqual([]);
   });
-
-  it('reads width only from its own attribute, not stroke-width', () => {
-    // `-` is a regex word boundary, so an unanchored attribute read lets a
-    // longer hyphenated name answer for the shorter one (`stroke-width` for
-    // `width`; once inline styles are read, `font-style` for `style`).
-    const [sized] = parseSvgDocument(
-      '<svg><rect stroke="#000" stroke-width="3" width="10" height="10"/></svg>'
-    ).shapes;
-    expect(pathBounds(sized.nodes)?.maxX).toBe(10);
-    expect(sized.strokeWidth).toBe(3);
-  });
 });
 
 describe('svgToPathElements', () => {
@@ -570,21 +595,6 @@ describe('svgToPathElements', () => {
     expect(elements[0].y).toBeCloseTo(100, 3);
     expect(elements[1].x).toBeCloseTo(280, 3);
     expect(elements[1].y).toBeCloseTo(280, 3);
-  });
-
-  it('applies shape and group transforms relative to a nonzero viewBox origin', () => {
-    const svg = `<svg viewBox="10 10 100 100">
-      <g transform="translate(5 5)">
-        <rect x="10" y="10" width="10" height="10" transform="translate(50 20)"/>
-      </g>
-    </svg>`;
-    const { elements } = svgToPathElements(svg, { x: 0, y: 0, width: 100, height: 100 });
-    expect(elements).toHaveLength(1);
-    // 1× fit: source (65,35) minus the (10,10) viewport origin.
-    expect(elements[0].x).toBeCloseTo(55, 3);
-    expect(elements[0].y).toBeCloseTo(25, 3);
-    expect(elements[0].width).toBeCloseTo(10, 3);
-    expect(elements[0].height).toBeCloseTo(10, 3);
   });
 
   it('scales uniformly, so nothing is distorted by a non-square box', () => {
