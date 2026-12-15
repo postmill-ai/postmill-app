@@ -973,7 +973,8 @@ export class DesignBulkCreateService extends DesignBulkService {
         metadata: { mediaJobId: params.jobId, ...params.metadata },
         // Only the member who started the batch, not the whole org.
         targetUserIds: [params.userId],
-        channels: { email: false, push: false, inApp: true },
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
       this._logger.warn(
