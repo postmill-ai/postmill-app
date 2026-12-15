@@ -139,6 +139,31 @@ describe('NotificationService', () => {
     );
   });
 
+  it('addresses the Designer late-export notice to the initiator only', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'b@b.com' } },
+      ],
+    });
+
+    await service.notifyDesignerExportCompleted('org-1', 'user-1', 2);
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        targetUserId: 'user-1',
+        type: 'media',
+        title: 'Designer export finished',
+        content:
+          '2 exported files finished saving to Files after the export dialog closed.',
+        link: '/files',
+        metadata: { count: 2, source: 'designer-export' },
+      })
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('sends digest emails immediately when frequency is instant', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],

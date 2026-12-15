@@ -498,6 +498,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   // Object URLs of the just-exported blobs, keyed by saved file id, so the
   // done step can offer a real browser download alongside the /files copy.
   const downloadUrlsRef = useRef(new Map<string, string>());
+  const mountedRef = useRef(true);
   const cancelStaticRender = useCallback(() => {
     if (staticRequestPhaseRef.current === 'upload') {
       staticAbortAfterUploadRef.current = true;
@@ -506,11 +507,16 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     }
   }, []);
   useEffect(
-    () => () => {
-      previewAbortRef.current?.abort();
-      cancelStaticRender();
-      downloadUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      downloadUrlsRef.current.clear();
+    () => {
+      mountedRef.current = true;
+      const downloadUrls = downloadUrlsRef.current;
+      return () => {
+        mountedRef.current = false;
+        previewAbortRef.current?.abort();
+        cancelStaticRender();
+        downloadUrls.forEach((url) => URL.revokeObjectURL(url));
+        downloadUrls.clear();
+      };
     },
     [cancelStaticRender]
   );
@@ -1367,9 +1373,14 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           format: task.format,
           scale: task.scale,
         });
-        try {
-          downloadUrlsRef.current.set(saved.id, URL.createObjectURL(blob));
-        } catch {}
+        // The dialog may have closed while this upload was in flight; its
+        // download URL would never be shown and the unmount cleanup already
+        // ran, so creating it would leak the blob until the page reloads.
+        if (mountedRef.current) {
+          try {
+            downloadUrlsRef.current.set(saved.id, URL.createObjectURL(blob));
+          } catch {}
+        }
         return saved;
       } finally {
         staticRequestPhaseRef.current = 'render';
@@ -1394,6 +1405,31 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       signal,
     });
   }, [doc, selectedOutputs, fetch]);
+
+  // The dialog can close while an upload is still in flight. The upload is
+  // deliberately not aborted, so its file lands in Files after the dialog is
+  // gone. Report it both immediately (the global toaster outlives the dialog)
+  // and as a persistent in-app notice, so the user does not have to discover
+  // the row in Files by hand.
+  const reportExportAfterClose = useCallback(async (completed: StaticExportCompleted[]) => {
+    if (!completed.length) return;
+    const count = completed.length;
+    // The standalone Files screen opens folders from path segments, not a
+    // folderId query param, so link to the root rather than a misleading URL.
+    toaster.show(
+      t('designer_exported_n_files', 'Exported {{count}} file', { count }),
+      'success',
+      '/files',
+      t('open_in_files', 'Open in Files')
+    );
+    try {
+      await fetch('/notifications/designer-export-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count }),
+      });
+    } catch {}
+  }, [fetch, t, toaster]);
 
   const localizeStaticExportFailure = useCallback((failure: StaticExportFailure) => {
     const diagnostic = failure.diagnostic;
@@ -1652,8 +1688,13 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           setExportProgress({ done: settled, total: tasks.length });
         },
       });
-      if (controller.signal.aborted) return;
       if (staticConfigurationVersionRef.current !== configurationVersion || staticExportRunRef.current !== run) return;
+      if (controller.signal.aborted) {
+        const alreadyReported = new Set(previous.completed.map((file) => file.key));
+        const lateCompleted = batch.completed.filter((file) => !alreadyReported.has(file.key));
+        if (lateCompleted.length) await reportExportAfterClose(lateCompleted);
+        return;
+      }
       const results: ExportedFile[] = batch.completed;
       const failures = batch.failures.map(localizeStaticExportFailure);
       setSavedFiles(results);
@@ -1719,6 +1760,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     savedFiles,
     staticExportFailures,
     localizeStaticExportFailure,
+    reportExportAfterClose,
   ]);
 
   const handleUseCompletedExports = useCallback(async () => {

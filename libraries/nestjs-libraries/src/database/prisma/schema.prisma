@@ -731,6 +731,9 @@ model InboxSavedReply {
 model Notifications {
   id             String       @id @default(uuid())
   organizationId String
+  // Null = visible to the whole organization (legacy/default). A user id
+  // restricts the row to that member only (e.g. a user's own late export).
+  targetUserId   String?
   type           String       @default("general")
   title          String?
   content        String
@@ -743,6 +746,7 @@ model Notifications {
   reads          NotificationRead[]
 
   @@index([organizationId, createdAt])
+  @@index([organizationId, targetUserId, createdAt])
   @@index([organizationId, type])
   @@index([deletedAt])
 }
