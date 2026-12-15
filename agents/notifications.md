@@ -74,8 +74,9 @@ caps delivery to in-app only; its self-scoped `POST /notifications/designer-expo
 backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
 only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member.
 The async `.pdesign` export job (`DesignExportService`) likewise sends the initiating member a
-best-effort personal in-app `media` notice on completion (linked to `/files`) and on terminal
-failure/payload expiry/sweep timeout; notification failures never change the job outcome. The
+best-effort personal in-app-only `media` notice (`email: false`, `push: false`, `comms: false`,
+linked to `/files` on completion) and on terminal failure/payload expiry/sweep timeout;
+notification failures never change the job outcome. The
 media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
 calling it, including when the ordinary failure notification is suppressed with `notify: false`.
 Redis and notification errors are best-effort and must not change job completion or failure

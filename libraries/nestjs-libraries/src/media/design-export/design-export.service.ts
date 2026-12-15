@@ -389,7 +389,7 @@ export class DesignExportService {
         metadata: { mediaJobId: params.jobId, ...params.metadata },
         targetUserIds: [params.userId],
         inAppTargetUserId: params.userId,
-        channels: { email: false, push: false, inApp: true },
+        channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
       this._logger.warn(

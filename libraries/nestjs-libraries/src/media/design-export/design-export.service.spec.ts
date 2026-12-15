@@ -340,7 +340,7 @@ describe('DesignExportService.processExport', () => {
         message: expect.stringContaining('payload expired'),
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
-        channels: { email: false, push: false, inApp: true },
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
       })
     );
@@ -382,7 +382,7 @@ describe('DesignExportService.processExport', () => {
         link: '/files',
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
-        channels: { email: false, push: false, inApp: true },
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({
           mediaJobId: 'job-1',
           exportOutcome: 'completed',
@@ -440,7 +440,7 @@ describe('DesignExportService.processExport', () => {
         message: expect.stringContaining('storage limit'),
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
-        channels: { email: false, push: false, inApp: true },
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({
           mediaJobId: 'job-1',
           exportOutcome: 'failed',
