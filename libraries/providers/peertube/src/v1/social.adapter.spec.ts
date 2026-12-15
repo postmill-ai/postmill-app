@@ -175,3 +175,22 @@ describe('PeerTubeProvider.comment', () => {
     expect(responses[0]).toMatchObject({ id: 'comment-2', postId: '61' });
   });
 });
+
+describe('PeerTubeProvider media validation', () => {
+  const provider = new PeerTubeProvider();
+
+  it.each([
+    'https://host/clip.mp4?x=1',
+    'https://host/CLIP.MP4',
+  ])('accepts %s as a video', async (path) => {
+    expect(await provider.checkValidity([[{ path }]])).toBe(true);
+  });
+
+  it('rejects a non-mp4 file whose query string mentions mp4', async () => {
+    expect(
+      await provider.checkValidity([
+        [{ path: 'https://host/clip.webm?next=clip.mp4' }],
+      ])
+    ).toBe('PeerTube requires an .mp4 video');
+  });
+});
