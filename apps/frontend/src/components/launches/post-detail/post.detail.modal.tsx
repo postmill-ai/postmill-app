@@ -1439,7 +1439,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             variant="pill"
             ariaLabel={t('more_channels', 'More channels')}
             listAriaLabel={t('channels', 'Channels')}
-            renderItem={(item, { active, slotProps }) => {
+            renderItem={(item, { active, slotProps, tabProps }) => {
               const channel = channels.find((c) => c.root.id === item.key);
               return (
                 <button
@@ -1453,6 +1453,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                       channels.findIndex((c) => c.root.id === item.key),
                     )
                   }
+                  {...tabProps}
                   className={clsx(
                     'flex items-center gap-[6px] shrink-0 ps-[4px] pe-[10px] py-[3px] rounded-full border text-[12px] whitespace-nowrap transition-colors',
                     slotProps.className,
