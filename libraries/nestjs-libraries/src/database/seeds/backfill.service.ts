@@ -130,8 +130,6 @@ export class BackfillService {
       ['orgVpnConfig', 'credentials', false],
       ['authProviderConfig', 'clientId', false],
       ['authProviderConfig', 'clientSecret', false],
-      // Lifetime-deal codes (CodesService / PaymentsService.lifetimeDeal).
-      ['usedCodes', 'code', false],
     ];
 
     for (const [model, column, plaintextFallback] of targets) {
@@ -147,7 +145,7 @@ export class BackfillService {
   ) {
     const delegate = (tx as any)[model];
     // NOTE: no `{ [column]: { not: null } }` clause — Prisma rejects `not: null`
-    // on NON-nullable String fields (Integration.token, UsedCodes.code), and the
+    // on NON-nullable String fields (Integration.token), and the
     // typeof guard below already skips null values for the nullable columns.
     const rows: Array<{ id: string; [key: string]: unknown }> =
       await delegate.findMany({

@@ -29,7 +29,6 @@ type Tx = {
   contentPackConfig: { findMany: ReturnType<typeof vi.fn> };
   orgVpnConfig: { findMany: ReturnType<typeof vi.fn> };
   authProviderConfig: { findMany: ReturnType<typeof vi.fn> };
-  usedCodes: { findMany: ReturnType<typeof vi.fn> };
 };
 
 const makeTx = (): Tx => ({
@@ -56,7 +55,6 @@ const makeTx = (): Tx => ({
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
   orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]) },
   authProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  usedCodes: { findMany: vi.fn().mockResolvedValue([]) },
 });
 
 const makeService = (tx: Tx) => {
@@ -252,7 +250,6 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     contentPackConfig: makeDelegate([]),
     orgVpnConfig: makeDelegate([]),
     authProviderConfig: makeDelegate([]),
-    usedCodes: makeDelegate([]),
     ...overrides,
   });
 
@@ -323,6 +320,17 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     ]);
     await runStep(makeReencryptTx({ storageProviderConfig: delegate }));
 
+    expect(delegate.update).not.toHaveBeenCalled();
+  });
+
+  it('does not treat plaintext UsedCodes.code as an encrypted secret', async () => {
+    // Lifetime redemption stores the decrypted plaintext code (operations guide:
+    // "the plaintext is recorded in UsedCodes"). Scanning it here warned on every
+    // redeemed code and could rewrite a CBC-looking code to an unrecognisable v2:.
+    const delegate = makeDelegate([{ id: 'code-1', code: 'seed:0' }]);
+    await runStep(makeReencryptTx({ usedCodes: delegate }));
+
+    expect(delegate.findMany).not.toHaveBeenCalled();
     expect(delegate.update).not.toHaveBeenCalled();
   });
 
