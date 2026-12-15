@@ -212,6 +212,10 @@ export class CollaborationGateway {
           this._authorizeRoom(rawRoom, identity)
             .then((access) => {
               if (!access) {
+                // Revoke write access before starting the close handshake so
+                // frames the peer sends while the socket is CLOSING are dropped
+                // rather than applied to the room.
+                canWrite = false;
                 socket.close(4003, 'Design access denied');
                 return;
               }
