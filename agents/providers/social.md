@@ -199,6 +199,8 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES` — the matrix flag advertises the comments inbox and is only valid when `commentsCapabilities.read` is `true`; a provider that posts replies but cannot read comments keeps `comments: false`.
 
+Store the platform's id for the comment itself, never the parent post's id. LinkedIn rows created before v1.7.0 stored the parent `urn:li:share|ugcPost|activity` URN in the comment-id column; `isLegacyLinkedinCommentId()` in `social-legacy-comments.ts` identifies them so remote deletion skips the row when the channel's root is deleted in the same run and reports it as unsupported only when no live root remains, and likes are refused instead of targeting the parent post.
+
 **Instagram comment likes are disabled.** Instagram's Comment object has no `likes` edge (Facebook Page comments do), so `commentsCapabilities.like` is `false` and no `likeComment` method is exposed. Re-enable only if Meta documents a supported comment-like endpoint.
 
 **Dev.to likes are disabled.** Forem's `POST /api/reactions` and `/api/reactions/toggle` are admin-only (`ReactionPolicy#api?`), and its comment payloads expose only the alphanumeric `id_code`, not the numeric comment id those endpoints require. `DevToProvider.commentsCapabilities.like` therefore stays `false` so the UI does not offer a like that can never succeed; re-enable it only if Forem opens reactions to normal API keys and returns a numeric id (or accepts `id_code`).
