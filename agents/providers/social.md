@@ -217,6 +217,8 @@ Pagination follows `nextCursor`: sync keeps fetching while a cursor is returned,
 
 Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, or `''` when the platform returned none. Comment sync writes a non-empty value over the stored `platformCreatedAt` on every run, so never fall back to the current time: it would re-date the comment and move it to the top of the inbox on each sync.
 
+`postId` is the stored `releaseId` and may be comma-joined when one Postmill post maps to several platform posts (multi-subreddit, multi-community). Split it, read each post, and paginate each independently — never treat the joined string as one platform id.
+
 ## 8. Outbound HTTP and error semantics
 
 - **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts`). It enforces the SSRF dispatcher, per-channel VPN egress (including manual, per-hop redirect validation when a VPN dispatcher is active), a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and up to three retries with a 5s backoff on 429/5xx and platform throttling. **Never bare `fetch()`.**
