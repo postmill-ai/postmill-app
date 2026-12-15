@@ -26,8 +26,7 @@ import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
-import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { effectivePlanLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   Integration,
@@ -2962,7 +2961,11 @@ export class PostsService {
    * Enforce the remaining POSTS_PER_MONTH quota for a queue-producing batch,
    * mirroring the PermissionsService POSTS_PER_MONTH computation — which only
    * fires once per request, so a large batch would otherwise blow past the cap.
-   * No-op when billing is disabled (no payment provider configured).
+   *
+   * Uses the same grace-aware effective limits as the guard — baseline tier +
+   * add-on extras + manual overrides — and the same billing-month anchor, so a
+   * batch the guard admitted is never rejected here against a raw plan cap or a
+   * different window. No-op when billing is disabled.
    */
   async enforcePostsBudget(orgId: string, requestedCount: number) {
     if (!billingEnabled() || requestedCount <= 0) {
@@ -2971,14 +2974,9 @@ export class PostsService {
 
     const stored =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
-    const subscription = stored?.gracePeriodEnd && dayjs(stored.gracePeriodEnd).isBefore(dayjs())
-      ? null
-      : stored;
-    const tier = (subscription?.subscriptionTier ||
-      'STARTER') as keyof typeof pricing;
-    const options = mergeEffectiveLimits(
-      pricing[tier] ?? pricing.STARTER,
-      subscription,
+    const { subscription, options } = effectivePlanLimits(
+      stored,
+      billingEnabled()
     );
 
     const anchor = dayjs(
