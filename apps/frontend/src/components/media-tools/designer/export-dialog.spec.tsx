@@ -941,7 +941,8 @@ describe('ExportDialog video render billing', () => {
       'warning',
     ));
     expect(screen.queryByRole('button', { name: 'Enqueuing...' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Start Render' })).toHaveProperty('disabled', false);
+    expect(screen.getByText('Render Failed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false);
   });
 });
 
