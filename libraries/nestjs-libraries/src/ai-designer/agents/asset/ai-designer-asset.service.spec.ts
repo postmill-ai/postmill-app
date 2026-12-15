@@ -355,7 +355,10 @@ describe('AiDesignerAssetService content-pack minting', () => {
       service: new AiDesignerAssetService(
         base.aiDefaults as any,
         base.fileService as any,
-        { getLocalAdapterForOrg: vi.fn() } as any,
+        {
+          getLocalAdapterForOrg: vi.fn(),
+          hasHostedStorageHeadroom: vi.fn().mockResolvedValue(true),
+        } as any,
         stockMedia as any
       ),
       fileService: base.fileService,
