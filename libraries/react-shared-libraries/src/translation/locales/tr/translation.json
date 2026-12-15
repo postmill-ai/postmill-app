@@ -2701,7 +2701,6 @@
   "studio_runway_runway_image_to_video_desc": "Runway Gen-4 ile bir kaynak görseli video klibe dönüştürün.",
   "studio_runway_runway_image_to_video_model_label": "Model",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "Kaynak görsel",
   "studio_runway_runway_image_to_video_prompt_label": "İstem",
   "studio_runway_runway_image_to_video_prompt_placeholder": "Hareketi tanımlayın…",

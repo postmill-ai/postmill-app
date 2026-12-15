@@ -2701,7 +2701,6 @@
   "studio_runway_runway_image_to_video_desc": "Biến hình ảnh nguồn thành đoạn video bằng Runway Gen-4.",
   "studio_runway_runway_image_to_video_model_label": "Mô hình",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "Hình ảnh nguồn",
   "studio_runway_runway_image_to_video_prompt_label": "Câu lệnh",
   "studio_runway_runway_image_to_video_prompt_placeholder": "Mô tả chuyển động…",
