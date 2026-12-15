@@ -182,7 +182,7 @@ interface. Required-method matrix (verified against the spec, which cross-checks
 |---|---|
 | social | `post`, `generateAuthUrl`, `authenticate`, `maxLength`, `checkValidity` |
 | media | `generateImage`, `generateVideo`, `generateAudio`, `generateAvatar` |
-| storage | `uploadSimple`, `uploadFile`, `removeFile`, `readFile`, `writeBuffer`, `testConnection`, `listFiles`, `getFileUrl`, `deleteFile`, `getUsageBytes` (10) |
+| storage | `uploadSimple`, `uploadFile`, `removeFile`, `testConnection`, `listFiles`, `getFileUrl`, `deleteFile`, `getUsageBytes`, `writeBuffer`, `writeFileStream`, `readFile`, `readFileStream` (12) |
 | shortlink | `createShortLink`, `validateCredentials`, `resolveDomain` |
 | ai | `listModels`, `validateCredentials`, `createLanguageModel`, `createLangchainModel` |
 | vpn | `validateConfig` |
@@ -238,7 +238,7 @@ generator script exists in-repo — maintain it by hand:
 | `agents/providers/ai.md` | Adding an LLM provider (BYOK); model categories, hubs vs direct. |
 | `agents/providers/social.md` | Adding a posting channel; OAuth flow, composer UI, 45+ channels. |
 | `agents/providers/media.md` | Adding a media-generation studio; descriptors, studio page, nav. |
-| `agents/providers/storage.md` | Adding an upload/storage backend (S3-family, 10-method contract). |
+| `agents/providers/storage.md` | Adding an upload/storage backend (S3-family, 12-method contract). |
 | `agents/providers/shortlink.md` | Adding a URL shortener; `BaseShortLinkAdapter`. |
 | `agents/providers/vpn.md` | Adding a VPN egress region (SOCKS5/HTTP-CONNECT). |
 | `agents/providers/contentpack.md` | Adding a premium stock/content-pack source. |
