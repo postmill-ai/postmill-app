@@ -69,6 +69,9 @@ export const shortlinksDescriptor: ProviderSurfaceDescriptor<ShortlinkProviderIn
         // Shortlinks has no independent enable column today — keep
         // configured == enabled so the prior behaviour is preserved.
         enabled: p.isConfigured,
+        // A provider that cannot create links is still listed (so existing
+        // configs can be removed or edited) but must not be made primary.
+        unsupported: p.capabilities?.create !== true,
         capabilities: CAPABILITY_KEYS.filter((k) => p.capabilities?.[k]),
         version: p.version,
         meta: {
