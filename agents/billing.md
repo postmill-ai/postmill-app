@@ -51,7 +51,8 @@ Effective limits merge in exactly one place: **`mergeEffectiveLimits(base, subsc
 each `ADDONS[type]` extra column + manual overrides (overrides win last, replacing base+add-ons).
 Channels are special: the persisted `totalChannels` column is the base, not `options.channel`.
 All five readers go through it: `PermissionsService` enforcement, the storage upload quota
-(`storage.service.ts` `assertWithinQuota`), the channel-enable gate
+(`storage.service.ts` `assertWithinQuota`, after resolving the subscription through
+`isSubscriptionLive`), the channel-enable gate
 (`integrations.controller.ts` `POST /integrations/enable`), the dashboard usage read
 (`dashboard.service.ts`), and bulk-create batch quota enforcement (`posts.service.ts`
 `enforcePostsBudget`, via `effectivePlanLimits`). Never re-implement the merge or the
@@ -116,6 +117,9 @@ the same `SubscriptionRepository.createOrUpdateSubscription` write that rebinds 
 grant on an org whose old vendor row still had a scheduled downgrade drops the stale
 "Switches to {tier}" banner and does not apply that tier at renewal. Vendor upserts never touch
 it — `PaymentsService.applyEvent` sets it after the upsert.
+The storage quota applies the shared `isSubscriptionLive` rule (lapsed grace, soft-delete, or more
+than 24h past `cancelAt`) before merging add-ons and overrides, so the generation pre-flight
+refuses at the same tier boundary as the STORAGE billing policy.
 
 ## Super-admin scope
 

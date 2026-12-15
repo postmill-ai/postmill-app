@@ -317,6 +317,69 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       );
     });
 
+    it('refuses the generation pre-flight once a TEAM grace window has lapsed', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+        gracePeriodEnd: new Date(Date.now() - 60_000),
+      });
+      const gb = 1024 * 1024 * 1024;
+
+      // The pre-flight admits one byte (KAN-1695). 2 GB is below TEAM's raw
+      // 20 GB cap but above the effective STARTER cap the billing gates use.
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).rejects.toThrow(
+        'Hosted storage limit reached'
+      );
+    });
+
+    it('keeps the paid storage cap while the grace window is open', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+        gracePeriodEnd: new Date(Date.now() + 60_000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).resolves.toBeUndefined();
+    });
+
+    it('lapses a TEAM row more than a day past cancelAt', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+        cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).rejects.toThrow(
+        'Hosted storage limit reached'
+      );
+    });
+
+    it('keeps the paid cap inside the cancelAt slack window', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+        cancelAt: new Date(Date.now() - 60_000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).resolves.toBeUndefined();
+    });
+
     it('a storage_gb limitOverride beats base + add-on packs on the upload path', async () => {
       const { service, subscriptionService, fileRepository } =
         buildStorageService();
