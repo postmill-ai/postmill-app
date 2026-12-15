@@ -43,6 +43,66 @@ const makeOrg = (id: string, membership: Record<string, unknown> = {}) =>
     ],
   }) as any;
 
+function maskedBinaryFrame(payload: Buffer): Buffer {
+  const mask = Buffer.from([0x13, 0x37, 0x0a, 0x0b]);
+  const length = payload.length;
+  let header: Buffer;
+  if (length < 126) {
+    header = Buffer.from([0x82, 0x80 | length]);
+  } else if (length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x82;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x82;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(length), 2);
+  }
+  const masked = Buffer.from(payload);
+  for (let i = 0; i < masked.length; i++) {
+    masked[i] ^= mask[i % 4];
+  }
+  return Buffer.concat([header, mask, masked]);
+}
+
+function rawWebSocketUpgrade(port: number, path: string): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(
+        [
+          `GET ${path} HTTP/1.1`,
+          `Host: 127.0.0.1:${port}`,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
+          'Sec-WebSocket-Version: 13',
+          `Origin: ${FRONTEND_ORIGIN}`,
+          '',
+          '',
+        ].join('\r\n')
+      );
+    });
+    let response = '';
+    const onData = (chunk: Buffer) => {
+      response += chunk.toString('latin1');
+      if (!response.includes('\r\n\r\n')) return;
+      socket.off('data', onData);
+      // Keep draining the upgraded socket so server frames (including the
+      // close frame) do not back up, while deliberately ignoring them.
+      socket.on('data', () => {});
+      if (response.startsWith('HTTP/1.1 101')) {
+        resolve(socket);
+      } else {
+        reject(new Error(`upgrade failed: ${response.split('\r\n')[0]}`));
+      }
+    };
+    socket.on('data', onData);
+    socket.on('error', reject);
+  });
+}
+
 describe('CollaborationGateway socket auth', () => {
   let gateway: CollaborationGateway;
   let server: http.Server;
@@ -387,6 +447,38 @@ describe('CollaborationGateway socket auth', () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     await expect(closed).resolves.toMatchObject({ code: 4003 });
+  });
+
+  it('drops updates sent by a revoked design socket while its close handshake is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+
+    const socket = await rawWebSocketUpgrade(
+      port,
+      '/collaboration?token=editor-token&room=design_design-1'
+    );
+    socket.on('error', (): void => {});
+    await vi.waitFor(() =>
+      expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(1)
+    );
+
+    designs.getDesign.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'revoked');
+    socket.write(maskedBinaryFrame(Buffer.from(Y.encodeStateAsUpdate(doc))));
+    doc.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('');
+    socket.destroy();
   });
 
   it('does not join a room when the client disconnects while authorization is pending', async () => {
