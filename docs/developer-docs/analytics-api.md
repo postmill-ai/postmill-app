@@ -209,7 +209,7 @@ Connecting a new social channel emits an `analytics/backfill` Inngest event, gat
 
 ### Rollup and retention
 
-- Daily `AnalyticsSnapshot` rows older than `ANALYTICS_DAILY_RETENTION_DAYS` (default 548) are rolled into one weekly row per `(integration, metric, ISO week)`. Flow metrics are summed; stock metrics keep the week's latest.
+- Daily `AnalyticsSnapshot` rows older than `ANALYTICS_DAILY_RETENTION_DAYS` (default 548) are rolled into one weekly row per `(integration, metric, ISO week)`. Only complete ISO weeks are compacted: the week containing the cutoff stays daily until all of its days are older than the cutoff. Count flow metrics are summed; percent flow metrics (`avg_view_percentage`, `pin_click_rate`) are averaged over the week's daily rows; stock metrics keep the week's latest.
 - Daily `PostAnalyticsSnapshot` rows older than `ANALYTICS_POST_RETENTION_DAYS` (default 90) are pruned after weekly rollup. Because post-snapshot values are cumulative levels, weekly rows keep the week's latest level so read-time level-differencing works unchanged across the daily→weekly seam.
 
 ## Environment variables
