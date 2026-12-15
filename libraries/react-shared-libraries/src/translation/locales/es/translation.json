@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "La tienda rechazó el paquete del diseño por no ser válido. Revisa los recursos y las fuentes del diseño antes de iniciar un nuevo envío.",
   "sell_error_submission_expired": "El envío caducó antes de que la tienda confirmara un resultado. Concilia el envío en el panel de ventas antes de crear otro.",
   "sell_error_upload_unknown": "La tienda nunca confirmó el resultado de la carga. Comprueba si ya hay una publicación duplicada en el panel de ventas antes de iniciar otro envío.",
+  "sell_error_handler_unavailable": "El envío no empezó a procesarse. Elige «Reanudar envío» para intentarlo de nuevo; si sigue fallando, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_cancelled_title": "El envío fue cancelado",
   "sell_cancelled_description": "Este intento no creó ninguna publicación. Los archivos temporales del envío se están eliminando. Puedes iniciar un nuevo envío cuando quieras.",
   "sell_moderated_title": "La tienda moderó esta publicación",

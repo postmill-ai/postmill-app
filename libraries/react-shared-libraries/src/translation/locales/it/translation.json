@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "Il negozio ha rifiutato il pacchetto del progetto perché non è valido. Controlla le risorse e i font del progetto prima di avviare un nuovo invio.",
   "sell_error_submission_expired": "L'invio è scaduto prima che il negozio confermasse un esito. Riconcilia l'invio nella dashboard di vendita prima di crearne un altro.",
   "sell_error_upload_unknown": "Il negozio non ha mai confermato l'esito del caricamento. Controlla nella dashboard di vendita se esiste un duplicato prima di avviare un altro invio.",
+  "sell_error_handler_unavailable": "L'invio non ha iniziato l'elaborazione. Scegli «Riprendi l'invio» per riprovare; se continua a fallire, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_cancelled_title": "L'invio è stato annullato",
   "sell_cancelled_description": "Questo tentativo non ha creato alcuna inserzione. I file temporanei dell'invio sono in fase di rimozione. Puoi avviare un nuovo invio quando vuoi.",
   "sell_moderated_title": "Il negozio ha moderato questa inserzione",

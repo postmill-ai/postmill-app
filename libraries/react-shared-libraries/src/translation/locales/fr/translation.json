@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "La boutique a rejeté le package du design, car il est invalide. Vérifiez les ressources et les polices du design avant de lancer une nouvelle soumission.",
   "sell_error_submission_expired": "La soumission a expiré avant que la boutique n’en confirme le résultat. Vérifiez-la dans le tableau de bord des ventes avant d’en créer une autre.",
   "sell_error_upload_unknown": "La boutique n’a jamais confirmé le résultat du téléversement. Vérifiez dans le tableau de bord des ventes qu’aucune fiche en double n’existe avant de lancer une autre soumission.",
+  "sell_error_handler_unavailable": "La soumission n’a pas commencé à être traitée. Choisissez « Reprendre la soumission » pour réessayer ; si l’échec persiste, demandez à un administrateur de vérifier le système de tâches en arrière-plan.",
   "sell_cancelled_title": "La soumission a été annulée",
   "sell_cancelled_description": "Aucune fiche n’a été créée à partir de cette tentative. Les fichiers temporaires de la soumission sont en cours de suppression. Vous pouvez lancer une nouvelle soumission quand vous le souhaitez.",
   "sell_moderated_title": "La boutique a modéré cette fiche",

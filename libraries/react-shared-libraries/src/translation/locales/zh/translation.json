@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "商店认定设计包无效并予以拒绝。发起新提交前，请检查设计中的素材和字体。",
   "sell_error_submission_expired": "提交在商店确认结果前已过期。创建另一次提交前，请先在销售控制面板中核对此次提交的状态。",
   "sell_error_upload_unknown": "商店始终未确认上传结果。再次提交前，请在销售控制面板中检查是否已存在重复商品。",
+  "sell_error_handler_unavailable": "提交尚未开始处理。请选择“继续此次提交”重试；如果仍反复失败，请联系管理员检查后台任务系统。",
   "sell_cancelled_title": "提交已取消",
   "sell_cancelled_description": "此次尝试未创建任何商品。临时提交文件正在删除。您可以随时发起新提交。",
   "sell_moderated_title": "商店已审核处置此商品",

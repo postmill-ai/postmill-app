@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "A loja rejeitou o pacote do design por considerá-lo inválido. Revise os ativos e as fontes do design antes de iniciar um novo envio.",
   "sell_error_submission_expired": "O envio expirou antes que a loja confirmasse um resultado. Faça a reconciliação no painel de vendas antes de criar outro envio.",
   "sell_error_upload_unknown": "A loja nunca confirmou o resultado do upload. Verifique no painel de vendas se há um anúncio duplicado antes de iniciar outro envio.",
+  "sell_error_handler_unavailable": "O envio não começou a ser processado. Escolha “Retomar envio” para tentar novamente; se continuar falhando, peça a um administrador que verifique o sistema de tarefas em segundo plano.",
   "sell_cancelled_title": "O envio foi cancelado",
   "sell_cancelled_description": "Nenhum anúncio foi criado nesta tentativa. Os arquivos temporários do envio estão sendo removidos. Você pode iniciar um novo envio quando estiver pronto.",
   "sell_moderated_title": "Este anúncio foi moderado pela loja",

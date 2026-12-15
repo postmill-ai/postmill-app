@@ -5976,6 +5976,7 @@
   "sell_error_artifact_invalid": "Sklep odrzucił pakiet projektu jako nieprawidłowy. Przed rozpoczęciem nowego zgłoszenia sprawdź zasoby i czcionki projektu.",
   "sell_error_submission_expired": "Zgłoszenie wygasło, zanim sklep potwierdził jego wynik. Przed utworzeniem kolejnego uzgodnij jego status w panelu sprzedaży.",
   "sell_error_upload_unknown": "Sklep nigdy nie potwierdził wyniku przesyłania. Przed rozpoczęciem kolejnego zgłoszenia sprawdź w panelu sprzedaży, czy nie powstał duplikat oferty.",
+  "sell_error_handler_unavailable": "Zgłoszenie nie rozpoczęło przetwarzania. Wybierz „Wznów zgłoszenie”, aby spróbować ponownie; jeśli nadal się nie udaje, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_cancelled_title": "Zgłoszenie zostało anulowane",
   "sell_cancelled_description": "W wyniku tej próby nie utworzono żadnej oferty. Tymczasowe pliki zgłoszenia są usuwane. Nowe zgłoszenie możesz rozpocząć w dowolnym momencie.",
   "sell_moderated_title": "Oferta została zmieniona podczas moderacji",

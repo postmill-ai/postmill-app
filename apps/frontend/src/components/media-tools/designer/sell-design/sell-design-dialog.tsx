@@ -68,6 +68,7 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   artifact_invalid: t('sell_error_artifact_invalid', 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.'),
   submission_expired: t('sell_error_submission_expired', 'The submission expired before the store confirmed an outcome. Reconcile it in the selling dashboard before creating another one.'),
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
+  handler_unavailable: t('sell_error_handler_unavailable', 'The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.'),
 } as Record<string, string>)[errorCode || ''];
 
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>

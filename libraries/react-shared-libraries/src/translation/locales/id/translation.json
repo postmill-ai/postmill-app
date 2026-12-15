@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "Toko menolak paket desain karena tidak valid. Tinjau aset dan font desain sebelum memulai pengajuan baru.",
   "sell_error_submission_expired": "Pengajuan kedaluwarsa sebelum toko mengonfirmasi hasilnya. Lakukan rekonsiliasi di dasbor penjualan sebelum membuat pengajuan lain.",
   "sell_error_upload_unknown": "Toko tidak pernah mengonfirmasi hasil unggahan. Periksa dasbor penjualan untuk memastikan tidak ada duplikat sebelum memulai pengajuan lain.",
+  "sell_error_handler_unavailable": "Pengajuan tidak mulai diproses. Pilih “Lanjutkan pengajuan” untuk mencoba lagi; jika terus gagal, minta administrator memeriksa sistem tugas latar belakang.",
   "sell_cancelled_title": "Pengajuan dibatalkan",
   "sell_cancelled_description": "Tidak ada listing yang dibuat dari upaya ini. File sementara untuk pengajuan sedang dihapus. Anda dapat memulai pengajuan baru kapan pun Anda siap.",
   "sell_moderated_title": "Toko memoderasi listing ini",

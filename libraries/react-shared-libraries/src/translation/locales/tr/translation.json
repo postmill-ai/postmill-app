@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "Mağaza, tasarım paketini geçersiz olduğu için reddetti. Yeni bir gönderim başlatmadan önce tasarımın varlıklarını ve yazı tiplerini inceleyin.",
   "sell_error_submission_expired": "Mağaza bir sonuç bildirmeden gönderimin süresi doldu. Başka bir gönderim oluşturmadan önce satış panelinde bu gönderimin mutabakatını yapın.",
   "sell_error_upload_unknown": "Mağazadan yükleme sonucuna dair onay alınamadı. Başka bir gönderim başlatmadan önce satış panelinde yinelenen bir ilan olup olmadığını kontrol edin.",
+  "sell_error_handler_unavailable": "Gönderim işlenmeye başlamadı. Tekrar denemek için “Gönderime devam et” seçeneğini seçin; sorun devam ederse bir yöneticiden arka plan iş sistemini kontrol etmesini isteyin.",
   "sell_cancelled_title": "Gönderim iptal edildi",
   "sell_cancelled_description": "Bu denemeden ilan oluşturulmadı. Geçici gönderim dosyaları kaldırılıyor. Hazır olduğunuzda yeni bir gönderim başlatabilirsiniz.",
   "sell_moderated_title": "Mağaza bu ilana moderasyon uyguladı",

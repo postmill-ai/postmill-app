@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "Cửa hàng đã từ chối gói thiết kế vì không hợp lệ. Hãy xem lại các tài nguyên và phông chữ của thiết kế trước khi bắt đầu lượt gửi mới.",
   "sell_error_submission_expired": "Lượt gửi đã hết hạn trước khi cửa hàng xác nhận kết quả. Hãy đối chiếu lượt gửi trong bảng điều khiển bán hàng trước khi tạo lượt gửi khác.",
   "sell_error_upload_unknown": "Cửa hàng chưa xác nhận kết quả tải lên. Hãy kiểm tra bảng điều khiển bán hàng xem có tin đăng trùng lặp không trước khi bắt đầu lượt gửi khác.",
+  "sell_error_handler_unavailable": "Lượt gửi chưa bắt đầu được xử lý. Chọn “Tiếp tục lượt gửi” để thử lại; nếu vẫn tiếp tục thất bại, hãy nhờ quản trị viên kiểm tra hệ thống tác vụ nền.",
   "sell_cancelled_title": "Lượt gửi đã bị hủy",
   "sell_cancelled_description": "Không có tin đăng nào được tạo từ lượt gửi này. Các tệp tạm thời của lượt gửi đang được xóa. Bạn có thể bắt đầu lượt gửi mới bất cứ khi nào sẵn sàng.",
   "sell_moderated_title": "Cửa hàng đã kiểm duyệt tin đăng này",
