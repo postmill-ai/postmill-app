@@ -273,6 +273,10 @@ interface ResolvedMediaProvider {
 
 type AsyncOperation = 'video' | 'audio' | 'avatar';
 
+// Removes a temporary inline image-edit input (File row + stored object) after
+// the provider call that needed it has finished.
+type TransientInputCleanup = () => Promise<void>;
+
 @Injectable()
 export class AiMediaService {
   private _logger = new Logger(AiMediaService.name);
@@ -1258,12 +1262,32 @@ export class AiMediaService {
     // A data: URI source (image-to-image from a pasted/unsaved image) is
     // persisted to org storage first — adapters hand sourceUrl to providers
     // that reject inline data. Falls back to the raw value on any failure.
+    const transientInputs: TransientInputCleanup[] = [];
     let sourceUrl = options?.sourceUrl;
     if (sourceUrl && options?.orgId && this._storageService && /^data:image\//i.test(sourceUrl)) {
-      sourceUrl =
-        (await this._persistInlineEditInput(options.orgId, sourceUrl, 'generateImage sourceUrl')) ??
-        sourceUrl;
+      const persisted = await this._persistInlineEditInput(
+        options.orgId,
+        sourceUrl,
+        'generateImage sourceUrl',
+      );
+      if (persisted) {
+        sourceUrl = persisted.url;
+        transientInputs.push(persisted.cleanup);
+      }
     }
+    try {
+      return await this._generateImageResultWithSource(prompt, options, size, sourceUrl);
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
+  }
+
+  private async _generateImageResultWithSource(
+    prompt: string,
+    options: { size?: string; aspect?: 'square' | 'wide' | 'tall'; orgId?: string; userId?: string; isVertical?: boolean; sourceUrl?: string; signal?: AbortSignal } | undefined,
+    size: string | undefined,
+    sourceUrl: string | undefined,
+  ): Promise<MediaGenerationResult> {
     const candidates = await this._resolveForOperation(options?.orgId, 'image', sourceUrl);
 
     for (const candidate of candidates) {
@@ -1732,16 +1756,25 @@ export class AiMediaService {
   // relative /uploads/... path or a private host is unfetchable — route every
   // image-edit input through the same resolution the vision paths use (inline
   // local uploads as data URIs, pass verified/reachable remotes through).
-  private async _resolveEditImageUrl(url: string, label: string, orgId?: string): Promise<string | null> {
+  private async _resolveEditImageUrl(
+    url: string,
+    label: string,
+    orgId?: string,
+    transient?: TransientInputCleanup[],
+  ): Promise<string | null> {
     // A data: URI input (pasted image, canvas-drawn inpaint mask) is persisted
     // to the org's storage first: strict edit models reject data: URIs outright
     // (bria: "image_url must be a valid HTTP or HTTPS URL"), and the write
     // yields a plain /uploads URL the normal resolution below can publicize or
-    // re-inline. No File row — transient edit inputs must not clutter the Files
-    // library. Any persist failure falls through to the previous pass-through.
+    // re-inline. The stored object is temporary: callers collect its cleanup
+    // and remove it once the provider call finishes (see _cleanupTransientInputs).
+    // Any persist failure falls through to the previous pass-through.
     if (orgId && this._storageService && /^data:image\//i.test(url)) {
       const persisted = await this._persistInlineEditInput(orgId, url, label);
-      if (persisted) url = persisted;
+      if (persisted) {
+        url = persisted.url;
+        transient?.push(persisted.cleanup);
+      }
     }
     return resolveVisionImageUrl(url, {
       warn: (message) => this._logger.warn(message),
@@ -1755,7 +1788,15 @@ export class AiMediaService {
     });
   }
 
-  private async _persistInlineEditInput(orgId: string, dataUri: string, label: string): Promise<string | null> {
+  // Persist a data-URI edit input as a real, quota-metered File row so the
+  // bytes are accounted for while the provider call is in flight, and return a
+  // cleanup that removes both the row and the stored object. Without a file
+  // service we still write the object, but the cleanup removes it directly.
+  private async _persistInlineEditInput(
+    orgId: string,
+    dataUri: string,
+    label: string,
+  ): Promise<{ url: string; cleanup: TransientInputCleanup } | null> {
     const match = dataUri.match(/^data:(image\/(?:png|jpe?g|webp));base64,(.+)$/i);
     if (!match) return null;
     // base64 inflates ~4/3, so a payload longer than this cannot decode under
@@ -1770,92 +1811,155 @@ export class AiMediaService {
       const storage = this._storageService;
       if (!storage) return null;
       const adapter = await storage.getLocalAdapterForOrg(orgId, true);
-      return await adapter.writeBuffer(buffer, match[1]);
+      const url = await adapter.writeBuffer(buffer, match[1]);
+      if (!this._fileService) {
+        return { url, cleanup: () => adapter.removeFile(url) };
+      }
+      const mime = match[1].toLowerCase();
+      const ext = mime === 'image/jpeg' || mime === 'image/jpg' ? 'jpg' : mime.split('/')[1];
+      const fileName = `inline-edit-input-${Date.now()}.${ext}`;
+      try {
+        const saved = await this._fileService.saveFile(
+          orgId,
+          fileName,
+          url,
+          fileName,
+          undefined,
+          buffer.length,
+          // `internal` hides the row from every user-facing library, search,
+          // folder, and media-picker query (same marker Designer working
+          // files use). `source` keeps its provenance queryable. Storage
+          // usage still counts it because getStorageBytes sums every
+          // non-deleted row, internal or not.
+          { internal: 'design-asset', source: 'media-inline-edit-input' },
+        );
+        return {
+          url: saved.path,
+          cleanup: () => this._fileService!.deleteFile(orgId, saved.id),
+        };
+      } catch (err) {
+        // The content is on disk but could not be metered — never leave it orphaned.
+        await adapter.removeFile(url).catch(() => undefined);
+        throw err;
+      }
     } catch (err) {
       this._logger.warn(`${label}: failed to persist inline image: ${(err as Error).message}`);
       return null;
     }
   }
 
+  private async _cleanupTransientInputs(cleanups: TransientInputCleanup[]): Promise<void> {
+    if (cleanups.length === 0) return;
+    await Promise.all(
+      cleanups.map(async (cleanup) => {
+        try {
+          await cleanup();
+        } catch (err) {
+          this._logger.warn(`Failed to remove a transient inline image: ${(err as Error).message}`);
+        }
+      }),
+    );
+  }
+
   async upscaleImage(imageUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'upscaleImage', options?.orgId);
-    if (!resolvedUrl) {
-      this._logger.warn('Upscale image URL unreadable — returning original');
-      return imageUrl;
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'upscale');
-
-    for (const candidate of candidates) {
-      if (!candidate.adapter.upscaleImage) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.upscaleImage(resolvedUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          scale: options?.scale,
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'upscale',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
-        );
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'upscaleImage',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl) {
+        this._logger.warn('Upscale image URL unreadable — returning original');
+        return imageUrl;
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'upscale');
 
-    this._logger.warn('Upscale not available — returning original');
-    return imageUrl;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.upscaleImage) continue;
+        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        try {
+          const result = await candidate.adapter.upscaleImage(resolvedUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+            scale: options?.scale,
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'upscale',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            artifactUrl: result,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
+          );
+        }
+      }
+
+      this._logger.warn('Upscale not available — returning original');
+      return imageUrl;
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   async removeBackground(imageUrl: string, options?: { orgId?: string }): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'removeBackground', options?.orgId);
-    if (!resolvedUrl) {
-      throw new BadRequestException('The image could not be read for background removal.');
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'bg-remove');
-
-    // A candidate that resolved (configured + credentialed) but failed upstream must
-    // surface its real error — falling through to CapabilityNotAvailable would tell
-    // the client 409 "not configured" when the org's provider actually said no (the
-    // typed ProviderUpstreamError reaches the 502 envelope via ProviderExceptionFilter).
-    let lastError: unknown;
-    for (const candidate of candidates) {
-      if (!candidate.adapter.removeBackground) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.removeBackground(resolvedUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'bg-remove',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        lastError = err;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
-        );
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'removeBackground',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl) {
+        throw new BadRequestException('The image could not be read for background removal.');
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'bg-remove');
 
-    if (lastError) throw lastError;
-    throw new CapabilityNotAvailable(
-      'Background removal is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
-      'image_edit',
-    );
+      // A candidate that resolved (configured + credentialed) but failed upstream must
+      // surface its real error — falling through to CapabilityNotAvailable would tell
+      // the client 409 "not configured" when the org's provider actually said no (the
+      // typed ProviderUpstreamError reaches the 502 envelope via ProviderExceptionFilter).
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.removeBackground) continue;
+        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        try {
+          const result = await candidate.adapter.removeBackground(resolvedUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'bg-remove',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            artifactUrl: result,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          lastError = err;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
+          );
+        }
+      }
+
+      if (lastError) throw lastError;
+      throw new CapabilityNotAvailable(
+        'Background removal is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
+        'image_edit',
+      );
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   async inpaintImage(
@@ -1868,48 +1972,63 @@ export class AiMediaService {
       modelByProvider?: Record<string, string>;
     },
   ): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'inpaintImage', options?.orgId);
-    const resolvedMaskUrl = await this._resolveEditImageUrl(maskUrl, 'inpaintImage mask', options?.orgId);
-    if (!resolvedUrl || !resolvedMaskUrl) {
-      throw new BadRequestException('The image or mask could not be read for inpainting.');
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'inpaint');
-
-    // Same taxonomy as removeBackground: a resolved candidate that failed upstream
-    // rethrows its real error (502 envelope), 409 is only for genuinely unconfigured.
-    let lastError: unknown;
-    for (const candidate of candidates) {
-      if (!candidate.adapter.inpaintImage) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.inpaintImage(resolvedUrl, resolvedMaskUrl, prompt, {
-          credentials: candidate.credentials,
-          model: options?.modelByProvider?.[candidate.adapter.identifier] || candidate.model,
-          input: options?.input
-            ? { ...candidate.settings, ...options.input } as MediaGenerateOptions['input']
-            : candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'inpaint',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        lastError = err;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
-        );
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'inpaintImage',
+        options?.orgId,
+        transientInputs,
+      );
+      const resolvedMaskUrl = await this._resolveEditImageUrl(
+        maskUrl,
+        'inpaintImage mask',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl || !resolvedMaskUrl) {
+        throw new BadRequestException('The image or mask could not be read for inpainting.');
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'inpaint');
 
-    if (lastError) throw lastError;
-    throw new CapabilityNotAvailable(
-      'Inpainting is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
-      'image_edit',
-    );
+      // Same taxonomy as removeBackground: a resolved candidate that failed upstream
+      // rethrows its real error (502 envelope), 409 is only for genuinely unconfigured.
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.inpaintImage) continue;
+        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        try {
+          const result = await candidate.adapter.inpaintImage(resolvedUrl, resolvedMaskUrl, prompt, {
+            credentials: candidate.credentials,
+            model: options?.modelByProvider?.[candidate.adapter.identifier] || candidate.model,
+            input: options?.input
+              ? { ...candidate.settings, ...options.input } as MediaGenerateOptions['input']
+              : candidate.settings as MediaGenerateOptions['input'],
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'inpaint',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            artifactUrl: result,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          lastError = err;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
+          );
+        }
+      }
+
+      if (lastError) throw lastError;
+      throw new CapabilityNotAvailable(
+        'Inpainting is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
+        'image_edit',
+      );
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   private async _readMagicGrabBuffer(url: string, orgId: string): Promise<Buffer> {
@@ -2069,46 +2188,56 @@ export class AiMediaService {
     prompt?: string,
     options?: { orgId?: string },
   ): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'outpaintImage', options?.orgId);
-    if (!resolvedUrl) {
-      throw new BadRequestException('The image could not be read for expansion.');
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'outpaint');
-
-    // Same taxonomy as removeBackground/inpaintImage: a resolved candidate that
-    // failed upstream rethrows its real error (502 envelope), 409 is only for
-    // genuinely unconfigured.
-    let lastError: unknown;
-    for (const candidate of candidates) {
-      if (!candidate.adapter.outpaintImage) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.outpaintImage(resolvedUrl, mode, prompt, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'outpaint',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        lastError = err;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,
-        );
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'outpaintImage',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl) {
+        throw new BadRequestException('The image could not be read for expansion.');
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'outpaint');
 
-    if (lastError) throw lastError;
-    throw new CapabilityNotAvailable(
-      'Image expansion is not available. Configure a media provider with outpaint support (Replicate) in Settings > Media.',
-      'image_edit',
-    );
+      // Same taxonomy as removeBackground/inpaintImage: a resolved candidate that
+      // failed upstream rethrows its real error (502 envelope), 409 is only for
+      // genuinely unconfigured.
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.outpaintImage) continue;
+        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        try {
+          const result = await candidate.adapter.outpaintImage(resolvedUrl, mode, prompt, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'outpaint',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            artifactUrl: result,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          lastError = err;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,
+          );
+        }
+      }
+
+      if (lastError) throw lastError;
+      throw new CapabilityNotAvailable(
+        'Image expansion is not available. Configure a media provider with outpaint support (Replicate) in Settings > Media.',
+        'image_edit',
+      );
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   // ── Video edits (async) ──
