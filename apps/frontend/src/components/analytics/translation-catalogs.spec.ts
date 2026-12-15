@@ -12,6 +12,10 @@ const englishStrings = {
     'Totals cover all activity on connected channels, including posts made outside Postmill.',
   no_postmill_posts_period: 'No posts published from Postmill in this period',
   overview_counts_elsewhere: 'Overview also counts activity on posts made elsewhere.',
+  analytics_posts_page_out_of_range_title: 'This page has no posts',
+  analytics_posts_page_out_of_range_description:
+    'The posts list changed while you were browsing. Go to the last page to see the remaining posts.',
+  analytics_posts_go_to_page: 'Go to page {{page}}',
   published_earlier: 'Published earlier',
 };
 
