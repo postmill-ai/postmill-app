@@ -673,6 +673,7 @@ export class NotificationService {
       link: '/files',
       metadata: { reason, requestedBy: userId },
       targetUserIds: [userId],
+      inAppTargetUserId: userId,
       channels: { email: false, push: false, inApp: true, comms: false },
     });
   }

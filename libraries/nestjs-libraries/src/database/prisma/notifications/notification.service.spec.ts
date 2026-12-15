@@ -953,6 +953,7 @@ describe('NotificationService', () => {
         title: 'Generated image not saved',
         link: '/files',
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         metadata: { reason: 'download-failed', requestedBy: 'user-1' },
         channels: { email: false, push: false, inApp: true, comms: false },
       }));
@@ -966,6 +967,8 @@ describe('NotificationService', () => {
 
       expect(notifySpy.mock.calls[0][0].message).toContain('saving it to Files failed');
       expect(notifySpy.mock.calls[0][0].link).toBe('/files');
+      expect(notifySpy.mock.calls[0][0].targetUserIds).toEqual(['user-1']);
+      expect(notifySpy.mock.calls[0][0].inAppTargetUserId).toBe('user-1');
     });
   });
 
