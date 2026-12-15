@@ -176,7 +176,8 @@ export class RolesService {
     }
 
     // Superadmins bypass the privilege ceiling (they already bypass
-    // OrgRbacGuard) — but never the last-owner guard below.
+    // OrgRbacGuard) and the owner-role-change check, but never the
+    // last-owner guard below.
     if (!actor.isSuperAdmin) {
       const actorEff = await this.getEffectivePermissions(orgId, actor.id);
       if (!actorEff) {
@@ -188,7 +189,12 @@ export class RolesService {
       this._assertAssignableRole(targetRole, actorEff);
     }
 
-    await this._assertNotLastOwnerDemotion(orgId, targetUserId, targetRole);
+    await this._assertOwnerRoleChangeAuthorized(
+      orgId,
+      actor,
+      targetUserId,
+      targetRole,
+    );
 
     const result = await this._repository.assignRoleToMember(orgId, targetUserId, roleId);
     if (!result) {
@@ -330,12 +336,16 @@ export class RolesService {
     }
   }
 
-  // Unconditional (applies even to a superadmin actor): demoting the sole
-  // enabled owner would strand the org, so it is always rejected.
-  private async _assertNotLastOwnerDemotion(
+  // Owner-sensitive role changes: when the target currently holds the system
+  // owner role and the proposed role is not owner, only an actual owner (or a
+  // superadmin, who bypasses RBAC) may proceed. The last-owner guard is
+  // unconditional (applies even to a superadmin actor) and checked first so
+  // stranding the org reports the stronger invariant.
+  private async _assertOwnerRoleChangeAuthorized(
     orgId: string,
+    actor: User,
     targetUserId: string,
-    targetRole: { id: string; key?: string; isSystem?: boolean }
+    targetRole: { id: string; key?: string; isSystem?: boolean },
   ) {
     if (targetRole.isSystem && targetRole.key === 'owner') {
       return; // assigning the owner role can never strand the org
@@ -354,6 +364,18 @@ export class RolesService {
     if (owners <= 1) {
       throw new HttpException(
         'Cannot remove the last owner',
+        HttpStatus.FORBIDDEN
+      );
+    }
+    if (actor.isSuperAdmin) {
+      return;
+    }
+    // Compare the membership's role id with the system owner role, not the
+    // role key: a custom org role may also carry the key 'owner'.
+    const actorMembership = await this._repository.getMemberRoleId(orgId, actor.id);
+    if (!actorMembership?.roleId || !ownerRoleIds.includes(actorMembership.roleId)) {
+      throw new HttpException(
+        "Only an owner can change another owner's role",
         HttpStatus.FORBIDDEN
       );
     }
