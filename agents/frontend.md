@@ -1139,9 +1139,12 @@ previews. Bulk Create supplies JPGs encoded from its existing row PNG renders, a
 render of every row. The export activity
 (`media/design-export/design-export.service.ts`) pre-flights summed asset bytes against a 1 GB
 ceiling, reads each file through its folder-resolved adapter, streams the zip (never `zipSync`)
-and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. The media-jobs sweep routes
-export jobs to their own event (never the provider-poll path) and fails stuck ones past a 15 min
-budget. Import (`POST /media/designs/import`, disk-spooled, 1 GB cap via
+and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. On completion it sends a
+best-effort, initiator-targeted in-app `media` notification (`Designer export finished`, linking
+to `/files`) through `NotificationService.notify`, so an export that finishes after the Designer
+unmounts is still announced instead of existing only as a passive Files row. The media-jobs sweep
+routes export jobs to their own event (never the provider-poll path) and fails stuck ones past a
+15 min budget. Import (`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites
 `fileId`/`originalFileId`/`maskFileId` + their paired `/uploads/…` srcs

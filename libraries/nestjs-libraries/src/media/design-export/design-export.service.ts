@@ -6,6 +6,7 @@ import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -179,6 +180,7 @@ export class DesignExportService {
     private _brandsService: BrandsService,
     private _designRenderService: DesignRenderService,
     private _designPreviewService: DesignPreviewService,
+    private _notificationService: NotificationService,
   ) {}
 
   /**
@@ -453,6 +455,22 @@ export class DesignExportService {
         artifactUrl: path,
         error: null,
       });
+
+      // The Designer's completion toast lives in a poll that unmounts with the
+      // view, so an export that finishes after the dialog closes would leave
+      // only a passive Files row. Persist an initiator-targeted in-app notice,
+      // matching the late-export notice for browser-side Designer exports.
+      await this._notifyExportCompleted({
+        orgId,
+        userId: payload.userId ?? job.userId ?? undefined,
+        jobId,
+        operation: job.operation,
+        kind: payload.kind,
+        sourceId: payload.sourceId,
+        name,
+        fileId: created.id,
+      });
+
       if (previewBuffer) {
         void this._designService.regenPreviews(orgId, {
           designIds: payload.kind === 'design' ? [payload.sourceId] : [],
@@ -468,6 +486,50 @@ export class DesignExportService {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
       await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+    }
+  }
+
+  /**
+   * Persistent in-app notice for the member who started the export. Best-effort:
+   * notification failures are logged and can never change the completed job.
+   */
+  private async _notifyExportCompleted(params: {
+    orgId: string;
+    userId?: string;
+    jobId: string;
+    operation: string;
+    kind: DesignExportPayload['kind'];
+    sourceId: string;
+    name: string;
+    fileId: string;
+  }): Promise<void> {
+    if (!params.userId) return;
+    try {
+      const sourceLabel = params.kind === 'template' ? 'template' : 'design';
+      await this._notificationService.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: 'Designer export finished',
+        message: `Your ${sourceLabel} export "${sanitizeDownloadName(params.name)}.pdesign" finished saving to Files.`,
+        link: '/files',
+        metadata: {
+          mediaJobId: params.jobId,
+          operation: params.operation,
+          source: 'design-export',
+          kind: params.kind,
+          sourceId: params.sourceId,
+          fileId: params.fileId,
+        },
+        targetUserIds: [params.userId],
+        // Personal activity: address the shared in-app row to the initiator
+        // instead of letting the whole organization see it.
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Design export ${params.jobId}: completion notification failed: ${(err as Error)?.message}`
+      );
     }
   }
 
