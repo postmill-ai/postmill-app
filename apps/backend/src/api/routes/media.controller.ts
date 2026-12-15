@@ -61,6 +61,7 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { UseFilters } from '@nestjs/common';
 import { MediaCapabilityFilter } from '@postmill-ai/backend/api/routes/media-capability.filter';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { DesignerAssistantService } from '@postmill-ai/nestjs-libraries/media/designer-assistant/designer-assistant.service';
 import { DesignerSuggestionsDto, GenerateDesignerCopyDto } from '@postmill-ai/nestjs-libraries/dtos/design/designer-assistant.dto';
@@ -75,7 +76,12 @@ export const SPEECH_AUDIO_TOO_LARGE_MESSAGE = 'Audio file is too large (max 250 
 
 @ApiTags('Media')
 @Controller('/media')
-@UseFilters(MediaCapabilityFilter)
+// AiMediaService admits a call through the org/provider budget gate *before* its
+// adapter try/catch, so the typed BudgetExceeded escapes the service method.
+// Without this filter it reaches the global SentryReportFilter as an unexpected
+// error: a 500 plus a Sentry issue. Map it to the standard 429 BudgetExceeded
+// envelope the budget-aware AI surfaces use (KAN-1650).
+@UseFilters(MediaCapabilityFilter, MediaBudgetFilter)
 export class MediaController {
   private readonly _logger = new Logger(MediaController.name);
 
