@@ -1111,6 +1111,171 @@ describe('AnalyticsService', () => {
         new Date(todayUtc - 6 * 86_400_000).toISOString()
       );
     });
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads metric-detail current and previous snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-30',
+          ['i1'],
+          true
+        );
+
+        const calls = (analyticsRepository.getSnapshots as any).mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads campaign metric-detail snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue(
+          []
+        );
+        (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mockResolvedValue([]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-30',
+          [],
+          true,
+          { campaignIds: ['A'] }
+        );
+
+        const calls = (analyticsRepository.getPostSnapshotsByCampaigns as any)
+          .mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads the day-detail snapshot window as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue(
+          []
+        );
+        (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+        await service.getDayDetail(
+          mockOrg as any,
+          '2026-06-02',
+          'impressions',
+          ['i1']
+        );
+
+        const snaps = (analyticsRepository.getDayAnalyticsSnapshots as any).mock
+          .calls[0];
+        expect(snaps[3].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(snaps[4].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+        const posts = (analyticsRepository.getDayPostSnapshots as any).mock
+          .calls[0];
+        expect(posts[3].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(posts[4].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads campaign day-detail snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue(
+          []
+        );
+        (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mockResolvedValue([]);
+        (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+        await service.getDayDetail(
+          mockOrg as any,
+          '2026-06-02',
+          'impressions',
+          ['i1'],
+          { campaignIds: ['A'] }
+        );
+
+        const snaps = (analyticsRepository.getPostSnapshotsByCampaigns as any)
+          .mock.calls[0];
+        expect(snaps[2].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(snaps[3].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+        const baselines = (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mock.calls[0];
+        expect(baselines[2].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        const posts = (analyticsRepository.getDayPostSnapshots as any).mock
+          .calls[0];
+        expect(posts[3].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(posts[4].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads channel metric-detail current and previous snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getChannelAnalyticsSnapshots as any).mockResolvedValue(
+          []
+        );
+        (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue(
+          []
+        );
+
+        await service.getChannelMetric(
+          mockOrg as any,
+          'i1',
+          'impressions',
+          '2026-06-01',
+          '2026-06-30',
+          true
+        );
+
+        const calls = (analyticsRepository.getChannelAnalyticsSnapshots as any)
+          .mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][3].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][4].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][4].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+      }
+    );
   });
 
   describe('getOverview (campaign scope, 1.3)', () => {

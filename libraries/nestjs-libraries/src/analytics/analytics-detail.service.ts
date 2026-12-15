@@ -92,8 +92,10 @@ export class AnalyticsDetailService {
     const campaignIds = opts.campaignIds ?? [];
     const scoped = campaignIds.length > 0;
     const def = getMetricDef(metric);
-    const fromDate = dayjs(from).startOf('day').toDate();
-    const toDate = dayjs(to).endOf('day').toDate();
+    // Snapshot rows are stored on UTC calendar days (`@db.Date`), so query
+    // bounds must be UTC midnights regardless of the server's local timezone.
+    const fromDate = dayjs.utc(from).startOf('day').toDate();
+    const toDate = dayjs.utc(to).endOf('day').toDate();
     let dbIntegrations =
       scoped && !integrationIds.length
         ? []
@@ -162,14 +164,16 @@ export class AnalyticsDetailService {
       )).snapshots;
     }
 
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const windowSize = dayjs.utc(toDate).diff(dayjs.utc(fromDate), 'day');
     let previousSnapshots: any[] = [];
     if (compare) {
-      const prevToDate = dayjs(fromDate)
+      const prevToDate = dayjs
+        .utc(fromDate)
         .subtract(1, 'day')
         .endOf('day')
         .toDate();
-      const prevFromDate = dayjs(prevToDate)
+      const prevFromDate = dayjs
+        .utc(prevToDate)
         .subtract(windowSize, 'day')
         .startOf('day')
         .toDate();
@@ -212,11 +216,13 @@ export class AnalyticsDetailService {
 
     let prevOffsetMap: Record<string, number> = {};
     if (compare) {
-      const prevToDate = dayjs(fromDate)
+      const prevToDate = dayjs
+        .utc(fromDate)
         .subtract(1, 'day')
         .endOf('day')
         .toDate();
-      const prevFromDate = dayjs(prevToDate)
+      const prevFromDate = dayjs
+        .utc(prevToDate)
         .subtract(windowSize, 'day')
         .startOf('day')
         .toDate();
@@ -385,8 +391,8 @@ export class AnalyticsDetailService {
 
     const campaignIds = opts.campaignIds ?? [];
     const scoped = campaignIds.length > 0;
-    const dateStart = dayjs(date).startOf('day').toDate();
-    const dateEnd = dayjs(date).endOf('day').toDate();
+    const dateStart = dayjs.utc(date).startOf('day').toDate();
+    const dateEnd = dayjs.utc(date).endOf('day').toDate();
     let dbIntegrations =
       scoped && !integrationIds.length
         ? []
@@ -524,8 +530,8 @@ export class AnalyticsDetailService {
     }
 
     const def = getMetricDef(metric);
-    const fromDate = dayjs(from).startOf('day').toDate();
-    const toDate = dayjs(to).endOf('day').toDate();
+    const fromDate = dayjs.utc(from).startOf('day').toDate();
+    const toDate = dayjs.utc(to).endOf('day').toDate();
     const dbIntegrations = await this.getIntegrations(org.id, [integrationId]);
     if (dbIntegrations.length === 0) {
       throw new NotFoundException('Integration not found');
@@ -537,15 +543,17 @@ export class AnalyticsDetailService {
       org, [integrationId], dbIntegrations, fromDate, toDate, snapshots, metric
     )).snapshots;
 
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const windowSize = dayjs.utc(toDate).diff(dayjs.utc(fromDate), 'day');
     const dateOffset = windowSize + 1;
     let previousSnapshots: any[] = [];
     if (compare) {
-      const prevToDate = dayjs(fromDate)
+      const prevToDate = dayjs
+        .utc(fromDate)
         .subtract(1, 'day')
         .endOf('day')
         .toDate();
-      const prevFromDate = dayjs(prevToDate)
+      const prevFromDate = dayjs
+        .utc(prevToDate)
         .subtract(windowSize, 'day')
         .startOf('day')
         .toDate();
@@ -568,11 +576,13 @@ export class AnalyticsDetailService {
 
     let prevDailyMap: Record<string, number> = {};
     if (compare) {
-      const prevToDate = dayjs(fromDate)
+      const prevToDate = dayjs
+        .utc(fromDate)
         .subtract(1, 'day')
         .endOf('day')
         .toDate();
-      const prevFromDate = dayjs(prevToDate)
+      const prevFromDate = dayjs
+        .utc(prevToDate)
         .subtract(windowSize, 'day')
         .startOf('day')
         .toDate();
