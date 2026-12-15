@@ -108,12 +108,15 @@ Base: `/public/v1`
 | GET | `/public/v1/generate-video/:id` | Poll an async video generation job |
 | POST | `/public/v1/video/function` | Call a provider tool, currently only `loadVoices` |
 
-`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`) and provider params in `customParams`. Any other `type` value is rejected with `400` before a provider is invoked. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error }`.
+`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`), the required `output` orientation (`vertical` or `horizontal`), and provider params in `customParams`. Any other `type` value is rejected with `400` before a provider is invoked. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error, outputOrientationApplied }`.
 
 - If the artifact is returned synchronously, `id` is `null`, `status` is `completed`, and `artifactUrl` is the URL.
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
 - Terminal statuses are `completed` (with `artifactUrl`) and `failed` (with `error` set to the failure reason).
 - `image-to-video` requires `customParams.imageUrl`, and `video-to-video` requires `customParams.videoUrl`. A request missing its matching source URL is rejected with `400` before a provider is invoked.
+- `outputOrientationApplied` reports whether the selected provider and model honoured `output`. It is `true` only when the request was mapped to an aspect/size parameter, and `false` when the output frame cannot be changed:
+  - **Fixed-frame providers** — **D-ID** (the talking-avatar source image fixes the output geometry), **Tavus** (the replica/source frame), **Higgsfield** (DoP and Speak follow the source image), **Stability AI image-to-video** (the output follows the source frame), **Reel.Farm** (slideshow geometry is a local conversion setting, not a generation input), and **MiniMax** (the video API exposes no aspect/size parameter).
+  - **Models or operations without an aspect parameter** — image-to-video on Kling, fal, Wan and Qwen (the source frame fixes the output), and Replicate, ElevenLabs or fal models whose schema does not declare `aspect_ratio`. A Replicate model can also declare `aspect_ratio` for text-to-video while its image-to-video entry omits it or documents that the field is ignored once a source image is supplied (for example `kwaivgi/kling-v2.5-turbo-pro` and `bytedance/seedance-1-pro`); those requests report `false` and send no `aspect_ratio`.
 
 ## Integrations
 
