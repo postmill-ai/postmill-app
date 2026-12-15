@@ -358,12 +358,15 @@ export const GeneratorComponent = () => {
     });
   }, [user, modal, router, t]);
   return (
-    <div
-      className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer"
+    <button
+      type="button"
+      aria-label={t('generate_posts', 'Generate Posts')}
+      className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer p-0 border-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/70"
       onClick={generate}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
         width="20"
         height="20"
         viewBox="0 0 20 20"
@@ -391,6 +394,6 @@ export const GeneratorComponent = () => {
           </clipPath>
         </defs>
       </svg>
-    </div>
+    </button>
   );
 };
