@@ -591,6 +591,77 @@ describe('FileService — deleteFolder', () => {
   });
 });
 
+describe('FileService — folder URLs for "open in Files" links', () => {
+  const FOLDERS: Record<string, { id: string; name: string; parentId: string | null }> = {
+    'f-brand': { id: 'f-brand', name: 'Brand assets', parentId: null },
+    'f-logos': { id: 'f-logos', name: 'Q1 launch', parentId: 'f-brand' },
+    'f-odd': { id: 'f-odd', name: 'Spring / Summer #1', parentId: null },
+  };
+
+  const seedFolders = (model: ReturnType<typeof makeModel>) => {
+    model.fileFolder.findFirst.mockImplementation(async ({ where }: any) =>
+      FOLDERS[where.id] ?? null
+    );
+  };
+
+  it('builds the encoded name path the Files route resolves, root folder included', async () => {
+    const { fileRepo, model } = makeRepo();
+    seedFolders(model);
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-logos')).resolves.toBe(
+      '/files/Brand%20assets/Q1%20launch'
+    );
+  });
+
+  it('encodes separators and hashes inside a folder name', async () => {
+    const { fileRepo, model } = makeRepo();
+    seedFolders(model);
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-odd')).resolves.toBe(
+      '/files/Spring%20%2F%20Summer%20%231'
+    );
+  });
+
+  it('falls back to the library root for no folder or a folder that is gone', async () => {
+    const { fileRepo, model } = makeRepo();
+    seedFolders(model);
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', null)).resolves.toBe('/files');
+    await expect(service.getFolderUrl('org-1')).resolves.toBe('/files');
+    await expect(service.getFolderUrl('org-1', 'deleted')).resolves.toBe('/files');
+    expect(model.fileFolder.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'deleted', organizationId: 'org-1' } })
+    );
+  });
+
+  it('falls back to the root when an ancestor is missing instead of emitting a half path', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockImplementation(async ({ where }: any) =>
+      where.id === 'f-orphan' ? { id: 'f-orphan', name: 'Orphan', parentId: 'gone' } : null
+    );
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-orphan')).resolves.toBe('/files');
+  });
+
+  it('falls back to the root on a parent cycle instead of looping', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockImplementation(async ({ where }: any) =>
+      where.id === 'f-a'
+        ? { id: 'f-a', name: 'A', parentId: 'f-b' }
+        : where.id === 'f-b'
+          ? { id: 'f-b', name: 'B', parentId: 'f-a' }
+          : null
+    );
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-a')).resolves.toBe('/files');
+  });
+});
+
 describe('FileService — cross-provider move', () => {
   // Storage mock whose folder resolution is driven by the test: folder ids map
   // to (adapter, configId) pairs so same- vs cross-provider moves are exercised.

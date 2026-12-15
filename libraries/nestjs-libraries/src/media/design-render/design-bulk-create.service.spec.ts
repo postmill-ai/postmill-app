@@ -83,7 +83,10 @@ const makeService = () => {
       extension: 'jpg',
     })),
   };
-  const lifecycle = { createPendingJob: vi.fn(async () => ({ id: 'job-1', status: 'pending' })) };
+  const lifecycle = {
+    createPendingJob: vi.fn(async () => ({ id: 'job-1', status: 'pending' })),
+    notifyMediaJob: vi.fn(async () => undefined),
+  };
   const aiSettings = {
     getMediaJobById: vi.fn(async () => job.organizationId === 'org-1' ? job : null),
     getMediaJobByIdUnscoped: vi.fn(async () => ({ ...job, status })),
@@ -115,6 +118,9 @@ const makeService = () => {
     getFolder: vi.fn(async () => ({ id: 'folder-1' })),
     createFolder: vi.fn(async () => ({ id: 'batch-folder' })),
     deleteFolder: vi.fn(async () => undefined),
+    // Mirrors the real FileService: the Files route reads folder names off the
+    // path, so the batch notice links to the batch folder's name path.
+    getFolderUrl: vi.fn(async () => '/files/Launch%20(job-1)'),
     deleteFile: vi.fn(async () => undefined),
     getFileById: vi.fn(async (_org: string, id: string) =>
       id === existingFile.id ? existingFile : remoteFiles.get(id) ?? null
@@ -1028,22 +1034,43 @@ describe('DesignBulkCreateService processing', () => {
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(false);
   });
 
-  it('notifies the initiator with the batch outcome even after the dialog poll stopped', async () => {
-    const { service, notificationService } = makeService();
+  it('notifies the initiator with the batch outcome and folder path even after the dialog poll stopped', async () => {
+    const { service, notificationService, fileService } = makeService();
     seedPayload();
 
     await service.processBulkCreate('job-1');
 
+    // The Files page derives the open folder from the pathname (folder names,
+    // URL-encoded) — a `?folderId=` query string is ignored, so the notice must
+    // carry the name path of the batch folder.
+    expect(fileService.getFolderUrl).toHaveBeenCalledWith('org-1', 'batch-folder');
     expect(notificationService.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         orgId: 'org-1',
         category: 'media',
         title: 'Bulk Create finished',
         message: expect.stringContaining('2 designs'),
-        link: '/files',
+        link: '/files/Launch%20(job-1)',
         targetUserIds: ['user-1'],
         channels: { email: false, push: false, inApp: true },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
+      })
+    );
+  });
+
+  it('still completes and links to the library root when the batch folder can no longer be resolved', async () => {
+    const { service, notificationService, fileService, aiSettings } = makeService();
+    fileService.getFolderUrl.mockRejectedValueOnce(new Error('Folder not found'));
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(aiSettings.updateMediaJob.mock.calls.some(([, , update]) => update.status === 'completed')).toBe(true);
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create finished',
+        link: '/files',
+        targetUserIds: ['user-1'],
       })
     );
   });

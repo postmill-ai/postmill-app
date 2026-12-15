@@ -890,7 +890,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         inputJson: JSON.stringify(results),
         error: null,
       });
-      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length);
+      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length, payload.folderId);
     } catch (error) {
       await this._rollbackBulkCreate(
         orgId,
@@ -924,15 +924,22 @@ export class DesignBulkCreateService extends DesignBulkService {
   private async notifyBulkCreateCompleted(
     job: { id: string; organizationId: string; userId?: string | null },
     userId: string | undefined,
-    created: number
+    created: number,
+    folderId?: string | null
   ): Promise<void> {
+    // The Files route derives the open folder from the pathname's folder names
+    // and ignores a query-string id, so link to the folder's name path (root
+    // for the library itself, and if the folder vanished mid-batch).
+    const link = await this._fileService
+      .getFolderUrl(job.organizationId, folderId)
+      .catch(() => '/files');
     await this._notifyBulkCreate({
       orgId: job.organizationId,
       userId: userId ?? job.userId ?? undefined,
       jobId: job.id,
       title: 'Bulk Create finished',
       message: `${created} ${created === 1 ? 'design' : 'designs'} and the batch ZIP are ready in Files.`,
-      link: '/files',
+      link,
       metadata: { exportOutcome: 'completed', created },
     });
   }
