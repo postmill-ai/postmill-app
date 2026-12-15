@@ -16,6 +16,8 @@ import {
 
 dayjs.extend(utc);
 
+dayjs.extend(utc);
+
 const BAR_COLORS: Record<string, string> = {
   queue: 'bg-(--chart-5,#ffac30)',
   published: 'bg-(--chart-2,#32d583)',
