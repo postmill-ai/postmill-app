@@ -1041,6 +1041,7 @@ describe('DesignBulkCreateService processing', () => {
         message: expect.stringContaining('2 designs'),
         link: '/files',
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
       })
@@ -1059,6 +1060,7 @@ describe('DesignBulkCreateService processing', () => {
         title: 'Bulk Create failed',
         message: expect.stringContaining('Invalid row'),
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         metadata: expect.objectContaining({ exportOutcome: 'failed' }),
       })
     );
@@ -1101,6 +1103,7 @@ describe('DesignBulkCreateService processing', () => {
         title: 'Bulk Create failed',
         message: expect.stringContaining('payload expired'),
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
       })
     );
