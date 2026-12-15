@@ -65,12 +65,15 @@ export class CollaborationGateway {
     };
     server.on('upgrade', this.upgradeHandler);
 
-    const allowedOrigins = [process.env.FRONTEND_URL, process.env.MAIN_URL].filter(
-      (origin): origin is string => Boolean(origin)
-    );
+    const allowedOrigins = this._allowedOrigins();
+    if (!allowedOrigins.size) {
+      this.logger.warn(
+        'Both FRONTEND_URL and MAIN_URL are unset: every /collaboration handshake will be rejected.'
+      );
+    }
 
     wss.on('connection', (socket, req) => {
-      if (!req.headers.origin || !allowedOrigins.includes(req.headers.origin)) {
+      if (!this._isAllowedOrigin(req.headers.origin, allowedOrigins)) {
         socket.close(4003, 'Invalid origin');
         return;
       }
@@ -178,6 +181,19 @@ export class CollaborationGateway {
       client.terminate();
     }
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+
+  private _allowedOrigins(): Set<string> {
+    return new Set(
+      [process.env.FRONTEND_URL, process.env.MAIN_URL]
+        .filter((origin): origin is string => Boolean(origin && origin.trim()))
+        .map((origin) => origin.trim().replace(/\/+$/, ''))
+    );
+  }
+
+  private _isAllowedOrigin(origin: string | undefined, allowed: Set<string>): boolean {
+    if (!origin) return false;
+    return allowed.has(origin.replace(/\/+$/, ''));
   }
 
   private _handleConnection(

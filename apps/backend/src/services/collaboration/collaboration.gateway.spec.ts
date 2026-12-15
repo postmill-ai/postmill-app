@@ -130,6 +130,31 @@ describe('CollaborationGateway socket auth', () => {
     return { socket, closed, firstMessage };
   };
 
+  const restart = async (env: { frontendUrl?: string; mainUrl?: string }) => {
+    await gateway.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const room of (gateway as any).rooms.values()) {
+      if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+    }
+    (gateway as any).rooms.clear();
+    if (env.frontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = env.frontendUrl;
+    if (env.mainUrl === undefined) delete process.env.MAIN_URL;
+    else process.env.MAIN_URL = env.mainUrl;
+
+    gateway = new CollaborationGateway(
+      new AuthContextResolver(users as any, orgs as any),
+      designs as unknown as DesignService,
+      roles as unknown as RolesService
+    );
+    server = http.createServer();
+    gateway.initialize(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve())
+    );
+    port = (server.address() as AddressInfo).port;
+  };
+
   const mockDesignMembers = () => {
     users.getUserById.mockImplementation((id: string) =>
       Promise.resolve(makeUser({ id }))
@@ -202,6 +227,31 @@ describe('CollaborationGateway socket auth', () => {
 
     expect(gateway.getConnectedCount('org-1:design')).toBe(1);
     socket.close();
+  });
+
+  it('accepts a configured origin written with whitespace and a trailing slash', async () => {
+    await restart({ frontendUrl: ` ${FRONTEND_ORIGIN}/ ` });
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const { socket, firstMessage } = connect({ cookie: 'auth=valid-token' });
+    await firstMessage;
+
+    expect(gateway.getConnectedCount('org-1:design')).toBe(1);
+    socket.close();
+  });
+
+  it('fails closed when neither FRONTEND_URL nor MAIN_URL is configured', async () => {
+    await restart({});
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([makeOrg('org-1')]);
+
+    const { socket, closed } = connect({ cookie: 'auth=valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 4003 });
+    expect(users.getUserById).not.toHaveBeenCalled();
+    expect(gateway.getConnectedCount('org-1:design')).toBe(0);
   });
 
   it('honours the requested org cookie like HTTP requests', async () => {
