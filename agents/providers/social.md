@@ -209,6 +209,8 @@ The bridge exposes these on the kernel capability only when present (presence-pr
 
 Every `SocialCommentDTO.author.id` must be the platform's stable author identity, not a comment/post id or a display name — sync compares it with `Integration.internalId` to mark the connected account's own comments as `isOwn`. LinkedIn actor URNs (`urn:li:person:<id>` / `urn:li:organization:<id>`), Reddit's `t2_` fullname prefix and TikTok's dashes are normalized before the comparison. Only Threads falls back to matching the profile handle, because its replies expose no author id; WordPress author ids are `<domain>_<user id>`, so guest comments never count as own. When the provider's own author id genuinely differs from `internalId` (Discord stores the guild id there while its messages carry the bot user id), the adapter must set `SocialCommentDTO.isOwn` after proving the author is the connected account (`author.bot` and the `/users/@me` id); sync treats it as authoritative and still stores `true` without ever clearing it. Own comments never fire the `comment.new` webhook. `isOwn` is one-way: an upsert marks a row own but never clears it.
 
+Pagination follows `nextCursor`: sync keeps fetching while a cursor is returned, so an empty page is authoritative only when it returns no cursor. An empty page with a cursor continues the listing rather than reconciling deletions.
+
 ## 8. Outbound HTTP and error semantics
 
 - **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts`). It enforces the SSRF dispatcher, per-channel VPN egress, a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and up to three retries with a 5s backoff on 429/5xx and platform throttling. **Never bare `fetch()`.**
