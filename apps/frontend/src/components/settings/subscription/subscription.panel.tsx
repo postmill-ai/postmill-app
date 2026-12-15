@@ -783,8 +783,8 @@ export const SubscriptionPanel: React.FC = () => {
       )}
       <BillingContact />
 
-      {/* Add-ons (hidden for lifetime and manual grants — no base vendor subscription to ride on — and for providers without them) */}
-      {!subscription?.isLifetime && subscription?.provider !== 'manual' && can('addons') && (
+      {/* Add-ons (hidden for lifetime and manual grants — no base vendor subscription to ride on — for providers without them, and while a cancellation is scheduled: the base and its add-ons end at the period end) */}
+      {!subscription?.isLifetime && subscription?.provider !== 'manual' && !subscription?.cancelAt && can('addons') && (
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
           <h3 className="text-[16px] font-semibold text-textColor">
             {t('addons', 'Add-ons')}
