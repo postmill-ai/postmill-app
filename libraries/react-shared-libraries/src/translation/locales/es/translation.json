@@ -3202,7 +3202,6 @@
   "try_different_keyword": "Prueba con otra palabra clave o con una de estas búsquedas populares.",
   "upload_target_removed": "La publicación a la que pertenecía esta carga se eliminó, por lo que el archivo adjunto no se añadió a otra publicación.",
   "upload_failed": "Error al subir",
-  "upload_save_failed": "La carga terminó, pero algunos archivos no se pudieron guardar.",
   "upload_saved_to_all_files": "La carga terminó — guardado en Todos los archivos.",
   "uploaded_n_files": "Se subieron {{count}} archivo",
   "uploading_ellipsis": "Subiendo…",

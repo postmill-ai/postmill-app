@@ -40,8 +40,6 @@ vi.mock('@uppy/core', () => {
       (this.handlers[event] ||= []).push(wrapper);
     }
 
-    iteratePlugins(_callback: (plugin: any) => void) {}
-
     removeFile(id: string) {
       delete this.files[id];
     }

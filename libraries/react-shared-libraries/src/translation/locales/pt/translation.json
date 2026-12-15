@@ -3202,7 +3202,6 @@
   "try_different_keyword": "Tente outra palavra-chave ou uma destas buscas populares.",
   "upload_target_removed": "A publicação à qual este envio pertencia foi removida, por isso o anexo não foi adicionado a outra publicação.",
   "upload_failed": "Falha no envio",
-  "upload_save_failed": "O envio terminou, mas alguns arquivos não puderam ser salvos.",
   "upload_saved_to_all_files": "O envio terminou — salvo em Todos os arquivos.",
   "uploaded_n_files": "{{count}} arquivo enviado(s)",
   "uploading_ellipsis": "Enviando…",

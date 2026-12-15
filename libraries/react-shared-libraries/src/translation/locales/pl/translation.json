@@ -3238,7 +3238,6 @@
   "try_different_keyword": "Spróbuj innego słowa kluczowego lub jednego z popularnych wyszukiwań.",
   "upload_target_removed": "Post, do którego należał ten plik, został usunięty, więc załącznika nie dodano do innego posta.",
   "upload_failed": "Przesyłanie nie powiodło się",
-  "upload_save_failed": "Przesyłanie zakończone, ale niektórych plików nie udało się zapisać.",
   "upload_saved_to_all_files": "Przesyłanie zakończone — zapisano w Wszystkie pliki.",
   "uploaded_n_files": "Przesłano plików: {{count}}",
   "uploading_ellipsis": "Przesyłanie…",

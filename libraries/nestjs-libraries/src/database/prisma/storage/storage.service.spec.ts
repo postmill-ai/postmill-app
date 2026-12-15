@@ -2143,7 +2143,7 @@ describe('StorageService — operator-selected S3 base', () => {
 
     const result = await service.resolveAdapterForPathWithConfigId(
       'org-1',
-      'https://postmill.fsn1.your-objectstorage.com/2026/a.png'
+      'https://postmill.fsn1.your-objectstorage.com/org-1/2026/a.png'
     );
 
     expect(result.configId).toBeNull();

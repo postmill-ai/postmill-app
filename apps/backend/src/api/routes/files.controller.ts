@@ -72,9 +72,10 @@ export class FilesController {
 
   /**
    * Persist one Transloadit/import result and finish its storage lifecycle: on
-   * a failed row save, discard the cross-provider copy while keeping the
-   * client-visible source so the save can be retried; on success, remove the
-   * source (unless a live library row still references it).
+   * a failed row save, remove the cross-provider copy and rethrow (bulk saves
+   * keep the source for a retry, while save-media's outer catch discards an
+   * untracked export); on success, remove the source unless a library row
+   * still references it.
    */
   private async _saveImportedMedia(
     orgId: string,

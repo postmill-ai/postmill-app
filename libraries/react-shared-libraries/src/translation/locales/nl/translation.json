@@ -3228,7 +3228,6 @@
   "try_different_keyword": "Probeer een ander trefwoord of een van deze populaire zoekopdrachten.",
   "upload_target_removed": "De post waar deze upload bij hoorde is verwijderd, dus de bijlage is niet aan een andere post toegevoegd.",
   "upload_failed": "Uploaden mislukt",
-  "upload_save_failed": "Upload voltooid, maar sommige bestanden konden niet worden opgeslagen.",
   "upload_saved_to_all_files": "Upload voltooid — opgeslagen in Alle bestanden.",
   "uploaded_n_files": "{{count}} bestand geüpload",
   "uploading_ellipsis": "Uploaden…",

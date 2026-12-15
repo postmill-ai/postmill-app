@@ -35,8 +35,9 @@ function makeService(
 ) {
   const storageService = {
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(prefixes),
-    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
-    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({ adapter, configId: null }),
+    resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({ adapter, configId: null }),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
   };
   const service = new FileService({} as any, storageService as any);
   return { service, storageService };
@@ -54,7 +55,7 @@ describe('FileService.importFromPath — storage object ownership', () => {
       status: 400,
       message: 'Invalid storage path',
     });
-    expect(storageService.assertWithinQuota).not.toHaveBeenCalled();
+    expect(storageService.assertWithinProviderQuota).not.toHaveBeenCalled();
   });
 
   it("keeps refusing a foreign object even if a shared prefix is accepted", async () => {
@@ -70,18 +71,26 @@ describe('FileService.importFromPath — storage object ownership', () => {
     await expect(service.importFromPath('org-caller', foreignUrl)).rejects.toBeInstanceOf(
       HttpException,
     );
-    expect(storageService.assertWithinQuota).not.toHaveBeenCalled();
+    expect(storageService.assertWithinProviderQuota).not.toHaveBeenCalled();
   });
 
   it('still reads an object owned by the caller organization', async () => {
     const root = makeRoot();
     const ownUrl = writeObject(root, 'org-caller', 'own.png', Buffer.alloc(17, 2));
-    const { service, storageService } = makeService(new LocalStorage(logger, root, 'org-caller'));
+    const adapter = new LocalStorage(logger, root, 'org-caller');
+    const { service, storageService } = makeService(adapter);
 
     await expect(service.importFromPath('org-caller', ownUrl)).resolves.toEqual({
       buffer: Buffer.alloc(17, 2),
       fileSize: 17,
+      path: ownUrl,
+      folderId: null,
     });
-    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-caller', 17);
+    expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+      adapter,
+      'org-caller',
+      17,
+      null,
+    );
   });
 });

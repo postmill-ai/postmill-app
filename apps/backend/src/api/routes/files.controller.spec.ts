@@ -475,7 +475,7 @@ describe('FilesController', () => {
       expect(result).toEqual({ id: 'file-1', folderId: null, destinationFallback: true });
     });
 
-    it('keeps the source but removes its copy when the row cannot be saved', async () => {
+    it('removes its cross-provider copy when the row cannot be saved', async () => {
       const controller = makeController();
       const cleanupSource = { adapter: {}, path: 'https://app.example.com/uploads/a.png' };
       const cleanupCopy = { adapter: {}, path: 'https://cdn.example.com/copied.png' };
