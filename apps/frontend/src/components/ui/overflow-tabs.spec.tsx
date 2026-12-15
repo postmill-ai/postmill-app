@@ -20,7 +20,10 @@ const inlineNames = () =>
 const desktopOnlyNames = () =>
   [...document.querySelectorAll('[data-overflow-slot="desktop-only"]')].map((e) => e.textContent);
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('splitOverflowItems', () => {
   it('keeps everything inline when it fits', () => {
@@ -276,6 +279,86 @@ describe('OverflowTabs', () => {
     fireEvent.change(field, { target: { value: 'a' } });
 
     expect(document.activeElement).toBe(field);
+  });
+
+  describe('keyboard selection of a folded tab', () => {
+    const nativeFocus = HTMLElement.prototype.focus;
+
+    function StatefulTabs({ initial }: { initial: string }) {
+      const [activeKey, setActiveKey] = React.useState(initial);
+      return (
+        <OverflowTabs
+          items={items(7)}
+          activeKey={activeKey}
+          onSelect={setActiveKey}
+          ariaLabel="More tabs"
+        />
+      );
+    }
+
+    /**
+     * jsdom applies no Tailwind, so display:none never stops focus(). Mimic the
+     * browser: a tab still carrying `mobile:hidden` at focus() time is not
+     * focusable. Before the fix the synchronous focus() was the only attempt,
+     * so focus was lost when the active item swap hid the tab it came from.
+     */
+    const refuseFocusWhileFolded = (tab: HTMLElement) =>
+      vi.spyOn(tab, 'focus').mockImplementation(function (this: HTMLElement) {
+        if (!this.classList.contains('mobile:hidden')) nativeFocus.call(this);
+      });
+
+    it.each([
+      { key: 'ArrowRight', from: 'Tab 2', fromKey: 'k2', to: 'Tab 3' },
+      { key: 'ArrowLeft', from: 'Tab 0', fromKey: 'k0', to: 'Tab 6' },
+      { key: 'End', from: 'Tab 2', fromKey: 'k2', to: 'Tab 6' },
+    ])(
+      '$key moves focus to a folded tab once the active item swap reveals it',
+      ({ key, from, fromKey, to }) => {
+        render(<StatefulTabs initial={fromKey} />);
+        const source = screen.getByRole('tab', { name: from });
+        const target = screen.getByRole('tab', { name: to });
+        expect(target.getAttribute('data-overflow-slot')).toBe('desktop-only');
+        refuseFocusWhileFolded(target);
+        source.focus();
+
+        fireEvent.keyDown(source, { key });
+
+        expect(target.getAttribute('data-overflow-slot')).toBe('inline');
+        expect(document.activeElement).toBe(target);
+      }
+    );
+
+    it('does not restore focus after a no-op keyboard selection', () => {
+      function StatefulTabsWithField() {
+        const [activeKey, setActiveKey] = React.useState('k0');
+        const [value, setValue] = React.useState('');
+        return (
+          <>
+            <OverflowTabs
+              items={items(7)}
+              activeKey={activeKey}
+              onSelect={setActiveKey}
+              ariaLabel="More tabs"
+            />
+            <input
+              aria-label="Panel field"
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+            />
+          </>
+        );
+      }
+
+      render(<StatefulTabsWithField />);
+      const tab0 = screen.getByRole('tab', { name: 'Tab 0' });
+      const field = screen.getByRole('textbox', { name: 'Panel field' });
+      tab0.focus();
+      fireEvent.keyDown(tab0, { key: 'Home' });
+      field.focus();
+      fireEvent.change(field, { target: { value: 'a' } });
+
+      expect(document.activeElement).toBe(field);
+    });
   });
 
   it('scrolls the selected tab fully into the visible track', () => {
