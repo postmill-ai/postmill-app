@@ -917,8 +917,9 @@ describe('analytics cookie RBAC', () => {
     await expect(makeGuard(['analytics:update']).canActivate(makeContext('refreshChannel'))).resolves.toBe(true);
   });
 
-  it('preserves public credential authorization', async () => {
-    await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
+  it('enforces current RBAC for public credential authorization', async () => {
+    await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).rejects.toThrow(ForbiddenException);
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
   });
 });
 
