@@ -29,7 +29,8 @@ const user = { id: 'user-1' } as any;
 function build(
   defaultsOverride: Record<string, any> = {},
   serviceOverride: Record<string, any> = {},
-  assistantOverride: Record<string, any> = {}
+  assistantOverride: Record<string, any> = {},
+  notificationOverride: Record<string, any> = {}
 ) {
   const aiDefaults = {
     imageToImage: vi.fn().mockResolvedValue('https://cdn/out.png'),
@@ -70,6 +71,8 @@ function build(
   };
   const notificationService = {
     notify: vi.fn().mockResolvedValue(undefined),
+    notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+    ...notificationOverride,
   };
   const controller = new MediaController(
     aiDefaults as any,
@@ -333,7 +336,7 @@ describe('MediaController — Designer AI-media routes', () => {
     it('generate-image returns { output: <base64 dataUrl> }', async () => {
       const { controller, aiDefaults, aiMediaService } = build();
 
-      const res = await controller.generateImage(org, { body: {} } as any, 'a cat');
+      const res = await controller.generateImage(org, 'a cat');
 
       expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat');
       expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png');
@@ -343,7 +346,7 @@ describe('MediaController — Designer AI-media routes', () => {
     it('generate-image-with-prompt persists and returns { id, path, name }', async () => {
       const { controller, aiMediaService } = build();
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiMediaService.saveUrlToFile).toHaveBeenCalledWith(
         'org-1',
@@ -357,34 +360,28 @@ describe('MediaController — Designer AI-media routes', () => {
       });
     });
 
-    it('records a persistent in-app notice for the requesting user after saving', async () => {
+    it('leaves a persistent in-app notification linking to the saved image', async () => {
       const { controller, notificationService } = build();
 
-      await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({
-          orgId: 'org-1',
-          category: 'media',
-          title: 'AI image ready',
-          message: expect.stringContaining('generated-123.png'),
-          link: '/files',
-          metadata: {
-            fileId: 'file-1',
-            path: 'http://localhost/uploads/file-1.png',
-            operation: 'image',
-          },
-          targetUserIds: ['user-1'],
-          channels: { email: false, push: false, inApp: true, comms: false },
-        })
+      expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        {
+          id: 'file-1',
+          path: 'http://localhost/uploads/file-1.png',
+          name: 'generated-123.png',
+        }
       );
     });
 
-    it('still returns the saved image when the notification fails', async () => {
-      const { controller, notificationService } = build();
-      notificationService.notify.mockRejectedValue(new Error('notification store down'));
+    it('still returns the saved image when the ready notification fails', async () => {
+      const { controller } = build({}, {}, {}, {
+        notifyGeneratedImageSaved: vi.fn().mockRejectedValue(new Error('notification down')),
+      });
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
       expect(res).toEqual({
         id: 'file-1',
@@ -397,10 +394,10 @@ describe('MediaController — Designer AI-media routes', () => {
       const { controller, notificationService } = build();
       vi.spyOn(controller, 'generateImage').mockResolvedValue(false as any);
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
       expect(res).toBe(false);
-      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
     });
 
     it('records no notice when saving the image to Files fails', async () => {
@@ -408,16 +405,16 @@ describe('MediaController — Designer AI-media routes', () => {
       aiMediaService.saveUrlToFile.mockRejectedValue(new Error('storage down'));
 
       await expect(
-        controller.generateImageFromText(org, user, { body: {} } as any, 'a cat')
+        controller.generateImageFromText(org, user, 'a cat')
       ).rejects.toThrow('storage down');
 
-      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
     });
 
     it('rewrites a terse prompt but keeps the original request alongside', async () => {
       const { controller, aiDefaults } = build();
 
-      await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiDefaults.lowReasoningText).toHaveBeenCalled();
       expect(aiDefaults.textToImage).toHaveBeenCalledWith(
@@ -431,7 +428,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'A ginger cat wearing a tiny knitted sweater, sitting on a windowsill in warm evening light, shallow depth of field, photorealistic, 85mm lens';
       const { controller, aiDefaults } = build();
 
-      await controller.generateImageFromText(org, user, { body: {} } as any, detailed);
+      await controller.generateImageFromText(org, user, detailed);
 
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
       expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed);
@@ -442,7 +439,7 @@ describe('MediaController — Designer AI-media routes', () => {
         lowReasoningText: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('low-reasoning')),
       });
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat');
       expect(res).toEqual(
