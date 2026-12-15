@@ -26,6 +26,7 @@ import {
   duplicatePageAt,
   movePage,
   cloneElementsForDuplication,
+  currentPageAfterReorder,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -2061,7 +2062,7 @@ export const createDesignerStore = (
         outs[currentOutput] = next;
         mutate({
           doc: { ...doc, outputs: outs },
-          currentPage: currentPage === from ? to : currentPage,
+          currentPage: currentPageAfterReorder(currentPage, from, to),
           selectedIds: [],
           isDirty: true,
         });
