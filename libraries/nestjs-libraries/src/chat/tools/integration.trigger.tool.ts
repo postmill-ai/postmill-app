@@ -15,7 +15,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import {
   parseOrg,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -70,7 +70,7 @@ export class IntegrationTriggerTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'triggerTool', inputData);
         this._logger.debug(`triggerTool ${JSON.stringify(inputData)}`);
         const organizationId = parseOrg(ctx).id;
 
