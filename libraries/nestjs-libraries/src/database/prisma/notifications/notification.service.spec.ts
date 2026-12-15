@@ -11,7 +11,6 @@ const defaultPreferenceData = {
     announcements: { email: true, push: true, inApp: true },
   },
 };
-const mockEnsureDefaults = vi.fn().mockResolvedValue(defaultPreferenceData);
 const mockEnsureDefaultsForUsers = vi.fn().mockImplementation((ids: string[]) =>
   Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
 );
@@ -53,7 +52,6 @@ vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service',
   () => ({
     NotificationPreferenceService: class {
-      ensureDefaults = mockEnsureDefaults;
       ensureDefaultsForUsers = mockEnsureDefaultsForUsers;
       getPreferences = vi.fn();
       updatePreferences = vi.fn();
@@ -100,7 +98,6 @@ describe('NotificationService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEnsureDefaults.mockResolvedValue(defaultPreferenceData);
     mockEnsureDefaultsForUsers.mockImplementation((ids: string[]) =>
       Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
     );
@@ -601,7 +598,6 @@ describe('NotificationService', () => {
     expect(mockEnsureDefaultsForUsers).toHaveBeenCalledWith(
       users.map((u) => u.user.id)
     );
-    expect(mockEnsureDefaults).not.toHaveBeenCalled();
   });
 
   it('NOTIF-12: skips creating the in-app notification row when inApp is disabled', async () => {

@@ -13427,7 +13427,7 @@ components:
           maximum: 1000
       required:
         - count
-    ChannelTogglesDto:
+    PartialChannelTogglesDto:
       type: object
       properties:
         email:
@@ -13436,38 +13436,34 @@ components:
           type: boolean
         inApp:
           type: boolean
-      required:
-        - email
-        - push
-        - inApp
     NotificationPreferenceCategoriesDto:
       type: object
       properties:
         post_published:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         post_failed:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         channels:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         comments:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         budget:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         media:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         announcements:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         streak:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         agent:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         analytics:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
     UpdateNotificationPreferenceDto:
       type: object
       properties:
         masters:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         categories:
           $ref: "#/components/schemas/NotificationPreferenceCategoriesDto"
         digestFrequency:
@@ -13489,6 +13485,19 @@ components:
       required:
         - token
         - platform
+    ChannelTogglesDto:
+      type: object
+      properties:
+        email:
+          type: boolean
+        push:
+          type: boolean
+        inApp:
+          type: boolean
+      required:
+        - email
+        - push
+        - inApp
     BroadcastNotificationDto:
       type: object
       properties:
