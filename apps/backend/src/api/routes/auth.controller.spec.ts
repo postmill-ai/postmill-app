@@ -515,6 +515,7 @@ describe('AuthController — F1 behavioural tests', () => {
       for (const outcome of outcomes) {
         const { controller } = makeController({
           authService: { resendActivationEmail: outcome.impl } as any,
+          emailService: { hasProvider: vi.fn().mockReturnValue(true) },
         });
 
         responses.push(await controller.resendActivation({ email: 'a@b.com' }));
