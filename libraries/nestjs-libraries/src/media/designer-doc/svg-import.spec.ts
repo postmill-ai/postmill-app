@@ -407,6 +407,17 @@ describe('parseSvgDocument', () => {
       parseSvgDocument('<svg><rect width="9" height="9" transform="scale(2 8)"/></svg>').skipped
     ).toEqual([]);
   });
+
+  it('reads width only from its own attribute, not stroke-width', () => {
+    // `-` is a regex word boundary, so an unanchored attribute read lets a
+    // longer hyphenated name answer for the shorter one (`stroke-width` for
+    // `width`; once inline styles are read, `font-style` for `style`).
+    const [sized] = parseSvgDocument(
+      '<svg><rect stroke="#000" stroke-width="3" width="10" height="10"/></svg>'
+    ).shapes;
+    expect(pathBounds(sized.nodes)?.maxX).toBe(10);
+    expect(sized.strokeWidth).toBe(3);
+  });
 });
 
 describe('svgToPathElements', () => {
