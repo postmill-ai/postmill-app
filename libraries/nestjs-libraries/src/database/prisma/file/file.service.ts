@@ -129,8 +129,9 @@ export class FileService {
   }
 
   /**
-   * Permanently delete a file: remove the underlying storage object, then
-   * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
+   * Permanently delete a file: remove the underlying storage object (and its
+   * separately stored thumbnail, when present), then hard-delete the DB row.
+   * This is the lifecycle endpoint for trash emptying.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -143,15 +144,22 @@ export class FileService {
       org
     );
 
-    try {
-      await adapter.removeFile(file.path);
-    } catch (err) {
-      // Log but continue: the DB row must still be removable even if the
-      // storage object is already gone. This prevents a missing object from
-      // blocking trash emptying.
-      this._logger?.warn?.(
-        `Could not remove storage object for file ${id}: ${(err as Error).message}`
-      );
+    const storagePaths = new Set([file.path]);
+    if (file.thumbnail) {
+      storagePaths.add(file.thumbnail);
+    }
+
+    for (const storagePath of storagePaths) {
+      try {
+        await adapter.removeFile(storagePath);
+      } catch (err) {
+        // Log but continue: the DB row must still be removable even if a
+        // storage object is already gone. This prevents a missing object from
+        // blocking trash emptying.
+        this._logger?.warn?.(
+          `Could not remove storage object ${storagePath} for file ${id}: ${(err as Error).message}`
+        );
+      }
     }
 
     return this._fileRepository.hardDelete(org, id);

@@ -118,6 +118,83 @@ describe('FileService — trashed file lifecycle', () => {
       where: { id: 'file-1', organizationId: 'org-1' },
     });
   });
+
+  it('removes the stored thumbnail alongside the path on permanent delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+  });
+
+  it('removes a path stored as both path and thumbnail only once', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: '/uploads/org/image.png',
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({
+      id: 'file-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/image.png');
+  });
+
+  it('hard-deletes the row even when thumbnail removal fails', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    const adapter = {
+      removeFile: vi.fn().mockImplementation(async (storagePath: string) => {
+        if (storagePath === '/uploads/org/video-thumb.jpg') {
+          throw new Error('provider down');
+        }
+      }),
+    };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-video-1', organizationId: 'org-1' },
+    });
+  });
 });
 
 describe('FileService — rendered video posters', () => {
