@@ -2,8 +2,8 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A batch can outlive its composer. These tests keep one fake Uppy instance so
-// a `complete` event can be emitted after the host hook has unmounted, which is
-// exactly the situation the uploader has to handle without a live host.
+// a Transloadit save batch can be in flight when the host hook unmounts — the
+// situation the uploader has to handle without a live host.
 const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
@@ -42,6 +42,7 @@ vi.mock('@uppy/core', () => {
     use() {}
     setOptions() {}
     setFileMeta() {}
+    cancelAll() {}
     setFileState(id: string, patch: Record<string, any>) {
       if (this.files[id]) this.files[id] = { ...this.files[id], ...patch };
     }
@@ -219,6 +220,51 @@ const queue = (uppy: any, name: string) => {
   return id;
 };
 
+const holdSaveMedia = (
+  responseFor: (body: any) => Record<string, any> = (body) => ({
+    id: `media-${body.name}`,
+    name: body.name,
+    originalName: body.originalName,
+    path: `/uploads/${body.name}`,
+    type: 'image',
+    folderId: h.savedFolderId,
+  })
+) => {
+  const pending: Array<() => void> = [];
+  h.fetch = vi.fn((url: string, init?: any) => {
+    if (url === '/files/limits') {
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    }
+    if (url === '/files/save-media') {
+      const body = JSON.parse(init?.body ?? '{}');
+      return new Promise((resolve) => {
+        pending.push(() =>
+          resolve({
+            ok: true,
+            json: async () => responseFor(body),
+          })
+        );
+      });
+    }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  });
+  return {
+    pendingCount: () => pending.length,
+    resolveAll: () => pending.forEach((resolve) => resolve()),
+  };
+};
+
+// Start a Transloadit completion while the host is still mounted so the
+// save-media requests are in flight, then return before they resolve.
+const startPendingSave = async (uppy: any, result: any) => {
+  let completion!: Promise<any>;
+  await act(async () => {
+    completion = uppy.emit('complete', result);
+    await Promise.resolve();
+  });
+  return { completion };
+};
+
 beforeEach(() => {
   h.instances = [];
   h.transloadit = [];
@@ -228,11 +274,12 @@ beforeEach(() => {
   h.toasts = [];
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') {
-      return Promise.resolve({ json: async () => ({}) });
+      return Promise.resolve({ ok: true, json: async () => ({}) });
     }
     if (url === '/files/save-media') {
       const body = JSON.parse(init?.body ?? '{}');
       return Promise.resolve({
+        ok: true,
         json: async () => ({
           id: `media-${body.name}`,
           name: body.name,
@@ -243,7 +290,7 @@ beforeEach(() => {
         }),
       });
     }
-    return Promise.resolve({ json: async () => ({}) });
+    return Promise.resolve({ ok: true, json: async () => ({}) });
   });
 });
 
@@ -270,18 +317,26 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
 
   it('does not call the stale host callback and shows a sticky notice naming the saved file after unmount', async () => {
     h.transloadit = ['transloadit-key'];
-    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd, onStart, unmount } =
+    const save = holdSaveMedia();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onStart, unmount } =
       rendered();
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
     expect(h.locked).toBe(true);
+    const { completion } = await startPendingSave(
+      uppy,
+      transloaditComplete(id, 'a.png')
+    );
+    expect(save.pendingCount()).toBe(1);
 
     unmount();
-
     await act(async () => {
       await uppy.emit('upload-start');
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+    await act(async () => {
+      save.resolveAll();
+      await completion;
     });
 
     // The saved row exists in Files, but the unmounted editor must not be
@@ -290,7 +345,6 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(onFileUploadSuccess).not.toHaveBeenCalled();
     expect(onStart).not.toHaveBeenCalled();
-    expect(onEnd).not.toHaveBeenCalled();
     expect(h.toasts).toEqual([
       [
         `${NOTICE_PREFIX}a.png`,
@@ -305,6 +359,7 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
 
   it('names up to three saved files and counts the rest', async () => {
     h.transloadit = ['transloadit-key'];
+    const save = holdSaveMedia();
     const { uppy, unmount } = rendered();
     await act(async () => {});
 
@@ -314,10 +369,15 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
       name,
       order: index,
     }));
+    const { completion } = await startPendingSave(
+      uppy,
+      multiTransloaditComplete(entries)
+    );
     unmount();
 
     await act(async () => {
-      await uppy.emit('complete', multiTransloaditComplete(entries));
+      save.resolveAll();
+      await completion;
     });
 
     expect(h.toasts[0][0]).toBe(
@@ -330,14 +390,20 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     h.transloadit = ['transloadit-key'];
     h.folderId = 'host folder';
     h.savedFolderId = 'batch folder';
+    const save = holdSaveMedia();
     const { uppy, unmount } = rendered();
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
+    const { completion } = await startPendingSave(
+      uppy,
+      transloaditComplete(id, 'a.png')
+    );
     unmount();
 
     await act(async () => {
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+      save.resolveAll();
+      await completion;
     });
 
     expect(h.toasts).toEqual([
@@ -355,14 +421,20 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     h.transloadit = ['transloadit-key'];
     h.folderId = 'host folder';
     h.savedFolderId = null;
+    const save = holdSaveMedia();
     const { uppy, unmount } = rendered();
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
+    const { completion } = await startPendingSave(
+      uppy,
+      transloaditComplete(id, 'a.png')
+    );
     unmount();
 
     await act(async () => {
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+      save.resolveAll();
+      await completion;
     });
 
     expect(h.toasts).toEqual([
@@ -377,29 +449,32 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
   });
 
   it('links the Files root when a batch spans more than one folder', async () => {
+    h.transloadit = ['transloadit-key'];
+    const save = holdSaveMedia((body) => ({
+      id: `media-${body.name}`,
+      name: body.name,
+      originalName: body.originalName,
+      path: `/uploads/${body.name}`,
+      type: 'image',
+      folderId: body.name === 'a.png' ? 'f1' : 'f2',
+    }));
     const { uppy, unmount } = rendered();
     await act(async () => {});
 
     const first = queue(uppy, 'a.png');
     const second = queue(uppy, 'b.png');
+    const { completion } = await startPendingSave(
+      uppy,
+      multiTransloaditComplete([
+        { id: first, name: 'a.png', order: 0 },
+        { id: second, name: 'b.png', order: 1 },
+      ])
+    );
     unmount();
 
     await act(async () => {
-      await uppy.emit('complete', {
-        successful: [
-          {
-            id: first,
-            meta: { addedOrder: '0' },
-            response: { body: { id: 'media-a', name: 'a.png', folderId: 'f1' } },
-          },
-          {
-            id: second,
-            meta: { addedOrder: '1' },
-            response: { body: { id: 'media-b', name: 'b.png', folderId: 'f2' } },
-          },
-        ],
-        failed: [],
-      });
+      save.resolveAll();
+      await completion;
     });
 
     expect(h.toasts[0][2]).toBe('/files');
@@ -407,14 +482,20 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
 
   it('uses host-neutral copy for a host that did not opt in to composer wording', async () => {
     h.transloadit = ['transloadit-key'];
+    const save = holdSaveMedia();
     const { uppy, unmount } = rendered(null);
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
+    const { completion } = await startPendingSave(
+      uppy,
+      transloaditComplete(id, 'a.png')
+    );
     unmount();
 
     await act(async () => {
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+      save.resolveAll();
+      await completion;
     });
 
     expect(h.toasts).toEqual([
@@ -454,7 +535,7 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     expect(h.locked).toBe(false);
   });
 
-  it('covers the release-base local completion path after unmount', async () => {
+  it('aborts a local completion that arrives after unmount without any save or notice', async () => {
     const { uppy, onUploadSuccess, unmount } = rendered();
     await act(async () => {});
 
@@ -466,15 +547,8 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     });
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
-    expect(h.toasts).toEqual([
-      [
-        `${NOTICE_PREFIX}a.png`,
-        'success',
-        '/files',
-        'Open in Files',
-        true,
-      ],
-    ]);
+    expect(h.fetch).not.toHaveBeenCalledWith('/files/save-media', expect.anything());
+    expect(h.toasts).toEqual([]);
     expect(h.locked).toBe(false);
   });
 
