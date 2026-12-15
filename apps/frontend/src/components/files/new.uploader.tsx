@@ -303,6 +303,10 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+    // Successful files can stay in Uppy while thumbnail generation finishes.
+    // Remember what has already been handed to the host so a later batch's
+    // completion cannot deliver the same saved media twice.
+    const deliveredFileIds = new Set<string>();
 
     // Release the caller's loading state when a selection has nothing left to
     // upload, so it is not left spinning until an empty run finishes.
@@ -473,7 +477,37 @@ export function useUppyUploader(props: {
       // (deleted item, channel switch, composer close). Never deliver media to
       // a store entry that no longer represents this upload.
       if (disposedRef.current) return;
-      removeSuccessfulFiles([...result.successful].map((file) => file.id));
+      // Uppy retries every file that still carries an error when a later batch
+      // starts. When that retry succeeds and the new batch has files of its
+      // own, Uppy discards the retry result and `complete` only carries the new
+      // batch. Reconcile those successes from Uppy's state so their saved media
+      // is delivered instead of being left unattached for another retry.
+      const completedIds = new Set(result.successful.map((file) => file.id));
+      const failedIds = new Set((result.failed ?? []).map((file) => file.id));
+      // Files in another active upload are not retries from an earlier batch.
+      const activeUploadFileIds = new Set(
+        Object.values(uppy.getState().currentUploads ?? {}).flatMap(
+          (upload: any) => upload?.fileIDs ?? []
+        )
+      );
+      const retriedSuccessful =
+        transloaditRef.current.length === 0
+          ? Object.values(uppy.getState().files).filter(
+              (file: any) =>
+                !completedIds.has(file.id) &&
+                !failedIds.has(file.id) &&
+                !activeUploadFileIds.has(file.id) &&
+                !deliveredFileIds.has(file.id) &&
+                !file.error &&
+                file.progress?.uploadComplete
+            )
+          : [];
+      const successfulFiles = [...result.successful, ...retriedSuccessful];
+      for (const file of successfulFiles) {
+        deliveredFileIds.add(file.id);
+      }
+
+      removeSuccessfulFiles(successfulFiles.map((file) => file.id));
 
       callbacksRef.current.onEnd();
       // Rejecting every file in a selection leaves Uppy with an empty upload
@@ -487,7 +521,7 @@ export function useUppyUploader(props: {
         return;
       }
       // Sort results by original add order to maintain file sequence
-      const sortedSuccessful = [...result.successful].sort((a, b) => {
+      const sortedSuccessful = successfulFiles.sort((a, b) => {
         const orderA = +((a.meta as any)?.addedOrder ?? 0);
         const orderB = +((b.meta as any)?.addedOrder ?? 0);
         return orderA - orderB;
