@@ -258,7 +258,7 @@ export class IntegrationsController {
     }
 
     if (integrationProvider.externalUrl && !resolvedExternalUrl) {
-      throw new Error('Missing external url');
+      throw new BadRequestException('Missing external url');
     }
 
     try {
@@ -311,6 +311,11 @@ export class IntegrationsController {
       // User-supplied instance URL failed request-shape validation → 400.
       if (err instanceof InvalidExternalUrlError) {
         throw new BadRequestException(err.message);
+      }
+      // A missing external URL must stay a 400 instead of being degraded to the
+      // generic `{ err: true }` envelope below.
+      if (err instanceof BadRequestException) {
+        throw err;
       }
       // Was a silent `{ err: true }` — a provider misconfig (e.g. disabled org
       // channel config, X app without a whitelisted callback) was invisible in
