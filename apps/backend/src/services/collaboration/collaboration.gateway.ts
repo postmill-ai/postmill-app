@@ -282,6 +282,11 @@ export class CollaborationGateway {
     initialCanWrite: boolean,
     pendingMessages: RawData[]
   ) {
+      // Defensive: a socket that is already closing/closed must not create or join a
+      // room. Callers also check before invoking this, but keeping the guard here
+      // makes the join path safe for any future caller.
+      if (socket.readyState !== WebSocket.OPEN) return;
+
       const rawRoom = url.searchParams.get('room') || 'default';
       const roomName = `${identity.orgId}:${rawRoom}`;
       let canWrite = initialCanWrite;

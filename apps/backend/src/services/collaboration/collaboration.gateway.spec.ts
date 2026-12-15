@@ -934,6 +934,25 @@ describe('CollaborationGateway socket auth', () => {
       MAX_CONNECTIONS_PER_ROOM
     );
   });
+
+  it('does not create a room when handed an already-closed socket', () => {
+    const closedSocket = {
+      readyState: WebSocket.CLOSED,
+      send: vi.fn(),
+      on: vi.fn(),
+    } as unknown as WebSocket;
+
+    (gateway as any)._handleConnection(
+      closedSocket,
+      new URL('http://localhost/collaboration?room=design'),
+      { userId: 'user-1', orgId: 'org-1', isSuperAdmin: false },
+      true
+    );
+
+    expect((gateway as any).rooms.size).toBe(0);
+    expect(closedSocket.send).not.toHaveBeenCalled();
+    expect(closedSocket.on).not.toHaveBeenCalled();
+  });
 });
 
 function upgradeRequest(path: string): string {
