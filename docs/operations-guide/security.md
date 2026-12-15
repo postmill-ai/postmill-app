@@ -259,15 +259,18 @@ secret in a controlled migration:
 | Property   | Value                                              |
 |------------|----------------------------------------------------|
 | Algorithm  | `HS256` (pinned — no `alg: none` or algorithm confusion) |
-| Expiry     | 30 days (`expiresIn: '30d'`)                       |
+| Expiry     | 30 days for sessions (`signJWT` default `'30d'`); activation links 7 days (`signPurposeJWT`) |
 | Renewal    | Sliding — new `exp` on each authenticated request  |
 | `exp` claim| **Required** — session-auth verification rejects tokens without `exp` |
 | IDs/secrets| CSPRNG-generated (`crypto.randomBytes`)            |
 
 ```typescript
-// libraries/helpers/src/auth/auth.service.ts:62-67
-static signJWT(value: object) {
-  return sign(value, process.env.JWT_SECRET!, { expiresIn: '30d' });
+// libraries/helpers/src/auth/auth.service.ts:70-78
+static signJWT(
+  value: object,
+  expiresIn: SignOptions['expiresIn'] = '30d'
+) {
+  return sign(value, process.env.JWT_SECRET!, { expiresIn });
 }
 static verifyJWT(token: string) {
   return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });

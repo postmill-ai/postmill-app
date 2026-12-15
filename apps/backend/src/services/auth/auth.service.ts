@@ -4,7 +4,10 @@ import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import {
+  AuthService as AuthChecker,
+  AUTH_TOKEN_PURPOSE,
+} from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
@@ -23,6 +26,8 @@ import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-bind
 export const DUMMY_PASSWORD_HASH =
   '$2b$12$3jIgmb9V3aXTzcwHwoQTG.m19/e7wWo9GrZDJwa59AjZ2u6wWNPxi';
 
+const ACTIVATION_TTL = '7d';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -38,6 +43,17 @@ export class AuthService {
 
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  private activationToken(
+    user: Pick<User, 'id' | 'email'>,
+    sid?: string
+  ): string {
+    return AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.ACTIVATION,
+      { id: user.id, email: user.email, activated: false, ...(sid ? { sid } : {}) },
+      ACTIVATION_TTL
+    );
   }
 
   async createSession(userId: string, ip: string, userAgent: string) {
@@ -198,7 +214,7 @@ export class AuthService {
         await this._notificationService.sendEmail(
           body.email,
           'Activate your account',
-          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user, sessionId)}">here</a> to activate your account`
         );
         return { addedOrg, jwt, refreshToken };
       }
@@ -502,12 +518,30 @@ export class AuthService {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string; sid?: string };
+    let user: {
+      id: string;
+      activated: boolean;
+      email: string;
+      sid?: string;
+      purpose?: string;
+    };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
       return null;
     }
+
+    // Links mailed before purpose claims existed remain usable, but reset and
+    // session tokens must fail before they can select or activate a user.
+    const legacyActivationLink =
+      user.purpose === undefined && user.activated === false;
+    if (
+      user.purpose !== AUTH_TOKEN_PURPOSE.ACTIVATION &&
+      !legacyActivationLink
+    ) {
+      return null;
+    }
+
     if (user.id && !user.activated) {
       // The activation token identifies the account by id: the email may have
       // been reused by a newly registered user after this account was deleted.
@@ -561,7 +595,6 @@ export class AuthService {
     const sessionId =
       sessions[0]?.id ??
       (await this.createSession(user.id, '', '')).sessionId;
-    const jwt = await this.jwt(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
     // waiting for the mail provider would make it answer slower than an
@@ -571,7 +604,7 @@ export class AuthService {
       .sendEmail(
         user.email,
         'Activate your account',
-        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user, sessionId)}">here</a> to activate your account`
       )
       .catch((err) =>
         Logger.warn(
