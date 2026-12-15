@@ -20,6 +20,7 @@ import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-mo
 import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 import {
   refreshSubscriptionData,
   useSubscription,
@@ -333,7 +334,7 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
+          billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
           'warning'
         );
         return;
@@ -383,7 +384,7 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('cancel_failed', 'Failed to update cancellation'),
+          billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
           'warning'
         );
         return;
@@ -439,7 +440,7 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('undo_pending_failed', 'Failed to undo pending change'),
+          billingErrorMessage(t, body, 'undo_pending_failed', 'Failed to undo pending change'),
           'warning'
         );
         return;
@@ -464,7 +465,7 @@ export const SubscriptionPanel: React.FC = () => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           toaster.show(
-            body?.message || t('addon_update_failed', 'Failed to update add-on'),
+            billingErrorMessage(t, body, 'addon_update_failed', 'Failed to update add-on'),
             'warning'
           );
           return;
@@ -490,7 +491,7 @@ export const SubscriptionPanel: React.FC = () => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           toaster.show(
-            body?.message || t('addon_remove_failed', 'Failed to remove add-on'),
+            billingErrorMessage(t, body, 'addon_remove_failed', 'Failed to remove add-on'),
             'warning'
           );
           return;
