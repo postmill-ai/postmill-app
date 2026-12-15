@@ -7,7 +7,7 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import {
   assertAnotherEnabledOwnerRemains,
-  getOwnerRoleIdInTransaction,
+  getOwnerRoleIdsInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 
@@ -913,14 +913,14 @@ export class OrganizationRepository {
         where: { userId, organizationId: orgId },
         select: { roleId: true, disabled: true },
       });
-      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
       if (
         membership &&
-        ownerRoleId &&
-        membership.roleId === ownerRoleId &&
+        membership.roleId &&
+        ownerRoleIds.includes(membership.roleId) &&
         !membership.disabled
       ) {
-        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+        await assertAnotherEnabledOwnerRemains(tx, orgId);
       }
 
       return tx.userOrganization.delete({
@@ -955,15 +955,15 @@ export class OrganizationRepository {
         where: { userId, organizationId: orgId },
         select: { roleId: true, disabled: true },
       });
-      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
       if (
         membership &&
-        ownerRoleId &&
-        membership.roleId === ownerRoleId &&
+        membership.roleId &&
+        ownerRoleIds.includes(membership.roleId) &&
         !membership.disabled &&
-        appRole?.id !== ownerRoleId
+        !(appRole && ownerRoleIds.includes(appRole.id))
       ) {
-        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+        await assertAnotherEnabledOwnerRemains(tx, orgId);
       }
 
       return tx.userOrganization.update({

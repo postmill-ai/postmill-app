@@ -5,7 +5,7 @@ import {
 import { Injectable } from '@nestjs/common';
 import {
   assertAnotherEnabledOwnerRemains,
-  getOwnerRoleIdInTransaction,
+  getOwnerRoleIdsInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 
@@ -213,14 +213,14 @@ export class RolesRepository {
       });
       if (!membership) return null;
 
-      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
       if (
-        ownerRoleId &&
-        membership.roleId === ownerRoleId &&
+        membership.roleId &&
+        ownerRoleIds.includes(membership.roleId) &&
         !membership.disabled &&
-        roleId !== ownerRoleId
+        !ownerRoleIds.includes(roleId)
       ) {
-        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+        await assertAnotherEnabledOwnerRemains(tx, orgId);
       }
 
       return tx.userOrganization.update({

@@ -42,6 +42,7 @@ const mockUser = {
 const mockAppRole = {
   appRole: {
     findFirst: vi.fn(),
+    findMany: vi.fn(),
   },
 };
 
@@ -63,6 +64,8 @@ describe('OrganizationRepository', () => {
     orgModel.count.mockReset();
     mockTxQueryRaw.mockReset();
     appRoleModel.findFirst.mockReset();
+    appRoleModel.findMany.mockReset();
+    appRoleModel.findMany.mockResolvedValue([]);
     userOrgModel.findFirst.mockReset();
     userOrgModel.count.mockReset();
     repository = new OrganizationRepository(
@@ -757,12 +760,14 @@ describe('OrganizationRepository', () => {
   });
 
   describe('owner invariant inside the mutation transaction', () => {
-    const ownerRoleLookup = (ownerRoleId = 'role-owner') =>
+    const ownerRoleLookup = (ownerRoleId = 'role-owner') => {
+      appRoleModel.findMany.mockResolvedValue([{ id: ownerRoleId }]);
       appRoleModel.findFirst.mockImplementation(async ({ where }: any) =>
         where.key === 'owner'
           ? { id: ownerRoleId }
           : { id: where.id ?? 'role-admin', key: 'admin' }
       );
+    };
 
     it('rejects demoting the last enabled owner after re-reading inside the transaction', async () => {
       ownerRoleLookup();
@@ -773,7 +778,11 @@ describe('OrganizationRepository', () => {
         repository.changeTeamMemberRole('org-1', 'u-1', 'USER', 'role-admin')
       ).rejects.toMatchObject({ message: 'Cannot remove the last owner', status: 403 });
       expect(userOrgModel.count).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', roleId: 'role-owner', disabled: false },
+        where: {
+          organizationId: 'org-1',
+          disabled: false,
+          roleRef: { organizationId: null, key: 'owner', isSystem: true },
+        },
       });
       expect(userOrgModel.update).not.toHaveBeenCalled();
     });

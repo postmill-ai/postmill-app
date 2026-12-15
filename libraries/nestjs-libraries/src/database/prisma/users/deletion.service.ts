@@ -291,7 +291,7 @@ export class DeletionService {
           organizationId: membership.organizationId,
           userId: { not: userId },
           disabled: false,
-          roleId: membership.roleRef.id,
+          roleRef: { organizationId: null, key: 'owner', isSystem: true },
         },
       });
       if (otherOwners === 0) {

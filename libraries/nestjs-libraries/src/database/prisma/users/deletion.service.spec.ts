@@ -211,7 +211,7 @@ describe('DeletionService', () => {
       userOrganization: {
         findMany: vi.fn().mockResolvedValue(memberships),
         count: vi.fn().mockImplementation(({ where }: any) => {
-          if (where?.roleId === 'role-owner') {
+          if (where?.roleRef?.key === 'owner') {
             // No other enabled owner remains after this user leaves.
             return Promise.resolve(0);
           }
@@ -287,7 +287,7 @@ describe('DeletionService', () => {
         organizationId: 'org-shared',
         userId: { not: 'u-1' },
         disabled: false,
-        roleId: 'role-owner',
+        roleRef: { organizationId: null, key: 'owner', isSystem: true },
       },
     });
   });
@@ -318,7 +318,10 @@ describe('DeletionService', () => {
             };
           }
           if (prop === '$executeRaw') return txExecuteRaw;
-          return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+          return {
+            findMany: vi.fn().mockResolvedValue([]),
+            deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+          };
         },
       }
     ) as any;
@@ -377,7 +380,10 @@ describe('DeletionService', () => {
             };
           }
           if (prop === '$executeRaw') return txExecuteRaw;
-          return { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) };
+          return {
+            findMany: vi.fn().mockResolvedValue([]),
+            deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+          };
         },
       }
     ) as any;
@@ -613,6 +619,7 @@ describe('DeletionService', () => {
               if (prop === 'orgPortabilityJob') {
                 return { findMany: jobFindMany, deleteMany: jobDelete };
               }
+              if (prop === '$executeRaw') return vi.fn().mockResolvedValue(1);
               return { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn() };
             },
           }

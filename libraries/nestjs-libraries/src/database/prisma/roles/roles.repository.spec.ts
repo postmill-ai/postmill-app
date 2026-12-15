@@ -3,7 +3,7 @@ import { RolesRepository } from './roles.repository';
 
 const txClient = {
   appRole: {
-    findFirst: vi.fn(),
+    findMany: vi.fn(),
   },
   userOrganization: {
     findFirst: vi.fn(),
@@ -30,14 +30,15 @@ const repository = new RolesRepository(
 describe('RolesRepository.assignRoleToMember owner invariant', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    txClient.appRole.findFirst.mockReset();
+    txClient.appRole.findMany.mockReset();
+    txClient.appRole.findMany.mockResolvedValue([]);
     txClient.userOrganization.findFirst.mockReset();
     txClient.userOrganization.update.mockReset();
     txClient.userOrganization.count.mockReset();
   });
 
   it('serializes and rejects demoting the last enabled owner inside the transaction', async () => {
-    txClient.appRole.findFirst.mockResolvedValue({ id: 'role-owner' });
+    txClient.appRole.findMany.mockResolvedValue([{ id: 'role-owner' }]);
     txClient.userOrganization.findFirst.mockResolvedValue({
       roleId: 'role-owner',
       disabled: false,
@@ -49,11 +50,43 @@ describe('RolesRepository.assignRoleToMember owner invariant', () => {
     ).rejects.toMatchObject({ message: 'Cannot remove the last owner', status: 403 });
 
     expect(txClient.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(txClient.userOrganization.count).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        disabled: false,
+        roleRef: { organizationId: null, key: 'owner', isSystem: true },
+      },
+    });
+    expect(txClient.userOrganization.update).not.toHaveBeenCalled();
+  });
+
+  it('counts owners on every system owner role when the target holds a duplicate one', async () => {
+    txClient.appRole.findMany.mockResolvedValue([
+      { id: 'role-owner' },
+      { id: 'role-owner-dup' },
+    ]);
+    txClient.userOrganization.findFirst.mockResolvedValue({
+      roleId: 'role-owner-dup',
+      disabled: false,
+    });
+    txClient.userOrganization.count.mockResolvedValue(1);
+
+    await expect(
+      repository.assignRoleToMember('org-1', 'u-1', 'role-admin')
+    ).rejects.toMatchObject({ message: 'Cannot remove the last owner', status: 403 });
+
+    expect(txClient.userOrganization.count).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        disabled: false,
+        roleRef: { organizationId: null, key: 'owner', isSystem: true },
+      },
+    });
     expect(txClient.userOrganization.update).not.toHaveBeenCalled();
   });
 
   it('allows demoting an owner when another enabled owner remains', async () => {
-    txClient.appRole.findFirst.mockResolvedValue({ id: 'role-owner' });
+    txClient.appRole.findMany.mockResolvedValue([{ id: 'role-owner' }]);
     txClient.userOrganization.findFirst.mockResolvedValue({
       roleId: 'role-owner',
       disabled: false,
@@ -72,7 +105,7 @@ describe('RolesRepository.assignRoleToMember owner invariant', () => {
   });
 
   it('does not count owners when the target is not an enabled owner', async () => {
-    txClient.appRole.findFirst.mockResolvedValue({ id: 'role-owner' });
+    txClient.appRole.findMany.mockResolvedValue([{ id: 'role-owner' }]);
     txClient.userOrganization.findFirst.mockResolvedValue({
       roleId: 'role-member',
       disabled: false,
@@ -86,7 +119,7 @@ describe('RolesRepository.assignRoleToMember owner invariant', () => {
   });
 
   it('does not count disabled owners', async () => {
-    txClient.appRole.findFirst.mockResolvedValue({ id: 'role-owner' });
+    txClient.appRole.findMany.mockResolvedValue([{ id: 'role-owner' }]);
     txClient.userOrganization.findFirst.mockResolvedValue({
       roleId: 'role-owner',
       disabled: true,
@@ -106,7 +139,7 @@ describe('RolesRepository.assignRoleToMember owner invariant', () => {
       repository.assignRoleToMember('org-1', 'u-1', 'role-admin')
     ).resolves.toBeNull();
 
-    expect(txClient.appRole.findFirst).not.toHaveBeenCalled();
+    expect(txClient.appRole.findMany).not.toHaveBeenCalled();
     expect(txClient.userOrganization.update).not.toHaveBeenCalled();
   });
 });
