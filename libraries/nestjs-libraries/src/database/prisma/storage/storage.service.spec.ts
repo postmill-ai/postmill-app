@@ -327,6 +327,50 @@ describe('StorageService — quota enforcement (#57)', () => {
     await expect(service.assertWithinQuota('org-1', 10)).resolves.toBeUndefined();
   });
 
+  // A zero-byte probe (`used + 0 > cap`) passes at the exact cap, so callers
+  // that want to skip billable work need the same one-byte boundary a real
+  // artifact write uses. This helper must refuse at `used >= cap`.
+  it('reports no hosted-storage headroom at the exact cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig]),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(1024 * 1024 * 1024);
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(false);
+  });
+
+  it('reports hosted-storage headroom one byte below the cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig]),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      1024 * 1024 * 1024 - 1
+    );
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
+  });
+
+  it('reports headroom on self-host without reading the storage meter', async () => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+    const repo = makeRepo();
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
+    expect(mockFileRepository.getStorageBytes).not.toHaveBeenCalled();
+  });
+
   // F2: a mounted non-LOCAL provider only waives the hosted meter when the
   // plan entitles the org to BYO storage (TEAM/AGENCY) — a STARTER mount is metered.
   it('meters a STARTER org even when a non-LOCAL provider is mounted', async () => {

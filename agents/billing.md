@@ -67,6 +67,11 @@ re-reads usage inside a Postgres advisory lock (`FileRepository.withOrgQuotaLock
 inserts through the lock's transaction client. Never add a bare
 `assertWithinQuota`-then-insert pair — concurrent uploads will overshoot the cap.
 
+Callers that must decide **before** spending money (the AI Designer asset agent) use
+`StorageService.hasHostedStorageHeadroom` — a non-throwing one-byte probe of the same
+`used >= cap` boundary. It fails open on unexpected meter errors; save-time
+`assertWithinQuota` remains the authoritative enforcement.
+
 Per-section enforcement inside `check()`:
 
 - `CHANNEL` — count non-`refreshNeeded` integrations; a refresh (`?refresh=<id>` of an
