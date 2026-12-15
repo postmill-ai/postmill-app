@@ -164,6 +164,13 @@ export class MediaStudioService {
       throw new ForbiddenException(`${provider} is not configured. Add credentials in Settings → Media.`);
     }
 
+    // Every generation persists an artifact, so a hosted org at its storage cap
+    // must be refused before the billable provider call. The REST route carries
+    // this as a billing policy, but the headless MCP/A2A tool calls this service
+    // directly and would otherwise bill the provider only to have the save-time
+    // quota check drop the artifact.
+    await this._storage.assertStorageHeadroom(orgId);
+
     const adapter = this._resolution.resolveMedia(provider, {
       version: config.version,
       credentials,

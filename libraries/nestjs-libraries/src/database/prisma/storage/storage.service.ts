@@ -750,6 +750,15 @@ export class StorageService {
     );
   }
 
+  // Pre-flight admission for generation entry points that persist an artifact
+  // whose final size is not known yet (media generation). The STORAGE billing
+  // policy grants while `used < cap` — i.e. a full org is refused — so check
+  // against the one-byte minimum a generated artifact can occupy. The exact
+  // artifact size is still enforced by assertWithinQuota at save time.
+  async assertStorageHeadroom(orgId: string) {
+    return this.assertWithinQuota(orgId, 1);
+  }
+
   // Enforce per-org local storage quota before a local write (#57).
   async assertWithinQuota(orgId: string, incomingBytes: number) {
     const capBytes = await this.#hostedStorageCap(orgId);
