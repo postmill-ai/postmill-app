@@ -4296,6 +4296,7 @@
   "design_save_conflict_version_name": "Before conflict save",
   "design_saved": "Design saved",
   "saved_as_template": "Saved as template",
+  "new_template_created_original_unavailable": "The original template is no longer available, so a new template was created.",
   "failed_to_save_as_template": "Failed to save as template",
   "could_not_add_media_to_timeline": "Could not add media to timeline",
   "discard_unsaved_changes_confirm": "Discard unsaved changes? Your current design will be replaced.",

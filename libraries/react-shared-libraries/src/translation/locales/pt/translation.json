@@ -4254,6 +4254,7 @@
   "design_save_conflict_version_name": "Antes de guardar o conflito",
   "design_saved": "Design salvo",
   "saved_as_template": "Salvo como modelo",
+  "new_template_created_original_unavailable": "O modelo original já não está disponível, por isso foi criado um novo modelo.",
   "failed_to_save_as_template": "Falha ao salvar como modelo",
   "could_not_add_media_to_timeline": "Não foi possível adicionar a mídia à linha do tempo",
   "discard_unsaved_changes_confirm": "Descartar alterações não salvas? Seu design atual será substituído.",
