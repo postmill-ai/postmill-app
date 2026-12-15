@@ -615,6 +615,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         integrationService,
         { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
         {},
+        {
+          resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+        },
         guardrails as any,
         { getBrand: vi.fn() } as any,
         undefined,
@@ -1485,6 +1488,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { refreshNeeded: vi.fn(), disconnectChannel: vi.fn() },
         { dispatchEvent: vi.fn() },
         {},
+        {
+          resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+        },
         { checkOutput: vi.fn() } as any,
         { getBrand: vi.fn() } as any,
         undefined,
@@ -1645,6 +1651,7 @@ describe('SocialCommentsService — channel VPN egress', () => {
       getCommentById: vi.fn().mockResolvedValue(comment),
       upsertComment: vi.fn().mockResolvedValue(comment),
       getActiveCommentIds: vi.fn().mockResolvedValue([]),
+      getKnownCommentIds: vi.fn().mockResolvedValue([]),
       countComments: vi.fn().mockResolvedValue(0),
       softDeleteCommentsByIds: vi.fn(),
     };
