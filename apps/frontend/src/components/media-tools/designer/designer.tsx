@@ -75,7 +75,8 @@ import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
-import { runPdesignExport } from './pdesign-export';
+import { pdesignExportBlocker } from './pdesign-export';
+import { runPdesignExport } from './pdesign-export-flow';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
 import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
@@ -1186,32 +1187,46 @@ const DesignerContent: FC<
   // previous revision, so the dirty check applies to it too.
   const handleExportPostmill = useCallback(async () => {
     if (pdesignExporting) return;
+    const state = store.getState();
+    const blocker = pdesignExportBlocker(state);
+    if (blocker) {
+      toaster.show(
+        blocker === 'no-design'
+          ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
+          : translate(
+              'designer_export_pdesign_unsaved',
+              'Save your changes first, then export the design file'
+            ),
+        'warning'
+      );
+      return;
+    }
+    const designId = state.designId;
+    if (!designId) return;
     setPdesignExporting(true);
+
     try {
-      const result = await runPdesignExport({
-        store,
-        fetchFn: fetch,
-        download: downloadPdesignArtifact,
-        failedMessage: translate('designer_export_pdesign_failed', 'Failed to export the design file'),
-        timeoutMessage: translate('designer_export_pdesign_timeout', 'Export is taking too long — try again'),
+      const outcome = await runPdesignExport({
+        designId,
+        fetchImpl: fetch,
+        download: (artifactUrl) => downloadPdesignArtifact(artifactUrl, state.designName || 'design'),
       });
-      if (result.status === 'blocked') {
+      if (outcome === 'background') {
         toaster.show(
-          result.reason === 'no-design'
-            ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
-            : translate(
-                'designer_export_pdesign_unsaved',
-                'Save your changes first, then export the design file'
-              ),
+          translate(
+            'designer_export_pdesign_background',
+            "Export is still running in the background. We'll notify you when it finishes."
+          ),
           'warning'
         );
-        return;
+      } else {
+        toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
       }
-      if (result.status === 'failed') {
-        toaster.show(result.message, 'warning');
-        return;
-      }
-      toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
+    } catch (err) {
+      toaster.show(
+        (err as Error)?.message || translate('designer_export_pdesign_failed', 'Failed to export the design file'),
+        'warning'
+      );
     } finally {
       setPdesignExporting(false);
     }
