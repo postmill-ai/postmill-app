@@ -7,8 +7,10 @@ const makeResponse = (status: number, body: Record<string, unknown>) =>
     headers: { 'Content-Type': 'application/json' },
   });
 
-// A regression here used to return `new Promise(() => {})`, so the assertion
-// itself never ran and the suite hung. Failing fast keeps that failure legible.
+// Before the fix the wrapper returned `new Promise(() => {})` when
+// `afterRequest` returned false (the payment / trial / no-workspace dialogs),
+// so this assertion itself would never run and the suite would hang. Racing a
+// timer keeps that failure legible and fails fast instead of timing out CI.
 const settleWithin = async <T>(promise: Promise<T>, ms = 100): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -75,6 +77,20 @@ describe('customFetch afterRequest', () => {
 
     await expect(
       settleWithin(fetchWithDismiss('/brands', { method: 'POST' }))
+    ).resolves.toBe(response);
+  });
+
+  it('returns the response for a handled redirect without a caller body read', async () => {
+    const response = makeResponse(403, { error: 'NO_WORKSPACE' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const fetchWithRedirect = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => false,
+    });
+
+    await expect(
+      settleWithin(fetchWithRedirect('/user/self', { method: 'GET' }))
     ).resolves.toBe(response);
   });
 });

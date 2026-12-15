@@ -70,12 +70,13 @@ export const customFetch = (
         : {}),
     });
 
-    // `afterRequest` may already have acted on the response (payment/trial
-    // dialog, workspace redirect) and returned false. The caller still needs a
-    // settled promise so it can clear its in-progress UI; a never-settling
-    // promise left spinners and "Merging…"/"Enqueuing…" states stuck forever.
-    // Hand back the original response so callers can read it; handlers clone
-    // before consuming the body.
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead; handlers must clone before reading the body.
     await params?.afterRequest?.(url, options, fetchRequest);
     return fetchRequest;
   };

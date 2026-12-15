@@ -64,9 +64,10 @@ What the fetch wrapper does automatically:
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. The wrapper always returns the response once `afterRequest`
-  finishes; its boolean is no longer used. After a 402/403 dialog the caller receives the response,
-  so check `res.ok` and reset any in-progress UI.
+  **406 → finish-trial dialog**. The wrapper always settles and returns the response once
+  `afterRequest` finishes; its boolean no longer controls whether the caller sees the response.
+  After a 402/403/406 dialog or redirect the caller receives the response, so check `res.ok` and
+  reset any in-progress UI. Handlers must clone before reading the body.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
