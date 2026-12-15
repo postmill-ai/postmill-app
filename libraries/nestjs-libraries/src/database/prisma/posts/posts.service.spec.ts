@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'crypto';
 import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
@@ -50,6 +51,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
 }));
 
+vi.mock('@sentry/nestjs', () => ({
+  metrics: { count: vi.fn() },
+}));
+
 vi.mock('sharp', () => ({
   default: vi.fn().mockReturnValue({
     jpeg: vi.fn().mockReturnValue({
@@ -77,6 +82,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator', () 
 
 import { PostsService } from './posts.service';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
 import {
@@ -690,9 +696,11 @@ function makePostsService(overrides: Record<string, any> = {}) {
     updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
+    changePostStatus: vi.fn().mockResolvedValue(1),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
     createOrUpdatePost: vi.fn(),
+    createOrUpdatePostGroup: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     countExistingPostsByIds: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
@@ -706,8 +714,9 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
     getSocialProviderName: vi.fn().mockReturnValue('X'),
+    ...overrides.integrationManager,
   };
-  const ragService = { enqueueIndexJob: vi.fn() };
+  const ragService = { enqueueIndexJob: vi.fn(), ...overrides.ragService };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
     findFreeDateTime: vi.fn().mockResolvedValue([]),
@@ -725,6 +734,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const auditService = {
     create: vi.fn().mockResolvedValue(undefined),
     ...overrides.auditService,
+  };
+  const brandsService = {
+    getBrandOwnedStrict: vi.fn().mockResolvedValue({ id: 'brand-1' }),
+    ...overrides.brandsService,
   };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
@@ -751,9 +764,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     campaignsRepository as any, // _campaignsRepository
     auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
+    brandsService as any, // _brandsService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService };
 }
 
 describe('connected channel provider resolution', () => {
@@ -917,6 +931,114 @@ describe('connected channel provider resolution', () => {
     expect([before, after]).toContain(
       postRepository.createOrUpdatePost.mock.calls[0][2]
     );
+  });
+
+  it('persists every body of an edited group in one batch', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockResolvedValue(provider());
+    postRepository.createOrUpdatePostGroup.mockResolvedValue({
+      results: [
+        [{ id: 'post-a', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+        [{ id: 'post-b', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+      ],
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    const result = await service.createPost(
+      'org-1',
+      {
+        type: 'schedule',
+        date: '2099-01-01T10:00:00',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            integration: { id: 'int-1' },
+            group: 'group-1',
+            settings: { __type: 'x' },
+            value: [{ content: 'First channel', image: [], delay: 0 }],
+          },
+          {
+            integration: { id: 'int-2' },
+            group: 'group-1',
+            settings: { __type: 'x' },
+            value: [{ content: 'Second channel', image: [], delay: 0 }],
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(postRepository.createOrUpdatePostGroup).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePostGroup.mock.calls[0][3]).toEqual([
+      expect.objectContaining({ group: 'group-1', integration: { id: 'int-1' } }),
+      expect.objectContaining({ group: 'group-1', integration: { id: 'int-2' } }),
+    ]);
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(result).toEqual([
+      { postId: 'post-a', integration: 'int-1' },
+      { postId: 'post-b', integration: 'int-2' },
+    ]);
+  });
+});
+
+describe('post relation ownership', () => {
+  const body = (relations: Record<string, string> = {}, channels = 1) => ({
+    type: 'draft',
+    shortLink: false,
+    tags: [],
+    ...relations,
+    posts: Array.from({ length: channels }, () => ({
+      settings: {},
+      value: [{ content: 'Draft text', image: [] }],
+    })),
+  }) as any;
+
+  const createdPost = {
+    posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
+  };
+
+  it('rejects a missing or foreign campaign before writing', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue(null);
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost('org-1', body({ campaignId: 'foreign' }), 'WEB')
+    ).rejects.toMatchObject({ status: 404, message: 'Campaign not found' });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing or foreign brand before writing', async () => {
+    const { service, postRepository, brandsService } = makePostsService();
+    brandsService.getBrandOwnedStrict.mockRejectedValue(
+      new NotFoundException('Brand not found')
+    );
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost('org-1', body({ brandId: 'foreign' }), 'WEB')
+    ).rejects.toMatchObject({ status: 404, message: 'Brand not found' });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('validates same-org relations once for a multi-channel request', async () => {
+    const { service, postRepository, campaignsRepository, brandsService } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', utmEnabled: false });
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost(
+        'org-1',
+        body({ campaignId: 'campaign-1', brandId: 'brand-1' }, 2),
+        'WEB'
+      )
+    ).resolves.toHaveLength(2);
+    expect(campaignsRepository.findById).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.findById).toHaveBeenCalledWith('campaign-1', 'org-1');
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledTimes(1);
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledWith('org-1', 'brand-1');
   });
 });
 
@@ -1216,6 +1338,46 @@ describe('1.2 — changePostStatus approval gate', () => {
     vi.mocked(inngest.send).mockResolvedValue(undefined);
   });
 
+  it.each([
+    ['PUBLISHED', 'schedule'],
+    ['PUBLISHED', 'draft'],
+    ['PUBLISHING', 'schedule'],
+    ['PUBLISHING', 'draft'],
+  ] as const)('rejects moving a %s post to %s', async (state, status) => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state,
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(service.changePostStatus('org-1', 'p1', status)).rejects.toThrow(
+      'Only draft, queued, or failed posts can change status'
+    );
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when the source state changes before the atomic update', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    postRepository.changePostStatus.mockResolvedValue(0);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(service.changePostStatus('org-1', 'p1', 'schedule')).rejects.toThrow(
+      'Only draft, queued, or failed posts can change status'
+    );
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
   it('rejects promoting a pending campaign draft to schedule', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue({
@@ -1246,8 +1408,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       state: 'QUEUE',
     });
-    // 4.4a — org id is now threaded through the publish-path mutators
-    expect(postRepository.changeState).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
   });
 
   it('logs and resolves when restarting the workflow fails', async () => {
@@ -1441,6 +1602,12 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       postRepository: {
         ...base.postRepository,
         countExistingPostsByIds: vi.fn().mockResolvedValue(2),
+        createOrUpdatePostGroup: vi.fn().mockResolvedValue({
+          results: [
+            [{ id: 'post-int-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+            [{ id: 'post-int-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+          ],
+        }),
       },
     });
     allowChannelCreation(ctx);
@@ -1460,7 +1627,8 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       'org-1',
       ['existing-1', 'existing-2'],
     );
-    expect(ctx.postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+    expect(ctx.postRepository.createOrUpdatePostGroup).toHaveBeenCalledTimes(1);
+    expect(ctx.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
   });
 
   it('rejects an over-budget promotion before promoting any draft', async () => {
@@ -1966,6 +2134,219 @@ describe('1.7 — reject scheduling in the past', () => {
   });
 });
 
+describe('KAN-656 — POST /posts idempotency', () => {
+  const FUTURE = '2999-01-01T00:00:00.000Z';
+  const body = () => ({
+    type: 'schedule',
+    date: FUTURE,
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'hello', image: [] }],
+      },
+    ],
+  });
+
+  let store: Map<string, string>;
+
+  /**
+   * Minimal NX/EX Redis: SET with NX only succeeds for an absent key; the
+   * implementation stores the raw string so GET replays the completed record.
+   */
+  function fakeRedis() {
+    store = new Map();
+    vi.mocked(ioRedis.set).mockImplementation((async (
+      key: string,
+      value: string,
+      ...args: any[]
+    ) => {
+      if (args.includes('NX') && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }) as any);
+    vi.mocked(ioRedis.get).mockImplementation((async (key: string) =>
+      store.get(key) ?? null) as any);
+    vi.mocked(ioRedis.del).mockImplementation((async (key: string) =>
+      store.delete(key) ? 1 : 0) as any);
+  }
+
+  function setup() {
+    const ctx = makePostsService({
+      postRepository: {
+        createOrUpdatePost: vi.fn().mockResolvedValue({
+          posts: [
+            {
+              id: 'post-1',
+              state: 'QUEUE',
+              integration: {
+                id: 'int-1',
+                providerIdentifier: 'x',
+                providerVersion: 'v1',
+              },
+            },
+          ],
+        }),
+      },
+      integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({}),
+      },
+    });
+    vi.spyOn(ctx.service, 'mapTypeToPost').mockImplementation(async (b: any) => b);
+    vi.spyOn(ctx.service, 'validatePosts').mockResolvedValue([] as any);
+    const startSpy = vi
+      .spyOn(ctx.service, 'startWorkflow')
+      .mockResolvedValue(undefined);
+    return { ...ctx, startSpy };
+  }
+
+  beforeEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.clearAllMocks();
+    fakeRedis();
+  });
+
+  afterEach(() => {
+    vi.mocked(ioRedis.set).mockReset();
+    vi.mocked(ioRedis.get).mockReset();
+    vi.mocked(ioRedis.del).mockReset();
+  });
+
+  it('replays the first result for a repeated key without creating or starting the workflow again', async () => {
+    const { service, postRepository, startSpy } = setup();
+
+    const first = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+    const second = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+
+    expect(first).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    expect(second).toEqual(first);
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a short TTL for the in-flight claim and the full TTL for the completed result', async () => {
+    const { service } = setup();
+
+    await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+
+    const setCalls = vi.mocked(ioRedis.set).mock.calls;
+    // A crashed create must stop blocking the key after 15 minutes, not 24h.
+    expect(setCalls[0].slice(2)).toEqual(['EX', 900, 'NX']);
+    expect(setCalls[1].slice(2)).toEqual(['EX', 86400]);
+  });
+
+  it('scopes the key to the organization', async () => {
+    const { service, postRepository } = setup();
+
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+    await service.validateAndCreatePost('org-2', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects reusing a key for a different payload', async () => {
+    const { service, postRepository } = setup();
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        { ...body(), date: '2999-02-01T00:00:00.000Z' },
+        'WEB' as any,
+        false,
+        'u',
+        'key-1'
+      )
+    ).rejects.toThrow('different post');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects the same key when only the generated group id changed', async () => {
+    const { service, postRepository } = setup();
+    const first = body();
+    const retried = body();
+    (retried.posts[0] as any).group = 'a-different-generated-group';
+
+    await service.validateAndCreatePost('org-1', first, 'WEB' as any, false, 'u', 'key-1');
+
+    await expect(
+      service.validateAndCreatePost('org-1', retried, 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toThrow('different post');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the key when the create fails so the retry can run', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePost.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toThrow('db down');
+
+    const result = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'u',
+      'key-1'
+    );
+    expect(result).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns 409 while the first request is still in flight', async () => {
+    const { service } = setup();
+    // A concurrent first request has claimed the key but not completed yet.
+    store.set(
+      'idem:posts:org-1:key-1',
+      JSON.stringify({
+        status: 'pending',
+        fingerprint: createHash('sha256')
+          .update(JSON.stringify(body()))
+          .digest('hex'),
+      })
+    );
+
+    await expect(
+      service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('fails open when Redis is unavailable', async () => {
+    const { service, postRepository } = setup();
+    vi.mocked(ioRedis.set).mockRejectedValue(new Error('redis down'));
+
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('published post edit restrictions and metadata', () => {
   const updateBody = {
     type: 'update',
@@ -2152,21 +2533,25 @@ describe('4.1b — changeDate guards', () => {
 
     await service.startRepeatWorkflow('x', 'p1', 'org-1', scheduledAt, 'v1');
 
-    expect(inngest.send).toHaveBeenNthCalledWith(2, {
-      name: 'post/publish',
-      data: {
-        postId: 'p1',
-        organizationId: 'org-1',
-        taskQueue: 'x',
-        maxConcurrentJob: 1,
-        postNow: true,
-        repeat: true,
-        scheduledAt,
-        occurrenceDate: scheduledAt,
-        repeatGeneration: 1,
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'post/cancel', data: { postId: 'p1' } },
+      {
+        name: 'post/publish',
+        data: {
+          postId: 'p1',
+          organizationId: 'org-1',
+          taskQueue: 'x',
+          maxConcurrentJob: 1,
+          postNow: true,
+          repeat: true,
+          scheduledAt,
+          occurrenceDate: scheduledAt,
+          repeatGeneration: 1,
+        },
+        id: expect.stringMatching(/^post_p1_resume_/),
       },
-      id: expect.stringMatching(/^post_p1_resume_/),
-    });
+    ]);
   });
 
   it('allows a draft drop to assign a date without a channel or publish event', async () => {

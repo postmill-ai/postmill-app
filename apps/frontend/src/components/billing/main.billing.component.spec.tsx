@@ -160,6 +160,32 @@ describe('MainBillingComponent cancellation actions', () => {
       screen.getByRole('button', { name: 'Reactivate subscription' }).getAttribute('aria-busy'),
     ).not.toBe('true');
   });
+
+  it('continues to cancellation feedback when the discount offer is dismissed', async () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'embedded', capabilities: {
+        periodEndCancel: true, promoCodes: true, planChange: true, portal: true,
+      } } },
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ offerCoupon: true }),
+    });
+    mockOpenFeedback.mockResolvedValue(null);
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel subscription' }));
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+
+    const { onClose } = mockOpenModal.mock.calls[0][0];
+    expect(onClose).toBeTypeOf('function');
+    onClose();
+
+    await waitFor(() => expect(mockOpenFeedback).toHaveBeenCalledWith('cancel'));
+    expect(mockCloseAll).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith('/billing/check-discount');
+  });
 });
 
 describe('MainBillingComponent retention discount', () => {

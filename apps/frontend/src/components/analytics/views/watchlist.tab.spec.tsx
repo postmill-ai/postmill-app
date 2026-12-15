@@ -100,6 +100,28 @@ describe('WatchlistTab', () => {
     expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
   });
 
+  it('rejects a non-OK error object instead of resolving it as account data', async () => {
+    stubAccounts();
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: () => Promise.resolve({ message: 'Internal server error' }),
+    });
+    render(<WatchlistTab />);
+
+    const load = mockUseSWR.mock.calls[0][1];
+    await expect(load('/public/v1/analytics/watchlist')).rejects.toMatchObject({
+      messageKey: 'watchlist_error',
+      message: 'Failed to load watchlist',
+    });
+  });
+
+  it('does not treat a malformed non-array payload as an account list', () => {
+    stubAccounts({ data: { message: 'Internal server error' } });
+    render(<WatchlistTab />);
+
+    expect(screen.getByText(/No watched accounts yet/i)).toBeTruthy();
+  });
+
   it('hides add, toggle and remove controls from a read-only viewer', () => {
     permissionAllowed = false;
     stubAccounts({ data: [account()] });
@@ -333,5 +355,18 @@ describe('WatchlistTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
     expect(screen.getByText(/No growth data yet/i)).toBeTruthy();
     expect(screen.queryByTestId('line-chart')).toBeNull();
+  });
+
+  it('shows a retryable growth error instead of the empty state', () => {
+    const retry = vi.fn();
+    stubAccounts({ data: [account()] });
+    stubSeries({ error: new Error('boom'), mutate: retry });
+    render(<WatchlistTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
+
+    expect(screen.getByText('Failed to load watchlist series')).toBeTruthy();
+    expect(screen.queryByText(/No growth data yet/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

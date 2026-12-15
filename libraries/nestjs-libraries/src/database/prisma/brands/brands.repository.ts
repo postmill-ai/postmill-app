@@ -2,9 +2,10 @@ import {
   PrismaRepository,
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { BrandProfileWrite, pickBrandProfileWrite } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
+import { MAX_HASHTAG_SETS_PER_BRAND } from '@postmill-ai/helpers/utils/hashtags';
 
 // Stable ordering for every "the default" / "the first" pick. Without the id
 // tiebreaker two rows created in the same millisecond resolve arbitrarily.
@@ -271,14 +272,32 @@ export class BrandsRepository {
     });
   }
 
-  createHashtagSet(
+  async createHashtagSet(
     organizationId: string,
     brandProfileId: string,
     data: { name: string; hashtags: string[] }
   ) {
-    return this._brandHashtagSet.model.brandHashtagSet.create({
-      data: { organizationId, brandProfileId, ...data },
-    });
+    let attempt = 0;
+    while (true) {
+      try {
+        return await this._transaction.model.$transaction(async (tx) => {
+          const count = await tx.brandHashtagSet.count({
+            where: { organizationId, brandProfileId },
+          });
+          if (count >= MAX_HASHTAG_SETS_PER_BRAND) {
+            throw new BadRequestException(
+              `A brand can have at most ${MAX_HASHTAG_SETS_PER_BRAND} hashtag sets`
+            );
+          }
+          return tx.brandHashtagSet.create({
+            data: { organizationId, brandProfileId, ...data },
+          });
+        }, { isolationLevel: 'Serializable' });
+      } catch (error) {
+        if ((error as { code?: string })?.code !== 'P2034' || attempt === 4) throw error;
+        attempt++;
+      }
+    }
   }
 
   async updateHashtagSet(

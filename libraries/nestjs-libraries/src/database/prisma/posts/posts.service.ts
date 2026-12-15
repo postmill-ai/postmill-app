@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   forwardRef,
   HttpException,
   HttpStatus,
@@ -18,10 +19,11 @@ import { sanitizeProviderSettings } from '@postmill-ai/nestjs-libraries/dtos/pos
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto, BulkCreatePostRowDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
 import dayjs from 'dayjs';
-import { randomInt } from 'crypto';
+import { createHash, randomInt } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
@@ -85,6 +87,22 @@ type PostWithConditionals = Post & {
   childrenPost: Post[];
 };
 
+// POST /posts idempotency: one composer submit that is retried after an
+// ambiguous 502/504 must not mint a second group (or publish twice). The
+// completed response is replayed for the same org+key for a bounded day.
+const POST_CREATE_IDEMPOTENCY_TTL_SECONDS = 86400;
+// An in-flight claim is held for a short time so a process that dies mid-create
+// (or a restart) does not block the key for the full completed-response TTL.
+const POST_CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
+const POST_CREATE_IDEMPOTENCY_MAX_KEY_LENGTH = 200;
+const POST_CREATE_IDEMPOTENCY_PREFIX = 'idem:posts';
+
+type PostCreateIdempotencyRecord = {
+  status: 'pending' | 'completed';
+  fingerprint: string;
+  result?: any[];
+};
+
 export interface FindFreeDateTimeOptions {
   integrationIds?: string[];
   timezone?: string;
@@ -136,6 +154,7 @@ export class PostsService {
     private _auditService: AuditService,
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
+    private _brandsService: BrandsService,
   ) {}
 
   private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
@@ -1093,24 +1112,26 @@ export class PostsService {
       return;
     }
 
-    await inngest.send({ name: 'post/cancel', data: { postId } });
     const { repeatGeneration } =
       await this._postRepository.startRepeatGeneration(postId, orgId);
-    await inngest.send({
-      name: 'post/publish',
-      data: {
-        postId,
-        organizationId: orgId,
-        taskQueue,
-        maxConcurrentJob,
-        postNow: true,
-        repeat: true,
-        scheduledAt,
-        occurrenceDate: scheduledAt,
-        repeatGeneration,
+    await inngest.send([
+      { name: 'post/cancel', data: { postId } },
+      {
+        name: 'post/publish',
+        data: {
+          postId,
+          organizationId: orgId,
+          taskQueue,
+          maxConcurrentJob,
+          postNow: true,
+          repeat: true,
+          scheduledAt,
+          occurrenceDate: scheduledAt,
+          repeatGeneration,
+        },
+        id: `post_${postId}_resume_${uuidv4()}`,
       },
-      id: `post_${postId}_resume_${uuidv4()}`,
-    });
+    ]);
   }
 
   private static _inngestDisabledWarned = false;
@@ -1367,8 +1388,20 @@ export class PostsService {
         body.posts.length - existingPostCount,
       );
     }
+    if (body.campaignId) {
+      const campaign = await this._campaignsRepository.findById(
+        body.campaignId,
+        orgId
+      );
+      if (!campaign) {
+        throw new NotFoundException('Campaign not found');
+      }
+    }
+    if (body.brandId) {
+      await this._brandsService.getBrandOwnedStrict(orgId, body.brandId);
+    }
 
-    const postList = [];
+    const prepared: { post: (typeof body.posts)[number]; channellessDraft: boolean }[] = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
       const providerIdentifier = (post.settings as any)?.__type;
@@ -1404,18 +1437,73 @@ export class PostsService {
         content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
       }));
 
-      const { posts } = await this._postRepository.createOrUpdatePost(
+      prepared.push({ post, channellessDraft });
+    }
+
+    const persistDate =
+      body.type === 'now'
+        ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00')
+        : body.date;
+
+    // A group edit submits one body per channel. Persisting each body on its
+    // own mints a separate group and reconciles (soft-deletes) the old group
+    // after the first body, dropping every channel that has not been written
+    // yet. Keep each group's bodies together so the save is one atomic write.
+    const bodiesByGroup = new Map<string, (typeof body.posts)[number][]>();
+    for (const { post } of prepared) {
+      if (!post.group) {
+        continue;
+      }
+      const list = bodiesByGroup.get(post.group) || [];
+      list.push(post);
+      bodiesByGroup.set(post.group, list);
+    }
+
+    const resultsByGroup = new Map<string, any[][]>();
+    for (const [group, posts] of bodiesByGroup) {
+      if (posts.length < 2) {
+        continue;
+      }
+      const { results } = await this._postRepository.createOrUpdatePostGroup(
         body.type,
         orgId,
-        body.type === 'now' ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00') : body.date,
-        post,
+        persistDate,
+        posts,
         body.tags,
         creationMethod,
         body.inter,
         body.campaignId,
         body.brandId,
-        createdById,
+        createdById
       );
+      resultsByGroup.set(group, results);
+    }
+
+    const resultIndexByGroup = new Map<string, number>();
+    const postList = [];
+    for (const { post, channellessDraft } of prepared) {
+      let posts: any[];
+      const groupedResults = post.group
+        ? resultsByGroup.get(post.group)
+        : undefined;
+      if (post.group && groupedResults) {
+        const index = resultIndexByGroup.get(post.group) || 0;
+        posts = groupedResults[index] || [];
+        resultIndexByGroup.set(post.group, index + 1);
+      } else {
+        ({ posts } = await this._postRepository.createOrUpdatePost(
+          body.type,
+          orgId,
+          persistDate,
+          post,
+          body.tags,
+          creationMethod,
+          body.inter,
+          body.campaignId,
+          body.brandId,
+          createdById
+        ));
+      }
 
       if (!posts?.length) {
         return [] as any[];
@@ -1450,7 +1538,124 @@ export class PostsService {
     return postList;
   }
 
+  /**
+   * Create a post from a client payload. `idempotencyKey` (the
+   * `x-idempotency-key` header) is optional: when present, a retry of the same
+   * submit returns the first call's result instead of creating another group.
+   */
   async validateAndCreatePost(
+    orgId: string,
+    rawBody: any,
+    creationMethod: CreationMethod,
+    replaceDraft = false,
+    createdById?: string,
+    idempotencyKey?: string,
+  ): Promise<any[]> {
+    if (!idempotencyKey) {
+      return this._validateAndCreatePost(
+        orgId,
+        rawBody,
+        creationMethod,
+        replaceDraft,
+        createdById
+      );
+    }
+
+    return this._withCreateIdempotency(orgId, idempotencyKey, rawBody, () =>
+      this._validateAndCreatePost(
+        orgId,
+        rawBody,
+        creationMethod,
+        replaceDraft,
+        createdById
+      )
+    );
+  }
+
+  /**
+   * Redis-backed replay guard for POST /posts. The first request claims the key
+   * with a `pending` record (short TTL, so a crashed create stays retryable),
+   * then stores the completed result for the full TTL; a concurrent duplicate
+   * gets 409 and a later retry gets the stored result. The key is released when
+   * the create throws, so a definite failure stays retryable. Redis outages fail
+   * open (no dedup) rather than blocking post creation.
+   */
+  private async _withCreateIdempotency(
+    orgId: string,
+    idempotencyKey: string,
+    rawBody: any,
+    create: () => Promise<any[]>
+  ): Promise<any[]> {
+    if (idempotencyKey.length > POST_CREATE_IDEMPOTENCY_MAX_KEY_LENGTH) {
+      throw new BadRequestException('Idempotency key is too long');
+    }
+
+    const key = `${POST_CREATE_IDEMPOTENCY_PREFIX}:${orgId}:${idempotencyKey}`;
+    // Bind the key to the payload: reusing it for a different submit must not
+    // replay an unrelated group.
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify(rawBody ?? null))
+      .digest('hex');
+
+    let claimed = true;
+    try {
+      claimed =
+        (await ioRedis.set(
+          key,
+          JSON.stringify({ status: 'pending', fingerprint }),
+          'EX',
+          POST_CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS,
+          'NX'
+        )) === 'OK';
+    } catch {
+      claimed = true; // Redis down → fail open
+    }
+
+    if (!claimed) {
+      let existing: PostCreateIdempotencyRecord | null = null;
+      try {
+        existing = JSON.parse((await ioRedis.get(key)) || 'null');
+      } catch {
+        existing = null;
+      }
+      if (existing?.fingerprint && existing.fingerprint !== fingerprint) {
+        throw new ConflictException(
+          'This idempotency key was already used for a different post'
+        );
+      }
+      if (existing?.status === 'completed' && existing.result) {
+        return existing.result;
+      }
+      throw new ConflictException('This post is already being created');
+    }
+
+    let completed = false;
+    try {
+      const result = await create();
+      completed = true;
+      try {
+        await ioRedis.set(
+          key,
+          JSON.stringify({ status: 'completed', fingerprint, result }),
+          'EX',
+          POST_CREATE_IDEMPOTENCY_TTL_SECONDS
+        );
+      } catch {
+        // best-effort — the create succeeded; only the replay is lost
+      }
+      return result;
+    } finally {
+      if (!completed) {
+        try {
+          await ioRedis.del(key);
+        } catch {
+          // best-effort — a stale pending key expires at the TTL
+        }
+      }
+    }
+  }
+
+  private async _validateAndCreatePost(
     orgId: string,
     rawBody: any,
     creationMethod: CreationMethod,
@@ -1772,6 +1977,15 @@ export class PostsService {
     this._assertNotImported(getPostById);
 
     if (
+      getPostById.state === State.PUBLISHED ||
+      getPostById.state === State.PUBLISHING
+    ) {
+      throw new BadRequestException(
+        'Only draft, queued, or failed posts can change status'
+      );
+    }
+
+    if (
       status === 'schedule' &&
       (!getPostById.publishDate || !getPostById.integration)
     ) {
@@ -1789,7 +2003,12 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    await this._postRepository.changeState(id, state, orgId);
+    const changed = await this._postRepository.changePostStatus(id, state, orgId);
+    if (!changed) {
+      throw new BadRequestException(
+        'Only draft, queued, or failed posts can change status'
+      );
+    }
 
     try {
       await this.startWorkflow(

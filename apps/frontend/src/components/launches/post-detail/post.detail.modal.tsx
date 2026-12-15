@@ -51,9 +51,13 @@ import type { BestTimeResponse } from '@postmill-ai/frontend/components/analytic
 
 interface PostDetailModalProps {
   postId: string;
+  // Calendar openers pass the active calendar zone because the modal renders
+  // through ModalManager, outside CalendarContext, so the context default is
+  // the user's zone.
+  timezone?: string;
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
-  onEdit?: () => void;
+  onEdit?: (post: Post) => void;
   onEditTags?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
@@ -114,18 +118,19 @@ const usePostAnalytics = (postId: string, date: number, enabled: boolean) => {
 };
 
 const useDraftBestTime = (
-  integrationId?: string,
-  requested?: string | null,
+  integrationId: string | undefined,
+  requested: string | null,
+  timezone: string
 ) => {
   const fetch = useFetch();
   const params = useMemo(() => {
     const value = new URLSearchParams();
-    value.set('tz', getTimezone());
+    value.set('tz', timezone);
     if (integrationId) {
       value.set('integration', integrationId);
     }
     return value.toString();
-  }, [integrationId]);
+  }, [integrationId, timezone]);
   const enabled = !!integrationId && requested === integrationId;
   const load = useCallback(async () => {
     const res = await fetch(`/public/v1/analytics/best-time?${params}`);
@@ -212,9 +217,12 @@ const platformLabel = (identifier?: string) => {
   );
 };
 
-const formatDateTime = (value?: string | Date | null) =>
+const formatDateTime = (
+  value?: string | Date | null,
+  timezone: string = getTimezone()
+) =>
   value
-    ? newDayjs(value)
+    ? newDayjs(value, timezone)
         .local()
         .format(isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm')
     : null;
@@ -556,9 +564,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onDelete,
   onDeleteFromPlatforms,
   onChangeColor,
+  timezone: calendarTimezone,
 }) => {
   const t = useT();
-  const { timezone, userTimezone } = useCalendar();
+  const calendar = useCalendar();
+  const timezone = calendarTimezone ?? calendar.timezone;
+  const { userTimezone } = calendar;
   const { mutate } = useSWRConfig();
   const modal = useModals();
   const toaster = useToaster();
@@ -690,6 +701,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   } = useDraftBestTime(
     detailsPost?.integration?.id,
     isDraft && canUpdate ? bestTimeRequested : null,
+    timezone
   );
 
   const approverName = useMemo(() => {
@@ -957,8 +969,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
       ? draftDateSelection.date
       : activePost?.publishDate;
   const selectedDraftDate = selectedDraftDateValue
-    ? newDayjs(selectedDraftDateValue)
-    : newDayjs();
+    ? newDayjs(selectedDraftDateValue, timezone)
+    : newDayjs(undefined, timezone);
   const bestTimeSlots = bestTimeData?.bestSlots?.slice(0, 3) || [];
   const needsApproval =
     !!activePost?.campaignId && activePost?.approvalStatus !== 'approved';
@@ -1114,6 +1126,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     fn?.();
   };
 
+  const editActivePost = runAndClose(() => onEdit?.(activePost));
+
   const actionItems: KebabMenuItem[] = [
     ...(onEdit && !isPublished
       ? [
@@ -1121,7 +1135,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             label: isDraft
               ? t('edit_draft', 'Edit draft')
               : t('edit_post', 'Edit Post'),
-            onClick: runAndClose(onEdit),
+            onClick: editActivePost,
           },
         ]
       : []),
@@ -1450,19 +1464,20 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 </div>
                 <div className="text-[12px] text-newTableText">
                   {selectedDraftDateValue
-                    ? formatDateTime(selectedDraftDateValue)
+                    ? formatDateTime(selectedDraftDateValue, timezone)
                     : t('no_date_yet', 'No date yet · pick a date and time')}
                 </div>
                 {canUpdate && (
                   <DatePicker
                     date={selectedDraftDate}
                     onChange={updateDraftDate}
+                    timezone={timezone}
                     secondaryClose
                     popoverBelow
                   />
                 )}
                 <div className="text-[11px] text-newTableText -mt-[6px]">
-                  {getTimezoneAbbr(selectedDraftDate)}
+                  {getTimezoneAbbr(selectedDraftDate, timezone)}
                 </div>
                 {canUpdate && integration?.id && (
                   <Button
@@ -1507,7 +1522,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                         {t('suggested_times', 'Suggested times')}
                       </div>
                       {bestTimeSlots.map((slot) => {
-                        const date = nextBestTimeDate(slot);
+                        const date = nextBestTimeDate(
+                          slot,
+                          newDayjs(undefined, timezone)
+                        );
                         return (
                           <Button
                             secondary
@@ -1516,7 +1534,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                             disabled={!!pendingAction}
                             onClick={() => updateDraftDate(date)}
                           >
-                            {formatDateTime(date.toISOString())}
+                            {formatDateTime(date.toISOString(), timezone)}
                           </Button>
                         );
                       })}
@@ -1949,7 +1967,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           data-testid="draft-footer"
         >
           {onEdit && canUpdate && (
-            <Button secondary onClick={runAndClose(onEdit)}>
+            <Button secondary onClick={editActivePost}>
               {t('edit_draft', 'Edit draft')}
             </Button>
           )}

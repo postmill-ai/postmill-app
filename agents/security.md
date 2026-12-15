@@ -133,21 +133,44 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
+- `POST /auth/forgot` responds `{ forgot: true }` for unknown, provider-backed and
+  LOCAL addresses. Only a LOCAL account enqueues reset mail, and the request does
+  not await the enqueue; failures are logged without changing the response.
+  Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
-  Enforcement: `AuthService.verifyJWT` in `libraries/helpers/src/auth/auth.service.ts`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
-  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, including
-  the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
-  are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
-  only tokens they minted via `signJWT`, which always embeds `exp`.
+  Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
+- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94). Browser session
+  JWTs also carry `sid`; `AuthContextResolver` and `getValidSession` reject a missing,
+  revoked, expired, or wrong-user `Session` on every HTTP and collaboration resolution.
+  Sliding renewal preserves `sid` and extends the session for 30 days when either the
+  JWT or session enters the seven-day renewal window; refresh-token rotation also extends
+  it. Guarded extension never revives a revoked or expired session. Legacy unbound session
+  tokens remain valid only until their existing `exp` and are not sliding-renewed.
+  Session-auth verify sites **require** `exp` (`auth-context.resolver.ts`,
+  including the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less
+  session tokens are rejected. Non-session flows (invite/reset/activation/webhook/extension)
+  verify only tokens they minted via `signJWT`, which always embeds `exp`.
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
   strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
   purpose claim; any `purpose` other than `invite` is rejected.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+
+## Collaboration design permissions
+
+- `/collaboration` rooms named `design_<id>` resolve an active, non-deleted design in the
+  authenticated organization before joining. Unknown, foreign, and unreadable designs are refused
+  with close code `4003`; members need `media:read` or `media:manage` to join.
+- Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
+  Read-only members still receive the initial document and peers' updates, but their outbound
+  updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
+- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
+  member who loses read access, or whose design is deleted, is closed with `4003`.
+  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
+  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)
 
@@ -397,6 +420,10 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `apps/backend/src/api/routes/__tests__/rbac-coverage.spec.ts`, which counts only
   `REQUIRE_PERMISSION` metadata. `POST /copilot/agent` requires `posts:create` because its
   Mastra tools run in `access.mode: 'user'`, which permits writes.
+- Channel OAuth-start GETs are state-changing and use `ChannelOAuthGuard`: new connections
+  require `channels:create`, reconnects require `channels:update`, and the reconnect row ID or
+  provider `internalId` must resolve in the current org before Redis state is minted. This guard
+  applies to both dashboard and public-credential callers.
 
 ## Brand Kits and Knowledge isolation
 

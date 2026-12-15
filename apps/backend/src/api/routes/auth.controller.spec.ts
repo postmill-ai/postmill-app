@@ -7,6 +7,8 @@ import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
+import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
+import { Provider } from '@prisma/client';
 
 // ---------------------------------------------------------------------------
 // F1 — Auth/OAuth behavioural tests.
@@ -63,6 +65,60 @@ function makeController(overrides: {
   );
 
   return { controller, authService, emailService, authProviderManager };
+}
+
+function makeRealInviteController(hasEmailProvider: boolean) {
+  const usersService = {
+    getUserByEmail: vi.fn().mockResolvedValue(null),
+    updateUserAvatar: vi.fn().mockResolvedValue(undefined),
+    createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
+  };
+  const organizationService = {
+    getCount: vi.fn().mockResolvedValue(1),
+    createOrgAndUser: vi.fn(),
+    createInvitedUser: vi.fn().mockResolvedValue({
+      user: { id: 'user-9', email: 'invitee@example.com' },
+      membership: { id: 'uo-9', organizationId: 'org-9' },
+    }),
+    addUserToOrg: vi.fn(),
+  };
+  const notificationService = { sendEmail: vi.fn().mockResolvedValue(undefined) };
+  const authService = new AuthService(
+    usersService as any,
+    organizationService as any,
+    notificationService as any,
+    {} as any
+  );
+  const emailService = { hasProvider: vi.fn().mockReturnValue(hasEmailProvider) };
+  const controller = new AuthController(
+    authService,
+    emailService as any,
+    {} as any
+  );
+
+  return { controller, organizationService, usersService, notificationService, emailService };
+}
+
+function signInvite(payload: Record<string, unknown> = {}) {
+  return AuthChecker.signJWT({
+    email: 'invitee@example.com',
+    role: 'USER',
+    orgId: 'org-9',
+    id: 'invite-1',
+    roleId: 'role-member',
+    timeLimit: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    ...payload,
+  });
+}
+
+function makeInviteBody() {
+  return Object.assign(new CreateOrgUserDto(), {
+    email: 'invitee@example.com',
+    password: 'password123',
+    provider: Provider.LOCAL,
+    company: 'Acme',
+    name: 'Invitee',
+  });
 }
 
 const ORIGINAL_ENV = { ...process.env };
@@ -177,6 +233,69 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ message });
       expect(res.send).not.toHaveBeenCalled();
     });
+
+    describe('register with a valid invite joins the inviting org and never creates one', () => {
+      it('with an email provider returns activate:true and no showorg cookie', async () => {
+        const { controller, organizationService } = makeRealInviteController(true);
+        const res = mockResponse();
+
+        await controller.register(
+          { cookies: { org: signInvite() } } as any,
+          makeInviteBody(),
+          res,
+          '1.2.3.4',
+          'agent'
+        );
+
+        expect(organizationService.createInvitedUser).toHaveBeenCalledWith(
+          expect.objectContaining({ email: 'invitee@example.com' }),
+          '1.2.3.4',
+          'agent',
+          expect.objectContaining({
+            orgId: 'org-9',
+            id: 'invite-1',
+            role: 'USER',
+            roleId: 'role-member',
+          })
+        );
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.json).toHaveBeenCalledWith({ activate: true });
+        expect(res.cookie).not.toHaveBeenCalledWith(
+          'showorg',
+          expect.anything(),
+          expect.anything()
+        );
+        expect(res.cookie).not.toHaveBeenCalledWith(
+          'auth',
+          expect.anything(),
+          expect.anything()
+        );
+      });
+
+      it('without an email provider joins, sets showorg and never creates a personal org', async () => {
+        const { controller, organizationService } = makeRealInviteController(false);
+        const res = mockResponse();
+
+        await controller.register(
+          { cookies: { org: signInvite() } } as any,
+          makeInviteBody(),
+          res,
+          '1.2.3.4',
+          'agent'
+        );
+
+        expect(organizationService.createInvitedUser).toHaveBeenCalled();
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(res.cookie).toHaveBeenCalledWith(
+          'showorg',
+          'org-9',
+          expect.objectContaining({ httpOnly: true })
+        );
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.json).toHaveBeenCalledWith({ register: true });
+      });
+    });
   });
 
   describe('login', () => {
@@ -228,6 +347,28 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
     });
 
+    it('preserves pending activation only after the service verifies credentials', async () => {
+      const { controller } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue(false),
+          routeAuth: vi.fn().mockRejectedValue(new Error('User is not activated')),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.login(
+        { cookies: {} } as any,
+        { provider: 'LOCAL', email: 'a@b.com', password: 'verified' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith('User is not activated');
+      expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
+    });
+
     it('logs in without joining and clears an invalid invite', async () => {
       const { controller, authService } = makeController({
         authService: {
@@ -258,6 +399,50 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.clearCookie).toHaveBeenCalledWith('org', expect.objectContaining({ path: '/' }));
       expect(res.json).toHaveBeenCalledWith({ login: true });
     });
+
+    it('sets showorg to the inviting org when login joins it', async () => {
+      const invite = {
+        email: 'invitee@example.com',
+        role: 'USER' as const,
+        orgId: 'org-9',
+        id: 'invite-1',
+        roleId: 'role-member',
+        timeLimit: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      };
+      const { controller, authService } = makeController({
+        authService: {
+          getOrgFromCookie: vi.fn().mockReturnValue(invite),
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: { id: 'uo-1', organizationId: 'org-9' },
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.login(
+        { cookies: { org: signInvite(invite) } } as any,
+        { provider: 'LOCAL', email: 'invitee@example.com', password: 'pw' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.routeAuth).toHaveBeenCalledWith(
+        'LOCAL',
+        expect.objectContaining({ email: 'invitee@example.com' }),
+        '1.2.3.4',
+        'agent',
+        expect.objectContaining({ orgId: 'org-9', id: 'invite-1' })
+      );
+      expect(res.cookie).toHaveBeenCalledWith(
+        'showorg',
+        'org-9',
+        expect.objectContaining({ httpOnly: true })
+      );
+      expect(res.json).toHaveBeenCalledWith({ login: true });
+    });
   });
 
   describe('POST /resend-activation', () => {
@@ -286,6 +471,38 @@ describe('AuthController — F1 behavioural tests', () => {
       for (const response of responses) {
         expect(response).toEqual({ success: true });
       }
+    });
+  });
+
+  describe('activation outcomes', () => {
+    it.each([
+      [null, 'invalid'],
+      [false, 'already_activated'],
+    ])('returns the additive reason for activation result %s', async (activation, reason) => {
+      const { controller } = makeController({
+        authService: { activate: vi.fn().mockResolvedValue(activation) } as any,
+      });
+      const res = mockResponse();
+
+      await controller.activate('code', 'visitor', res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ can: false, reason });
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('retains the successful activation response', async () => {
+      const { controller } = makeController({
+        authService: { activate: vi.fn().mockResolvedValue('activation-jwt') } as any,
+      });
+      const res = mockResponse();
+
+      await controller.activate('code', 'visitor', res);
+
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'activation-jwt', expect.any(Object));
+      expect(res.header).toHaveBeenCalledWith('onboarding', 'true');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ can: true });
     });
   });
 
@@ -333,7 +550,9 @@ describe('AuthController — F1 behavioural tests', () => {
         'code-1',
         'https://app.example.com/integrations/social/x',
         'login.nonce-123',
-        false
+        false,
+        '1.2.3.4',
+        'agent'
       );
       expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
     });
@@ -343,7 +562,7 @@ describe('AuthController — F1 behavioural tests', () => {
         getUserByProvider: vi
           .fn()
           .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
-        createSession: vi.fn().mockResolvedValue(undefined),
+        createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
         addUserToOrg: vi
@@ -415,7 +634,7 @@ describe('AuthController — F1 behavioural tests', () => {
         getUserByProvider: vi
           .fn()
           .mockResolvedValue({ id: 'user-1', email: 'invitee@example.com' }),
-        createSession: vi.fn().mockResolvedValue(undefined),
+        createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
       };
       const organizationService = {
         addUserToOrg: vi
@@ -539,6 +758,7 @@ describe('AuthController — F1 behavioural tests', () => {
           .fn()
           .mockResolvedValue({ id: 'sess-1', userId: 'u1', tokenHash: 'old-hash', revokedAt: null, expiresAt: new Date(Date.now() + 86400000) }),
         rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
+        extendSession: vi.fn().mockResolvedValue({ count: 1 }),
         getUserById: vi.fn().mockResolvedValue({ id: 'u1', email: 'a@b.com' }),
       };
       const service = makeAuthServiceWithUsers(users);

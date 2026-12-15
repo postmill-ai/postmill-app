@@ -97,8 +97,34 @@ export class OrganizationService {
     return this._organizationRepository.pause(id, userId, pausedAt);
   }
 
-  resume(id: string) {
-    return this._organizationRepository.resume(id);
+  resume(id: string, pausedAt: Date) {
+    return this._organizationRepository.resume(id, pausedAt);
+  }
+
+  claimResumeDispatch(
+    id: string,
+    pausedAt: Date,
+    pendingAt: Date | null,
+    claimedAt: Date | null
+  ) {
+    return this._organizationRepository.claimResumeDispatch(
+      id,
+      pausedAt,
+      pendingAt,
+      claimedAt
+    );
+  }
+
+  completeResumeDispatch(id: string, pendingAt: Date, claimedAt: Date) {
+    return this._organizationRepository.completeResumeDispatch(
+      id,
+      pendingAt,
+      claimedAt
+    );
+  }
+
+  releaseResumeDispatch(id: string, claimedAt: Date) {
+    return this._organizationRepository.releaseResumeDispatch(id, claimedAt);
   }
 
   getUserOrg(id: string) {

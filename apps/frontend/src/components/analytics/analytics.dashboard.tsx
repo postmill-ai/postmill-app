@@ -224,6 +224,7 @@ export const AnalyticsDashboard: FC = () => {
           ids.length && ids.length < allIntegrationIds.length
             ? ids.join(',')
             : undefined,
+        page: '1',
       });
     },
     [allIntegrationIds, updateParams]
@@ -231,7 +232,7 @@ export const AnalyticsDashboard: FC = () => {
 
   const handleCampaignsChange = useCallback(
     (ids: string[]) => {
-      updateParams({ campaigns: ids.length ? ids.join(',') : undefined });
+      updateParams({ campaigns: ids.length ? ids.join(',') : undefined, page: '1' });
     },
     [updateParams]
   );
@@ -242,6 +243,7 @@ export const AnalyticsDashboard: FC = () => {
         from: range.from,
         to: range.to,
         compare: String(range.compare),
+        page: '1',
       });
     },
     [updateParams]

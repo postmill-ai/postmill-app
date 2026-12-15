@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
@@ -282,6 +282,22 @@ describe('DashboardComponent shell', () => {
     expect(screen.queryByText('Usage & budget')).toBeNull();
     expect(screen.queryByText('Media queue')).toBeNull();
     expect(screen.queryByText('Your channels')).toBeNull();
+  });
+
+  it('shows a retryable error instead of no trend data after an initial failure', () => {
+    const mutate = vi.fn();
+    mockOverview = {
+      data: undefined,
+      error: new Error('Failed to fetch overview'),
+      isLoading: false,
+      mutate,
+    };
+    render(<DashboardComponent />);
+
+    expect(screen.queryByText('No trend data yet')).toBeNull();
+    const trend = document.querySelector('[data-section-id="trend"]') as HTMLElement;
+    fireEvent.click(within(trend).getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('keeps wide English ticks short and includes the year in the real tooltip callback', () => {

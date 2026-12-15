@@ -13,6 +13,7 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
 // Fixed bcrypt hash at the same cost as `AuthService.hashPassword` (12).
 // LOCAL login compares against it when the email is unknown, so the bcrypt
@@ -42,7 +43,7 @@ export class AuthService {
     const refreshToken = this.generateRefreshToken();
     const tokenHash = this.hashToken(refreshToken);
 
-    await this._userService.createSession({
+    const session = await this._userService.createSession({
       userId,
       tokenHash,
       expiresAt: dayjs().add(30, 'day').toDate(),
@@ -50,7 +51,7 @@ export class AuthService {
       userAgent,
     });
 
-    return refreshToken;
+    return { refreshToken, sessionId: session.id };
   }
 
   private async handleProviderPicture(
@@ -186,8 +187,12 @@ export class AuthService {
         // Set Gravatar avatar for local email signups.
         await this.handleProviderPicture(user.id, user.email, null);
 
-        const jwt = await this.jwt(user);
-        const refreshToken = await this.createSession(user.id, ip, userAgent);
+        const { refreshToken, sessionId } = await this.createSession(
+          user.id,
+          ip,
+          userAgent
+        );
+        const jwt = await this.jwt(user, sessionId);
 
         await this._notificationService.sendEmail(
           body.email,
@@ -243,8 +248,12 @@ export class AuthService {
       );
     }
 
-    const jwt = await this.jwt(user);
-    const refreshToken = await this.createSession(user.id, ip, userAgent);
+    const { refreshToken, sessionId } = await this.createSession(
+      user.id,
+      ip,
+      userAgent
+    );
+    const jwt = await this.jwt(user, sessionId);
 
     return { addedOrg, jwt, refreshToken };
   }
@@ -433,11 +442,16 @@ export class AuthService {
       expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
     });
 
-    await this._notificationService.sendEmail(
+    // Awaiting the enqueue would make known accounts answer slower than unknown ones.
+    this._notificationService.sendEmail(
       user.email,
       'Reset your password',
       `You have requested to reset your password. <br />Click <a href="${process.env.FRONTEND_URL}/auth/forgot/${resetValues}">here</a> to reset your password<br />The link will expire in 20 minutes`
-    );
+    ).catch((err) => {
+      Logger.warn(
+        `Password reset email failed: ${(err as Error)?.message ?? String(err)}`
+      );
+    });
   }
 
   forgotReturn(body: ForgotReturnPasswordDto) {
@@ -456,11 +470,11 @@ export class AuthService {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string };
+    let user: { id: string; activated: boolean; email: string; sid?: string };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
-      return false;
+      return null;
     }
     if (user.id && !user.activated) {
       const getUserAgain = await this._userService.getUserByEmail(user.email);
@@ -480,11 +494,16 @@ export class AuthService {
         provider: 'LOCAL',
         context: 'activated',
       });
+      const session = user.sid
+        ? await getValidSession(this._userService, user.id, user.sid)
+        : null;
+      const sessionId =
+        session?.id ?? (await this.createSession(user.id, '', '')).sessionId;
       // Sign from the fresh DB row, NOT the verified token payload: the
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload
       // 500s every activation (found by live probe 2026-09-11).
-      return this.jwt({ ...getUserAgain, activated: true });
+      return this.jwt({ ...getUserAgain, activated: true }, sessionId);
     }
 
     return false;
@@ -499,7 +518,11 @@ export class AuthService {
       return true;
     }
 
-    const jwt = await this.jwt(user);
+    const sessions = (await this._userService.getUserSessions(user.id)) ?? [];
+    const sessionId =
+      sessions[0]?.id ??
+      (await this.createSession(user.id, '', '')).sessionId;
+    const jwt = await this.jwt(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
     // waiting for the mail provider would make it answer slower than an
@@ -530,7 +553,9 @@ export class AuthService {
     code: string,
     redirectUri?: string,
     state?: string,
-    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
+    ip = '',
+    userAgent = ''
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
@@ -585,8 +610,13 @@ export class AuthService {
         }
       }
 
-      const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id, addedOrg };
+      const { refreshToken, sessionId } = await this.createSession(
+        checkExists.id,
+        ip,
+        userAgent
+      );
+      const jwt = await this.jwt(checkExists, sessionId);
+      return { jwt, refreshToken, userId: checkExists.id, addedOrg };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -652,6 +682,14 @@ export class AuthService {
     if (!rotation.count) {
       throw new Error('Invalid refresh token');
     }
+    const extension = await this._userService.extendSession(
+      session.userId,
+      session.id,
+      dayjs().add(30, 'day').toDate()
+    );
+    if (extension.count !== 1) {
+      throw new Error('Session is no longer active');
+    }
 
     // Issue new JWT
     const user = await this._userService.getUserById(session.userId);
@@ -659,7 +697,10 @@ export class AuthService {
       throw new Error('User not found');
     }
 
-    return { jwt: await this.jwt(user), refreshToken: newRefreshToken };
+    return {
+      jwt: await this.jwt(user, session.id),
+      refreshToken: newRefreshToken,
+    };
   }
 
   async getUserSessions(userId: string) {
@@ -685,10 +726,13 @@ export class AuthService {
     return this._userService.findSessionByTokenHash(tokenHash);
   }
 
-  private async jwt(user: Partial<User> & Pick<User, 'id'>) {
+  private async jwt(user: Partial<User> & Pick<User, 'id'>, sessionId?: string) {
     if (user.password) {
       delete user.password;
     }
-    return AuthChecker.signJWT(user);
+    return AuthChecker.signJWT({
+      ...user,
+      ...(sessionId ? { sid: sessionId } : {}),
+    });
   }
 }

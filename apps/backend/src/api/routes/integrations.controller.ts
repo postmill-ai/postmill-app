@@ -9,6 +9,7 @@ import {
   Post,
   Put,
   Query,
+  UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
@@ -53,6 +54,7 @@ import {
 
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -179,6 +181,7 @@ export class IntegrationsController {
   }
 
   @Get('/social/:integration')
+  @UseGuards(ChannelOAuthGuard)
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
   @ApiQuery({
     name: 'refresh',

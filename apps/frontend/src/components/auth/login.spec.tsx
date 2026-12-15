@@ -80,4 +80,39 @@ describe('Login', () => {
     expect(mocks.storageSet).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Sign in' }).getAttribute('aria-busy')).not.toBe('true');
   });
+
+  it('keeps invalid credentials generic without showing the pending-activation notice', async () => {
+    mocks.fetch.mockResolvedValue({
+      status: 400,
+      text: async () => 'Invalid credentials',
+    });
+    render(<Login />);
+
+    submitCredentials();
+
+    await screen.findByText(/Invalid credentials/);
+    expect(screen.queryByText(/Your account is not activated yet/)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Resend Activation Email' })).toBeNull();
+  });
+
+  it('offers activation resend after the API confirms pending activation', async () => {
+    mocks.fetch.mockResolvedValue({
+      status: 400,
+      text: async () => 'User is not activated',
+    });
+    render(<Login />);
+
+    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+      target: { value: 'person@example.test' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Password'), {
+      target: { value: 'verified-password' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await screen.findByText(/Your account is not activated yet/);
+    expect(screen.getByRole('link', { name: 'Resend Activation Email' }).getAttribute('href')).toBe(
+      '/auth/activate'
+    );
+  });
 });

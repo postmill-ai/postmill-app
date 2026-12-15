@@ -48,6 +48,7 @@ describe('PostsController', () => {
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
     validatePosts: ReturnType<typeof vi.fn>;
+    validateAndCreatePost: ReturnType<typeof vi.fn>;
   };
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
@@ -62,6 +63,7 @@ describe('PostsController', () => {
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
       validatePosts: vi.fn(),
+      validateAndCreatePost: vi.fn(),
     };
     postDeletionService = new (PostDeletionService as any)();
     postPauseService = {
@@ -133,6 +135,52 @@ describe('PostsController', () => {
         'org-1',
         body.posts,
         'draft'
+      );
+    });
+  });
+
+  describe('createPost idempotency', () => {
+    it('forwards the x-idempotency-key header to the service', async () => {
+      const body = { type: 'schedule', posts: [] } as any;
+      postsService.validateAndCreatePost.mockResolvedValue([
+        { postId: 'post-1', integration: 'int-1' },
+      ]);
+
+      const result = await controller.createPost(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        body,
+        'key-1'
+      );
+
+      expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'WEB',
+        false,
+        'user-1',
+        'key-1'
+      );
+      expect(result).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    });
+
+    it('passes undefined when the header is absent (unchanged behaviour)', async () => {
+      const body = { type: 'schedule', posts: [] } as any;
+      postsService.validateAndCreatePost.mockResolvedValue([]);
+
+      await controller.createPost(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        body
+      );
+
+      expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'WEB',
+        false,
+        'user-1',
+        undefined
       );
     });
   });
