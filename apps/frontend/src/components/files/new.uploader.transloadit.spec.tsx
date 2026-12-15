@@ -55,10 +55,12 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, info: [] };
     }
 
     clear() {}
+
+    cancelAll() {}
 
     emit(event: string, ...args: any[]) {
       return Promise.all(
@@ -200,9 +202,9 @@ beforeEach(() => {
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
-      return { json: async () => limits };
+      return { ok: true, json: async () => limits };
     }
-    return { json: async () => savedMedia('media-1', 'a.png') };
+    return { ok: true, json: async () => savedMedia('media-1', 'a.png') };
   });
 });
 
