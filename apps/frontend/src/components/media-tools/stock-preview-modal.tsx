@@ -17,6 +17,8 @@ import { SaveToFilesModal } from './save-to-files-modal';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { rasterizeSvgUrlToPngBlob } from './media-svg';
+import { useImportStockMedia } from './media-import';
+import type { MediaSelectorItem } from './media-selector-modal';
 import {
   CONTENT_PACK_LABELS,
   CONTENT_PACK_SOURCES,
@@ -34,24 +36,68 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
+  const importStockMedia = useImportStockMedia();
   const [item, setItem] = useState(initialItem);
   const [posting, setPosting] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   // "Open in Designer" navigates to the full /media/designer page.
   // Images land on the static canvas (with attribution + sizing metadata);
   // video lands on the timeline.
-  const handleOpenInDesigner = useCallback(() => {
+  const handleOpenInDesigner = useCallback(async () => {
+    if (opening) return;
+    let artifactUrl = item.url;
+    let fileId: string | undefined;
+    const isContentPack = isContentPackSource(item.source);
+
+    // Content packs only expose preview URLs from search. Mint the licensed
+    // download first so the Designer never composes/exports the preview.
+    if (isContentPack) {
+      setOpening(true);
+      try {
+        const selection: MediaSelectorItem = {
+          source: 'stock',
+          url: item.url,
+          width: item.width,
+          height: item.height,
+          thumbnail: item.thumbUrl,
+          type: type === 'video' ? 'video' : 'image',
+          name: item.description || `${item.source}-${item.id}`,
+          stockSource: item.source,
+          id: item.id,
+          stockType: type,
+          attribution: item.attribution,
+          downloadLocation:
+            'downloadLocation' in item ? item.downloadLocation : undefined,
+        };
+        const imported = await importStockMedia(selection);
+        artifactUrl = imported.url;
+        fileId = imported.fileId;
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('could_not_save_item', 'Could not save this item'),
+          'warning'
+        );
+        return;
+      } finally {
+        setOpening(false);
+      }
+    }
+
     const operation = type === 'video' ? 'video' : 'image';
     modal.closeAll();
     openInDesigner(
       {
         operation,
-        artifactUrl: item.url,
+        artifactUrl,
+        fileId,
         source: item.source,
         author: item.author,
         authorUrl: item.authorUrl,
+        // The licensed file already carries attribution; only free providers
+        // forward their download-tracking location.
         downloadLocation:
-          type === 'photo'
+          !isContentPack && type === 'photo'
             ? (item as StockPhotoItem).downloadLocation || undefined
             : undefined,
         thumbUrl: type === 'video' ? (item as StockVideoItem).thumbUrl : item.thumbUrl,
@@ -62,7 +108,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       },
       router.push
     );
-  }, [router, modal, item, type]);
+  }, [router, modal, item, type, opening, importStockMedia, toaster, t]);
 
   // Related lookups hit Unsplash (photos) / Pexels (videos) upstream with the item id —
   // content-pack ids (vecteezy, envato, …) are meaningless there, so only real stock
@@ -365,12 +411,15 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
           ) : (
             <button
               onClick={handleOpenInDesigner}
-              className="px-[16px] py-[10px] rounded-[8px] bg-green-600 text-white text-[13px] font-[500] hover:bg-green-700 transition-all flex items-center gap-[6px]"
+              disabled={opening}
+              className="px-[16px] py-[10px] rounded-[8px] bg-green-600 text-white text-[13px] font-[500] hover:bg-green-700 disabled:opacity-50 transition-all flex items-center gap-[6px]"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
               </svg>
-              {t('open_in_designer', 'Open in Designer')}
+              {opening
+                ? t('opening_ellipsis', 'Opening…')
+                : t('open_in_designer', 'Open in Designer')}
             </button>
           )}
           <button
