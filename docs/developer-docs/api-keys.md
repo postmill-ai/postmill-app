@@ -20,6 +20,7 @@ Example: `pm_live_ABC123...`
 - Authentication inherits the user's actual role in that organization.
 - Keys can have an optional expiry date (`expiresAt`).
 - Keys can be revoked (soft-delete via `revokedAt`).
+- Creating or rotating a key requires the plan's API entitlement. On a billing-enabled deployment, an org on a plan without API access (for example **Starter**) receives `402`; listing and revoking existing keys still works.
 
 ## Usage
 
@@ -43,8 +44,8 @@ All endpoints under `/user/api-keys` are cookie-authenticated and org-scoped. Us
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/user/api-keys` | List my API keys for this org |
-| POST | `/user/api-keys` | Create a new API key |
-| POST | `/user/api-keys/:id/rotate` | Rotate an API key |
+| POST | `/user/api-keys` | Create a new API key (requires the API entitlement) |
+| POST | `/user/api-keys/:id/rotate` | Rotate an API key (requires the API entitlement) |
 | DELETE | `/user/api-keys/:id` | Revoke an API key |
 
 ### Create a key

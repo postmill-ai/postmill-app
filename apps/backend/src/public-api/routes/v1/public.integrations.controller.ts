@@ -139,6 +139,7 @@ export class PublicIntegrationsController {
 
   @Post('/upload')
   @RequirePermission('media', 'create')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -171,6 +172,7 @@ export class PublicIntegrationsController {
 
   @Post('/upload-from-url')
   @RequirePermission('media', 'create')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async uploadsFromUrl(
     @GetOrgFromRequest() org: Organization,
     @Body() body: UploadDto
@@ -232,6 +234,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/find-slot')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async findSlot(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
     return {
@@ -242,6 +245,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/find-slot/:id')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async findSlotIntegration(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -255,6 +259,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/posts')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   @ApiResponse({
     status: 200,
     description:
@@ -344,6 +349,7 @@ export class PublicIntegrationsController {
 
   @Delete('/posts/:id')
   @RequirePermission('posts', 'delete')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   @ApiHeader({
     name: 'Idempotency-Key',
     required: false,
@@ -365,6 +371,7 @@ export class PublicIntegrationsController {
 
   @Delete('/posts/group/:group')
   @RequirePermission('posts', 'delete')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   deletePostByGroup(
     @GetOrgFromRequest() org: Organization,
     @Param('group') group: string
@@ -374,6 +381,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/is-connected')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async getActiveIntegrations(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
     return {
@@ -382,6 +390,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/integrations')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async listIntegration(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
     return (await this._integrationService.getIntegrationsList(org.id)).map(
@@ -508,6 +517,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/notifications')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async getNotifications(
     @GetOrgFromRequest() org: Organization,
     @Query() query: GetNotificationsDto
@@ -521,6 +531,7 @@ export class PublicIntegrationsController {
 
   @Post('/generate-video')
   @RequirePermission('media', 'create')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
     @Body() body: VideoDto
@@ -628,6 +639,7 @@ export class PublicIntegrationsController {
   // instead of polling a dead job forever. `artifactUrl` carries the finished
   // media URL on completion, `error` the failure reason on a failed job.
   @Get('/generate-video/:id')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async getGenerateVideoJob(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -652,6 +664,7 @@ export class PublicIntegrationsController {
 
   @Post('/video/function')
   @RequirePermission('media', 'create')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async videoFunction(
     @GetOrgFromRequest() org: Organization,
     @Body() body: VideoFunctionDto
@@ -689,6 +702,7 @@ export class PublicIntegrationsController {
 
   @Delete('/integrations/:id')
   @RequirePermission('channels', 'delete')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async deleteChannel(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -708,6 +722,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/integration-settings/:id')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async getIntegrationSettings(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -755,6 +770,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/posts/:id/missing')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async getMissingContent(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -780,6 +796,7 @@ export class PublicIntegrationsController {
 
   @Put('/posts/:id/release-id')
   @RequirePermission('posts', 'update')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async updateReleaseId(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
@@ -795,6 +812,7 @@ export class PublicIntegrationsController {
 
   @Post('/integration-trigger/:id')
   @RequirePermission('channels', 'update')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async triggerIntegrationTool(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
