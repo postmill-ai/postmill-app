@@ -194,7 +194,7 @@ To let the deployment operator ship a platform OAuth app via env vars, add a row
 Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter class:
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
-- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
+- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor?, complete? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
   Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
@@ -218,6 +218,8 @@ Pagination follows `nextCursor`: sync keeps fetching while a cursor is returned,
 Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, or `''` when the platform returned none. Comment sync writes a non-empty value over the stored `platformCreatedAt` on every run, so never fall back to the current time: it would re-date the comment and move it to the top of the inbox on each sync.
 
 `postId` is the stored `releaseId` and may be comma-joined when one Postmill post maps to several platform posts (multi-subreddit, multi-community). Split it, read each post, and paginate each independently — never treat the joined string as one platform id.
+
+A provider that cannot return the complete supported thread in one call must keep paging with `nextCursor` and/or set `complete: false` when a depth, page, or request budget is hit. `complete: false` means the returned set is partial: the sync service still upserts the comments it received but skips deletion reconciliation, so omitted replies are never soft-deleted as if they had been removed on the platform. Providers that omit/return `complete: true` are treated as authoritative.
 
 ## 8. Outbound HTTP and error semantics
 
