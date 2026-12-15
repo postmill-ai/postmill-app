@@ -317,6 +317,10 @@ export class PostDeletionService {
           ? posts.find((candidate) => candidate.id === post.parentPostId)?.releaseId ??
             undefined
           : undefined;
+        const rootReleaseId = posts.find(
+          (candidate) =>
+            candidate.integrationId === post.integrationId && !candidate.parentPostId
+        )?.releaseId ?? undefined;
 
         return provider.deletePost!(
           integration.internalId,
@@ -325,6 +329,7 @@ export class PostDeletionService {
             id: post.id,
             releaseId: post.releaseId!,
             parentReleaseId,
+            rootReleaseId,
             settings: this._parseSettings(post.settings),
             releaseURL: post.releaseURL,
           },

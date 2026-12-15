@@ -991,6 +991,37 @@ describe('SocialCommentsRepository', () => {
         Array.from({ length: 10 }, (_, index) => `p${String(index + 51).padStart(3, '0')}`)
       );
     });
+
+    it('returns LinkedIn roots and X thread posts, but not LinkedIn comment children', async () => {
+      const posts = [
+        { id: 'linkedin-root', parentPostId: null, integration: { providerIdentifier: 'linkedin' } },
+        { id: 'linkedin-comment', parentPostId: 'linkedin-root', integration: { providerIdentifier: 'linkedin' } },
+        { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+        { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+      ];
+      mockPost.findMany.mockImplementation(async ({ where }: any) =>
+        posts.filter((post) => {
+          if (!where.OR) return true;
+          return where.OR.some((clause: any) => {
+            if (clause.parentPostId === null) return post.parentPostId === null;
+            const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+            return post.parentPostId !== null && notIn &&
+              !notIn.includes(post.integration.providerIdentifier);
+          });
+        })
+      );
+
+      const result = await repository.getPublishedPostsForSync(
+        'org1',
+        new Date('2024-01-01')
+      );
+
+      expect(result.map((post) => post.id)).toEqual([
+        'linkedin-root',
+        'x-root',
+        'x-thread',
+      ]);
+    });
   });
 
   describe('soft-deleted post isolation', () => {

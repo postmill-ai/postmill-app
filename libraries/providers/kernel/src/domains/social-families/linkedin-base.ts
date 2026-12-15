@@ -774,8 +774,12 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       }
     );
 
-    const { object } = await response.json();
-    return object;
+    const headerId = response.headers.get('x-restli-id');
+    if (headerId) {
+      return headerId;
+    }
+    const { id: commentId } = await response.json();
+    return commentId || '';
   }
 
   private createPostResponse(
@@ -807,7 +811,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         : '';
     const endpoint = (postDetails.parentReleaseId
       ? `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postDetails.parentReleaseId
+          postDetails.rootReleaseId || postDetails.parentReleaseId
         )}/comments/${encodeURIComponent(postDetails.releaseId)}`
       : `https://api.linkedin.com/rest/posts/${encodeURIComponent(
           postDetails.releaseId
@@ -892,7 +896,12 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       type
     );
 
-    return [this.createPostResponse(commentPostId, commentPost.id, false)];
+    return [
+      {
+        ...this.createPostResponse(commentPostId, commentPost.id, false),
+        releaseURL: `https://www.linkedin.com/embed/feed/update/${postId}`,
+      },
+    ];
   }
 
   @PostPlug({
@@ -1186,10 +1195,11 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         }
       );
 
-      const { object } = await response.json() as any;
+      const headerId = response.headers.get('x-restli-id');
+      const commentId = headerId || (await response.json() as any).id || '';
 
       return {
-        platformCommentId: object || '',
+        platformCommentId: commentId,
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
