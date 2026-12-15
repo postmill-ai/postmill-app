@@ -217,8 +217,11 @@ afterEach(() => {
 describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
   it.each([
     [402, 'Move to billing'],
+    [404, 'storage read miss'],
     [406, 'trial dialog'],
     [403, 'NO_WORKSPACE'],
+    [429, 'rate limit'],
+    [500, 'server error'],
   ])(
     'never hands a settled %i (%s) refusal envelope to the composer',
     async (status) => {
