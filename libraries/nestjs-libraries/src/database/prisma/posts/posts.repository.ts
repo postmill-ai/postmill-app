@@ -303,25 +303,22 @@ export class PostsRepository {
       }
 
       const addMorePosts = [];
-      let startingDate = dayjs.utc(post.publishDate);
-      if (options.complete && startingDate.isBefore(startDate)) {
-        const intervalMs = post.intervalInDays * 24 * 60 * 60 * 1000;
-        const occurrencesToSkip = Math.ceil(
-          dayjs.utc(startDate).diff(startingDate) / intervalMs,
-        );
-        startingDate = startingDate.add(
-          occurrencesToSkip * post.intervalInDays,
-          'days',
-        );
-      }
+      const firstDate = dayjs.utc(post.publishDate);
+      const daysToStart = dayjs.utc(startDate).diff(firstDate, 'day', true);
+      const firstOffset = Math.max(
+        0,
+        Math.ceil(daysToStart / post.intervalInDays)
+      );
+      let startingDate = firstDate.add(
+        firstOffset * post.intervalInDays,
+        'days'
+      );
       while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
-        if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
-          addMorePosts.push({
-            ...post,
-            publishDate: startingDate.toDate(),
-            actualDate: post.publishDate,
-          });
-        }
+        addMorePosts.push({
+          ...post,
+          publishDate: startingDate.toDate(),
+          actualDate: post.publishDate,
+        });
 
         startingDate = startingDate.add(post.intervalInDays, 'days');
       }
