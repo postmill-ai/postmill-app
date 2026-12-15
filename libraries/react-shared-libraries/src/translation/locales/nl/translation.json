@@ -4447,6 +4447,8 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "De maximaal toegestane grootte is {{size}}MB.",
+  "upload_save_failed": "Kan de geüploade media \"{{file}}\" niet opslaan.",
+  "upload_save_partial": "{{saved}} van {{total}} bestanden opgeslagen. Kan niet opslaan: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI-afbeelding",
   "ai_video": "AI-video",

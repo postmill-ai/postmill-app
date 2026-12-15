@@ -4467,6 +4467,8 @@
   "file_size_kb": "{{size}} كيلوبايت",
   "file_size_mb": "{{size}} ميجابايت",
   "upload_max_size_toast": "الحجم الأقصى المسموح به هو {{size}} ميغابايت.",
+  "upload_save_failed": "تعذر حفظ الوسائط التي تم تحميلها \"{{file}}\".",
+  "upload_save_partial": "تم حفظ {{saved}} من {{total}} ملفات. تعذر حفظ: {{files}}",
   "stock_import_fallback": "استيراد المخزون",
   "ai_image": "صورة بالذكاء الاصطناعي",
   "ai_video": "فيديو بالذكاء الاصطناعي",

@@ -4447,6 +4447,8 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "최대 허용 크기는 {{size}}MB입니다.",
+  "upload_save_failed": "업로드한 미디어 \"{{file}}\"을(를) 저장하지 못했습니다.",
+  "upload_save_partial": "{{total}}개 중 {{saved}}개 저장됨. 저장하지 못한 파일: {{files}}",
   "stock_import_fallback": "재고 가져오기",
   "ai_image": "AI 이미지",
   "ai_video": "AI 비디오",

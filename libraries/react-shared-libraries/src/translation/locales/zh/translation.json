@@ -4447,6 +4447,8 @@
   "file_size_kb": "{{size}} KB",
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "允许的最大大小为 {{size}}MB。",
+  "upload_save_failed": "无法保存上传的媒体「{{file}}」。",
+  "upload_save_partial": "已保存 {{saved}}/{{total}} 个文件。无法保存：{{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI 图像",
   "ai_video": "AI 视频",
