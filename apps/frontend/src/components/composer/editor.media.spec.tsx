@@ -158,6 +158,8 @@ describe('Editor media uploads', () => {
 
     mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }]);
     expect(appendImages).toHaveBeenCalledWith([{ id: 'saved' }]);
-    expect(mocks.clear).toHaveBeenCalled();
+    // Uppy prunes the completed batch itself; clearing here would discard a
+    // second batch that is still queued or uploading.
+    expect(mocks.clear).not.toHaveBeenCalled();
   });
 });
