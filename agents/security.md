@@ -426,6 +426,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `SuperAdminGuard` + an explicit `isSuperAdmin` handler check, so a tenant owner gets **403**.
   Apply the same gate to any new plan-granting or refund route; signed lifetime-code redemption
   (`POST /billing/lifetime`) is the exception — the operator-issued code is the authorization.
+- **Last-enabled-Owner invariant:** member removal and role changes reject demoting/removing
+  the sole enabled Owner. Self-service `DELETE /user/me` applies the same rule to shared
+  organizations: it returns **409** and changes nothing when the caller is the only enabled
+  Owner, so ownership must be transferred first. Sole-member organizations are still erased
+  with the account.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
