@@ -381,12 +381,10 @@ describe('splitClip animation', () => {
     store.getState().splitClip(0, trackId, 'clip', 1000); // 800ms into the clip
     const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
 
-    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
-      [0, 0], [500, 1],
-    ]);
-    expect(second.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
-      [400, 0.5], [1000, 1],
-    ]);
+    expect(first.keyframes?.map((frame) => frame.tMs)).toEqual([0, 500, 800]);
+    expect(first.keyframes?.[2].props.opacity).toBeCloseTo(11 / 14, 6);
+    expect(second.keyframes?.map((frame) => frame.tMs)).toEqual([0, 400, 1000]);
+    expect(second.keyframes?.[0].props.opacity).toBeCloseTo(11 / 14, 6);
   });
 
   it('does not replay an entrance preset on the second half', () => {
@@ -400,9 +398,12 @@ describe('splitClip animation', () => {
     store.getState().splitClip(0, trackId, 'clip', 400); // 200ms into the clip
     const [first, second] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
 
-    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([[0, 0]]);
-    // The 600ms entrance frame would otherwise fire again 400ms into the new half.
-    expect(second.keyframes).toBeUndefined();
+    expect(first.keyframes?.map((frame) => [frame.tMs, frame.props.opacity])).toEqual([
+      [0, 0], [200, 1 / 3],
+    ]);
+    expect(second.keyframes?.map((frame) => frame.tMs)).toEqual([0, 400]);
+    expect(second.keyframes?.[0].props.opacity).toBeCloseTo(1 / 3, 6);
+    expect(interpolateKeyframes(second, 400).opacity).toBeCloseTo(1, 6);
   });
 
   it('leaves clips without fades or keyframes unchanged by the split', () => {
