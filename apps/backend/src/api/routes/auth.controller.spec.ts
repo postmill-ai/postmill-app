@@ -1049,6 +1049,7 @@ describe('AuthController — F1 behavioural tests', () => {
           .mockResolvedValue({ organizationId: 'org-inviting' }),
       };
       const providerManager = {
+        isConfigured: vi.fn().mockResolvedValue(true),
         getProvider: vi.fn().mockReturnValue({
           getToken: vi.fn().mockResolvedValue('provider-token'),
           getUser: vi
@@ -1126,6 +1127,7 @@ describe('AuthController — F1 behavioural tests', () => {
           ),
       };
       const providerManager = {
+        isConfigured: vi.fn().mockResolvedValue(true),
         getProvider: vi.fn().mockReturnValue({
           getToken: vi.fn().mockResolvedValue('provider-token'),
           getUser: vi
@@ -1237,6 +1239,7 @@ describe('AuthController — F1 behavioural tests', () => {
           .mockResolvedValue('invitation_already_used'),
       };
       const providerManager = {
+        isConfigured: vi.fn().mockResolvedValue(true),
         getProvider: vi.fn().mockReturnValue({
           getToken: vi.fn().mockResolvedValue('provider-token'),
           getUser: vi
