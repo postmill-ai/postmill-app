@@ -84,7 +84,7 @@ export class CampaignsRepository {
     });
   }
 
-  update(
+  async update(
     id: string,
     organizationId: string,
     data: {
@@ -104,14 +104,23 @@ export class CampaignsRepository {
       tags?: any;
     },
   ) {
-    return this._prisma.campaign.update({
-      where: { id, organizationId },
-      data: {
-        ...data,
-        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
-        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
-      },
-    });
+    try {
+      // Soft-deleted campaigns must reject every update, not just date changes.
+      return await this._prisma.campaign.update({
+        where: { id, organizationId, deletedAt: null },
+        data: {
+          ...data,
+          ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+          ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+        },
+      });
+    } catch (error) {
+      // A soft-deleted or foreign id matches no row: Prisma raises P2025.
+      // Surface it as null so the service can answer a clean 404 instead of
+      // letting the generic P2025 handler mask it as a different resource.
+      if ((error as { code?: string })?.code === 'P2025') return null;
+      throw error;
+    }
   }
 
   countCreatedBy(organizationId: string, userId: string) {
