@@ -74,10 +74,11 @@ settings UI lists.
    file-type cannot sniff plain text, `uploadFile` must fall back to `detectTextDocument`.
    `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME`. Bespoke adapters must preserve equivalent
    gating.
-8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` calling
-   `runDomainConformance('storage', mod, { requiredMethods: ['uploadSimple', 'uploadFile', 'removeFile', 'testConnection', 'listFiles', 'getFileUrl', 'deleteFile', 'getUsageBytes', 'writeBuffer', 'writeFileStream', 'readFile', 'readFileStream'] })`.
-   Copy the spec's shape (finding the storage module in the package's default export) from
-   `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`. The repo-wide
+8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` modeled on
+   `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts` and call
+   `runDomainConformance('storage', mod, { requiredMethods: STORAGE_REQUIRED_METHODS })`,
+   importing the list from `@postmill-ai/provider-kernel` — never inline a copy; the kernel's
+   `src/domains/storage.ts` owns the twelve-method contract. The repo-wide
    `kernel/src/__tests__/all-providers.conformance.spec.ts` covers it once registered.
 9. **Inventory.** Update `libraries/providers/PROVIDERS_INVENTORY.md` by hand (no generator script
    exists): add the module row and bump the `storage=` count.
