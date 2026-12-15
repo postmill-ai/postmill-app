@@ -129,9 +129,11 @@ export class FileService {
   }
 
   /**
-   * Permanently delete a file: remove the underlying storage object (and its
-   * separately stored thumbnail, when present), then hard-delete the DB row.
-   * This is the lifecycle endpoint for trash emptying.
+   * Permanently delete a file: remove the underlying storage objects owned by
+   * the row (primary path, separately stored thumbnail, and generated poster),
+   * then hard-delete the DB row. Objects still referenced by another File row
+   * in the organization — including trashed rows that can be restored — are
+   * preserved. This is the lifecycle endpoint for trash emptying.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -144,12 +146,27 @@ export class FileService {
       org
     );
 
-    const storagePaths = new Set([file.path]);
+    const storagePaths = new Set<string>([file.path]);
     if (file.thumbnail) {
       storagePaths.add(file.thumbnail);
     }
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? file.metadata as Record<string, unknown>
+        : null;
+    const generatedPosterUrl = metadata?.generatedPosterUrl;
+    if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+      storagePaths.add(generatedPosterUrl);
+    }
+
+    const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+      org,
+      id,
+      [...storagePaths]
+    );
 
     for (const storagePath of storagePaths) {
+      if (referencedPaths.has(storagePath)) continue;
       try {
         await adapter.removeFile(storagePath);
       } catch (err) {

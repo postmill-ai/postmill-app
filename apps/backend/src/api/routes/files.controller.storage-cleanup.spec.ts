@@ -13,6 +13,7 @@ function makePrismaModel(overrides: Record<string, any> = {}) {
   return {
     file: {
       findUnique: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       delete: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),

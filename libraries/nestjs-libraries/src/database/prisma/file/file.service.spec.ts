@@ -111,6 +111,7 @@ describe('FileService — trashed file lifecycle', () => {
       deletedAt: new Date('2026-01-01'),
     });
     model.file.delete.mockResolvedValue({ id: 'file-1' });
+    model.file.findMany.mockResolvedValue([]);
     const service = makeService(fileRepo);
 
     await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
@@ -129,6 +130,7 @@ describe('FileService — trashed file lifecycle', () => {
       deletedAt: new Date('2026-01-01'),
     });
     model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
     const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const service = new FileService(
       fileRepo,
@@ -152,6 +154,7 @@ describe('FileService — trashed file lifecycle', () => {
       thumbnail: '/uploads/org/image.png',
     });
     model.file.delete.mockResolvedValue({ id: 'file-1' });
+    model.file.findMany.mockResolvedValue([]);
     const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const service = new FileService(
       fileRepo,
@@ -174,6 +177,7 @@ describe('FileService — trashed file lifecycle', () => {
       thumbnail: '/uploads/org/video-thumb.jpg',
     });
     model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
     const adapter = {
       removeFile: vi.fn().mockImplementation(async (storagePath: string) => {
         if (storagePath === '/uploads/org/video-thumb.jpg') {
@@ -194,6 +198,140 @@ describe('FileService — trashed file lifecycle', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-video-1', organizationId: 'org-1' },
     });
+  });
+
+  it('preserves a thumbnail still referenced by another live File row', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/image.png',
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([
+      { path: '/uploads/org/image.png', thumbnail: null },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+  });
+
+  it('preserves a primary path still referenced by a trashed File row that can be restored', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-image-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-image-1' });
+    model.file.findMany.mockResolvedValue([
+      { path: '/uploads/org/video.mp4', thumbnail: '/uploads/org/image.png' },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-image-1')).resolves.toEqual({
+      id: 'file-image-1',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.not.objectContaining({ deletedAt: expect.anything() }),
+    }));
+  });
+
+  it('removes a distinct metadata.generatedPosterUrl alongside the custom thumbnail', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/custom.png',
+      metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(3);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/custom.png');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+  });
+
+  it('deduplicates metadata.generatedPosterUrl against path and thumbnail', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/generated.jpg',
+      metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+  });
+
+  it.each([
+    ['absent', null],
+    ['non-object', 'not-an-object'],
+    ['array', ['not-an-object']],
+    ['non-string generatedPosterUrl', { generatedPosterUrl: 42 }],
+    ['empty generatedPosterUrl', { generatedPosterUrl: '' }],
+  ])('tolerates %s metadata when collecting cleanup paths', async (_label, metadata) => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      metadata,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      fileRepo,
+      { resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter) } as any,
+    );
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
   });
 });
 
