@@ -234,6 +234,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/find-slot')
+  @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async findSlot(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
     return {
