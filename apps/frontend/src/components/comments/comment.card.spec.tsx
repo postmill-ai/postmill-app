@@ -235,6 +235,44 @@ describe('CommentCard', () => {
 
     expect(screen.queryByLabelText('Like')).toBeNull();
   });
+
+  it('shows the refusal when the server flags a legacy LinkedIn comment id', async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
+    });
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByLabelText('Like'));
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead.",
+        'warning'
+      )
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mocks.fetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} enableLike />);
+
+    fireEvent.click(screen.getByLabelText('Like'));
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        "Couldn't update like — please try again",
+        'warning'
+      )
+    );
+    expect(mocks.toast).not.toHaveBeenCalledWith(
+      "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead.",
+      'warning'
+    );
+  });
 });
 
 describe('CommentCard relative time localization', () => {
