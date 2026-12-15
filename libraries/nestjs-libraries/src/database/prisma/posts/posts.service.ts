@@ -86,6 +86,7 @@ import { plainToInstance } from 'class-transformer';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { weightedLength } from '@postmill-ai/helpers/utils/count.length';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 type PostWithConditionals = Post & {
   integration?: Integration;
@@ -161,7 +162,19 @@ export class PostsService {
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
     private _brandsService: BrandsService,
+    private _channelEgressService?: ChannelEgressService,
   ) {}
+
+  // Live post-analytics fetches (and the refresh they can trigger) are channel
+  // egress, so they must use the channel VPN exactly like publishing does.
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
     if (post?.creationMethod === CreationMethod.IMPORT) {
@@ -304,8 +317,8 @@ export class PostsService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return [];
@@ -342,12 +355,16 @@ export class PostsService {
         ).catch(() => undefined)
       );
 
-      const loadAnalytics = await integrationProvider.postAnalytics(
-        getIntegration.internalId,
-        getIntegration.token,
-        post.releaseId,
-        date,
-        clientInformation
+      const loadAnalytics = await this._runWithChannelEgress(
+        getIntegration,
+        () =>
+          integrationProvider.postAnalytics(
+            getIntegration.internalId,
+            getIntegration.token,
+            post.releaseId,
+            date,
+            clientInformation
+          )
       );
       await ioRedis.set(
         `integration:${orgId}:${post.id}:${date}`,
