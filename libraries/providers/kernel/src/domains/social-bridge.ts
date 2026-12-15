@@ -190,7 +190,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         postId,
         cursor,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings
       ) =>
         _provider.fetchComments!(
           id,
@@ -198,7 +199,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           postId,
           cursor,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          postSettings
         );
     }
     if (_provider.replyToComment) {
@@ -209,7 +211,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         parentCommentId,
         message,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings
       ) =>
         _provider.replyToComment!(
           id,
@@ -218,7 +221,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           parentCommentId,
           message,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          postSettings
         );
     }
     if (_provider.likeComment) {

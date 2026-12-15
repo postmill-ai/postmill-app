@@ -303,7 +303,6 @@ const runPostPublish = (postActivity: PostActivity) =>
             post.integration.providerIdentifier,
             postsResults[i]
           );
-
           break;
         } catch (err) {
           if (
@@ -408,7 +407,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsList[i].id,
             postsResults[i].postId,
             postsResults[i].releaseURL,
-            organizationId
+            organizationId,
+            postsResults[i].settings
           )
         );
       } catch (err) {
@@ -426,7 +426,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsList[i].id,
             postsResults[i].postId,
             postsResults[i].releaseURL,
-            organizationId
+            organizationId,
+            postsResults[i].settings
           )
         );
       }

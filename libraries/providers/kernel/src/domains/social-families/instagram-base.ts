@@ -1179,11 +1179,12 @@ export class InstagramProvider
     cursor: string | undefined,
     _integration: Integration,
     _clientInformation?: ClientInformation,
-    graphHost = 'graph.facebook.com'
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
       const pageAccessToken = instagramPageAccessToken(accessToken);
-      let url = `https://${graphHost}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1251,12 +1252,13 @@ export class InstagramProvider
     message: string,
     integration: Integration,
     _clientInformation?: ClientInformation,
-    graphHost = 'graph.facebook.com'
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ) {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
       const pageAccessToken = instagramPageAccessToken(accessToken);
       const response = await this.fetch(
-        `https://${graphHost}/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
+        `https://${host}/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
         {
           method: 'POST',
           headers: {

@@ -14,7 +14,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import {
+  NotEnoughScopes,
+  RefreshToken,
+} from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import dayjs from 'dayjs';
@@ -1358,6 +1361,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       integrationId: 'integration-1',
       releaseId: 'release-1',
       publishDate: new Date(),
+      settings: JSON.stringify({ channel: 'C_STORED' }),
       integration: {
         id: 'integration-1',
         organizationId: 'org-1',
@@ -1390,11 +1394,13 @@ describe('SocialCommentsService — controller-moved logic', () => {
       syncPostsService = { updateCommentCount: vi.fn().mockResolvedValue(undefined) };
       integrationService = {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
+        commentsRefreshNeeded: vi.fn().mockResolvedValue(undefined),
         disconnectChannel: vi.fn().mockResolvedValue(undefined),
       };
       const integrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        invalidateIntegrationListCache: vi.fn().mockResolvedValue(undefined),
       };
       syncWebhooksService = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
       syncRefresh = vi.fn();
@@ -1491,6 +1497,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         undefined,
         expect.objectContaining({ token: 'decrypted-access-token' }),
         undefined,
+        { channel: 'C_STORED' },
       );
       expect(syncRepository.upsertComment).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1527,6 +1534,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         undefined,
         expect.objectContaining({ refreshToken: 'decrypted-refresh-token' }),
         undefined,
+        { channel: 'C_STORED' },
       );
     });
 
@@ -1597,6 +1605,28 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'org-1',
         expect.any(Date),
       );
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'token',
+        'release-1',
+        undefined,
+        post.integration,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('pauses comment sync without blocking publishing when history scopes are missing', async () => {
+      provider.fetchComments.mockRejectedValue(new NotEnoughScopes());
+
+      await syncService.syncComments('org-1', post);
+
+      expect(integrationService.commentsRefreshNeeded).toHaveBeenCalledWith(
+        'org-1',
+        'integration-1',
+      );
+      expect(integrationService.refreshNeeded).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
 
     it('emits webhooks and returns IDs only for newly inserted comments', async () => {
@@ -2419,6 +2449,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         undefined,
         post.integration,
         { token: 'bot-token' },
+        { channel: 'channel-9' },
       );
     });
 
@@ -2445,6 +2476,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'reply',
         post.integration,
         { token: 'bot-token' },
+        { channel: 'channel-9' },
       );
     });
 
@@ -2961,6 +2993,95 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
 
       expect(seen.refresh).toBe(vpnDispatcher);
       expect(seen.like).toBe(vpnDispatcher);
+    });
+  });
+
+  describe('replyToComment Slack context', () => {
+    let provider: any;
+    let repository: any;
+    let integrationService: any;
+    let service: SocialCommentsService;
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      settings: JSON.stringify({ channel: 'C_STORED' }),
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'slack',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'T_TEAM',
+        token: 'token',
+        tokenExpiration: null,
+        commentsRefreshNeeded: false,
+      },
+    } as any;
+    const comment = {
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'parent-1',
+    };
+
+    beforeEach(() => {
+      provider = { replyToComment: vi.fn() };
+      repository = {
+        getCommentById: vi.fn().mockResolvedValue(comment),
+        upsertComment: vi.fn().mockResolvedValue(undefined),
+      };
+      integrationService = {
+        refreshNeeded: vi.fn().mockResolvedValue(undefined),
+        commentsRefreshNeeded: vi.fn().mockResolvedValue(undefined),
+      };
+      service = new SocialCommentsService(
+        repository,
+        { getPostById: vi.fn().mockResolvedValue(post) } as any,
+        {
+          getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+          requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        } as any,
+        {} as any,
+        integrationService,
+        { dispatchEvent: vi.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+    });
+
+    it('passes the stored conversation settings to the provider', async () => {
+      provider.replyToComment.mockResolvedValue({
+        platformCommentId: 'reply-1',
+        author: { id: 'bot', name: 'Postmill' },
+        content: 'Thanks!',
+        createdAt: new Date().toISOString(),
+      });
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!');
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'T_TEAM',
+        'token',
+        'release-1',
+        'parent-1',
+        'Thanks!',
+        post.integration,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('rejects replies while comment sync is paused for missing scopes', async () => {
+      post.integration.commentsRefreshNeeded = true;
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!'),
+      ).rejects.toBeInstanceOf(NotEnoughScopes);
+
+      expect(provider.replyToComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
     });
   });
 });

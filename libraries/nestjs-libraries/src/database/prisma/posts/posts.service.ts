@@ -197,8 +197,8 @@ export class PostsService {
     return this._postRepository.resetStalePublishingToQueue();
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
-    return this._postRepository.updatePost(id, postId, releaseURL, orgId);
+  updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
+    return this._postRepository.updatePost(id, postId, releaseURL, orgId, settings);
   }
 
   updatePostSettings(id: string, settings: string, orgId: string) {

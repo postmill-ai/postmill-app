@@ -661,6 +661,7 @@ export class IntegrationManager {
               providerConfigId: p.providerConfigId,
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
+              commentsRefreshNeeded: p.commentsRefreshNeeded,
               isCustomFields: !!findIntegration.customFields,
               ...(findIntegration.customFields
                 ? { customFields: await findIntegration.customFields() }

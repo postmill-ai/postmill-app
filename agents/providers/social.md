@@ -67,6 +67,7 @@ export type PostResponse = {
   postId: string;     // platform-side post id
   releaseURL: string; // public URL of the published post
   status: string;     // e.g. 'completed'
+  settings?: Record<string, any>; // provider-resolved settings persisted with the post
 };
 ```
 
@@ -196,8 +197,10 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 
 - `commentsCapabilities` getter — override the `SocialAbstract` default `{ read: false, reply: false, like: false }` to declare what you implement.
 - `readWindowDays` (optional, inside `commentsCapabilities`) — set it when the read API only exposes a bounded slice of history, counted back from now (X's Recent Search covers seven days, so the X adapter declares `readWindowDays: 7`). The sync service then never reconciles (soft-deletes) stored comments for a conversation published outside that window, because the response cannot be a complete snapshot. Omit it for APIs that expose the full conversation.
-- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor?, complete? }`.
-- `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
+- `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?, postSettings?)` → `{ comments: SocialCommentDTO[], nextCursor?, complete? }`.
+- `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?, postSettings?)` → `SocialCommentDTO`.
+
+`postSettings` is the parsed settings stored on the post. Providers that need a platform conversation/container id can return updated `settings` from `post()`; the publish pipeline persists them alongside the release id.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
   Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
 
@@ -213,7 +216,7 @@ Store the platform's id for the comment itself, never the parent post's id. Link
 
 `SocialCommentDTO.content` is plain text: the inbox and post-detail thread render it as a text child and feed it to comment drafting/classification. Providers that return comment HTML (WordPress `content.rendered`, Dev.to `body_html`, Hashnode `content.html`, Mastodon status HTML) must run it through `htmlToText` from `@postmill-ai/helpers/utils/html.to.text` before returning the DTO, keeping the provider's textual content and line breaks.
 
-`fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. A successful response is also not authoritative for a conversation older than a declared `readWindowDays`. Providers with `commentsCapabilities.read === false` are skipped entirely. A full sync must return nested replies too, with `parentPlatformCommentId` set to the parent's `platformCommentId`: reconciliation soft-deletes stored comments that a full sync doesn't return. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
+`fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. A successful response is also not authoritative for a conversation older than a declared `readWindowDays`. Providers with `commentsCapabilities.read === false` are skipped entirely. A full sync must return nested replies too, with `parentPlatformCommentId` set to the parent's `platformCommentId`: reconciliation soft-deletes stored comments that a full sync doesn't return. Comment sync never changes publishing credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
 
 Every `SocialCommentDTO.author.id` must be the platform's stable author identity, not a comment/post id or a display name — sync compares it with `Integration.internalId` to mark the connected account's own comments as `isOwn`. LinkedIn actor URNs (`urn:li:person:<id>` / `urn:li:organization:<id>`), Reddit's `t2_` fullname prefix and TikTok's dashes are normalized before the comparison. Only Threads falls back to matching the profile handle, because its replies expose no author id; WordPress author ids are `<domain>_<user id>`, so guest comments never count as own. When the provider's own author id genuinely differs from `internalId` (Discord stores the guild id there while its messages carry the bot user id), the adapter must set `SocialCommentDTO.isOwn` after proving the author is the connected account (`author.bot` and the `/users/@me` id). Bluesky likewise sets it when a reply's author DID matches the authenticated session. Sync treats the flag as authoritative and stores `true` without ever clearing it. Own comments never fire the `comment.new` webhook; third-party comments leave the field unset. `isOwn` is one-way: an upsert marks a row own but never clears it.
 
@@ -224,6 +227,8 @@ Each `SocialCommentDTO.createdAt` is the platform's own time for that comment, o
 `postId` is the stored `releaseId` and may be comma-joined when one Postmill post maps to several platform posts (multi-subreddit, multi-community). Split it, read each post, and paginate each independently — never treat the joined string as one platform id.
 
 A provider that cannot return the complete supported thread in one call must keep paging with `nextCursor` and/or set `complete: false` when a depth, page, or request budget is hit. `complete: false` means the returned set is partial: the sync service still upserts the comments it received but skips deletion reconciliation, so omitted replies are never soft-deleted as if they had been removed on the platform. Providers that omit/return `complete: true` are treated as authoritative.
+
+The narrow exception to the publishing-credential rule is a provider `NotEnoughScopes` authorization failure, which sets `commentsRefreshNeeded`: comment sync and inbox replies pause and the channel shows a reconnect prompt, while scheduled publishing keeps working until the user reconnects.
 
 ## 8. Outbound HTTP and error semantics
 

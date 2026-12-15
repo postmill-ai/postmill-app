@@ -226,7 +226,27 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
   });
 
-  it('atomically claims a repeat occurrence before publishing', async () => {
+  it('persists provider-returned settings with the publish result', async () => {
+    const settings = { __type: 'slack', channel: 'C_STORED' };
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        { postId: '1700000000.000100', releaseURL: 'http://x/1', settings },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      '1700000000.000100',
+      'http://x/1',
+      'org-1',
+      settings,
+    );
+  });
+
+  it('0.7 — repeat events skip the claim entirely', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);
     const occurrenceDate = '2026-07-08T00:00:00.000Z';
