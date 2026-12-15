@@ -72,8 +72,9 @@ settings UI lists.
 7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes plus PDF and
    the five supported text-document types (`ALLOWED_MIME_TYPES` in `storage-helpers.ts`); because
    file-type cannot sniff plain text, `uploadFile` must fall back to `detectTextDocument`.
-   `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME`. Bespoke adapters must preserve equivalent
-   gating.
+   `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME`, which adds `video/x-m4v`, `audio/mp3` and
+   `application/zip` but omits PDF and the text-document/audio types listed in `storage.md`.
+   Bespoke adapters must preserve equivalent gating.
 8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` modeled on
    `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts` and call
    `runDomainConformance('storage', mod, { requiredMethods: STORAGE_REQUIRED_METHODS })`,
