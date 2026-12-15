@@ -54,6 +54,7 @@ import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { POSTABLE_MEDIA_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
@@ -71,16 +72,6 @@ interface GenerateVideoJobResponse {
   error: string | null;
 }
 
-const PUBLIC_API_ALLOWED_MIME = new Set<string>([
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'image/avif',
-  'image/bmp',
-  'image/tiff',
-  'video/mp4',
-]);
 import * as Sentry from '@sentry/nestjs';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { getValidationSchemas } from '@postmill-ai/nestjs-libraries/chat/validation.schemas.helper';
@@ -205,7 +196,12 @@ export class PublicIntegrationsController {
     }
 
     const detected = await fromBuffer(buffer);
-    if (!detected || !PUBLIC_API_ALLOWED_MIME.has(detected.mime)) {
+    // Post attachment formats, plus TIFF which is converted to PNG below.
+    if (
+      !detected ||
+      (!POSTABLE_MEDIA_MIME_TYPES.has(detected.mime) &&
+        detected.mime !== 'image/tiff')
+    ) {
       throw new HttpException({ msg: 'Unsupported file type.' }, 400);
     }
     let mimetype = detected.mime;
