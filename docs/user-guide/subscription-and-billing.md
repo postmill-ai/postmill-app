@@ -58,6 +58,8 @@ mirrored to the frontend via `NEXT_PUBLIC_*` variables. Add-ons survive a plan d
 move to a lower plan, excess channels and seats are only pruned down to what your new plan plus
 your active add-on packs allow. Add-ons are not available to organizations on lifetime or
 admin-granted (manual) plans, or organizations without a subscription.
+While a cancellation is scheduled, add-on controls are hidden: the add-ons end with the base
+subscription at the end of the billing period. Resume the subscription to change add-ons again.
 
 ### Managing your subscription
 
