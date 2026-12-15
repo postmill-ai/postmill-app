@@ -11,6 +11,15 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+const fileDomain = path.join(root, 'File.ndjson');
+writeFileSync(
+  fileDomain,
+  [
+    { id: 'file-a', organizationId: 'org-1', path: '/a.png' },
+    { id: 'file-b', organizationId: 'org-1', path: '/b.png' },
+  ].map((row) => JSON.stringify(row)).join('\n') + '\n',
+);
+
 const writeAsset = (name: string, body: string) => {
   const filePath = path.join(root, name);
   writeFileSync(filePath, body, { mode: 0o600 });
@@ -61,6 +70,7 @@ describe('OrgImportService hosted storage quota', () => {
     });
     const { service, adapter } = makeService(withHostedStorageQuota);
     const extraction = {
+      domainPaths: { File: fileDomain },
       manifest,
       assetPaths: { ['a'.repeat(64)]: writeAsset('a', 'aaaaaa'), ['b'.repeat(64)]: writeAsset('b', 'bbbb') },
     };
@@ -87,6 +97,7 @@ describe('OrgImportService hosted storage quota', () => {
     });
     const { service, adapter } = makeService(withHostedStorageQuota);
     const extraction = {
+      domainPaths: { File: fileDomain },
       manifest,
       assetPaths: { ['a'.repeat(64)]: writeAsset('a', 'aaaaaa'), ['b'.repeat(64)]: writeAsset('b', 'bbbb') },
     };
@@ -101,6 +112,7 @@ describe('OrgImportService hosted storage quota', () => {
     const withHostedStorageQuota = vi.fn(async (_org: string, _bytes: number, write: () => Promise<void>) => write());
     const { service, adapter, repository } = makeService(withHostedStorageQuota);
     const extraction = {
+      domainPaths: { File: fileDomain },
       manifest,
       assetPaths: { ['a'.repeat(64)]: writeAsset('a', 'aaaaaa'), ['b'.repeat(64)]: writeAsset('b', 'bbbb') },
     };
