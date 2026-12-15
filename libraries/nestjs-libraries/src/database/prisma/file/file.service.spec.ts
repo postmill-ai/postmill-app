@@ -1051,7 +1051,7 @@ describe('FileService — discarding a refused import', () => {
     };
     const repository = {
       findAnyByPath: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
-      findStoragePathsByOrganization: vi
+      findStoragePaths: vi
         .fn()
         .mockResolvedValue(overrides.storedPaths ?? []),
     };
@@ -1072,7 +1072,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -1098,6 +1098,38 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it("keeps an object referenced by another organization's live File row on shared custom storage", async () => {
+    const sharedUrl = 'https://cdn.example.com/shared/2026/01/15/shared.png';
+    const model = makeModel();
+    // Simulate the old org-scoped query semantics: a lookup filtered to org-a
+    // cannot see org-b's row, while a path-global lookup finds it.
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args.where?.organizationId) return null;
+      return { id: 'org-b-file' };
+    });
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (args.where?.organizationId) return [];
+      return [{ id: 'org-b-file', path: sharedUrl, thumbnail: null }];
+    });
+    const repository = new FileRepository(
+      { model } as any,
+      { model } as any,
+    );
+    const adapter = { removeFile: vi.fn() };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://cdn.example.com/shared/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-a', sharedUrl),
+    ).resolves.toBe(false);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('logs and swallows a removal failure so the original refusal survives', async () => {
     const { service } = makeImportService({
       removeFile: async () => {
@@ -1119,7 +1151,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', variant),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -1141,7 +1173,7 @@ describe('FileService — discarding a refused import', () => {
       ),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -1149,7 +1181,7 @@ describe('FileService — discarding a refused import', () => {
     const { service, repository, adapter } = makeImportService();
     const variant = `${filePath}?download=1`;
     repository.findAnyByPath.mockImplementation(
-      async (_orgId: string, candidate: string) =>
+      async (candidate: string) =>
         candidate === variant ? { id: 'file-raw' } : null,
     );
 
@@ -1157,8 +1189,8 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', variant),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', variant);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(filePath);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith(variant);
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -1195,8 +1227,7 @@ describe('FileService — discarding a refused import', () => {
         service.discardUntrackedStorageObject('org-1', filePath),
       ).resolves.toBe(false);
 
-      expect(repository.findStoragePathsByOrganization).toHaveBeenCalledWith(
-        'org-1',
+      expect(repository.findStoragePaths).toHaveBeenCalledWith(
         500,
         undefined,
       );
@@ -1219,8 +1250,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
 
-    expect(repository.findStoragePathsByOrganization).toHaveBeenCalledWith(
-      'org-1',
+    expect(repository.findStoragePaths).toHaveBeenCalledWith(
       500,
       undefined,
     );
@@ -1233,7 +1263,7 @@ describe('FileService — discarding a refused import', () => {
       id: `file-${String(index).padStart(4, '0')}`,
       path: `https://app.example.com/uploads/other/${index}.png`,
     }));
-    repository.findStoragePathsByOrganization
+    repository.findStoragePaths
       .mockResolvedValueOnce(firstPage)
       .mockResolvedValueOnce([{ id: 'file-match', path: `${filePath}?v=2` }]);
 
@@ -1241,15 +1271,13 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
 
-    expect(repository.findStoragePathsByOrganization).toHaveBeenNthCalledWith(
+    expect(repository.findStoragePaths).toHaveBeenNthCalledWith(
       1,
-      'org-1',
       500,
       undefined,
     );
-    expect(repository.findStoragePathsByOrganization).toHaveBeenNthCalledWith(
+    expect(repository.findStoragePaths).toHaveBeenNthCalledWith(
       2,
-      'org-1',
       500,
       'file-0499',
     );
@@ -1304,12 +1332,12 @@ describe('FileService — discarding a refused import', () => {
       trackedRows: TrackedRow[] = [],
     ) {
       const repository = {
-        findAnyByPath: vi.fn(async (_orgId: string, candidate: string) =>
+        findAnyByPath: vi.fn(async (candidate: string) =>
           trackedRows.some((row) => row.path === candidate)
             ? { id: 'file-1' }
             : null,
         ),
-        findStoragePathsByOrganization: vi.fn(async () =>
+        findStoragePaths: vi.fn(async () =>
           trackedRows.map((row, index) => ({
             id: `file-${index}`,
             path: row.path,

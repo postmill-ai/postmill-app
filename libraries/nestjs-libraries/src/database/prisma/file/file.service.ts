@@ -821,7 +821,8 @@ export class FileService {
    * Remove an exported object whose save was refused, so a definitive refusal
    * never leaves untracked bytes consuming org or provider quota. Only paths
    * that belong to the org's storage are eligible, and an object any File row
-   * still references as its path or thumbnail (live or trashed) is kept.
+   * still references as its path or thumbnail (live or trashed, in any
+   * organization) is kept.
    *
    * Never throws: the caller must surface the original refusal, so a cleanup
    * failure is a logged warning only.
@@ -857,12 +858,11 @@ export class FileService {
       }
 
       // Check both the raw request path and its canonical identity so a row
-      // persisted with either form keeps its bytes.
+      // persisted with either form keeps its bytes. The lookup is deliberately
+      // path-global: custom storage providers can share a publicUrl, so another
+      // organization's File row may own the same object URL.
       for (const candidate of new Set([canonicalPath, filePath])) {
-        const tracked = await this._fileRepository.findAnyByPath(
-          orgId,
-          candidate
-        );
+        const tracked = await this._fileRepository.findAnyByPath(candidate);
         if (tracked) {
           return false;
         }
@@ -871,17 +871,17 @@ export class FileService {
       // A stored File row can hold a query, fragment, or percent-encoded
       // variant of the same object URL because save-media persists body.path
       // verbatim. A separate thumbnail object is also owned by its File row.
-      // Match path and thumbnail across every live and trashed row by canonical
-      // identity so cleanup never deletes bytes a row still owns.
+      // Match path and thumbnail across every live and trashed row in every
+      // organization by canonical identity so cleanup never deletes bytes a row
+      // still owns.
       const findStoragePaths = (
         this._fileRepository as Partial<FileRepository>
-      ).findStoragePathsByOrganization;
+      ).findStoragePaths;
       if (typeof findStoragePaths === 'function') {
         let cursor: string | undefined;
         for (;;) {
           const rows = await findStoragePaths.call(
             this._fileRepository,
-            orgId,
             TRACKED_PATH_PAGE_SIZE,
             cursor
           );

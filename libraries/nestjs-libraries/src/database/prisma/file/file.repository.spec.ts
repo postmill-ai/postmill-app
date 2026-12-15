@@ -101,18 +101,18 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
 });
 
 describe('FileRepository — findAnyByPath', () => {
-  it('checks path and thumbnail ownership across live and trashed rows', async () => {
+  it('checks path and thumbnail ownership across live and trashed rows in every organization', async () => {
     const { repo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'trashed-file' });
 
     await expect(
-      repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
+      repo.findAnyByPath('https://cdn.example.com/uploads/x.png'),
     ).resolves.toEqual({ id: 'trashed-file' });
 
-    // No deletedAt filter: a trashed row still owns the bytes its restore needs.
+    // No organizationId or deletedAt filter: shared custom storage can host
+    // another organization's row, and a trashed row owns its restore bytes.
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
-        organizationId: 'org-1',
         OR: [
           { path: 'https://cdn.example.com/uploads/x.png' },
           { thumbnail: 'https://cdn.example.com/uploads/x.png' },
@@ -123,8 +123,8 @@ describe('FileRepository — findAnyByPath', () => {
   });
 });
 
-describe('FileRepository — findStoragePathsByOrganization', () => {
-  it('pages every stored path and thumbnail for an organization, live and trashed', async () => {
+describe('FileRepository — findStoragePaths', () => {
+  it('pages every stored path and thumbnail across organizations, live and trashed', async () => {
     const { repo, model } = makeRepo();
     model.file.findMany.mockResolvedValue([
       {
@@ -135,7 +135,7 @@ describe('FileRepository — findStoragePathsByOrganization', () => {
     ]);
 
     await expect(
-      repo.findStoragePathsByOrganization('org-1', 500, 'file-0'),
+      repo.findStoragePaths(500, 'file-0'),
     ).resolves.toEqual([
       {
         id: 'file-1',
@@ -145,7 +145,6 @@ describe('FileRepository — findStoragePathsByOrganization', () => {
     ]);
     expect(model.file.findMany).toHaveBeenCalledWith({
       where: {
-        organizationId: 'org-1',
         id: { gt: 'file-0' },
       },
       orderBy: { id: 'asc' },
@@ -158,10 +157,10 @@ describe('FileRepository — findStoragePathsByOrganization', () => {
     const { repo, model } = makeRepo();
     model.file.findMany.mockResolvedValue([]);
 
-    await repo.findStoragePathsByOrganization('org-1', 500);
+    await repo.findStoragePaths(500);
 
     expect(model.file.findMany).toHaveBeenCalledWith({
-      where: { organizationId: 'org-1' },
+      where: {},
       orderBy: { id: 'asc' },
       take: 500,
       select: { id: true, path: true, thumbnail: true },
