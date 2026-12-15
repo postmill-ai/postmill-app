@@ -101,7 +101,7 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
 });
 
 describe('FileRepository — findAnyByPath', () => {
-  it('scopes by org and includes trashed rows when checking path ownership', async () => {
+  it('checks path and thumbnail ownership across live and trashed rows', async () => {
     const { repo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'trashed-file' });
 
@@ -109,12 +109,62 @@ describe('FileRepository — findAnyByPath', () => {
       repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
     ).resolves.toEqual({ id: 'trashed-file' });
 
+    // No deletedAt filter: a trashed row still owns the bytes its restore needs.
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
-        path: 'https://cdn.example.com/uploads/x.png',
+        OR: [
+          { path: 'https://cdn.example.com/uploads/x.png' },
+          { thumbnail: 'https://cdn.example.com/uploads/x.png' },
+        ],
       },
       select: { id: true },
+    });
+  });
+});
+
+describe('FileRepository — findStoragePathsByOrganization', () => {
+  it('pages every stored path and thumbnail for an organization, live and trashed', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'file-1',
+        path: '/uploads/org-1/clip.mp4?v=2',
+        thumbnail: '/uploads/org-1/thumb.png',
+      },
+    ]);
+
+    await expect(
+      repo.findStoragePathsByOrganization('org-1', 500, 'file-0'),
+    ).resolves.toEqual([
+      {
+        id: 'file-1',
+        path: '/uploads/org-1/clip.mp4?v=2',
+        thumbnail: '/uploads/org-1/thumb.png',
+      },
+    ]);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        id: { gt: 'file-0' },
+      },
+      orderBy: { id: 'asc' },
+      take: 500,
+      select: { id: true, path: true, thumbnail: true },
+    });
+  });
+
+  it('starts from the beginning when no cursor is supplied', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findStoragePathsByOrganization('org-1', 500);
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1' },
+      orderBy: { id: 'asc' },
+      take: 500,
+      select: { id: true, path: true, thumbnail: true },
     });
   });
 });

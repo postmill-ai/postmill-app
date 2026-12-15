@@ -428,18 +428,36 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, live or trashed. Used when deciding
-   * whether an object may be discarded: bytes another row points at must never
-   * be removed, and trashed rows count because restoring one must still find
-   * its object.
+   * Any row referencing this storage path or thumbnail, live or trashed. Used
+   * when deciding whether an object may be discarded: bytes another row points
+   * at must never be removed, and trashed rows count because restoring one must
+   * still find its object.
    */
   findAnyByPath(org: string, filePath: string) {
     return this._file.model.file.findFirst({
       where: {
         organizationId: org,
-        path: filePath,
+        OR: [{ path: filePath }, { thumbnail: filePath }],
       },
       select: { id: true },
+    });
+  }
+
+  /**
+   * Page through every File row's stored path and thumbnail for an
+   * organization, live or trashed. Cleanup compares canonical storage-object
+   * identities rather than raw path strings because stored paths may carry
+   * query, fragment, or percent-encoded variants of the same object.
+   */
+  findStoragePathsByOrganization(org: string, limit: number, cursor?: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: limit,
+      select: { id: true, path: true, thumbnail: true },
     });
   }
 

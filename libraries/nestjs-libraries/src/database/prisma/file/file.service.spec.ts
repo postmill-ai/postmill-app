@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'stream';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
+import { LocalStorage } from '../../../../../providers/local/src/v1/storage.adapter';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -1039,6 +1043,7 @@ describe('FileService — discarding a refused import', () => {
   function makeImportService(overrides: {
     prefixes?: string[];
     trackedRow?: { id: string } | null;
+    storedPaths?: Array<{ id: string; path: string; thumbnail?: string | null }>;
     removeFile?: (path: string) => Promise<void>;
   } = {}) {
     const adapter = {
@@ -1046,6 +1051,9 @@ describe('FileService — discarding a refused import', () => {
     };
     const repository = {
       findAnyByPath: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+      findStoragePathsByOrganization: vi
+        .fn()
+        .mockResolvedValue(overrides.storedPaths ?? []),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
@@ -1100,5 +1108,354 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+
+  it('canonicalizes query, fragment, and percent-encoded variants before lookup and removal', async () => {
+    const { service, repository, adapter } = makeImportService();
+    const variant =
+      'https://app.example.com/uploads/org-1/export%2Epng?v=2#preview';
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', variant),
+    ).resolves.toBe(true);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('keeps a tracked object reached through a query or dot-segment variant', async () => {
+    const { service, repository, adapter } = makeImportService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/export.png?download=1',
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/./export.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('checks both raw and canonical candidates before deleting', async () => {
+    const { service, repository, adapter } = makeImportService();
+    const variant = `${filePath}?download=1`;
+    repository.findAnyByPath.mockImplementation(
+      async (_orgId: string, candidate: string) =>
+        candidate === variant ? { id: 'file-raw' } : null,
+    );
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', variant),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', variant);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('refuses ambiguous or traversal storage paths without touching storage', async () => {
+    const { service, repository, adapter } = makeImportService();
+
+    for (const badPath of [
+      'https://app.example.com/uploads/org-1/../org-2/export.png',
+      'https://app.example.com/uploads/org-1/%2e%2e/org-2/export.png',
+      'https://app.example.com/uploads/org-1/./export.png',
+      'https://app.example.com/uploads/org-1/a%2Fb.png',
+      'https://app.example.com/uploads/org-1/export%ZZ.png',
+    ]) {
+      await expect(
+        service.discardUntrackedStorageObject('org-1', badPath),
+      ).resolves.toBe(false);
+    }
+
+    expect(repository.findAnyByPath).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps a tracked object whose stored File row uses a query, fragment, or percent-encoded path variant', async () => {
+    for (const storedPath of [
+      `${filePath}?v=2`,
+      `${filePath}#preview`,
+      'https://app.example.com/uploads/org-1/export%2Epng',
+    ]) {
+      const { service, repository, adapter } = makeImportService({
+        storedPaths: [{ id: 'file-1', path: storedPath }],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', filePath),
+      ).resolves.toBe(false);
+
+      expect(repository.findStoragePathsByOrganization).toHaveBeenCalledWith(
+        'org-1',
+        500,
+        undefined,
+      );
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps an object referenced only by a stored File row thumbnail', async () => {
+    const { service, repository, adapter } = makeImportService({
+      storedPaths: [
+        {
+          id: 'file-1',
+          path: 'https://app.example.com/uploads/org-1/clip.mp4',
+          thumbnail: `${filePath}?v=2`,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStoragePathsByOrganization).toHaveBeenCalledWith(
+      'org-1',
+      500,
+      undefined,
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('pages through stored paths until a canonical variant match is found', async () => {
+    const { service, repository, adapter } = makeImportService();
+    const firstPage = Array.from({ length: 500 }, (_, index) => ({
+      id: `file-${String(index).padStart(4, '0')}`,
+      path: `https://app.example.com/uploads/other/${index}.png`,
+    }));
+    repository.findStoragePathsByOrganization
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([{ id: 'file-match', path: `${filePath}?v=2` }]);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStoragePathsByOrganization).toHaveBeenNthCalledWith(
+      1,
+      'org-1',
+      500,
+      undefined,
+    );
+    expect(repository.findStoragePathsByOrganization).toHaveBeenNthCalledWith(
+      2,
+      'org-1',
+      500,
+      'file-0499',
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  describe('with the real local storage adapter', () => {
+    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+
+    async function withLocalStorage(
+      run: (adapter: LocalStorage, root: string) => Promise<void>,
+    ) {
+      const previousFrontendUrl = process.env.FRONTEND_URL;
+      process.env.FRONTEND_URL = 'http://localhost:4200';
+      const root = mkdtempSync(path.join(tmpdir(), 'discard-refused-import-'));
+      try {
+        await run(new LocalStorage(logger, root, 'org-a'), root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        if (previousFrontendUrl === undefined) {
+          delete process.env.FRONTEND_URL;
+        } else {
+          process.env.FRONTEND_URL = previousFrontendUrl;
+        }
+      }
+    }
+
+    function writeStoredObject(
+      root: string,
+      orgId: string,
+      bytes: Buffer,
+      filename = 'export.png',
+    ) {
+      const dir = path.join(root, orgId, '2026', '01', '15');
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, filename);
+      writeFileSync(file, bytes);
+      return {
+        file,
+        url: `http://localhost:4200/uploads/${orgId}/2026/01/15/${filename}`,
+      };
+    }
+
+    type TrackedRow = {
+      path: string;
+      thumbnail?: string | null;
+      deletedAt?: Date | null;
+    };
+
+    function makeRealAdapterService(
+      adapter: LocalStorage,
+      trackedRows: TrackedRow[] = [],
+    ) {
+      const repository = {
+        findAnyByPath: vi.fn(async (_orgId: string, candidate: string) =>
+          trackedRows.some((row) => row.path === candidate)
+            ? { id: 'file-1' }
+            : null,
+        ),
+        findStoragePathsByOrganization: vi.fn(async () =>
+          trackedRows.map((row, index) => ({
+            id: `file-${index}`,
+            path: row.path,
+            thumbnail: row.thumbnail ?? null,
+          })),
+        ),
+      };
+      const storage = {
+        getOrgStoragePublicPrefixes: vi
+          .fn()
+          .mockResolvedValue(['http://localhost:4200/uploads/']),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      };
+      return new FileService(repository as any, storage as any);
+    }
+
+    it("keeps another organization's stored object and returns false", async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const foreign = writeStoredObject(root, 'org-b', Buffer.from('org-b bytes'));
+        const service = makeRealAdapterService(adapter);
+
+        await expect(
+          service.discardUntrackedStorageObject('org-a', foreign.url),
+        ).resolves.toBe(false);
+        expect(existsSync(foreign.file)).toBe(true);
+      });
+    });
+
+    it('removes a same-organization stored object and returns true', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter);
+
+        await expect(
+          service.discardUntrackedStorageObject('org-a', own.url),
+        ).resolves.toBe(true);
+        expect(existsSync(own.file)).toBe(false);
+      });
+    });
+
+    it('keeps tracked bytes for query, fragment, and percent-encoded URL variants', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter, [{ path: own.url }]);
+        const variants = [
+          own.url,
+          `${own.url}?v=2`,
+          `${own.url}#preview`,
+          'http://localhost:4200/uploads/org-a/2026/01/15/export%2Epng',
+        ];
+
+        for (const variant of variants) {
+          await expect(
+            service.discardUntrackedStorageObject('org-a', variant),
+          ).resolves.toBe(false);
+          expect(existsSync(own.file)).toBe(true);
+        }
+      });
+    });
+
+    it('refuses dot-segment traversal variants and leaves the object on disk', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter);
+        const traversalVariants = [
+          'http://localhost:4200/uploads/org-a/2026/01/15/../15/export.png',
+          'http://localhost:4200/uploads/org-a/2026/01/15/%2e%2e/15/export.png',
+        ];
+
+        for (const variant of traversalVariants) {
+          await expect(
+            service.discardUntrackedStorageObject('org-a', variant),
+          ).resolves.toBe(false);
+          expect(existsSync(own.file)).toBe(true);
+        }
+      });
+    });
+
+    it('keeps tracked bytes whose stored row is a query, fragment, or percent-encoded variant', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const storedVariants = [
+          `${own.url}?v=2`,
+          `${own.url}#preview`,
+          'http://localhost:4200/uploads/org-a/2026/01/15/export%2Epng',
+        ];
+
+        for (const storedPath of storedVariants) {
+          const service = makeRealAdapterService(adapter, [{ path: storedPath }]);
+          await expect(
+            service.discardUntrackedStorageObject('org-a', own.url),
+          ).resolves.toBe(false);
+          expect(existsSync(own.file)).toBe(true);
+        }
+      });
+    });
+
+    it.each([
+      ['live', null],
+      ['trashed', new Date('2026-01-02T03:04:05Z')],
+    ])(
+      'keeps an object referenced only by a %s File row thumbnail',
+      async (_state, deletedAt) => {
+        await withLocalStorage(async (adapter, root) => {
+          const video = writeStoredObject(
+            root,
+            'org-a',
+            Buffer.from('video bytes'),
+            'clip.mp4',
+          );
+          const thumbnail = writeStoredObject(
+            root,
+            'org-a',
+            Buffer.from('thumbnail bytes'),
+            'thumb.png',
+          );
+          const service = makeRealAdapterService(adapter, [
+            {
+              path: video.url,
+              thumbnail: thumbnail.url,
+              deletedAt,
+            },
+          ]);
+
+          await expect(
+            service.discardUntrackedStorageObject('org-a', thumbnail.url),
+          ).resolves.toBe(false);
+          expect(existsSync(thumbnail.file)).toBe(true);
+          expect(existsSync(video.file)).toBe(true);
+        });
+      },
+    );
+
+    it('removes an untracked same-organization object reached through a variant URL', async () => {
+      await withLocalStorage(async (adapter, root) => {
+        const own = writeStoredObject(root, 'org-a', Buffer.from('org-a bytes'));
+        const service = makeRealAdapterService(adapter);
+
+        await expect(
+          service.discardUntrackedStorageObject(
+            'org-a',
+            `${own.url}?v=2#download`,
+          ),
+        ).resolves.toBe(true);
+        expect(existsSync(own.file)).toBe(false);
+      });
+    });
   });
 });

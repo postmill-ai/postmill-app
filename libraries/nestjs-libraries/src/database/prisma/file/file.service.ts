@@ -15,6 +15,7 @@ import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conv
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
+import { canonicalizeStorageObjectPath } from './storage-object-path';
 
 export interface ImportFromPathResult {
   buffer: Buffer;
@@ -41,6 +42,8 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
+
+const TRACKED_PATH_PAGE_SIZE = 500;
 
 const SVG_RASTER_MAX_EDGE = 2048;
 
@@ -818,7 +821,7 @@ export class FileService {
    * Remove an exported object whose save was refused, so a definitive refusal
    * never leaves untracked bytes consuming org or provider quota. Only paths
    * that belong to the org's storage are eligible, and an object any File row
-   * still references (live or trashed) is kept.
+   * still references as its path or thumbnail (live or trashed) is kept.
    *
    * Never throws: the caller must surface the original refusal, so a cleanup
    * failure is a logged warning only.
@@ -829,22 +832,88 @@ export class FileService {
     folderId?: string | null,
   ): Promise<boolean> {
     try {
-      const prefixes =
-        await this._storageService.getOrgStoragePublicPrefixes(orgId);
-      if (!prefixes.some((prefix) => filePath.startsWith(prefix))) {
+      // Resolve the same object identity the storage adapter would delete.
+      // A raw startsWith/exact-row check misses query/fragment/percent-encoded
+      // variants and would let the adapter delete a tracked File's bytes.
+      // Ambiguous traversal/encoded-slash paths are refused before any lookup
+      // or removal.
+      const canonicalPath = canonicalizeStorageObjectPath(filePath);
+      if (!canonicalPath) {
         return false;
       }
 
-      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
-      if (tracked) {
+      const prefixes =
+        await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      const canonicalPrefixes = prefixes
+        .map((prefix) =>
+          canonicalizeStorageObjectPath(prefix, { allowTrailingSlash: true })
+        )
+        .filter((prefix): prefix is string => !!prefix);
+      const belongsToOrg = canonicalPrefixes.some((prefix) =>
+        canonicalPath.startsWith(prefix)
+      );
+      if (!belongsToOrg) {
         return false;
+      }
+
+      // Check both the raw request path and its canonical identity so a row
+      // persisted with either form keeps its bytes.
+      for (const candidate of new Set([canonicalPath, filePath])) {
+        const tracked = await this._fileRepository.findAnyByPath(
+          orgId,
+          candidate
+        );
+        if (tracked) {
+          return false;
+        }
+      }
+
+      // A stored File row can hold a query, fragment, or percent-encoded
+      // variant of the same object URL because save-media persists body.path
+      // verbatim. A separate thumbnail object is also owned by its File row.
+      // Match path and thumbnail across every live and trashed row by canonical
+      // identity so cleanup never deletes bytes a row still owns.
+      const findStoragePaths = (
+        this._fileRepository as Partial<FileRepository>
+      ).findStoragePathsByOrganization;
+      if (typeof findStoragePaths === 'function') {
+        let cursor: string | undefined;
+        for (;;) {
+          const rows = await findStoragePaths.call(
+            this._fileRepository,
+            orgId,
+            TRACKED_PATH_PAGE_SIZE,
+            cursor
+          );
+          if (!Array.isArray(rows)) {
+            throw new Error('Could not read tracked storage paths');
+          }
+          if (rows.length === 0) {
+            break;
+          }
+          if (
+            rows.some((row) =>
+              [row.path, row.thumbnail].some(
+                (candidate) =>
+                  typeof candidate === 'string' &&
+                  canonicalizeStorageObjectPath(candidate) === canonicalPath
+              )
+            )
+          ) {
+            return false;
+          }
+          if (rows.length < TRACKED_PATH_PAGE_SIZE) {
+            break;
+          }
+          cursor = rows[rows.length - 1].id;
+        }
       }
 
       const adapter = await this._storageService.resolveAdapterForFolder(
         folderId,
         orgId
       );
-      await adapter.removeFile(filePath);
+      await adapter.removeFile(canonicalPath);
       return true;
     } catch (err) {
       this._logger.warn(
