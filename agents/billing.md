@@ -99,7 +99,9 @@ Per-section enforcement inside `check()`:
 immediate teardown; `getPackageOptions` (through `resolvePlanOptions`) treats a lapsed grace
 window, or a row more than a day past `cancelAt`, as no subscription (downgrade to `STARTER`)
 via `isSubscriptionLive`. Failed add-on invoices notify the billing contact without changing the
-organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`.
+organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`. A
+manual or lifetime grant (`provider: 'manual'`) clears it in
+`SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it.
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there. The MCP routes check only
 the plan tier (`checkMcpAccess` in `start.mcp.ts`) and do not apply liveness yet (KAN-1353). The

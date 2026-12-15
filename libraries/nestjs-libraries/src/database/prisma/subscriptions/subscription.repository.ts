@@ -24,6 +24,11 @@ function isUsedCodeViolation(err: unknown): boolean {
     : target === 'code';
 }
 
+// `Subscription.provider` for operator/lifetime grants (same value as
+// MANUAL_PROVIDER in payments.service.ts; imported from there it would create a
+// payments.service → subscription.service → repository import cycle).
+const MANUAL_PROVIDER_ID = 'manual';
+
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -176,6 +181,9 @@ export class SubscriptionRepository {
             cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
             deletedAt: null,
             provider,
+            // Manual grants clear stale dunning markers; vendor events retain
+            // the grace handling in PaymentsService.applyEvent.
+            ...(provider === MANUAL_PROVIDER_ID ? { gracePeriodEnd: null } : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
