@@ -312,7 +312,7 @@ describe('CollaborationGateway socket auth', () => {
     const { socket, firstMessage } = connect({ cookie: 'auth=valid-token' });
     await firstMessage;
 
-    expect(gateway.getConnectedCount('org-1:design')).toBe(1);
+    expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(1);
     socket.close();
   });
 
