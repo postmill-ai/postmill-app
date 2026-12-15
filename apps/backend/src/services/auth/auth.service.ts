@@ -101,6 +101,19 @@ export class AuthService {
     return (await this._organizationService.getCount()) === 0;
   }
 
+  // Newsletter enrollment is best-effort: the account is already created (or
+  // activated), so a vendor outage must not turn the request into a 500 and
+  // skip the welcome email/admin alert.
+  private async _registerNewsletter(email: string) {
+    try {
+      await NewsletterService.register(email);
+    } catch (err) {
+      Logger.warn(
+        `Newsletter signup failed: ${(err as Error)?.message ?? String(err)}`
+      );
+    }
+  }
+
   // Sent once per account, after the account is real: LOCAL on first
   // activation, OAuth on registration. Mail failures must never break auth.
   private async _sendWelcomeEmail(email: string) {
@@ -426,7 +439,7 @@ export class AuthService {
     // providers that return no email — never enroll them in the newsletter or
     // send them any email.
     if (!email.endsWith('.login.postmill.local')) {
-      await NewsletterService.register(email);
+      await this._registerNewsletter(email);
       await this._sendWelcomeEmail(email);
     }
     if (!invited) {
@@ -559,7 +572,7 @@ export class AuthService {
         return false;
       }
       this._track('register', user.email, tracking).catch((err) => {});
-      await NewsletterService.register(user.email);
+      await this._registerNewsletter(user.email);
       // First activation = the LOCAL tenant is real now — welcome + admin alert
       // fire here (not at register), and only for the caller that flipped the row.
       await this._sendWelcomeEmail(user.email);
