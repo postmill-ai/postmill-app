@@ -119,11 +119,14 @@ The raw Prisma row is never shipped. **The envelope shape differs by delivery pa
     "integrationName": "My X account",
     "content": "The published post text",
     "url": "https://platform.com/post/123",
+    "urls": ["https://platform.com/post/123"],
     "state": "PUBLISHED",
     "publishDate": "2026-06-09T00:00:00.000Z"
   }
 }
 ```
+
+`url` is one usable permalink — the first destination when a provider published to several — or `null` when the platform returned none. `urls` lists every destination (Reddit subreddits, Lemmy communities, Farcaster channels); for a single destination it contains the same URL as `url`, and it is empty when `url` is `null`.
 
 `post.failed` (flat, no `timestamp`):
 
