@@ -85,6 +85,13 @@ describe('DevToProvider.fetchComments', () => {
   });
 });
 
+describe('DevToProvider comments capabilities', () => {
+  it('advertises likes as unsupported because Forem reactions are admin-only', () => {
+    const provider = new DevToProvider();
+    expect(provider.commentsCapabilities).toEqual({ read: true, reply: true, like: false });
+  });
+});
+
 describe('DevToProvider.authenticate (S-19)', () => {
   it('accepts a valid apiKey callback', async () => {
     const provider = new DevToProvider();

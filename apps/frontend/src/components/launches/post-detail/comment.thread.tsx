@@ -88,13 +88,14 @@ const CommentItem: FC<{
   likedByMe: boolean;
   likeCount: number;
   likePending: boolean;
+  canLike: boolean;
   onLike: (comment: SocialComment, liked: boolean) => void;
   depth: number;
   postId: string;
   integrationName: string;
   postContent?: string;
   mutate: () => void;
-}> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, postContent, mutate }) => {
+}> = ({ comment, likedByMe, likeCount, likePending, canLike, onLike, depth, postId, integrationName, postContent, mutate }) => {
   const t = useT();
   const language = i18next.resolvedLanguage;
   const fetch = useFetch();
@@ -198,19 +199,21 @@ const CommentItem: FC<{
           {comment.content}
         </div>
         <div className="flex items-center gap-[12px] mt-[4px]">
-          <button
-            type="button"
-            aria-label={t('like_comment', 'Like')}
-            aria-pressed={likedByMe}
-            disabled={likePending}
-            onClick={() => onLike(comment, !likedByMe)}
-            className={`flex items-center gap-[3px] text-[11px] ${
-              likedByMe ? 'text-red-500' : 'text-newTableText'
-            } hover:text-dangerText transition-colors disabled:opacity-50`}
-          >
-            <HeartIcon filled={likedByMe} />
-            {likeCount > 0 && likeCount}
-          </button>
+          {canLike && (
+            <button
+              type="button"
+              aria-label={t('like_comment', 'Like')}
+              aria-pressed={likedByMe}
+              disabled={likePending}
+              onClick={() => onLike(comment, !likedByMe)}
+              className={`flex items-center gap-[3px] text-[11px] ${
+                likedByMe ? 'text-red-500' : 'text-newTableText'
+              } hover:text-dangerText transition-colors disabled:opacity-50`}
+            >
+              <HeartIcon filled={likedByMe} />
+              {likeCount > 0 && likeCount}
+            </button>
+          )}
           <button
             type="button"
             aria-label={t('reply_to_comment', 'Reply')}
@@ -275,6 +278,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
   const t = useT();
   const { data, error, isLoading, mutate } = useSocialComments(postId);
   const fetch = useFetch();
+  const canLike = data?.canLike !== false;
 
   // Cursor pagination: page 1 comes from SWR; "load more" appends extra pages.
   const [extraPages, setExtraPages] = useState<{ comments: SocialComment[]; nextCursor?: string; nextCursorId?: string }[]>([]);
@@ -436,6 +440,7 @@ export const CommentThread: FC<CommentThreadProps> = ({
           likedByMe={override?.likedByMe ?? comment.likedByMe}
           likeCount={override?.likeCount ?? comment.likeCount}
           likePending={!!pendingLikes[comment.id]}
+          canLike={canLike}
           onLike={handleLike}
           depth={depth}
           postId={postId}
