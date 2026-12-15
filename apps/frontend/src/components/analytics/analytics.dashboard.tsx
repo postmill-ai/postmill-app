@@ -34,7 +34,7 @@ import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezon
 import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 function getDefaultFrom(): string {
-  return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
+  return dayjs().subtract(29, 'day').format('YYYY-MM-DD');
 }
 
 function getDefaultTo(): string {
