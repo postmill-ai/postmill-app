@@ -1300,7 +1300,16 @@ describe('PostDetailModal', () => {
     });
 
     it('schedules through the internal session status endpoint and closes on success', async () => {
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() => expect(mockCloseCurrentFn).toHaveBeenCalled());
@@ -1325,12 +1334,50 @@ describe('PostDetailModal', () => {
 
     it('keeps the modal open and reports a scheduling failure', async () => {
       mockFetchFn.mockResolvedValueOnce({ ok: false });
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() =>
         expect(mockToastShowFn).toHaveBeenCalledWith(
           'Failed to schedule draft',
+          'warning',
+        ),
+      );
+      expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
+    it('surfaces the server validation message when scheduling is rejected', async () => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({
+          message:
+            'Cannot schedule a post in the past. Choose a future date before scheduling.',
+        }),
+      });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockToastShowFn).toHaveBeenCalledWith(
+          'Cannot schedule a post in the past. Choose a future date before scheduling.',
           'warning',
         ),
       );
@@ -1356,6 +1403,26 @@ describe('PostDetailModal', () => {
       expect(
         (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
       ).toBe(true);
+    });
+
+    it('disables scheduling and explains when the draft date is in the past', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().subtract(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        screen.getByText('Choose a future date before scheduling.'),
+      ).toBeTruthy();
     });
 
     it('requires campaign approval before scheduling', () => {
