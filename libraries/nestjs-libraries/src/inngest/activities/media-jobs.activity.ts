@@ -243,15 +243,27 @@ export class MediaJobsActivity {
 
       // A crashed export runner strands the job in `processing` the same way —
       // fail it past the fixed export budget (no payload-derived budget here:
-      // exports are storage-I/O bound, not frame-scaled).
+      // exports are storage-I/O bound, not frame-scaled). The sampled row may
+      // have completed (or been failed by another sweep) since the pending read,
+      // so only a job that is STILL `processing` is dead: claim it atomically.
       for (const job of stuckExportJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
-          });
+          const error = 'Export exceeded its wall-clock budget with no live runner';
+          const failed = await this._aiSettings.claimMediaJobStatus(
+            job.organizationId,
+            job.id,
+            ['processing'],
+            'failed',
+            { error },
+          );
+          if (failed !== 1) {
+            this.logger.log(
+              `Design export ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+            );
+            continue;
+          }
           result.processed++;
           result.failed++;
           this.logger.warn(`Design export ${job.id} failed: stuck in processing`);

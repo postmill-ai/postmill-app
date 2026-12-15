@@ -553,6 +553,20 @@ describe('AiSettingsRepository', () => {
       mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
       expect(await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'processing')).toBe(0);
     });
+
+    it('applies the outcome patch in the same conditional write', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'completed', {
+        artifactUrl: 'https://cdn.example.com/x.zip',
+        error: null,
+      });
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['processing'] } },
+        data: { status: 'completed', artifactUrl: 'https://cdn.example.com/x.zip', error: null },
+      });
+    });
   });
 
   describe('reclaimStaleLandingJobs (§3.1 crash-recovery)', () => {
