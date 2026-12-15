@@ -325,3 +325,85 @@ describe('CalendarWeekProvider optimistic date overrides', () => {
     expect(screen.getByTestId('undated-ids').textContent).toBe('["undated-1"]');
   });
 });
+
+describe('CalendarWeekProvider approval filter', () => {
+  const ApprovalFilterProbe = () => {
+    const { posts, setApprovalFilter } = useCalendar();
+    return (
+      <div>
+        <button
+          type="button"
+          data-testid="filter-pending"
+          onClick={() => setApprovalFilter(['pending'])}
+        />
+        <div data-testid="filtered-post-ids">
+          {JSON.stringify(posts.map((post) => post.id))}
+        </div>
+      </div>
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, {
+          p: [
+            {
+              i: 'campaign-draft',
+              c: 'Campaign draft',
+              d: '2031-01-01T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-campaign',
+              ci: 'campaign-1',
+              as: 'pending',
+              n: null,
+              tg: [],
+            },
+            {
+              i: 'detached-draft',
+              c: 'Detached draft',
+              d: '2031-01-02T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-detached',
+              ci: null,
+              as: 'pending',
+              n: null,
+              tg: [],
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+  });
+
+  it('excludes detached drafts with a stale pending approval from the pending filter', async () => {
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <ApprovalFilterProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    expect(
+      await screen.findByText('["campaign-draft","detached-draft"]')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('filter-pending'));
+    expect(screen.getByTestId('filtered-post-ids').textContent).toBe(
+      '["campaign-draft"]'
+    );
+  });
+});

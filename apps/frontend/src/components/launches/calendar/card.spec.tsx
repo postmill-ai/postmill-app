@@ -743,24 +743,28 @@ describe('CalendarItem card layout (C2)', () => {
 
   describe('clear card identity and status', () => {
     it.each([
-      ['PUBLISHED', undefined, 'Published'],
-      ['QUEUE', undefined, 'Scheduled'],
-      ['PUBLISHING', undefined, 'Publishing'],
-      ['ERROR', undefined, 'Failed'],
-      ['DRAFT', undefined, 'Draft'],
-      ['DRAFT', 'pending', 'In review'],
-    ] as const)('shows the %s status without hovering', (state, approvalStatus, label) => {
-      const post = basePost({ state, approvalStatus });
-      render(
-        <CalendarItem
-          {...baseProps({ state })}
-          post={post}
-          card={createCalendarCard(post)}
-        />
-      );
+      ['PUBLISHED', undefined, null, 'Published'],
+      ['QUEUE', undefined, null, 'Scheduled'],
+      ['PUBLISHING', undefined, null, 'Publishing'],
+      ['ERROR', undefined, null, 'Failed'],
+      ['DRAFT', undefined, null, 'Draft'],
+      ['DRAFT', 'pending', 'camp-1', 'In review'],
+      ['DRAFT', 'pending', null, 'Draft'],
+    ] as const)(
+      'shows the %s status without hovering',
+      (state, approvalStatus, campaignId, label) => {
+        const post = basePost({ state, approvalStatus, campaignId });
+        render(
+          <CalendarItem
+            {...baseProps({ state })}
+            post={post}
+            card={createCalendarCard(post)}
+          />
+        );
 
-      expect(screen.getByText(label)).toBeTruthy();
-    });
+        expect(screen.getByText(label)).toBeTruthy();
+      }
+    );
 
     it('uses a dashed border for drafts', () => {
       const post = basePost({ state: 'DRAFT' });

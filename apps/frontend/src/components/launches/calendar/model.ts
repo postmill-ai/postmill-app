@@ -51,16 +51,23 @@ const statusPriority: Record<CalendarDisplayStatus, number> = {
   PUBLISHED: 5,
 };
 
+// Approval only applies to campaign drafts. A detached draft can still carry a
+// historical approvalStatus, but it has no approval flow and must read as a
+// plain draft both on cards and in the approval filter.
+export const calendarApprovalStatus = (
+  post: Pick<CalendarPost, 'approvalStatus' | 'campaignId'>
+): string | null => (post.campaignId ? post.approvalStatus : null);
+
 export const calendarPostStatus = (
   post: Pick<
     CalendarPost,
-    'state' | 'approvalStatus' | 'publishDate' | 'intervalInDays'
+    'state' | 'approvalStatus' | 'campaignId' | 'publishDate' | 'intervalInDays'
   >,
   now = new Date()
 ): CalendarDisplayStatus => {
   if (post.state === 'ERROR') return 'FAILED';
   if (post.state === 'DRAFT') {
-    return post.approvalStatus === 'pending' ? 'IN_REVIEW' : 'DRAFT';
+    return calendarApprovalStatus(post) === 'pending' ? 'IN_REVIEW' : 'DRAFT';
   }
   if (post.state === 'PUBLISHING') return 'PUBLISHING';
   if (post.state === 'QUEUE') return 'SCHEDULED';

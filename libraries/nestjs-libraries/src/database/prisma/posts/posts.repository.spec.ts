@@ -389,6 +389,33 @@ describe('PostsRepository', () => {
       expect(transaction).toHaveBeenCalledTimes(1);
     });
 
+    it('clears campaign approval state when metadata detaches a draft', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1' });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', null, undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        data: {
+          campaignId: null,
+          approvalStatus: null,
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
     it('does not write metadata for a missing or foreign post', async () => {
       const findFirst = vi.fn().mockResolvedValue(null);
       const transaction = vi.fn();
@@ -400,6 +427,44 @@ describe('PostsRepository', () => {
         repository.updatePostMetadata('org-1', 'foreign', null, [])
       ).resolves.toBeNull();
       expect(transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('setPostCampaign', () => {
+    it('attaches a post without altering its approval state', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: { campaignId: 'campaign-1' },
+      });
+    });
+
+    it('clears campaign approval state when detaching', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', null);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          campaignId: null,
+          approvalStatus: null,
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
     });
   });
 

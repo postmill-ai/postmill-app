@@ -19,6 +19,7 @@ import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.ta
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import type { SocialPublishedPost } from '@postmill-ai/provider-kernel';
+import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -2211,7 +2212,10 @@ export class PostsRepository {
       operations.push(
         this._post.model.post.updateMany({
           where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: { campaignId },
+          data: {
+            campaignId,
+            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+          },
         })
       );
     }
@@ -2241,7 +2245,10 @@ export class PostsRepository {
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
-      data: { campaignId },
+      data: {
+        campaignId,
+        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+      },
     });
   }
 
