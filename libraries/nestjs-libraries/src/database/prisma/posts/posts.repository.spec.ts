@@ -695,6 +695,26 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     );
   });
 
+  it('excludes drafts attached to soft-deleted campaigns from pending approval queries', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    await repository.getPendingApprovalPosts('org-1', 5);
+    await repository.getPendingApprovalPostCount('org-1');
+
+    for (const query of [findMany, count]) {
+      const where = query.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        OR: [
+          { campaignId: null },
+          { campaign: { deletedAt: null, organizationId: 'org-1' } },
+        ],
+      });
+    }
+  });
+
   it.each([
     {
       name: 'getDraftPostCount',
