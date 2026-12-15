@@ -53,6 +53,7 @@ function makeActivity(opts: {
     processExport: vi.fn(async (id: string) => {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
+    notifyExportFailed: vi.fn(async () => undefined),
   };
   const activity = new MediaJobsActivity(
     lifecycle as any,
@@ -227,8 +228,8 @@ describe('MediaJobsActivity', () => {
     expect(result.processed).toBe(1);
   });
 
-  it('fails a design-export job stuck in processing past the export budget', async () => {
-    const { activity, aiSettings } = makeActivity({
+  it('fails a design-export job stuck in processing past the export budget and notifies the initiator', async () => {
+    const { activity, aiSettings, designExport } = makeActivity({
       pending: [
         {
           id: 'x1',
@@ -236,6 +237,8 @@ describe('MediaJobsActivity', () => {
           model: null,
           status: 'processing',
           organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'design-export',
           updatedAt: new Date(Date.now() - 20 * 60 * 1000),
         },
       ],
@@ -247,6 +250,42 @@ describe('MediaJobsActivity', () => {
       status: 'failed',
       error: 'Export exceeded its wall-clock budget with no live runner',
     });
+    expect(designExport.notifyExportFailed).toHaveBeenCalledWith(
+      {
+        id: 'x1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        operation: 'design-export',
+      },
+      'Export exceeded its wall-clock budget with no live runner',
+    );
+    expect(result.failed).toBe(1);
+  });
+
+  it('leaves Bulk Create stuck-timeout notices to the Bulk Create path', async () => {
+    const { activity, aiSettings, designExport } = makeActivity({
+      pending: [
+        {
+          id: 'bc1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'design-bulk-create',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+      'org-1',
+      'bc1',
+      expect.objectContaining({ status: 'failed' })
+    );
+    expect(designExport.notifyExportFailed).not.toHaveBeenCalled();
     expect(result.failed).toBe(1);
   });
 
