@@ -559,6 +559,18 @@ describe('KAN-1200 signed asset URLs', () => {
     expect(result.message).not.toContain('secret');
     expect(result.data.url).toBe('https://cdn.example.com');
   });
+
+  it('redacts embedded URLs in slash-leading values', () => {
+    const value =
+      '/redirect?next=https://cdn.example.com/clip.mp4?X-Amz-Signature=secret';
+    const event = scrubEvent({ extra: { link: value } });
+    const breadcrumb = scrubBreadcrumb({ message: value });
+
+    expect(event.extra.link).toBe('/redirect?next=https://cdn.example.com');
+    expect(breadcrumb.message).toBe('/redirect?next=https://cdn.example.com');
+    expect(JSON.stringify(event)).not.toContain('secret');
+    expect(JSON.stringify(breadcrumb)).not.toContain('secret');
+  });
 });
 
 describe('scrubLog', () => {
