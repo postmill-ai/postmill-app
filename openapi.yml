@@ -10465,6 +10465,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/campaign/{id}:
@@ -10489,6 +10492,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}:
@@ -10528,6 +10534,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/posts:
@@ -10634,6 +10643,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/post/{postId}:
@@ -10653,6 +10665,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/metric/{metric}:
@@ -10696,6 +10711,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/day:
@@ -10729,6 +10747,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}/metric/{metric}:
@@ -10773,6 +10794,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/best-time:
@@ -10797,6 +10821,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/recommendations:
@@ -10811,6 +10838,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/health:
@@ -10826,6 +10856,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/refresh/{integrationId}:
@@ -10840,6 +10873,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/content-insights:
@@ -10849,6 +10885,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/narrate:
@@ -10883,6 +10922,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/export:
@@ -10929,6 +10971,9 @@ paths:
             application/json:
               schema:
                 type: string
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies:
@@ -10954,6 +10999,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10968,6 +11016,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules:
@@ -10977,6 +11028,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -10991,6 +11045,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules/{id}:
@@ -11011,6 +11068,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11024,6 +11084,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/share:
@@ -11033,6 +11096,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11047,6 +11113,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11055,6 +11124,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist:
@@ -11070,6 +11142,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11088,6 +11163,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -11117,6 +11195,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}:
@@ -11141,6 +11222,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11154,6 +11238,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks:
@@ -11173,6 +11260,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks/timeseries:
@@ -11192,6 +11282,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/campaign-report/{token}:
