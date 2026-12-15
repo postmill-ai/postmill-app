@@ -2014,9 +2014,10 @@ export class PostsRepository {
           ],
         },
         {
+          campaignId: { not: null },
           OR: [
             { approvalStatus: 'pending' },
-            { approvalStatus: null, campaignId: { not: null } },
+            { approvalStatus: null },
           ],
         },
       ],

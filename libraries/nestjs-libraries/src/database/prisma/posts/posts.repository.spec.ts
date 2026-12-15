@@ -662,9 +662,10 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     const args = findMany.mock.calls[0][0];
     expect(args.where.state).toBe('DRAFT');
     expect(args.where.AND).toContainEqual({
+      campaignId: { not: null },
       OR: [
         { approvalStatus: 'pending' },
-        { approvalStatus: null, campaignId: { not: null } },
+        { approvalStatus: null },
       ],
     });
     expect(args.where.deletedAt).toBeNull();
@@ -685,9 +686,10 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         state: 'DRAFT',
         AND: expect.arrayContaining([
           {
+            campaignId: { not: null },
             OR: [
               { approvalStatus: 'pending' },
-              { approvalStatus: null, campaignId: { not: null } },
+              { approvalStatus: null },
             ],
           },
         ]),

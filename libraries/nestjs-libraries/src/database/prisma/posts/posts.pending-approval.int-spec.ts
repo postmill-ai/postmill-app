@@ -124,6 +124,16 @@ describe('PostsRepository pending approval queries (integration)', () => {
             approvalStatus: null,
             createdAt: new Date('2026-01-04T00:00:00.000Z'),
           },
+          // Excluded: detaching a campaign draft leaves a stale pending status;
+          // a non-campaign draft still has no approval flow.
+          {
+            ...base,
+            id: 'stale-pending-plain-draft',
+            campaignId: null,
+            integrationId: liveIntegrationId,
+            approvalStatus: 'pending',
+            createdAt: new Date('2026-01-04T01:00:00.000Z'),
+          },
           // Excluded: already decided.
           {
             ...base,
