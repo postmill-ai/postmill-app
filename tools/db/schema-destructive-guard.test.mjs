@@ -430,6 +430,41 @@ test('flags column operations without the optional COLUMN keyword', () => {
   assert.match(result.stderr, /"existing" SET NOT NULL/);
 });
 
+test('flags unquoted non-ASCII column names in the optional COLUMN forms', () => {
+  // Regression for KAN-1656: the optional-COLUMN fallback tested the first
+  // letter with an ASCII-only pattern, so a bare `DROP école`, `ADD école …
+  // NOT NULL` and `ALTER école SET NOT NULL` exited 0 while the quoted,
+  // underscore-prefixed and explicit COLUMN spellings were flagged.
+  const sql =
+    'ALTER TABLE "X" DROP école;\n' +
+    'ALTER TABLE "X" DROP IF EXISTS öffentlich;\n' +
+    'ALTER TABLE public."X" ADD улица TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER 表 SET NOT NULL;\n' +
+    'DO $$ BEGIN ALTER TABLE "X" DROP café; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /улица TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 5\)/);
+});
+
+test('does not widen non-column operations for non-ASCII names', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "école" DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT école_check CHECK (true);';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('still flags the explicit COLUMN forms', () => {
   const sql =
     'ALTER TABLE "X" DROP COLUMN "gone";\n' +
