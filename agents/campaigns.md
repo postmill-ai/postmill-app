@@ -72,7 +72,7 @@ in the permission catalog.
 | `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` + Create, `POSTS_PER_MONTH` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')`. Optional `x-idempotency-key` uses the shared Redis replay guard (`idem:campaign-drafts:<org>:<key>`; 24h replay of the completed result, 15m in-flight claim, 409 for pending or different-body reuse) |
 | `POST /:id/drafts/:postId/approve` · `/reject` | `posts:update` + Update, `POSTS_PER_MONTH` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
 | `POST /:id/promote` | `posts:update` + **Create, `POSTS_PER_MONTH`** | Only campaign action that consumes post allowance — it moves approved drafts into the scheduled queue |
-| `POST /:id/share` · `DELETE /:id/share` | `posts:update` + Update, `POSTS_PER_MONTH` | Mint/revoke the campaign analytics-report `shareToken` |
+| `POST /:id/share` · `DELETE /:id/share` | `posts:update` + Update, `POSTS_PER_MONTH` | Enable (idempotent; mints only when there is no live link, rotates on re-enable)/revoke the campaign analytics-report `shareToken` |
 | `GET`/`PUT`/`DELETE /calendar-share` | `posts:update` + Update, `CAMPAIGNS` | Client calendar management; `?scope=CAMPAIGN|BRAND|ALL` with the matching target id; see `calendar-share.controller.ts` |
 | `GET /:id/items` · `POST /:id/items` · `DELETE /:id/items/:entityType/:entityId` | Read / `posts:update` + Update, `POSTS_PER_MONTH` | Tagging |
 | `GET /:id/notes` · `POST` · `PUT /:id/notes/:noteId` · `DELETE` · `/pin` · `/resolve` · `/reactions` | Read / `posts:update` + Update, `POSTS_PER_MONTH` | Discussion; edit/delete pass `user.isSuperAdmin` for the author-or-admin check |
@@ -174,6 +174,14 @@ Two unrelated "utm" codepaths — do not conflate:
 - Every query path must filter `organizationId` (and `deletedAt: null` where applicable);
   the public share controller must never expose `shareToken`/`shareEnabled` or org
   internals — extend `CampaignReportService.toPublicJson`, not a new serializer.
+- Share enable/re-enable is a **conditional write**, never an unconditional token rotation:
+  campaigns go through `CampaignsRepository.enableShare` (only while disabled or tokenless)
+  and calendar shares through `createShareIfAbsent` + `rotateTokenIfDisabled`. Concurrent
+  successful replies must all return the one persisted token, or a client can copy a link
+  that already 404s. A settings save writes `enabled` only to disable. The `updateShare`
+  branch runs only while the row read was enabled (re-enabling goes through
+  `rotateTokenIfDisabled`), so it must never write `true`: a save that interleaves with a
+  disable could otherwise resurrect the revoked link on its old token.
 - `CampaignItem` has no FKs: never join it; resolve through
   `CampaignItemResolverRepository`, skip orphans, let the purge cron reap them.
 - Changing the UTM format requires editing both `post.activity.ts` and

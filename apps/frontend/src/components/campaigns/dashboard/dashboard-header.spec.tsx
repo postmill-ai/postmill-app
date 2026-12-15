@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mockFetch = vi.fn();
 const mockShow = vi.fn();
@@ -210,5 +210,27 @@ describe('DashboardHeader mutation failures', () => {
     await action('Delete')();
     expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success');
     expect(mockMutate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('DashboardHeader share control', () => {
+  it('ignores a second click while the enable request is in flight', async () => {
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    mockFetch.mockReturnValue(new Promise((resolve) => { resolveFetch = resolve; }));
+
+    renderHeader();
+    const button = screen.getByRole('button', { name: 'Share report' });
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
+
+    resolveFetch({ ok: true, json: async () => ({ shareToken: 'minted-token' }) });
+
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull());
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockShow).toHaveBeenCalledWith('Public share link created', 'success');
   });
 });
