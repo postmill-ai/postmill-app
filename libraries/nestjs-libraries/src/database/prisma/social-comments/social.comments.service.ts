@@ -584,7 +584,7 @@ export class SocialCommentsService {
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
@@ -905,7 +905,7 @@ export class SocialCommentsService {
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
             isOwn: isOwn || undefined,
-            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
+            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
@@ -1400,7 +1400,7 @@ Return valid JSON matching the requested schema.`,
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
