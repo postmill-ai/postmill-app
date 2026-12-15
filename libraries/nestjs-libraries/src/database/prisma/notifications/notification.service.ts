@@ -649,6 +649,38 @@ export class NotificationService {
     });
   }
 
+  /**
+   * The agent chat/MCP generator saves paid generated pictures to Files. Leave
+   * the requesting member one durable in-app notice linking to the first saved
+   * file so the pictures are not discoverable only by browsing Files manually.
+   */
+  async notifyGeneratedPicturesSaved(
+    orgId: string,
+    userId: string,
+    files: { id: string; name?: string }[]
+  ) {
+    if (!files.length) return;
+    const count = files.length;
+    const first = files[0];
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: count === 1 ? 'Generated picture ready' : 'Generated pictures ready',
+      message:
+        count === 1
+          ? `Your generated picture "${first.name || 'picture'}" was saved to Files.`
+          : `${count} generated pictures for your post were saved to Files.`,
+      link: `/files?highlight=${encodeURIComponent(first.id)}`,
+      metadata: {
+        fileIds: files.map((file) => file.id),
+        operation: 'generator',
+      },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyBudgetThreshold(orgId: string, scope: string, usagePct: number, provider?: string) {
     const providerLabel = provider ? `provider "${provider}"` : 'your AI budget';
     const title = `AI budget alert: ${usagePct.toFixed(0)}% used`;

@@ -108,6 +108,7 @@ import {
   SPECIALIST_BY_TOOL,
   PendingApprovalCard,
   ConfirmCommentReplyCard,
+  ToolCallCard,
 } from './agent.chat';
 import { fireEvent, waitFor } from '@testing-library/react';
 
@@ -393,5 +394,58 @@ describe('AgentChat CopilotKit transport', () => {
         agent: 'postmill',
       })
     );
+  });
+});
+
+describe('runGenerator saved picture card', () => {
+  it('shows a direct View in library link for generated pictures', () => {
+    const view = render(
+      <ToolCallCard
+        name="runGenerator"
+        args={{ isPicture: true }}
+        status="complete"
+        result={{
+          content: ['Post with picture'],
+          pictureFileIds: ['file-1'],
+          filesUrl: '/files?highlight=file-1',
+        }}
+      />
+    );
+    const link = view.getByRole('link', { name: /View in library/i });
+    expect(link.getAttribute('href')).toBe('/files?highlight=file-1');
+  });
+
+  it('finds the Files link inside a delegated specialist result', () => {
+    const view = render(
+      <ToolCallCard
+        name="agent-content"
+        args={{}}
+        status="complete"
+        result={{
+          text: 'done',
+          subAgentToolResults: [
+            {
+              toolName: 'runGenerator',
+              args: { isPicture: true },
+              result: { filesUrl: '/files?highlight=file-2' },
+            },
+          ],
+        }}
+      />
+    );
+    const link = view.getByRole('link', { name: /View in library/i });
+    expect(link.getAttribute('href')).toBe('/files?highlight=file-2');
+  });
+
+  it('ignores a non-Files URL in the tool result', () => {
+    const view = render(
+      <ToolCallCard
+        name="runGenerator"
+        args={{}}
+        status="complete"
+        result={{ filesUrl: 'https://example.com/phish' }}
+      />
+    );
+    expect(view.queryByRole('link', { name: /View in library/i })).toBeNull();
   });
 });

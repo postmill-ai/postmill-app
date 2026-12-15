@@ -758,6 +758,29 @@ const resolveMediaJob = (
   return null;
 };
 
+// The generator saves paid pictures to Files and returns `filesUrl` so the
+// saved artifacts are one click away (flat mode or delegated content agent).
+const resolveGeneratorFilesUrl = (name: string, result: any): string | null => {
+  const direct =
+    name === 'runGenerator' && typeof result?.filesUrl === 'string'
+      ? result.filesUrl
+      : null;
+  if (direct?.startsWith('/files')) return direct;
+  const subResults = Array.isArray(result?.subAgentToolResults)
+    ? result.subAgentToolResults
+    : [];
+  for (const sub of subResults) {
+    if (
+      sub?.toolName === 'runGenerator' &&
+      typeof sub?.result?.filesUrl === 'string' &&
+      sub.result.filesUrl.startsWith('/files')
+    ) {
+      return sub.result.filesUrl;
+    }
+  }
+  return null;
+};
+
 // A draft awaiting human approval. Outward tools (commentReply / mediaStudioGenerate)
 // NEVER dispatch in a UI session — they return `{ needsConfirmation, draft }`. Under
 // the supervisor topology those calls are delegated, so the draft arrives nested in
@@ -794,7 +817,7 @@ const extractPendingDrafts = (result: any): PendingDraft[] => {
   return out;
 };
 
-const ToolCallCard: FC<{
+export const ToolCallCard: FC<{
   name: string;
   args: any;
   status: string;
@@ -839,6 +862,11 @@ const ToolCallCard: FC<{
     [name, result, args]
   );
 
+  const generatorFilesUrl = useMemo(
+    () => resolveGeneratorFilesUrl(name, result),
+    [name, result]
+  );
+
   return (
     <div className="rounded-[10px] border border-newBorder bg-newBgColor p-[12px] my-[6px] max-w-[520px]">
       <div className="flex items-center justify-between gap-[10px]">
@@ -869,6 +897,16 @@ const ToolCallCard: FC<{
       )}
       {mediaJob && (
         <MediaJobStatusCard provider={mediaJob.provider} jobId={mediaJob.jobId} />
+      )}
+      {generatorFilesUrl && (
+        <div className="mt-[8px] text-[11px] text-newTableText">
+          <Link
+            href={generatorFilesUrl}
+            className="text-btnPrimaryAccent hover:underline"
+          >
+            {t('view_in_library', 'View in library')}
+          </Link>
+        </div>
       )}
       {pendingDrafts.map((p) => (
         <PendingApprovalCard key={p.key} pending={p} />
