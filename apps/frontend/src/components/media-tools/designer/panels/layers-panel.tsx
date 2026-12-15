@@ -191,8 +191,13 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
       stopRename();
       return;
     }
-    store.getState().updateElement(editingId, { name: trimmed || undefined });
-    store.getState().pushHistory();
+    const nextName = trimmed || undefined;
+    if ((editingElement?.name ?? undefined) === nextName) {
+      stopRename();
+      return;
+    }
+    const updated = store.getState().updateElement(editingId, { name: nextName });
+    if (updated) store.getState().pushHistory();
     stopRename();
   }, [editingId, elements, output?.frozen, store, stopRename]);
 
