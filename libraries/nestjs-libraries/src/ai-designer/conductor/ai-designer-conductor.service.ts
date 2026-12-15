@@ -178,14 +178,6 @@ export class AiDesignerConductorService {
   >();
   private static readonly REGENERATE_MAX_ATTEMPTS = 2;
   /**
-   * Run-level degradation note when the asset agent skipped storage-writing
-   * needs because the hosted meter is full. Shared by every dispatch site
-   * (compose, critic regeneration) so the cause and the action are named
-   * instead of a generic "no imagery" line; delivery dedupes repeats.
-   */
-  private static readonly STORAGE_FULL_NOTE =
-    'the workspace storage is full, so no imagery could be generated — free up space or add more storage, then run the design again';
-  /**
    * Hard ceiling on vision-critic critique dispatches for ONE run (accept or
    * revise). Without it the QC loops multiply LLM/vision spend: MAX_QUALITY_PASSES
    * per variant plus two passes per secondary format per variant, all on top of
@@ -1913,11 +1905,8 @@ export class AiDesignerConductorService {
       type: 'asset-request',
       assetNeeds: assetNeeds.needs,
     });
-    const {
-      assets,
-      wellFormed: assetsWellFormed,
-      storageFull: assetsStorageFull,
-    } = this._parseAssets(assetResponse);
+    const { assets, wellFormed: assetsWellFormed } =
+      this._parseAssets(assetResponse);
     await this._attachDirectLogo(ctx.orgId, config, plans, assets);
     emitter.progress('asset', 'Assets ready');
 
@@ -1925,12 +1914,7 @@ export class AiDesignerConductorService {
     // stock-instead-of-generated and gradient placeholders are degradations
     // the user should hear about. One note per slot — needs are keyed by the
     // variant-scoped slotId, so each plan×slot reports once.
-    if (assetsStorageFull) {
-      // The asset agent skipped the paid generation/import because no hosted
-      // storage headroom remains. Say so by name: the per-slot "no imagery"
-      // notes would hide the one action that fixes it.
-      notes.push(AiDesignerConductorService.STORAGE_FULL_NOTE);
-    } else if (!assetsWellFormed && assetNeeds.needs.length > 0) {
+    if (!assetsWellFormed && assetNeeds.needs.length > 0) {
       // The asset agent errored out entirely (non-assets payload) — every need
       // is missing, so one umbrella note instead of one per slot.
       notes.push(
@@ -4123,14 +4107,7 @@ export class AiDesignerConductorService {
           assetNeeds: [need],
           regenerate: true,
         });
-        const { assets, storageFull } = this._parseAssets(response);
-        if (storageFull) {
-          // The asset agent refused the paid call because no hosted storage
-          // headroom remains. Name the real cause; the generic "couldn't
-          // regenerate" line would hide the one action that fixes it.
-          notes.push(AiDesignerConductorService.STORAGE_FULL_NOTE);
-          continue;
-        }
+        const { assets } = this._parseAssets(response);
         const asset = assets[key];
         // A gradient placeholder is not a usable replacement for a photo the
         // critic disliked — keep the original imagery instead.
@@ -5372,20 +5349,7 @@ export class AiDesignerConductorService {
         assetNeeds: [need],
         regenerate: true,
       });
-      const { assets, storageFull } = this._parseAssets(response);
-      if (storageFull) {
-        // No hosted-storage headroom: the asset agent skipped the paid
-        // generation/import. Say why instead of the generic "try again"
-        // failure — retrying without freeing space just fails the same way.
-        await this._emitText(
-          sessionId,
-          ctx,
-          emitter,
-          'conversationalist',
-          "I couldn't replace the background image because the workspace storage is full — free up space or add more storage, then try again."
-        );
-        return null;
-      }
+      const { assets } = this._parseAssets(response);
       const asset = assets[key];
       // A gradient placeholder is not a usable replacement — keep the
       // original background, as `_regenerateFlaggedAssets` does.
@@ -5750,20 +5714,31 @@ export class AiDesignerConductorService {
     // Mint the delivery File rows for the final state (every save above ran
     // with registerPreviews: false). Optional call: mocked savers in tests
     // carry no registration step.
-    const deliveryPreviews = await this._saver.registerPreviews?.(
-      ctx.orgId,
-      render.designId,
-      render,
-      {
-        name: revisionName,
-        saveFolderId,
-        // The revision is a NEW Design row; its delivery replaces the target
-        // design's delivered pages, so registration retires those too
-        // (KAN-2104) instead of leaving every earlier revision's pages in
-        // Files and in hosted usage.
-        supersedesDesignId: targetDesignId,
-      }
-    );
+    //
+    // Fail-soft, exactly like the pipeline's per-variant registration above:
+    // saveDesign/updateDesign already persisted the Design row and its rendered
+    // pages, so a library-registration failure must not throw the finished
+    // revision into _recoverFromFailure. That path reset the session and sent
+    // only the generic "please try again" text, while the unnamed design sat in
+    // My Designs with no delivery message pointing at it. Deliver the revision
+    // from the transient buffers and record why its library rows are missing.
+    let deliveryPreviews: AiDesignerRenderResult['outputPreviews'] | undefined;
+    try {
+      deliveryPreviews = await this._saver.registerPreviews?.(
+        ctx.orgId,
+        render.designId,
+        render,
+        { name: revisionName, saveFolderId, supersedesDesignId: targetDesignId }
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Preview registration failed for revision ${render.designId}: ${aiDesignerFailureLog(err)}`,
+        AiDesignerConductorService.name
+      );
+      notes.push(
+        "the revision's previews could not be added to your file library — the design itself is saved"
+      );
+    }
     if (deliveryPreviews) render = { ...render, outputPreviews: deliveryPreviews };
 
     // Show the revision immediately (mirrors the pipeline's preview emit) —
@@ -6161,25 +6136,18 @@ export class AiDesignerConductorService {
   private _parseAssets(response: AgentResponse): {
     assets: Record<string, AssetResult>;
     wellFormed: boolean;
-    /** The asset agent skipped every storage-writing need because the hosted
-     *  meter is full — the reason to disclose instead of per-slot misses. */
-    storageFull: boolean;
   } {
     const parsed = this._safeJson(response.content) as any;
     if (parsed?.type !== 'assets') {
       this._logger.warn(
         `Asset agent returned non-asset response (type=${parsed?.type ?? 'unparseable'}); composing without imagery.`
       );
-      return { assets: {}, wellFormed: false, storageFull: false };
+      return { assets: {}, wellFormed: false };
     }
     if (!parsed.assets || Object.keys(parsed.assets).length === 0) {
       this._logger.warn('Asset agent returned zero assets; composing without imagery.');
     }
-    return {
-      assets: parsed.assets ?? {},
-      wellFormed: true,
-      storageFull: parsed.storageFull === true,
-    };
+    return { assets: parsed.assets ?? {}, wellFormed: true };
   }
 
   private _parseCopy(response: AgentResponse): SlotTextMap {
