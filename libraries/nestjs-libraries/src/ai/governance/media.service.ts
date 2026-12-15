@@ -1922,7 +1922,9 @@ export class AiMediaService {
         );
         return {
           url: saved.path,
-          cleanup: () => this._fileService!.deleteFile(orgId, saved.id),
+          cleanup: async () => {
+            await this._fileService!.deleteFile(orgId, saved.id);
+          },
         };
       } catch (err) {
         // The content is on disk but could not be metered — never leave it orphaned.
