@@ -893,13 +893,29 @@ export class AiMediaService {
       throw new Error('Storage/file services are not available');
     }
     const buffer = await this.textToSpeech(text, options);
+    const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer, 'base64');
     const adapter = await this._storageService.getLocalAdapterForOrg(options.orgId, true);
+    // Check the hosted quota against the real byte count BEFORE writing. The
+    // file save below checks again with the same bytes; passing them also lets
+    // the row carry a size for cloud URLs, which cannot be stat()-ed.
+    await this._storageService.assertWithinQuota(options.orgId, bytes.length);
     const fileName = `voiceover-${Date.now()}.mp3`;
-    const path = await adapter.writeBuffer(
-      Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer, 'base64'),
-      'audio/mpeg',
-    );
-    const saved = await this._fileService.saveFile(options.orgId, fileName, path, fileName);
+    const path = await adapter.writeBuffer(bytes, 'audio/mpeg');
+    let saved: { id: string; path: string; name: string };
+    try {
+      saved = await this._fileService.saveFile(
+        options.orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+      );
+    } catch (err) {
+      // The object is already written; a failed row save must not leave it orphaned.
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
     // TTS is synchronous: the artifact is saved before this response returns, so
     // unlike an async media job there is no later lifecycle completion to notify
     // the user. The Designer can be unmounted (or switched away) by then, which
