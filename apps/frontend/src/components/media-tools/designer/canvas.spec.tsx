@@ -557,7 +557,6 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(store.getState().doc.outputs[0].children[0].rotation).toBe(35);
     expect(store.getState().historyLabels.at(-1)).toBe('rotate_layer');
   });
-
   it('ends a transformend with no target or transformer nodes without throwing', async () => {
     const store = shapeStore();
     const stage = await renderCanvas(store);
@@ -571,6 +570,7 @@ describe('DesignerCanvas gesture wiring', () => {
     });
     // Spy after beginGesture: beginGesture replaces the store state object.
     const endGesture = vi.spyOn(store.getState(), 'endGesture');
+    const updateElement = vi.spyOn(store.getState(), 'updateElement');
     const doc = store.getState().doc;
     const historyDepth = store.getState().history.length;
     const unhandled = captureUnhandledRejections();
@@ -597,6 +597,7 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(endGesture).toHaveBeenCalledTimes(1);
     expect(store.getState().doc).toBe(doc);
     expect(store.getState().history).toHaveLength(historyDepth);
+    expect(updateElement).not.toHaveBeenCalled();
     expect(store.getState().gestureDepth).toBe(0);
   });
 
