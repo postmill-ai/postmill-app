@@ -286,6 +286,9 @@ Invariants:
   `ProviderExceptionFilter` also maps `RefreshTokenError` (a connected channel's token was revoked
   or expired) to a quiet **400** with a reconnect message — never **401**, which the frontend reads
   as the Postmill session logout — and never a Sentry capture.
+  `ProviderExceptionFilter` also maps `BadBodyError` (the connected platform rejected the request
+  body — bad content, or a like/reply permission error) to a quiet **422** carrying only the
+  provider's sanitized message, never the raw upstream/request body and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the
