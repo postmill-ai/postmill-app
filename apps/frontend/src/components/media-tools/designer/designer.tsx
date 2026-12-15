@@ -12,7 +12,6 @@ import type { TimelineAwareness, ImageAwareness } from './collaboration';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
-import { addImageElementFromMedia } from './insert-image';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   useDecisionModal,
@@ -890,13 +889,7 @@ const DesignerContent: FC<
         doc: s.doc,
       };
       if (thumbnailFileId) payload.thumbnailFileId = thumbnailFileId;
-      if (s.templateId) {
-        const res = await fetch(`/media/design-templates/${s.templateId}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) throw new Error('Save as template failed');
-      } else {
+      const createTemplate = async () => {
         const res = await fetch('/media/design-templates', {
           method: 'POST',
           body: JSON.stringify(payload),
@@ -904,8 +897,28 @@ const DesignerContent: FC<
         if (!res.ok) throw new Error('Save as template failed');
         const data = await res.json();
         s.setTemplateId(data.id);
+      };
+      let createdAfterDelete = false;
+      if (s.templateId) {
+        const res = await fetch(`/media/design-templates/${s.templateId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        if (res.status === 404) {
+          s.setTemplateId(null);
+          await createTemplate();
+          createdAfterDelete = true;
+        } else if (!res.ok) {
+          throw new Error('Save as template failed');
+        }
+      } else {
+        await createTemplate();
       }
-      toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
+      if (createdAfterDelete) {
+        toaster.show(translate('new_template_created_original_unavailable', 'The original template is no longer available, so a new template was created.'), 'success');
+      } else {
+        toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
+      }
     } catch {
       if (thumbnailFileId) {
         fetch(`/files/${thumbnailFileId}/trash`, { method: 'POST' }).catch(() => {});
@@ -1307,24 +1320,6 @@ const DesignerContent: FC<
     );
   }, [store, fetch, toaster, translate]);
 
-  // Placement is instant even when the intrinsic size is unknown — the helper
-  // drops the element at the canvas fit and corrects the box when the (cache-
-  // shared) probe resolves.
-  const addImageFromMedia = useCallback(
-    (item: { url: string; fileId?: string; width?: number; height?: number }) => {
-      addImageElementFromMedia(store, item);
-    },
-    [store]
-  );
-
-  // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
-  // modal around an untitled one.
-  const mediaPicker = useMediaPicker({
-    title: translate('add_media', 'Add media'),
-    onSelect: (item) => addImageFromMedia(item as any),
-  });
-  const onOpenMedia = mediaPicker.open;
-
   /**
    * Insert ▸ Image / Sticker / Vector / Video / Audio.
    *
@@ -1336,6 +1331,25 @@ const DesignerContent: FC<
    * and uses an animated sticker's static thumbnail without changing the document mode.
    */
   const insertMedia = useDesignerMediaInsertion(store);
+
+  // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
+  // modal around an untitled one. The canvas context menu's "Add Image" narrows
+  // the shared picker per call so its image-only restriction (and `usageAction`)
+  // never leaks into Insert ▸ Video/Audio, which reuse the same instance.
+  const mediaPicker = useMediaPicker({
+    title: translate('add_media', 'Add media'),
+  });
+  const onOpenMedia = useCallback(
+    () =>
+      mediaPicker.openWith({
+        title: translate('add_media', 'Add media'),
+        kinds: ['image'],
+        usageAction: 'none',
+        onSelect: (item) => insertMedia('image', item),
+      }),
+    [mediaPicker, translate, insertMedia]
+  );
+
   const onInsertMedia = useCallback(
     (kind: DesignerMediaKind) => {
       const TABS = {

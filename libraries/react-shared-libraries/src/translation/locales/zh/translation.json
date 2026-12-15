@@ -694,6 +694,7 @@
   "billing_hosted_description": "我们将带您前往 {{provider}} 确认订阅，然后返回此处。",
   "billing_continue_with_provider": "使用 {{provider}} 继续",
   "billing_native_only": "此部署的订阅通过移动应用商店管理。",
+  "billing_managed_by_admin": "由您的管理员管理",
   "billing_managed_by_store": "您的订阅通过手机上的应用商店管理。",
   "billing_manage_in_store": "管理订阅",
   "billing_resubscribe_after_end": "当前周期结束后即可重新订阅。",
@@ -4251,6 +4252,7 @@
   "design_save_conflict_version_name": "冲突保存前",
   "design_saved": "设计已保存",
   "saved_as_template": "已保存为模板",
+  "new_template_created_original_unavailable": "原模板已不可用，因此已创建新模板。",
   "failed_to_save_as_template": "保存为模板失败",
   "could_not_add_media_to_timeline": "无法将素材添加到时间轴",
   "discard_unsaved_changes_confirm": "放弃未保存的更改？当前设计将被替换。",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "从 Postmill 及所有支持的平台永久删除 {{count}} 条已发布的发布内容。此操作无法撤销。",
   "remote_delete_confirmation_other": "从 Postmill 及所有支持的平台永久删除 {{count}} 条已发布的发布内容。此操作无法撤销。",
   "transcript_label": "转录文本",
-  "transcript_empty": "未检测到语音"
+  "transcript_empty": "未检测到语音",
+  "telegram_bot_webhook_conflict": "此机器人已在另一个工作区或部署中接收聊天消息。Telegram 只允许机器人接收聊天更新或向频道发帖，不能两者兼顾。请使用 @BotFather 为此频道创建一个单独的机器人。",
+  "telegram_bot_in_use_by_channel": "此机器人已在另一个工作区或部署中连接为发布频道。聊天需要自己的机器人。请使用 @BotFather 为聊天创建一个单独的机器人。",
+  "telegram_bot_in_use_by_comms": "此机器人已在此工作区或其他工作区中接收聊天消息。此频道需要自己的机器人。请使用 @BotFather 为此频道创建一个单独的机器人。"
 }

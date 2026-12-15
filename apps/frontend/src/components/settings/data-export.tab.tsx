@@ -38,7 +38,7 @@ export const DataExportTab: React.FC = () => {
     return response.json() as Promise<ExportJob[]>;
   }, [fetch, t]);
   const { data: jobs = [], mutate, isLoading, error: jobsError }: SWRResponse<ExportJob[], Error> = useSWR<ExportJob[], Error>(
-    permissions.isResolved && permissions.role === 'owner' ? '/org-portability/jobs' : null,
+    permissions.isResolved && permissions.isSystem === true && permissions.role === 'owner' ? '/org-portability/jobs' : null,
     load,
     {
       // A pending export polls every 2s. Pause polling on failure instead of
@@ -85,7 +85,7 @@ export const DataExportTab: React.FC = () => {
     }
   };
 
-  if (permissions.isResolved && permissions.role !== 'owner') {
+  if (permissions.isResolved && (permissions.isSystem !== true || permissions.role !== 'owner')) {
     return <EmptyState title={t('org_export_owner_only', 'Only an organization owner can export organization data.')} />;
   }
 

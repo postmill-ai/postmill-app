@@ -16,8 +16,10 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { groupBy } from 'lodash';
 import {
+  BadBody,
   RefreshToken,
   SocialAbstract,
+  SocialRateLimitError,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
@@ -199,6 +201,42 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  /**
+   * Reddit reports submission failures inside a 200 response body:
+   * `{ json: { errors: [[code, message, field], ...] } }`. Surface them as an
+   * explicit outcome instead of the TypeError the old websocket lookup raised.
+   * A rate-limit rejection stays retriable while nothing is live; every other
+   * rejection is permanent.
+   */
+  private submitError(payload: any): Error | undefined {
+    const errors = payload?.json?.errors;
+    if (!Array.isArray(errors) || errors.length === 0) {
+      return undefined;
+    }
+    const message = errors
+      .map((entry: any) =>
+        Array.isArray(entry)
+          ? entry.slice(1).filter(Boolean).join(' ') || String(entry[0] ?? '')
+          : String(entry ?? '')
+      )
+      .filter(Boolean)
+      .join('; ');
+    if (/ratelimit|rate limit|too many requests|try again later/i.test(message)) {
+      return new SocialRateLimitError(
+        this.identifier,
+        429,
+        `Reddit is rate-limiting requests: ${message}`
+      );
+    }
+    return new BadBody(
+      this.identifier,
+      JSON.stringify(payload ?? {}),
+      '{}',
+      `Reddit rejected the post: ${message}`,
+      200
+    );
+  }
+
   private async uploadFileToReddit(accessToken: string, path: string) {
     const mimeType = lookup(path);
     const formData = new FormData();
@@ -335,20 +373,33 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           })
         ).json();
 
-        const {
-          id: redditId,
-          name,
-          url,
-        } = await new Promise<{
+        const submitError = this.submitError(all);
+        if (submitError) {
+          throw submitError;
+        }
+
+        const submitted = all?.json?.data;
+        // A successful submit can carry the post id directly; otherwise Reddit
+        // finishes the write over a websocket and sends the redirect.
+        if (submitted?.id) {
+          return { redditId: submitted.id, url: submitted.url };
+        }
+        if (!submitted?.websocket_url) {
+          throw new BadBody(
+            this.identifier,
+            JSON.stringify(all ?? {}),
+            '{}',
+            'Reddit did not return a published post',
+            200
+          );
+        }
+
+        const { id: redditId, url } = await new Promise<{
           id: string;
           name: string;
           url: string;
         }>((res) => {
-          if (all?.json?.data?.id) {
-            res(all.json.data);
-          }
-
-          const ws = new WebSocket(all.json.data.websocket_url);
+          const ws = new WebSocket(submitted.websocket_url);
           ws.on('message', (data: any) => {
             setTimeout(() => {
               res({ id: '', name: '', url: '' });

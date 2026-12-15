@@ -22,6 +22,13 @@ export interface ClientInformation {
   // Configuration). Sourced from the org config's additionalConfig JSON, or
   // from the platform env app (FACEBOOK_CONFIG_ID).
   configId?: string;
+  // The org's own Telegram comms webhook routing token, when a comms config
+  // exists. Telegram allows either a webhook or getUpdates per bot, never both,
+  // so a channel poll that hits a 409 must know whether the registered webhook
+  // is this org's comms route (safe to detach and retry) or another org's (leave
+  // it alone — detaching would silently break their chat). Only set for
+  // providers that need it (Telegram).
+  commsWebhookToken?: string;
 }
 
 export interface IAuthenticator {

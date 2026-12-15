@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
 }));
 
+const openModalMock = vi.fn();
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback: string) => fallback,
 }));
@@ -37,6 +39,18 @@ vi.mock('@postmill-ai/frontend/components/launches/post-detail/comment.composer'
   ),
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({ openModal: openModalMock }),
+}));
+vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
+  useBrands: () => ({
+    data: [{ id: 'brand-1', name: 'Sunny', timezone: 'America/New_York' }],
+  }),
+}));
+vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
+  PostDetailModal: () => null,
+}));
+
 describe('CommentCard', () => {
   const baseComment: InboxComment = {
     id: 'c1',
@@ -53,6 +67,7 @@ describe('CommentCard', () => {
     post: {
       id: 'p1',
       content: 'Original post',
+      brandId: 'brand-1',
       integration: {
         name: 'Mastodon',
         providerIdentifier: 'mastodon',
@@ -63,6 +78,18 @@ describe('CommentCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.fetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
+  });
+
+  it('passes the post brand zone to post detail opened through the modal manager', async () => {
+    render(<CommentCard comment={baseComment} onChanged={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View Post' }));
+
+    await waitFor(() => expect(openModalMock).toHaveBeenCalledOnce());
+    expect(openModalMock.mock.calls[0][0].children.props).toMatchObject({
+      postId: 'p1',
+      timezone: 'America/New_York',
+    });
   });
 
   it('passes distinct post and comment context to the reply composer', () => {
@@ -159,6 +186,30 @@ describe('CommentCard', () => {
     expect(negativeBadge).toBeTruthy();
     expect(screen.getByText(/negative/i)).toBeTruthy();
     expect(screen.getByText(/high/i)).toBeTruthy();
+  });
+
+  it('shows the reply action when the provider supports comment replies', () => {
+    render(
+      <CommentCard
+        comment={{ ...baseComment, canReply: true }}
+        onChanged={vi.fn()}
+        enableReply
+      />
+    );
+
+    expect(screen.getByText('Reply')).toBeTruthy();
+  });
+
+  it('hides the reply action when the provider does not support comment replies', () => {
+    render(
+      <CommentCard
+        comment={{ ...baseComment, canReply: false }}
+        onChanged={vi.fn()}
+        enableReply
+      />
+    );
+
+    expect(screen.queryByText('Reply')).toBeNull();
   });
 
   it('shows the like button when the provider supports comment likes', () => {
