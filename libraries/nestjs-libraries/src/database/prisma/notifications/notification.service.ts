@@ -96,9 +96,8 @@ export class NotificationService {
   }
 
   getNotificationsPaginatedForOrg(organizationId: string, page: number) {
-    return this._notificationRepository.getNotificationsPaginated(
+    return this._notificationRepository.getNotificationsPaginatedForOrg(
       organizationId,
-      '',
       page
     );
   }
@@ -204,7 +203,10 @@ export class NotificationService {
       }
     }
 
-    // NOTIF-12: only create the shared in-app notification row if recipients exist.
+    // NOTIF-12: only create the shared in-app notification row if recipients
+    // exist. The recipient rows are the delivery boundary: every in-app list,
+    // unread count, read and delete operation is scoped to them, so targeted
+    // and preference-gated deliveries never leak to other org members.
     let notification: { id: string } | undefined;
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
@@ -215,6 +217,7 @@ export class NotificationService {
         content: message,
         link,
         metadata,
+        recipientUserIds: inAppUserIds,
       });
     }
 
