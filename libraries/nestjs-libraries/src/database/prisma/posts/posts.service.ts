@@ -1095,24 +1095,26 @@ export class PostsService {
       return;
     }
 
-    await inngest.send({ name: 'post/cancel', data: { postId } });
     const { repeatGeneration } =
       await this._postRepository.startRepeatGeneration(postId, orgId);
-    await inngest.send({
-      name: 'post/publish',
-      data: {
-        postId,
-        organizationId: orgId,
-        taskQueue,
-        maxConcurrentJob,
-        postNow: true,
-        repeat: true,
-        scheduledAt,
-        occurrenceDate: scheduledAt,
-        repeatGeneration,
+    await inngest.send([
+      { name: 'post/cancel', data: { postId } },
+      {
+        name: 'post/publish',
+        data: {
+          postId,
+          organizationId: orgId,
+          taskQueue,
+          maxConcurrentJob,
+          postNow: true,
+          repeat: true,
+          scheduledAt,
+          occurrenceDate: scheduledAt,
+          repeatGeneration,
+        },
+        id: `post_${postId}_resume_${uuidv4()}`,
       },
-      id: `post_${postId}_resume_${uuidv4()}`,
-    });
+    ]);
   }
 
   private static _inngestDisabledWarned = false;

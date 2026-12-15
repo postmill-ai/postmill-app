@@ -20,6 +20,9 @@ model Organization {
   updatedAt           DateTime             @updatedAt
   setupCompletedAt    DateTime?            // null = onboarding wizard not finished; additive, nullable
   pausedAt            DateTime?
+  resumeDispatchPausedAt DateTime?
+  resumeDispatchPendingAt DateTime?
+  resumeDispatchClaimedAt DateTime?
   pausedById          String?
   pausedBy            User?                @relation("organizationPausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
   allowTrial          Boolean              @default(false)
