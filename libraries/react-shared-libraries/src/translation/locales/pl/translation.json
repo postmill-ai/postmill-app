@@ -7076,6 +7076,8 @@
   "analytics_alert_view_metric": "Zobacz metrykę",
   "analytics_alert_view_post": "Zobacz najlepszy post",
   "analytics_alert_vs_baseline": "vs średnia {{baseline}}",
+  "analytics_alert_vs_prior_7d": "vs suma poprzednich 7 dni {{baseline}}",
+  "analytics_alert_vs_threshold": "vs próg {{baseline}}",
   "analytics_alerts_empty_desc": "Tutaj pojawią się alerty anomalii dla skoków i spadków.",
   "analytics_alerts_empty_title": "Brak alertów",
   "analytics_alerts_error": "Nie udało się wczytać alertów",

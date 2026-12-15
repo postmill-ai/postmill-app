@@ -6976,6 +6976,8 @@
   "analytics_alert_view_metric": "Metriği görüntüle",
   "analytics_alert_view_post": "En iyi gönderiyi görüntüle",
   "analytics_alert_vs_baseline": "{{baseline}} ortalamasına göre",
+  "analytics_alert_vs_prior_7d": "önceki 7 günün toplamı {{baseline}} değerine göre",
+  "analytics_alert_vs_threshold": "{{baseline}} eşiğine göre",
   "analytics_alerts_empty_desc": "Artış ve düşüşler için anomali uyarıları burada görünecek.",
   "analytics_alerts_empty_title": "Uyarı yok",
   "analytics_alerts_error": "Uyarılar yüklenemedi",

@@ -6981,6 +6981,8 @@
   "analytics_alert_view_metric": "Visualizza metrica",
   "analytics_alert_view_post": "Visualizza post migliore",
   "analytics_alert_vs_baseline": "rispetto alla media {{baseline}}",
+  "analytics_alert_vs_prior_7d": "rispetto al totale dei 7 giorni precedenti {{baseline}}",
+  "analytics_alert_vs_threshold": "rispetto alla soglia {{baseline}}",
   "analytics_alerts_empty_desc": "Gli avvisi di anomalia per picchi e cali compariranno qui.",
   "analytics_alerts_empty_title": "Nessun avviso",
   "analytics_alerts_error": "Impossibile caricare gli avvisi",

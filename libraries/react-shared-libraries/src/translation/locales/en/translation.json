@@ -6976,6 +6976,8 @@
   "analytics_alert_view_metric": "View metric",
   "analytics_alert_view_post": "View top post",
   "analytics_alert_vs_baseline": "vs {{baseline}} avg",
+  "analytics_alert_vs_prior_7d": "vs {{baseline}} prior 7 days",
+  "analytics_alert_vs_threshold": "vs {{baseline}} threshold",
   "analytics_alerts_empty_desc": "Anomaly alerts for spikes and drops will appear here.",
   "analytics_alerts_empty_title": "No alerts",
   "analytics_alerts_error": "Failed to load alerts",

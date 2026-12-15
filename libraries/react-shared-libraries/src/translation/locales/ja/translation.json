@@ -6976,6 +6976,8 @@
   "analytics_alert_view_metric": "指標を表示",
   "analytics_alert_view_post": "トップ投稿を表示",
   "analytics_alert_vs_baseline": "{{baseline}}平均との比較",
+  "analytics_alert_vs_prior_7d": "過去7日間の合計{{baseline}}との比較",
+  "analytics_alert_vs_threshold": "しきい値{{baseline}}との比較",
   "analytics_alerts_empty_desc": "急増や急減に関する異常アラートがここに表示されます。",
   "analytics_alerts_empty_title": "アラートはありません",
   "analytics_alerts_error": "アラートの読み込みに失敗しました",

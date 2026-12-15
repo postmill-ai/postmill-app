@@ -7068,6 +7068,8 @@
   "analytics_alert_view_metric": "Открыть метрику",
   "analytics_alert_view_post": "Открыть лучший пост",
   "analytics_alert_vs_baseline": "по сравнению со средним {{baseline}}",
+  "analytics_alert_vs_prior_7d": "по сравнению с суммой за предыдущие 7 дней {{baseline}}",
+  "analytics_alert_vs_threshold": "по сравнению с порогом {{baseline}}",
   "analytics_alerts_empty_desc": "Здесь появятся оповещения об аномалиях — всплесках и падениях.",
   "analytics_alerts_empty_title": "Оповещений нет",
   "analytics_alerts_error": "Не удалось загрузить оповещения",

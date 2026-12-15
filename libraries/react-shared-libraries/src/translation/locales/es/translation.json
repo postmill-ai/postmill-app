@@ -6981,6 +6981,8 @@
   "analytics_alert_view_metric": "Ver métrica",
   "analytics_alert_view_post": "Ver publicación destacada",
   "analytics_alert_vs_baseline": "frente a la media de {{baseline}}",
+  "analytics_alert_vs_prior_7d": "frente a la suma de los 7 días anteriores de {{baseline}}",
+  "analytics_alert_vs_threshold": "frente al umbral de {{baseline}}",
   "analytics_alerts_empty_desc": "Aquí aparecerán las alertas de anomalías por picos y caídas.",
   "analytics_alerts_empty_title": "No hay alertas",
   "analytics_alerts_error": "No se pudieron cargar las alertas",

@@ -6976,6 +6976,8 @@
   "analytics_alert_view_metric": "지표 보기",
   "analytics_alert_view_post": "최고 게시물 보기",
   "analytics_alert_vs_baseline": "{{baseline}} 평균 대비",
+  "analytics_alert_vs_prior_7d": "이전 7일 합계 {{baseline}} 대비",
+  "analytics_alert_vs_threshold": "{{baseline}} 임계값 대비",
   "analytics_alerts_empty_desc": "급증과 급감에 대한 이상 알림이 여기에 표시됩니다.",
   "analytics_alerts_empty_title": "알림 없음",
   "analytics_alerts_error": "알림을 불러오지 못했습니다",

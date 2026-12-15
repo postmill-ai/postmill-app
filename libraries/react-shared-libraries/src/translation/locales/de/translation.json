@@ -6976,6 +6976,8 @@
   "analytics_alert_view_metric": "Metrik anzeigen",
   "analytics_alert_view_post": "Top-Beitrag anzeigen",
   "analytics_alert_vs_baseline": "ggü. {{baseline}}-Durchschnitt",
+  "analytics_alert_vs_prior_7d": "ggü. Summe der letzten 7 Tage {{baseline}}",
+  "analytics_alert_vs_threshold": "ggü. Schwellenwert {{baseline}}",
   "analytics_alerts_empty_desc": "Anomaliewarnungen für Spitzen und Rückgänge erscheinen hier.",
   "analytics_alerts_empty_title": "Keine Warnungen",
   "analytics_alerts_error": "Warnungen konnten nicht geladen werden",
