@@ -271,6 +271,7 @@ export const usePostActions = (onMutate?: () => void) => {
       const params = new URLSearchParams({ timezone });
       if (activeBrandId) params.set('brandId', activeBrandId);
       if (!isDuplicate) {
+        params.set('postId', loadPost.id);
         router.push(`/posts/post/${loadPost.group}?${params.toString()}`);
         return;
       }
@@ -568,7 +569,11 @@ export const usePostActions = (onMutate?: () => void) => {
         children: (
           <PostDetailModal
             postId={post.id}
-            onEdit={isImported ? undefined : editPost(post, false)}
+            onEdit={
+              isImported
+                ? undefined
+                : (activePost) => editPost(activePost, false)()
+            }
             onEditTags={isImported ? editTags(post) : undefined}
             onDuplicate={editPost(post, true)}
             onDelete={

@@ -1368,7 +1368,7 @@ export class PostsService {
       );
     }
 
-    const postList = [];
+    const prepared: { post: (typeof body.posts)[number]; channellessDraft: boolean }[] = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
       const providerIdentifier = (post.settings as any)?.__type;
@@ -1404,18 +1404,73 @@ export class PostsService {
         content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
       }));
 
-      const { posts } = await this._postRepository.createOrUpdatePost(
+      prepared.push({ post, channellessDraft });
+    }
+
+    const persistDate =
+      body.type === 'now'
+        ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00')
+        : body.date;
+
+    // A group edit submits one body per channel. Persisting each body on its
+    // own mints a separate group and reconciles (soft-deletes) the old group
+    // after the first body, dropping every channel that has not been written
+    // yet. Keep each group's bodies together so the save is one atomic write.
+    const bodiesByGroup = new Map<string, (typeof body.posts)[number][]>();
+    for (const { post } of prepared) {
+      if (!post.group) {
+        continue;
+      }
+      const list = bodiesByGroup.get(post.group) || [];
+      list.push(post);
+      bodiesByGroup.set(post.group, list);
+    }
+
+    const resultsByGroup = new Map<string, any[][]>();
+    for (const [group, posts] of bodiesByGroup) {
+      if (posts.length < 2) {
+        continue;
+      }
+      const { results } = await this._postRepository.createOrUpdatePostGroup(
         body.type,
         orgId,
-        body.type === 'now' ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00') : body.date,
-        post,
+        persistDate,
+        posts,
         body.tags,
         creationMethod,
         body.inter,
         body.campaignId,
         body.brandId,
-        createdById,
+        createdById
       );
+      resultsByGroup.set(group, results);
+    }
+
+    const resultIndexByGroup = new Map<string, number>();
+    const postList = [];
+    for (const { post, channellessDraft } of prepared) {
+      let posts: any[];
+      const groupedResults = post.group
+        ? resultsByGroup.get(post.group)
+        : undefined;
+      if (post.group && groupedResults) {
+        const index = resultIndexByGroup.get(post.group) || 0;
+        posts = groupedResults[index] || [];
+        resultIndexByGroup.set(post.group, index + 1);
+      } else {
+        ({ posts } = await this._postRepository.createOrUpdatePost(
+          body.type,
+          orgId,
+          persistDate,
+          post,
+          body.tags,
+          creationMethod,
+          body.inter,
+          body.campaignId,
+          body.brandId,
+          createdById
+        ));
+      }
 
       if (!posts?.length) {
         return [] as any[];

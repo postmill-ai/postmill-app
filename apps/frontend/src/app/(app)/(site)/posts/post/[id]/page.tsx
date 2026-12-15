@@ -1,5 +1,5 @@
 'use client';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -20,6 +20,7 @@ export default function EditPostPage() {
   const router = useRouter();
   const t = useT();
   const groupId = params.id as string;
+  const postId = searchParams.get('postId');
   const timezoneParam = searchParams.get('timezone');
   const timezone =
     timezoneParam && isValidTimezone(timezoneParam)
@@ -53,6 +54,9 @@ export default function EditPostPage() {
     }
   );
 
+  // Always load the full group. `postId` only selects which channel the
+  // composer opens on; loading `/posts/:id` would return one channel's thread
+  // under the group id, and saving that body soft-deletes every other channel.
   const { data: postData, isLoading: postLoading } = useSWR(
     groupId ? `/posts/group/${groupId}` : null,
     loadPost,
@@ -65,6 +69,86 @@ export default function EditPostPage() {
       refreshWhenOffline: false,
     }
   );
+
+  // Keep the context value referentially stable across unrelated page renders.
+  // The composer resets its store when the existing-data object changes, so an
+  // inline `{ ...postData }` would clear seeded channels on every render.
+  const editData = useMemo(() => {
+    const posts = postData?.posts || [];
+    const postById = new Map<string, any>(
+      posts.map((post: any) => [post.id, post])
+    );
+    const rootOf = (post: any): any => {
+      let current = post;
+      const seen = new Set<string>();
+      while (
+        current?.parentPostId &&
+        postById.has(current.parentPostId) &&
+        !seen.has(current.id)
+      ) {
+        seen.add(current.id);
+        current = postById.get(current.parentPostId);
+      }
+      return current;
+    };
+
+    // Every root of the group is one channel. Keep them all in the composer so
+    // a save resubmits the whole group instead of deleting unedited channels.
+    const channelIntegrationIds = Array.from(
+      new Set(
+        posts
+          .filter((post: any) => !post.parentPostId)
+          .map(
+            (post: any) =>
+              (post.integration?.id || post.integrationId) as string | undefined
+          )
+          .filter((id: string | undefined): id is string => !!id)
+      )
+    );
+    if (!channelIntegrationIds.length && postData?.integration) {
+      channelIntegrationIds.push(postData.integration);
+    }
+    const connectedIntegrationIds = new Set(
+      (integrations || []).map((integration) => integration.id)
+    );
+    const groupIntegrations = (integrations || []).filter((integration) =>
+      channelIntegrationIds.includes(integration.id)
+    );
+
+    // `postId` is the channel the user opened. Resolve it through the thread
+    // root so threads open the channel they belong to.
+    const selectedPost = postId ? postById.get(postId) : undefined;
+    const selectedRoot = selectedPost ? rootOf(selectedPost) : undefined;
+    const selectedChannelId = selectedRoot
+      ? selectedRoot.integration?.id || selectedRoot.integrationId
+      : undefined;
+    const focusedChannel = groupIntegrations.some(
+      (integration) => integration.id === selectedChannelId
+    )
+      ? selectedChannelId
+      : undefined;
+
+    // Keep the selected root's stored integration even when it is disconnected,
+    // so a detached post opened by `postId` stays in recovery scope instead of
+    // falling back to the group's first (possibly connected) channel.
+    const existingDataValue =
+      postData && selectedChannelId
+        ? { ...postData, integration: selectedChannelId }
+        : postData;
+    // A disconnected stored channel opens as channel-less recovery content.
+    // Keep the composer's connected-channel scope empty so it seeds only the
+    // detached thread into global values and saves as a fresh group; passing
+    // the group's healthy channels would select them and drop the recovery.
+    const isDisconnectedRecovery =
+      !!existingDataValue?.integration &&
+      !connectedIntegrationIds.has(existingDataValue.integration);
+
+    return {
+      focusedChannel: isDisconnectedRecovery ? undefined : focusedChannel,
+      groupIntegrations: isDisconnectedRecovery ? [] : groupIntegrations,
+      existingDataValue,
+    };
+  }, [integrations, postData, postId]);
 
   if (integrationsLoading || postLoading) {
     return <LoadingComponent />;
@@ -92,20 +176,21 @@ export default function EditPostPage() {
     );
   }
 
+  const { focusedChannel, groupIntegrations, existingDataValue } = editData;
+
   const publishDate = postData.posts[0].publishDate
     ? newDayjs(postData.posts[0].publishDate, timezone)
     : undefined;
 
   return (
-    <ExistingDataContextProvider value={postData}>
+    <ExistingDataContextProvider value={existingDataValue}>
       {!integrations.length && (
         <ComposerNoChannelsBanner onAdded={mutateIntegrations} />
       )}
       <Composer
-        integrations={integrations.filter(
-          (f) => f.id === postData.integration
-        )}
+        integrations={groupIntegrations}
         allIntegrations={integrations}
+        focusedChannel={focusedChannel}
         date={publishDate}
         timezone={timezone}
         brandId={brandId}

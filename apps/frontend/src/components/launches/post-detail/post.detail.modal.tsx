@@ -53,7 +53,7 @@ interface PostDetailModalProps {
   postId: string;
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
-  onEdit?: () => void;
+  onEdit?: (post: Post) => void;
   onEditTags?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
@@ -1114,6 +1114,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     fn?.();
   };
 
+  const editActivePost = runAndClose(() => onEdit?.(activePost));
+
   const actionItems: KebabMenuItem[] = [
     ...(onEdit && !isPublished
       ? [
@@ -1121,7 +1123,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             label: isDraft
               ? t('edit_draft', 'Edit draft')
               : t('edit_post', 'Edit Post'),
-            onClick: runAndClose(onEdit),
+            onClick: editActivePost,
           },
         ]
       : []),
@@ -1949,7 +1951,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           data-testid="draft-footer"
         >
           {onEdit && canUpdate && (
-            <Button secondary onClick={runAndClose(onEdit)}>
+            <Button secondary onClick={editActivePost}>
               {t('edit_draft', 'Edit draft')}
             </Button>
           )}
