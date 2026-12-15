@@ -19,10 +19,16 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const setLocked = vi.fn();
+const beginPendingOperation = vi.fn();
+const endPendingOperation = vi.fn();
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: typeof setLocked }) => unknown) =>
-    selector({ setLocked }),
+  useLaunchStore: (
+    selector: (state: {
+      beginPendingOperation: typeof beginPendingOperation;
+      endPendingOperation: typeof endPendingOperation;
+    }) => unknown
+  ) =>
+    selector({ beginPendingOperation, endPendingOperation }),
 }));
 
 const openModal = vi.fn();
@@ -57,7 +63,8 @@ beforeEach(() => {
   toastShow.mockClear();
   fetchMock.mockReset();
   openModal.mockClear();
-  setLocked.mockClear();
+  beginPendingOperation.mockClear();
+  endPendingOperation.mockClear();
 });
 
 afterEach(cleanup);
@@ -74,8 +81,11 @@ describe('AiImage generation failures', () => {
         'warning'
       )
     );
-    // The composer lock is released either way.
-    expect(setLocked).toHaveBeenLastCalledWith(false);
+    // The composer lock is acquired and released either way.
+    expect(beginPendingOperation).toHaveBeenCalledTimes(1);
+    expect(endPendingOperation).toHaveBeenCalledWith(
+      beginPendingOperation.mock.calls[0][0]
+    );
   });
 
   it('keeps the generic failure message for any other error status', async () => {

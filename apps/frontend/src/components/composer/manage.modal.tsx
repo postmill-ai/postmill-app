@@ -184,6 +184,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     setTags,
     integrations,
     locked,
+    hasPendingOperations,
     current,
     setCurrent,
     settingsRevision,
@@ -212,6 +213,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
+      hasPendingOperations: state.hasPendingOperations,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
@@ -824,6 +826,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+
+      // An upload/media-generation operation can still be in flight even if the
+      // button was enabled by a stale render. Never construct or send a payload
+      // while the store reports unfinished Composer media work.
+      const blockIfPendingOperation = () => {
+        if (!hasPendingOperations()) return false;
+        toaster.show(
+          t(
+            'upload_in_progress',
+            'Upload current in progress, please wait and then try again.'
+          ),
+          'warning'
+        );
+        setLoading(false);
+        return true;
+      };
+
+      if (blockIfPendingOperation()) return;
+
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
@@ -921,7 +942,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // Pull the local values to build the payload, but rely on the server
       // (`/posts/valid`) for the actual validation — checkValidity now lives
       // server-side so it can't be bypassed.
+      if (blockIfPendingOperation()) return;
       const posts = await buildPosts(type);
+      // buildPosts can await provider work, so re-check before the payload is
+      // used for validation or sent with whatever media has been attached.
+      if (blockIfPendingOperation()) return;
       if (type === 'schedule' || type === 'now') {
         const preflightResult = await runPreflight({
           type,
@@ -1029,6 +1054,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           }
         }
       }
+
+      // Validation is another network round-trip: an upload might have started
+      // while it was in flight. This is the final guard before the payload is
+      // sent (or handed to the caller as a set/output).
+      if (blockIfPendingOperation()) return;
 
       // The composer's short-link provider picker decides application; publish
       // still only rewrites foreign URLs, so this flag is intent, not presence.
@@ -1169,6 +1199,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       channelPickerOpen,
       setShowSettings,
       props.dateExplicit,
+      hasPendingOperations,
       t,
       toaster,
     ]
