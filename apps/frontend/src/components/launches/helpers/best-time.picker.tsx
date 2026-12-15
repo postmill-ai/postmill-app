@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import { useClickOutside } from '@mantine/hooks';
 import { Button } from '@postmill-ai/react/form/button';
@@ -16,6 +16,7 @@ import {
   nextBestTimeDate,
 } from '@postmill-ai/frontend/components/analytics/best-time.utils';
 import { getTimezoneLabel, newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { usePopoverEscape } from '@postmill-ai/frontend/components/ui/use-popover-escape';
 
 export const BestTimePicker: FC<{
   integrationIds: string[];
@@ -48,14 +49,8 @@ export const BestTimePicker: FC<{
     [data?.heatmap],
   );
 
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('keydown', close);
-    return () => document.removeEventListener('keydown', close);
-  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  usePopoverEscape(open, close);
 
   const select = (slot: BestTimeSlot) => {
     onSelect(nextBestTimeDate(slot, newDayjs(undefined, timezone)));
