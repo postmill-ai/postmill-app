@@ -248,7 +248,7 @@ export async function mergeLocalFiles(
   for (let i = 0; i < tempFiles.length; i++) {
     if (!audioStreams[i]) {
       filterParts.push(
-        `anullsrc=r=48000:cl=stereo,atrim=end=${durations[i]},asetpts=PTS-STARTPTS[sil${i}];`,
+        `anullsrc=r=48000:cl=stereo,atrim=end=${durations[i]},asetpts=PTS-STARTPTS[sil${i}]`,
       );
     }
   }
@@ -280,9 +280,9 @@ export async function mergeLocalFiles(
     const audOut = `[a${i}]`;
 
     filterParts.push(
-      `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut};`,
+      `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut}`,
     );
-    filterParts.push(`${lastAudio}${audioInput(i)}acrossfade=d=${duration}${audOut};`);
+    filterParts.push(`${lastAudio}${audioInput(i)}acrossfade=d=${duration}${audOut}`);
 
     lastVideo = vidOut;
     lastAudio = audOut;
@@ -292,7 +292,10 @@ export async function mergeLocalFiles(
     '-y',
     ...ffmpegInputs,
     '-filter_complex',
-    filterParts.join(''),
+    // FFmpeg 5.1 (the production image) parses a trailing `;` as an empty
+    // filter and fails with "No such filter: ''". Separate the pieces instead
+    // of terminating each one.
+    filterParts.join(';'),
     // Filtergraph outputs are addressed by their bracketed labels; a bare
     // `-map v1` is an input stream specifier and ffmpeg fails with
     // "Stream map 'v1' matches no streams".
