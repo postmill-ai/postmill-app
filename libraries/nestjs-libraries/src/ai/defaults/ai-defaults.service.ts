@@ -182,8 +182,9 @@ export class AiDefaultsService {
       (c) => c.providerId === body.providerId && (!body.version || c.version === body.version),
     );
     if (!candidate) return;
-    const models = await this._listModelsForCandidate(candidate, category, orgId);
-    if (models.length === 0) return;
+    const catalogModels = await this._listCatalogModelsForCandidate(candidate, orgId);
+    if (catalogModels.length === 0) return;
+    const models = this._filterModelsByCategory(catalogModels, category);
     if (!models.some((model) => model.id === body.model)) {
       throw new BadRequestException(
         `Model "${body.model}" is not available for the "${category}" category on provider "${body.providerId}".`,
@@ -275,9 +276,8 @@ export class AiDefaultsService {
       : candidate.providerId;
   }
 
-  private async _listModelsForCandidate(
+  private async _listCatalogModelsForCandidate(
     candidate: { providerId: string; version: string; metadata: any },
-    category: string,
     orgId: string,
   ) {
     try {
@@ -297,10 +297,19 @@ export class AiDefaultsService {
         credentials,
         () => capability.listModels(credentials),
       );
-      return this._filterModelsByCategory(models || [], category);
+      return models || [];
     } catch {
       return [];
     }
+  }
+
+  private async _listModelsForCandidate(
+    candidate: { providerId: string; version: string; metadata: any },
+    category: string,
+    orgId: string,
+  ) {
+    const models = await this._listCatalogModelsForCandidate(candidate, orgId);
+    return this._filterModelsByCategory(models, category);
   }
 
   private _filterModelsByCategory(models: any[], category: string): any[] {

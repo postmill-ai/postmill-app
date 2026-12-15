@@ -522,6 +522,31 @@ describe('AiDefaultsService', () => {
       expect(mockDefaultsRepository.upsert).not.toHaveBeenCalled();
     });
 
+    it('rejects a transcription-only model even when it is the only catalog entry', async () => {
+      vi.mocked(mockResolution.candidates).mockResolvedValue([
+        { providerId: 'openai', version: 'v1', metadata: { kind: 'hub', hasModelList: true } },
+      ] as any);
+      vi.mocked(mockOrgAiSettings.getByIdentifier).mockResolvedValue({
+        credentials: {},
+      } as any);
+      mockKernel.get.mockReturnValue({
+        create: () => ({
+          listModels: vi.fn().mockResolvedValue([
+            { id: 'whisper-1', capabilities: { text: false, vision: false, speech: true } },
+          ]),
+        }),
+      });
+
+      await expect(
+        service.setModelDefault('org-1', 'low-reasoning', {
+          providerId: 'openai',
+          version: 'v1',
+          model: 'whisper-1',
+        } as any),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(mockDefaultsRepository.upsert).not.toHaveBeenCalled();
+    });
+
     it('clearModelDefault removes a default', async () => {
       mockDefaultsRepository.remove.mockResolvedValue(undefined);
       const result = await service.clearModelDefault('org-1', 'low-reasoning');
