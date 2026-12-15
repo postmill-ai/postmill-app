@@ -946,8 +946,8 @@ describe('cancel', () => {
   it('cancelNow tears down the base subscription and every add-on (KAN-711)', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_a', status: 'active', metadata: { addon: 'storage' } },
-        { id: 'sub_1', status: 'active', metadata: {} },
+        { id: 'sub_a', status: 'active', metadata: { service: 'postmill', addon: 'storage' } },
+        { id: 'sub_1', status: 'active', metadata: { service: 'postmill' } },
       ],
     });
 
@@ -1032,8 +1032,8 @@ describe('discounts, add-ons, charges', () => {
   it('upsertAddon refuses while the base subscription is scheduled to cancel', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
-        { id: 'sub_base', status: 'active', cancel_at_period_end: true, cancel_at: 1_900_000_000, metadata: {}, items: { data: [{ id: 'si_base', price: { recurring: { interval: 'month' } } }] } },
-        { id: 'a1', status: 'active', metadata: { addon: 'storage' }, items: { data: [{ id: 'si_a1', quantity: 2 }] } },
+        { id: 'sub_base', status: 'active', cancel_at_period_end: true, cancel_at: 1_900_000_000, metadata: { service: 'postmill' }, items: { data: [{ id: 'si_base', price: { recurring: { interval: 'month' } } }] } },
+        { id: 'a1', status: 'active', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ id: 'si_a1', quantity: 2 }] } },
       ],
     });
     const storage = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
