@@ -8688,5 +8688,9 @@
   "track_settings_for": "Cài đặt rãnh: {{name}}",
   "transition_duration_ms": "Thời lượng (ms)",
   "voiceover_generated_but_no_room": "Đã tạo lời thuyết minh nhưng không còn chỗ trên dòng thời gian — tệp nằm trong thư viện phương tiện của bạn",
-  "voiceover_relocated_no_room_at_playhead": "Không còn chỗ tại đầu phát — lời thuyết minh đã được đặt ở vị trí vừa khít"
+  "voiceover_relocated_no_room_at_playhead": "Không còn chỗ tại đầu phát — lời thuyết minh đã được đặt ở vị trí vừa khít",
+  "failed_to_invite_member": "Không thể mời thành viên",
+  "failed_to_save_description": "Không thể lưu mô tả",
+  "failed_to_add_tag": "Không thể thêm thẻ",
+  "failed_to_remove_tag": "Không thể xóa thẻ"
 }

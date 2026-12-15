@@ -8694,5 +8694,9 @@
   "track_settings_for": "Configurações da faixa: {{name}}",
   "transition_duration_ms": "Duração (ms)",
   "voiceover_generated_but_no_room": "Locução gerada, mas não há espaço na linha do tempo — o arquivo está na sua biblioteca de mídia",
-  "voiceover_relocated_no_room_at_playhead": "Sem espaço no indicador de reprodução — a locução foi posicionada onde cabe"
+  "voiceover_relocated_no_room_at_playhead": "Sem espaço no indicador de reprodução — a locução foi posicionada onde cabe",
+  "failed_to_invite_member": "Não foi possível convidar o membro",
+  "failed_to_save_description": "Não foi possível salvar a descrição",
+  "failed_to_add_tag": "Não foi possível adicionar a tag",
+  "failed_to_remove_tag": "Não foi possível remover a tag"
 }

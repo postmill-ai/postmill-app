@@ -9016,5 +9016,9 @@
   "track_settings_for": "إعدادات المسار: {{name}}",
   "transition_duration_ms": "المدة (ms)",
   "voiceover_generated_but_no_room": "تم إنشاء التعليق الصوتي، لكن لا توجد مساحة على الخط الزمني — الملف في مكتبة الوسائط",
-  "voiceover_relocated_no_room_at_playhead": "لا توجد مساحة عند مؤشر التشغيل — وُضِع التعليق الصوتي حيث يتسع"
+  "voiceover_relocated_no_room_at_playhead": "لا توجد مساحة عند مؤشر التشغيل — وُضِع التعليق الصوتي حيث يتسع",
+  "failed_to_invite_member": "تعذّر دعوة العضو",
+  "failed_to_save_description": "تعذّر حفظ الوصف",
+  "failed_to_add_tag": "تعذّر إضافة الوسم",
+  "failed_to_remove_tag": "تعذّر إزالة الوسم"
 }

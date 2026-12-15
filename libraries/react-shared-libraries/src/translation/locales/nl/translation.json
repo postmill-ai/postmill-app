@@ -8688,5 +8688,9 @@
   "track_settings_for": "Trackinstellingen: {{name}}",
   "transition_duration_ms": "Duur (ms)",
   "voiceover_generated_but_no_room": "Voice-over gegenereerd, maar er is geen ruimte op de tijdlijn — het bestand staat in je mediabibliotheek",
-  "voiceover_relocated_no_room_at_playhead": "Geen ruimte bij de afspeelkop — de voice-over is geplaatst waar hij past"
+  "voiceover_relocated_no_room_at_playhead": "Geen ruimte bij de afspeelkop — de voice-over is geplaatst waar hij past",
+  "failed_to_invite_member": "Lid uitnodigen mislukt",
+  "failed_to_save_description": "Beschrijving opslaan mislukt",
+  "failed_to_add_tag": "Tag toevoegen mislukt",
+  "failed_to_remove_tag": "Tag verwijderen mislukt"
 }

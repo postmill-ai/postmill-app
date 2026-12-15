@@ -8688,5 +8688,9 @@
   "track_settings_for": "Pengaturan trek: {{name}}",
   "transition_duration_ms": "Durasi (ms)",
   "voiceover_generated_but_no_room": "Sulih suara dibuat, tetapi tidak ada ruang di timeline — file ada di pustaka media Anda",
-  "voiceover_relocated_no_room_at_playhead": "Tidak ada ruang di kepala pemutaran — sulih suara ditempatkan di tempat yang muat"
+  "voiceover_relocated_no_room_at_playhead": "Tidak ada ruang di kepala pemutaran — sulih suara ditempatkan di tempat yang muat",
+  "failed_to_invite_member": "Gagal mengundang anggota",
+  "failed_to_save_description": "Gagal menyimpan deskripsi",
+  "failed_to_add_tag": "Gagal menambahkan tag",
+  "failed_to_remove_tag": "Gagal menghapus tag"
 }

@@ -8852,5 +8852,9 @@
   "track_settings_for": "Настройки дорожки: {{name}}",
   "transition_duration_ms": "Длительность (мс)",
   "voiceover_generated_but_no_room": "Закадровый голос создан, но на таймлайне нет места — файл находится в медиатеке",
-  "voiceover_relocated_no_room_at_playhead": "Нет места у курсора воспроизведения — закадровый голос размещён там, где поместился"
+  "voiceover_relocated_no_room_at_playhead": "Нет места у курсора воспроизведения — закадровый голос размещён там, где поместился",
+  "failed_to_invite_member": "Не удалось пригласить участника",
+  "failed_to_save_description": "Не удалось сохранить описание",
+  "failed_to_add_tag": "Не удалось добавить тег",
+  "failed_to_remove_tag": "Не удалось удалить тег"
 }

@@ -8688,5 +8688,9 @@
   "track_settings_for": "Kanal ayarları: {{name}}",
   "transition_duration_ms": "Süre (ms)",
   "voiceover_generated_but_no_room": "Seslendirme oluşturuldu ancak zaman çizelgesinde yer yok — dosya medya kitaplığınızda",
-  "voiceover_relocated_no_room_at_playhead": "Oynatma başlığında yer yok — seslendirme sığdığı bir yere yerleştirildi"
+  "voiceover_relocated_no_room_at_playhead": "Oynatma başlığında yer yok — seslendirme sığdığı bir yere yerleştirildi",
+  "failed_to_invite_member": "Üye davet edilemedi",
+  "failed_to_save_description": "Açıklama kaydedilemedi",
+  "failed_to_add_tag": "Etiket eklenemedi",
+  "failed_to_remove_tag": "Etiket kaldırılamadı"
 }

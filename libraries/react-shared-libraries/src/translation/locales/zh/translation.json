@@ -8688,5 +8688,9 @@
   "track_settings_for": "轨道设置：{{name}}",
   "transition_duration_ms": "时长（ms）",
   "voiceover_generated_but_no_room": "旁白已生成，但时间轴上没有空间 — 文件在您的媒体库中",
-  "voiceover_relocated_no_room_at_playhead": "播放头处没有空间 — 旁白已放置在可容纳的位置"
+  "voiceover_relocated_no_room_at_playhead": "播放头处没有空间 — 旁白已放置在可容纳的位置",
+  "failed_to_invite_member": "无法邀请成员",
+  "failed_to_save_description": "无法保存描述",
+  "failed_to_add_tag": "无法添加标签",
+  "failed_to_remove_tag": "无法移除标签"
 }

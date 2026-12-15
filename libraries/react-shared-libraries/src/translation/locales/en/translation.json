@@ -8688,5 +8688,9 @@
   "track_settings_for": "Track settings: {{name}}",
   "transition_duration_ms": "Duration (ms)",
   "voiceover_generated_but_no_room": "Voiceover generated, but there is no room on the timeline — the file is in your media library",
-  "voiceover_relocated_no_room_at_playhead": "No room at the playhead — the voiceover was placed where it fits"
+  "voiceover_relocated_no_room_at_playhead": "No room at the playhead — the voiceover was placed where it fits",
+  "failed_to_invite_member": "Failed to send invitation",
+  "failed_to_save_description": "Failed to save description",
+  "failed_to_add_tag": "Failed to add tag",
+  "failed_to_remove_tag": "Failed to remove tag"
 }

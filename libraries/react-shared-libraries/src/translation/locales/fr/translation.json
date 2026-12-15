@@ -8694,5 +8694,9 @@
   "track_settings_for": "Paramètres de la piste : {{name}}",
   "transition_duration_ms": "Durée (ms)",
   "voiceover_generated_but_no_room": "Voix off générée, mais pas de place sur la timeline — le fichier est dans votre médiathèque",
-  "voiceover_relocated_no_room_at_playhead": "Pas de place à la tête de lecture — la voix off a été placée là où elle tient"
+  "voiceover_relocated_no_room_at_playhead": "Pas de place à la tête de lecture — la voix off a été placée là où elle tient",
+  "failed_to_invite_member": "Impossible d'inviter le membre",
+  "failed_to_save_description": "Impossible d'enregistrer la description",
+  "failed_to_add_tag": "Impossible d'ajouter l'étiquette",
+  "failed_to_remove_tag": "Impossible de retirer l'étiquette"
 }

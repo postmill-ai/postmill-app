@@ -8694,5 +8694,9 @@
   "track_settings_for": "Impostazioni traccia: {{name}}",
   "transition_duration_ms": "Durata (ms)",
   "voiceover_generated_but_no_room": "Voce fuori campo generata, ma non c’è spazio sulla timeline — il file è nella tua libreria multimediale",
-  "voiceover_relocated_no_room_at_playhead": "Nessuno spazio nel punto di riproduzione — la voce fuori campo è stata posizionata dove c’è spazio"
+  "voiceover_relocated_no_room_at_playhead": "Nessuno spazio nel punto di riproduzione — la voce fuori campo è stata posizionata dove c’è spazio",
+  "failed_to_invite_member": "Impossibile invitare il membro",
+  "failed_to_save_description": "Impossibile salvare la descrizione",
+  "failed_to_add_tag": "Impossibile aggiungere il tag",
+  "failed_to_remove_tag": "Impossibile rimuovere il tag"
 }

@@ -8860,5 +8860,9 @@
   "track_settings_for": "Ustawienia ścieżki: {{name}}",
   "transition_duration_ms": "Czas trwania (ms)",
   "voiceover_generated_but_no_room": "Wygenerowano lektora, ale nie ma miejsca na osi czasu — plik jest w bibliotece multimediów",
-  "voiceover_relocated_no_room_at_playhead": "Brak miejsca w pozycji odtwarzania — lektor został umieszczony tam, gdzie się mieści"
+  "voiceover_relocated_no_room_at_playhead": "Brak miejsca w pozycji odtwarzania — lektor został umieszczony tam, gdzie się mieści",
+  "failed_to_invite_member": "Nie udało się zaprosić członka",
+  "failed_to_save_description": "Nie udało się zapisać opisu",
+  "failed_to_add_tag": "Nie udało się dodać tagu",
+  "failed_to_remove_tag": "Nie udało się usunąć tagu"
 }

@@ -8688,5 +8688,9 @@
   "track_settings_for": "트랙 설정: {{name}}",
   "transition_duration_ms": "길이(ms)",
   "voiceover_generated_but_no_room": "내레이션을 생성했지만 타임라인에 공간이 없습니다 — 파일은 미디어 라이브러리에 있습니다",
-  "voiceover_relocated_no_room_at_playhead": "재생 헤드 위치에 공간이 없어 내레이션을 들어갈 수 있는 곳에 배치했습니다"
+  "voiceover_relocated_no_room_at_playhead": "재생 헤드 위치에 공간이 없어 내레이션을 들어갈 수 있는 곳에 배치했습니다",
+  "failed_to_invite_member": "멤버를 초대하지 못했습니다",
+  "failed_to_save_description": "설명을 저장하지 못했습니다",
+  "failed_to_add_tag": "태그를 추가하지 못했습니다",
+  "failed_to_remove_tag": "태그를 제거하지 못했습니다"
 }

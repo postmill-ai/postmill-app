@@ -8694,5 +8694,9 @@
   "track_settings_for": "Ajustes de la pista: {{name}}",
   "transition_duration_ms": "Duración (ms)",
   "voiceover_generated_but_no_room": "Voz en off generada, pero no hay espacio en la línea de tiempo — el archivo está en tu biblioteca multimedia",
-  "voiceover_relocated_no_room_at_playhead": "No hay espacio en el cabezal de reproducción — la voz en off se colocó donde cabe"
+  "voiceover_relocated_no_room_at_playhead": "No hay espacio en el cabezal de reproducción — la voz en off se colocó donde cabe",
+  "failed_to_invite_member": "No se pudo invitar al miembro",
+  "failed_to_save_description": "No se pudo guardar la descripción",
+  "failed_to_add_tag": "No se pudo añadir la etiqueta",
+  "failed_to_remove_tag": "No se pudo quitar la etiqueta"
 }

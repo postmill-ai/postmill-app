@@ -8688,5 +8688,9 @@
   "track_settings_for": "Spureinstellungen: {{name}}",
   "transition_duration_ms": "Dauer (ms)",
   "voiceover_generated_but_no_room": "Voiceover erzeugt, aber auf der Zeitleiste ist kein Platz — die Datei ist in deiner Medienbibliothek",
-  "voiceover_relocated_no_room_at_playhead": "Kein Platz am Abspielkopf — das Voiceover wurde dort platziert, wo es passt"
+  "voiceover_relocated_no_room_at_playhead": "Kein Platz am Abspielkopf — das Voiceover wurde dort platziert, wo es passt",
+  "failed_to_invite_member": "Einladung des Mitglieds fehlgeschlagen",
+  "failed_to_save_description": "Beschreibung konnte nicht gespeichert werden",
+  "failed_to_add_tag": "Tag konnte nicht hinzugefügt werden",
+  "failed_to_remove_tag": "Tag konnte nicht entfernt werden"
 }

@@ -8688,5 +8688,9 @@
   "track_settings_for": "トラック設定: {{name}}",
   "transition_duration_ms": "長さ（ms）",
   "voiceover_generated_but_no_room": "ナレーションを生成しましたが、タイムラインに空きがありません — ファイルはメディアライブラリにあります",
-  "voiceover_relocated_no_room_at_playhead": "再生ヘッド位置に空きがないため、ナレーションは収まる位置に配置されました"
+  "voiceover_relocated_no_room_at_playhead": "再生ヘッド位置に空きがないため、ナレーションは収まる位置に配置されました",
+  "failed_to_invite_member": "メンバーを招待できませんでした",
+  "failed_to_save_description": "説明を保存できませんでした",
+  "failed_to_add_tag": "タグを追加できませんでした",
+  "failed_to_remove_tag": "タグを削除できませんでした"
 }
