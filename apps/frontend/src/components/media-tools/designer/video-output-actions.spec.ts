@@ -6,6 +6,9 @@ import {
   sourceTimeForClipTime,
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
+import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
+import { captionWordStates } from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
+import { applyTextReveal, textRevealProgress } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
 
 const videoStore = (patch: Partial<VideoClip> = {}) => {
   const store = createDesignerStore();
@@ -53,6 +56,16 @@ const freezeAndFindParts = (store: ReturnType<typeof createDesignerStore>, track
   const [before, first, hold, resumed, after] = clipsOf(store);
   expect(hold).toMatchObject({ startMs: 6500, endMs: 8500, speed: 0 });
   return { before, first, hold, resumed, after };
+};
+
+const timedStore = (trackType: 'text' | 'caption') => {
+  const store = createDesignerStore();
+  store.getState().setMode('video');
+  store.getState().addTrack(0, trackType);
+  const output = store.getState().doc.outputs[0] as VideoOutput;
+  const trackId = output.tracks.find((track) => track.type === trackType)!.id;
+  store.getState().addClip(0, trackId, { id: 'source', startMs: 0, endMs: 4000 });
+  return { store, trackId };
 };
 
 describe('video output actions', () => {
@@ -217,6 +230,229 @@ describe('video output actions', () => {
     expect(hold.x).toBeCloseTo(47.5);
     expect(hold.y).toBeCloseTo(95);
     expect(hold.motionPath).toBeUndefined();
+  });
+
+  it('splits timed properties at both Freeze Frame boundaries', () => {
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      fadeInMs: 300,
+      fadeOutMs: 400,
+      transitionIn: { type: 'fade', durationMs: 300 },
+      transitionOut: { type: 'dissolve', durationMs: 400 },
+      keyframes: [
+        { tMs: 0, props: { x: 0, opacity: 0 } },
+        { tMs: 2000, props: { x: 200, opacity: 1 } },
+        { tMs: 4000, props: { x: 400, opacity: 0.5 } },
+      ],
+      motionPath: {
+        points: [
+          { x: 0, y: 0, tMs: 0 },
+          { x: 100, y: 200, tMs: 4000 },
+        ],
+      },
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const [first, hold, resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(first.keyframes?.map((frame) => frame.tMs)).toEqual([0, 1500]);
+    expect(resumed.keyframes?.map((frame) => frame.tMs)).toEqual([0, 500]);
+    expect(first.keyframes?.[1].props).toMatchObject({ x: 150, opacity: 0.75 });
+    expect(resumed.keyframes?.[0].props).toMatchObject({ x: 350, opacity: 0.625 });
+    expect(first.motionPath?.points.map((point) => point.tMs)).toEqual([0, 1500]);
+    expect(resumed.motionPath).toMatchObject({
+      timeOffsetMs: 3500,
+      startDx: 87.5,
+      startDy: 175,
+    });
+    expect(resumed.motionPath?.points.map((point) => point.tMs)).toEqual([3500, 4000]);
+    expect(first).toMatchObject({ fadeInMs: 300, transitionIn: { type: 'fade' } });
+    expect(first.fadeOutMs).toBeUndefined();
+    expect(first.transitionOut).toBeUndefined();
+    expect(resumed).toMatchObject({ fadeOutMs: 400, transitionOut: { type: 'dissolve' } });
+    expect(resumed.fadeInMs).toBeUndefined();
+    expect(resumed.transitionIn).toBeUndefined();
+    expect(hold.keyframes).toBeUndefined();
+    expect(hold.motionPath).toBeUndefined();
+
+    for (const timeMs of [0, 500, 1000, 1499]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(first, timeMs);
+      expect(actual.x).toBeCloseTo(expected.x);
+      expect(actual.opacity).toBeCloseTo(expected.opacity);
+    }
+    for (const timeMs of [3500, 3750, 4000]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 3500);
+      expect(actual.x).toBeCloseTo(expected.x);
+      expect(actual.opacity).toBeCloseTo(expected.opacity);
+    }
+  });
+
+  it('keeps manual boundary frames from overriding preset entrance, loop and exit props', () => {
+    const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
+    const preset = (
+      name: string,
+      category: 'entrance' | 'emphasis' | 'exit',
+      loop = false
+    ) => ({ name, category, ...(loop ? { loop: true } : {}), base });
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      volume: 0.5,
+      fadeInMs: 300,
+      fadeOutMs: 400,
+      keyframes: [
+        { tMs: 0, props: { x: 40 } },
+        { tMs: 3000, props: { x: 200 } },
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: preset('Fade In', 'entrance') },
+        { tMs: 600, props: { opacity: 1 }, ease: 'easeOut', animationPreset: preset('Fade In', 'entrance') },
+        { tMs: 0, props: { width: 640, height: 360 }, ease: 'easeInOut', animationPreset: preset('Pulse', 'emphasis', true) },
+        { tMs: 300, props: { width: 691.2, height: 388.8 }, ease: 'easeInOut', animationPreset: preset('Pulse', 'emphasis', true) },
+        { tMs: 600, props: { width: 640, height: 360 }, ease: 'easeInOut', animationPreset: preset('Pulse', 'emphasis', true) },
+        { tMs: 3500, props: { opacity: 1 }, ease: 'easeIn', animationPreset: preset('Fade Out', 'exit') },
+        { tMs: 4000, props: { opacity: 0 }, ease: 'easeIn', animationPreset: preset('Fade Out', 'exit') },
+      ],
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(400);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const [first, , resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    // A boundary frame carries only the props its own group animates.
+    expect(first.keyframes?.every((frame) => frame.props.volume === undefined)).toBe(true);
+    expect(resumed.keyframes?.every((frame) => frame.props.volume === undefined)).toBe(true);
+    expect(first.keyframes?.some((frame) => frame.animationPreset?.category === 'exit')).toBe(false);
+
+    for (const timeMs of [0, 100, 200, 300, 399]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(first, timeMs);
+      expect(actual.x).toBeCloseTo(expected.x, 6);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+      expect(actual.width).toBeCloseTo(expected.width, 6);
+    }
+    for (const timeMs of [2400, 2500, 3000, 3500, 3900]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2400);
+      expect(actual.x).toBeCloseTo(expected.x, 6);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+      expect(actual.width).toBeCloseTo(expected.width, 6);
+    }
+  });
+
+  it('does not re-stretch an eased entrance across the freeze cut', () => {
+    const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: { name: 'Fade In', category: 'entrance', base } },
+        { tMs: 400, props: { opacity: 1 }, ease: 'easeOut', animationPreset: { name: 'Fade In', category: 'entrance', base } },
+      ],
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(200);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const [first, , resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    for (const timeMs of [0, 50, 100, 150, 199]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(first, timeMs);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
+    // The entrance finished long before the hold ended, so it must not replay.
+    expect(resumed.keyframes).toBeUndefined();
+    expect(interpolateClipWithMotionPath(resumed, 0).opacity).toBeCloseTo(
+      interpolateClipWithMotionPath(original, 2200).opacity,
+      6
+    );
+  });
+
+  it('splits an entrance that is still running at the resume point', () => {
+    const base = { x: 10, y: 20, width: 640, height: 360, rotation: 0, fontSize: 16 };
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: { name: 'Fade In', category: 'entrance', base } },
+        { tMs: 3000, props: { opacity: 1 }, ease: 'easeOut', animationPreset: { name: 'Fade In', category: 'entrance', base } },
+      ],
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const resumed = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[2];
+    expect(resumed.keyframes?.length).toBeGreaterThan(0);
+    for (const timeMs of [2500, 2750, 3000, 3500]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 2500);
+      expect(actual.opacity).toBeCloseTo(expected.opacity, 6);
+    }
+  });
+
+  it('splits eased manual segments without changing their curve', () => {
+    const original: VideoClip = {
+      id: 'source', startMs: 0, endMs: 4000, trimInMs: 250,
+      src: 'https://example.com/video.mp4', x: 10, y: 20, width: 640, height: 360,
+      keyframes: [
+        { tMs: 0, props: { x: 0 }, ease: 'easeInOut' },
+        { tMs: 2000, props: { x: 200 }, ease: 'easeInOut' },
+        { tMs: 4000, props: { x: 400 }, ease: 'easeInOut' },
+      ],
+    };
+    const { store, trackId } = videoStore(original);
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const [first, , resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    // easeInOut changes curvature at its midpoint; the helper keeps each half exact.
+    expect(first.keyframes?.some((frame) => frame.tMs === 1000)).toBe(true);
+    for (let timeMs = 0; timeMs < 1500; timeMs += 50) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(first, timeMs);
+      expect(actual.x).toBeCloseTo(expected.x, 6);
+    }
+    for (const timeMs of [3500, 3750, 4000]) {
+      const expected = interpolateClipWithMotionPath(original, timeMs);
+      const actual = interpolateClipWithMotionPath(resumed, timeMs - 3500);
+      expect(actual.x).toBeCloseTo(expected.x, 6);
+    }
+  });
+
+  it('keeps the outgoing fade and transition on the first part when a hold consumes the tail', () => {
+    const { store, trackId } = videoStore({
+      fadeOutMs: 400,
+      transitionOut: { type: 'dissolve', durationMs: 400 },
+    });
+    store.getState().addClip(0, trackId, {
+      id: 'next', startMs: 4000, endMs: 5000, trimInMs: 0,
+      src: 'https://example.com/next.mp4', x: 10, y: 20, width: 640, height: 360,
+      transitionIn: { type: 'dissolve', durationMs: 400 },
+    });
+    store.getState().setPlayhead(3000);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const [first, hold] = output.tracks[0].clips;
+    expect(first.fadeOutMs).toBe(400);
+    expect(first.transitionOut).toEqual({ type: 'dissolve', durationMs: 400 });
+    expect(hold).toMatchObject({
+      startMs: 3000,
+      endMs: 4000,
+      speed: 0,
+      fadeOutMs: undefined,
+      transitionOut: undefined,
+    });
+    expect(findTransitionWindows(output.tracks[0])).toEqual([]);
   });
 
   it('splits the resumed curve at the resume point instead of the initial cut', () => {
@@ -390,5 +626,77 @@ describe('video output actions', () => {
     output = store.getState().doc.outputs[0] as VideoOutput;
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(frozenHistoryLength);
+  });
+
+  it('holds a text reveal at the cut and resumes it on the continuation', () => {
+    const { store, trackId } = timedStore('text');
+    const text = '0123456789';
+    const textReveal = { mode: 'chars' as const, durationMs: 4000 };
+    store.getState().updateClip(0, trackId, 'source', { text, textReveal });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+    const [first, hold, resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.type === 'text')!.clips;
+    expect(first).toMatchObject({ startMs: 0, endMs: 1500 });
+    expect(hold).toMatchObject({ startMs: 1500, endMs: 3500, speed: 0 });
+    expect(resumed).toMatchObject({ startMs: 3500, endMs: 4000 });
+
+    for (const ms of [0, 100, 500, 1499]) {
+      expect(applyTextReveal(text, first.textReveal, ms, 1500)).toBe(
+        applyTextReveal(text, textReveal, ms, 4000)
+      );
+    }
+
+    // A speed-0 hold samples timed text at 0 + wordsOffsetMs, so the reveal
+    // stays exactly at the cut's progress for the whole hold.
+    const cutProgress = textRevealProgress(textReveal, 1500, 4000);
+    expect(hold.textReveal?.offsetMs).toBe(1500);
+    expect(textRevealProgress(hold.textReveal!, 0, hold.endMs - hold.startMs)).toBe(cutProgress);
+    expect(resumed.textReveal?.offsetMs).toBe(3500);
+    for (const ms of [0, 100, 250, 499]) {
+      expect(applyTextReveal(text, resumed.textReveal, ms, 500)).toBe(
+        applyTextReveal(text, textReveal, 3500 + ms, 4000)
+      );
+    }
+  });
+
+  it('holds caption states at the cut and resumes their timing', () => {
+    const { store, trackId } = timedStore('caption');
+    const style = { preset: 'karaoke' as const };
+    const words = [
+      { word: 'before', startMs: 0, endMs: 600 },
+      { word: 'at-cut', startMs: 1200, endMs: 1900 },
+      { word: 'after', startMs: 2800, endMs: 3400 },
+    ];
+    store.getState().updateClip(0, trackId, 'source', {
+      text: 'before at-cut after',
+      words,
+      captionStyle: style,
+    });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+    const [first, hold, resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.type === 'caption')!.clips;
+
+    // Words stay identical (the line never reflows); the elapsed time rides
+    // the clip-local offset, and the hold samples it at 0 + offset like the
+    // renderers do.
+    expect(first.words).toEqual(words);
+    expect(first.wordsOffsetMs).toBeUndefined();
+    expect(hold.words).toEqual(words);
+    expect(hold.wordsOffsetMs).toBe(1500);
+    expect(resumed.words).toEqual(words);
+    expect(resumed.wordsOffsetMs).toBe(3500);
+
+    expect(captionWordStates(hold.words!, hold.wordsOffsetMs!, style)).toEqual(
+      captionWordStates(words, 1500, style)
+    );
+    for (const ms of [0, 250, 499]) {
+      expect(captionWordStates(resumed.words!, ms + resumed.wordsOffsetMs!, style)).toEqual(
+        captionWordStates(words, 3500 + ms, style)
+      );
+    }
   });
 });

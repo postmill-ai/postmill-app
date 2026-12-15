@@ -202,6 +202,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      and injected frame renderer share that evaluator. Exits are timed relative to the clip
      end; zoom presets scale width/height from the clip base and motion presets offset x/y/rotation.
      All visual track types share the same keyframe evaluator, while reveal stays text-only.
+     Collaboration clip Y maps write, synchronize and read every optional clip field: scalars as
+     values and structured fields (`fillGradient`, `textStroke`, `motionPath`, `textReveal` including
+     `offsetMs`, `captionStyle`, beats, motion blur, QR, smart filters, text extrusion, voiceover,
+     crop and focal point) as JSON. Older shared clips without a key rebuild without it.
    - Copy/Paste Animation writes only the existing keyframe, KAN-16 `motionPath`, and text-reveal
      channels through `designer-doc/animation-clipboard.ts`; there is no separate renderer or preset
      model. Pasted keyframe/reveal/path times are normalized from source to target duration. Position
@@ -290,6 +294,25 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      so it resumes at `cutOffsetMs % cycleMs` instead of restarting. Both
      halves keep the clip's stored `keyframes` array shape — an empty array
      stays an empty array — so a split does not change the document.
+     Timed text follows `designer-doc/timed-text-split`, the same rule Freeze
+     Frame uses: a text reveal carries its elapsed `offsetMs` into the second
+     half (clamped to the reveal window), and an implicit whole-clip reveal
+     window is pinned to the ORIGINAL duration on both halves. Caption words
+     stay IDENTICAL on both halves — a caption draws every word and only
+     restyles the active one, so re-timing them would reflow the line at the
+     cut and put `text` out of step with `words`. The elapsed time rides the
+     clip-local `wordsOffsetMs`, which both renderers add when sampling the
+     clip and which never propagates to a linked variant.
+   - **Freeze Frame holds timed text too.** Ctrl+F splits a clip into first /
+     frozen hold / resumed segments. The hold carries no fades or transitions,
+     and it keeps the timed-text part from the cut (`splitTimedText`), including
+     `wordsOffsetMs`. Because its `speed` is 0 both renderers sample the hold at
+     `0 + wordsOffsetMs`, so the text reveal stays at the cut's progress and
+     caption words keep the states they showed at the cut for the whole hold —
+     the hold never shows the clip's first word. The resumed segment receives
+     the Split contract at `resumeOffsetMs` (reveal `offsetMs` and
+     `wordsOffsetMs`), so playback continues where the original would have been
+     after the hold rather than replaying.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per

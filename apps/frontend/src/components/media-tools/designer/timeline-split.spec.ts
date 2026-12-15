@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { VideoOutput } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
-import { canSplitClipAt } from './timeline-split';
+import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { textRevealProgress } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
+import { canSplitClipAt, splitClipAnimation } from './timeline-split';
 
 const output = (locked = false): VideoOutput => ({
   id: 'out',
@@ -31,5 +33,21 @@ describe('canSplitClipAt', () => {
     expect(canSplitClipAt(output(), 'track', 'missing', 500)).toBe(false);
     expect(canSplitClipAt(output(true), 'track', 'clip', 500)).toBe(false);
     expect(canSplitClipAt(undefined, 'track', 'clip', 500)).toBe(false);
+  });
+});
+
+describe('splitClipAnimation timed text', () => {
+  it('keeps a re-split continuation reveal offset within the schema limit', () => {
+    const clip = {
+      id: 'clip',
+      startMs: 0,
+      endMs: MAX_VIDEO_DURATION_MS,
+      textReveal: { mode: 'chars' as const, durationMs: 2000, offsetMs: 800 },
+    };
+    const { second } = splitClipAnimation(clip, MAX_VIDEO_DURATION_MS - 100);
+
+    expect(second.textReveal!.offsetMs!).toBeLessThanOrEqual(MAX_VIDEO_DURATION_MS);
+    // Progress is 1 past the window, so clamping does not change playback.
+    expect(textRevealProgress(second.textReveal!, 0, 100)).toBe(1);
   });
 });
