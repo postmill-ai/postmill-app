@@ -250,6 +250,25 @@ describe('CollaborationGateway socket auth', () => {
     expect(orgs.getOrgsByUserId).not.toHaveBeenCalled();
   });
 
+  it('closes with a retryable code when the user lookup fails', async () => {
+    users.getUserById.mockRejectedValue(new Error('connection pool timeout'));
+
+    const { socket, closed } = connect({ token: 'valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 1011 });
+  });
+
+  it('closes with a retryable code when the design lookup fails', async () => {
+    mockDesignMembers();
+    designs.getDesign.mockRejectedValue(new Error('database restart'));
+
+    const { socket, closed } = connect({ token: 'valid-token' });
+    socket.on('error', (): void => {});
+
+    await expect(closed).resolves.toMatchObject({ code: 1011 });
+  });
+
   it("does not join an org room when the member's membership is disabled", async () => {
     users.getUserById.mockResolvedValue(makeUser());
     orgs.getOrgsByUserId.mockResolvedValue([

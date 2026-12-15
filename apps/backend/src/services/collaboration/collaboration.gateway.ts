@@ -180,7 +180,10 @@ export class CollaborationGateway {
         .catch(() => {
           stopBuffering();
           discardBuffer();
-          socket.close(4002, 'Invalid token');
+          // A lookup can fail transiently (connection pool timeout, database
+          // restart). That is not a credential refusal: close with a retryable
+          // code so the client backs off instead of disabling collaboration.
+          socket.close(1011, 'Collaboration temporarily unavailable');
         });
     });
   }
