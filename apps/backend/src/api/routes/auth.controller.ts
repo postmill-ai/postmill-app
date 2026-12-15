@@ -222,7 +222,11 @@ export class AuthController {
       });
     } catch (e: any) {
       Logger.error('Login failed', e instanceof Error ? e.message : String(e), AuthController.name);
-      response.status(400).send('Invalid credentials');
+      response.status(400).send(
+        e?.message === 'User is not activated'
+          ? 'User is not activated'
+          : 'Invalid credentials'
+      );
     }
   }
 
@@ -283,7 +287,10 @@ export class AuthController {
       datafast_visitor_id
     );
     if (!activate) {
-      return response.status(200).json({ can: false });
+      return response.status(200).json({
+        can: false,
+        reason: activate === null ? 'invalid' : 'already_activated',
+      });
     }
 
     response.cookie('auth', activate, {
