@@ -144,9 +144,14 @@ const completeBatch = (names: string[]) => ({
   ],
 });
 
-const renderUploader = () => {
-  const onUploadSuccess = vi.fn();
-  const onFileUploadSuccess = vi.fn();
+const renderUploader = (
+  overrides: {
+    onUploadSuccess?: (...args: any[]) => void;
+    onFileUploadSuccess?: (...args: any[]) => void;
+  } = {}
+) => {
+  const onUploadSuccess = vi.fn(overrides.onUploadSuccess);
+  const onFileUploadSuccess = vi.fn(overrides.onFileUploadSuccess);
   const onEnd = vi.fn();
   renderHook(() =>
     useUppyUploader({
@@ -372,5 +377,98 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     ]);
     expect(h.toast).not.toHaveBeenCalled();
     expect(h.locked).toBe(false);
+  });
+
+  it('keeps sibling rows and unlocks when another save request rejects', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'a.png') return Promise.reject(new Error('network down'));
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-b.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: a.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('names every refused file and confirms nothing when the whole batch is refused', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve(refusal(402, { message: 'Storage cap reached' }));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('warns after the host per-file success callbacks so the refused file stays visible', async () => {
+    const events: string[] = [];
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'refused.png') {
+          return Promise.resolve(refusal(402, { message: 'Storage cap reached' }));
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    h.toast.mockImplementation((message: string) => {
+      events.push(`toast:${message}`);
+    });
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader({
+      onFileUploadSuccess: (file: any) => {
+        events.push(`file:${file.name}`);
+      },
+    });
+    await act(async () => {});
+
+    addFiles(uppy, ['refused.png', 'saved.png']);
+    await runBatch(uppy, ['refused.png', 'saved.png']);
+
+    expect(events).toEqual([
+      'file:saved.png',
+      'toast:Saved 1 of 2 files. Could not save: refused.png',
+    ]);
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
   });
 });

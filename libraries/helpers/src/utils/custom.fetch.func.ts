@@ -26,6 +26,12 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
+  /**
+   * Cross-cutting hook for handled responses (auth redirects, billing and
+   * trial dialogs). Its boolean return value is legacy: a handled refusal is
+   * still a response and must settle for the caller. Returning `false` must
+   * never strand an awaited request.
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -70,15 +76,14 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
-    }
+    // `afterRequest` is the session/billing chokepoint. Run it for its side
+    // effects, then always hand the response back: withholding it as a
+    // forever-pending promise strands callers that have a `finally`/lock to
+    // release (for example an accepted 402 "move to billing" prompt). Callers
+    // must check `response.ok` before treating the body as a result.
+    await params?.afterRequest?.(url, options, fetchRequest);
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    return fetchRequest;
   };
 };
 

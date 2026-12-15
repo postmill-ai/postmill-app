@@ -485,8 +485,10 @@ export function useUppyUploader(props: {
         // media row without `id`/`path` to the composer — previews read
         // `path` and the post payload requires both, so the post is rejected
         // until the user removes it. Keep only rows that actually persisted
-        // and name the refused files in a warning.
-        const saveResults = await Promise.all(
+        // and name the refused files in a warning. A rejected request is
+        // settled per artifact too, so one network failure cannot discard
+        // the rows its siblings already persisted.
+        const settledResults = await Promise.allSettled(
           toSave.map(async ({ name, path, originalName, order }) => {
             const response = await fetchRef.current('/files/save-media', {
               method: 'POST',
@@ -512,6 +514,14 @@ export function useUppyUploader(props: {
           })
         );
 
+        // Settle every save independently: a rejected request for one file
+        // must not discard rows the server already persisted for the others.
+        const saveResults = settledResults.map((result, index) =>
+          result.status === 'fulfilled'
+            ? result.value
+            : { name: toSave[index].name, order: toSave[index].order, file: null }
+        );
+
         const savedRows = saveResults
           .flatMap((result) =>
             result.file ? [{ file: result.file, order: result.order }] : []
@@ -526,41 +536,46 @@ export function useUppyUploader(props: {
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
-        // Warn before invoking host callbacks so a throwing callback cannot
-        // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
-          toastRef.current.show(
-            toSave.length > 1
-              ? tRef.current(
-                  'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
-                  {
-                    saved: savedRows.length,
-                    total: toSave.length,
-                    files: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                )
-              : tRef.current(
-                  'upload_save_failed',
-                  'Could not save the uploaded media "{{file}}".',
-                  {
-                    file: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                ),
-            'warning'
-          );
-        }
-
-        // Never confirm an empty batch: the host treats the callbacks as proof
-        // that at least one result reached Files.
-        if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+        try {
+          // Never confirm an empty batch: the host treats the callbacks as
+          // proof that at least one result reached Files.
+          if (savedRows.length > 0) {
+            for (const savedFile of savedRows) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(savedRows);
           }
-          callbacksRef.current.onUploadSuccess(savedRows);
+        } finally {
+          // Warn after the host's per-file callbacks (and inside `finally`, so
+          // a throwing callback cannot suppress it): hosts toast a success per
+          // delivered row and the shared toaster keeps a single text slot, so
+          // warning first would be overwritten and the refused file would
+          // never be named.
+          if (refusedNames.length > 0) {
+            const refused = refusedNames.join(', ');
+            toastRef.current.show(
+              toSave.length > 1
+                ? tRef.current(
+                    'upload_save_partial',
+                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                    {
+                      saved: savedRows.length,
+                      total: toSave.length,
+                      files: refused,
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media "{{file}}".',
+                    {
+                      file: refused,
+                      interpolation: { escapeValue: false },
+                    }
+                  ),
+              'warning'
+            );
+          }
         }
         return;
       }
