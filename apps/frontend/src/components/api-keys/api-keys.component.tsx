@@ -85,7 +85,9 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newKeyName.trim(),
-          expiresAt: newKeyExpiry || undefined,
+          // datetime-local has no timezone; send the user's selected local
+          // instant so the server doesn't interpret it in its own timezone.
+          expiresAt: newKeyExpiry ? dayjs(newKeyExpiry).toISOString() : undefined,
         }),
       });
       if (!response.ok) {
