@@ -10,6 +10,7 @@ function stripQueryStringAndFragment(value: string): string {
 function normalizePathSegments(
   rawPath: string,
   allowTrailingSlash: boolean,
+  resolveDotSegments: boolean,
 ): { segments: string[]; trailingSlash: boolean } | null {
   if (rawPath.startsWith('//')) {
     return null;
@@ -36,12 +37,28 @@ function normalizePathSegments(
     }
     if (
       !decoded ||
-      decoded === '.' ||
-      decoded === '..' ||
       decoded.includes('/') ||
       decoded.includes('\\') ||
       decoded.includes('\0')
     ) {
+      return null;
+    }
+    if (resolveDotSegments) {
+      // Stored rows can be persisted with literal or percent-encoded dot
+      // segments (for example `/2026/01/15/./export.png`). Resolve them the
+      // same way URL/storage adapters do, but refuse a `..` that would climb
+      // above the path root so a row can never alias an unrelated object.
+      if (decoded === '.') {
+        continue;
+      }
+      if (decoded === '..') {
+        if (segments.length === 0) {
+          return null;
+        }
+        segments.pop();
+        continue;
+      }
+    } else if (decoded === '.' || decoded === '..') {
       return null;
     }
     segments.push(encodeURIComponent(decoded));
@@ -50,20 +67,11 @@ function normalizePathSegments(
   return { segments, trailingSlash };
 }
 
-/**
- * Derive the canonical storage-object identity used by the storage adapters
- * from a client-supplied path or public URL: strip query/fragment, decode
- * percent-encoded path segments once, reject traversal/ambiguous segment
- * shapes, and re-encode each segment with the same encoding the platform
- * storage URLs use.
- *
- * Prefixes use the same normalization with a trailing slash allowed.
- */
-export function canonicalizeStorageObjectPath(
+function canonicalizeStorageObjectPathInternal(
   rawPath: string,
-  options: { allowTrailingSlash?: boolean } = {},
+  allowTrailingSlash: boolean,
+  resolveDotSegments: boolean,
 ): string | null {
-  const allowTrailingSlash = options.allowTrailingSlash ?? false;
   if (!rawPath || rawPath !== rawPath.trim()) {
     return null;
   }
@@ -101,7 +109,11 @@ export function canonicalizeStorageObjectPath(
       return null;
     }
 
-    const normalized = normalizePathSegments(rawPathname, allowTrailingSlash);
+    const normalized = normalizePathSegments(
+      rawPathname,
+      allowTrailingSlash,
+      resolveDotSegments,
+    );
     if (!normalized) {
       return null;
     }
@@ -114,7 +126,11 @@ export function canonicalizeStorageObjectPath(
   }
 
   const leadingSlash = stripped.startsWith('/');
-  const normalized = normalizePathSegments(stripped, allowTrailingSlash);
+  const normalized = normalizePathSegments(
+    stripped,
+    allowTrailingSlash,
+    resolveDotSegments,
+  );
   if (!normalized) {
     return null;
   }
@@ -126,6 +142,39 @@ export function canonicalizeStorageObjectPath(
   }`;
 }
 
+/**
+ * Derive the canonical storage-object identity used by the storage adapters
+ * from a client-supplied path or public URL: strip query/fragment, decode
+ * percent-encoded path segments once, reject traversal/ambiguous segment
+ * shapes, and re-encode each segment with the same encoding the platform
+ * storage URLs use.
+ *
+ * Prefixes use the same normalization with a trailing slash allowed.
+ */
+export function canonicalizeStorageObjectPath(
+  rawPath: string,
+  options: { allowTrailingSlash?: boolean } = {},
+): string | null {
+  return canonicalizeStorageObjectPathInternal(
+    rawPath,
+    options.allowTrailingSlash ?? false,
+    false,
+  );
+}
+
+/**
+ * Canonicalize a path already stored on a File row. Unlike a client request,
+ * a stored row may contain safe dot segments persisted verbatim by an earlier
+ * save-media call; resolve them so the reference guard still recognizes the
+ * same storage object. Encoded slashes, invalid encoding, and dot segments
+ * that escape the path root are still refused.
+ */
+export function canonicalizeStoredStorageObjectPath(
+  rawPath: string,
+): string | null {
+  return canonicalizeStorageObjectPathInternal(rawPath, false, true);
+}
+
 export interface StorageObjectIdentityOptions {
   /**
    * True when the resolved storage adapter maps a URL or path to its last
@@ -135,6 +184,24 @@ export interface StorageObjectIdentityOptions {
    * extra-segment path.
    */
   flatKey?: boolean;
+  /**
+   * Resolve safe dot segments while canonicalizing (for stored row paths).
+   */
+  resolveDotSegments?: boolean;
+  /**
+   * Include every path suffix as a key identity. Stored rows use this so a
+   * cleanup request under any configured provider prefix can match the
+   * adapter-relative key even when the stored URL uses another prefix shape.
+   */
+  includeAllSuffixes?: boolean;
+}
+
+function storagePathname(canonicalPath: string): string {
+  return HTTP_URL.test(canonicalPath)
+    ? canonicalPath
+        .slice(canonicalPath.indexOf('://') + 3)
+        .replace(/^[^/]*/, '')
+    : canonicalPath;
 }
 
 /**
@@ -152,18 +219,19 @@ export function storageObjectIdentityKeys(
   options: StorageObjectIdentityOptions = {},
 ): Set<string> {
   const identities = new Set<string>();
-  const canonicalPath = canonicalizeStorageObjectPath(rawPath);
+  const canonicalPath = options.resolveDotSegments
+    ? canonicalizeStoredStorageObjectPath(rawPath)
+    : canonicalizeStorageObjectPath(rawPath);
   if (!canonicalPath) {
     return identities;
   }
 
   identities.add(`path:${canonicalPath}`);
 
+  const pathname = storagePathname(canonicalPath);
+  const segments = pathname.split('/').filter(Boolean);
+
   if (options.flatKey) {
-    const pathname = HTTP_URL.test(canonicalPath)
-      ? canonicalPath.slice(canonicalPath.indexOf('://') + 3).replace(/^[^/]*/, '')
-      : canonicalPath;
-    const segments = pathname.split('/').filter(Boolean);
     const basename = segments[segments.length - 1];
     if (basename) {
       identities.add(`flat:${basename}`);
@@ -185,9 +253,6 @@ export function storageObjectIdentityKeys(
   // Also relate an alias whose prefix is not org-scoped to the canonical
   // org-scoped form by stripping the owning org segment from the pathname.
   if (orgId) {
-    const pathname = HTTP_URL.test(canonicalPath)
-      ? canonicalPath.slice(canonicalPath.indexOf('://') + 3).replace(/^[^/]*/, '')
-      : canonicalPath;
     const marker = `/${encodeURIComponent(orgId)}/`;
     const markerIndex = pathname.indexOf(marker);
     if (markerIndex !== -1) {
@@ -198,5 +263,58 @@ export function storageObjectIdentityKeys(
     }
   }
 
+  if (options.includeAllSuffixes) {
+    for (let index = 0; index < segments.length; index += 1) {
+      identities.add(`key:${segments.slice(index).join('/')}`);
+    }
+  }
+
   return identities;
+}
+
+export function unresolvedStorageIdentityKey(orgId: string): string {
+  return `unresolved:${orgId}`;
+}
+
+/**
+ * Identity keys persisted on each File row for its path/thumbnail. Computed
+ * from the stored strings at write time (and backfilled for existing rows) so
+ * the refusal-cleanup reference guard is a bounded indexed lookup instead of a
+ * scan over every File row.
+ */
+export function storedStorageIdentityKeys(
+  orgId: string,
+  rawPath: string | null | undefined,
+): string[] {
+  if (!rawPath) {
+    return [];
+  }
+  const keys = storageObjectIdentityKeys(rawPath, [], orgId, {
+    flatKey: true,
+    resolveDotSegments: true,
+    includeAllSuffixes: true,
+  });
+  if (keys.size === 0) {
+    // Conservatively fail closed: a stored path that cannot be canonicalized
+    // (for example an encoded slash) may still alias a storage object, so any
+    // cleanup in this org must treat the unresolved row as a potential
+    // reference instead of deleting its bytes.
+    return [unresolvedStorageIdentityKey(orgId)];
+  }
+  return [...keys];
+}
+
+export function storedFileStorageIdentityKeys(
+  orgId: string,
+  path: string | null | undefined,
+  thumbnail?: string | null,
+): string[] {
+  const keys = new Set<string>();
+  for (const candidate of [path, thumbnail]) {
+    if (!candidate) continue;
+    for (const key of storedStorageIdentityKeys(orgId, candidate)) {
+      keys.add(key);
+    }
+  }
+  return [...keys];
 }

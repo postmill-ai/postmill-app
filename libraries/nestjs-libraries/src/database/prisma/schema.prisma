@@ -221,6 +221,7 @@ model File {
   name               String
   originalName       String?
   path               String
+  storageIdentityKeys String[]           @default([])
   organizationId     String
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -249,6 +250,9 @@ model File {
   @@index([organizationId])
   @@index([type])
   @@index([folderId])
+  @@index([path])
+  @@index([thumbnail])
+  @@index([storageIdentityKeys], type: Gin)
   @@index([organizationId, lastUsedAt])
   @@index([organizationId, usageCount])
 }

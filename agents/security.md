@@ -576,6 +576,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `<tenantId>/`. Adapter confinement is the backstop when a caller passes a permissive prefix list.
 - Delete paths come from the caller's `File` row (`getFileById(org, id)`), so adoption is the only
   way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
+- A refused `/files/save-media` must not leave untracked bytes or delete bytes any `File` row still
+  owns (any org, live or trashed, path or thumbnail). Cleanup checks persisted canonical storage
+  identities (`File.storageIdentityKeys`, GIN-indexed, backfilled and maintained on writes) plus
+  raw path/thumbnail equality in one bounded query, and fails closed on uncanonicalizable rows
+  (org-scoped unresolved marker) rather than paging the whole `File` table.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 

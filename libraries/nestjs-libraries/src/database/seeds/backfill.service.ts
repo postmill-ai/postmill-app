@@ -8,6 +8,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { stat } from 'node:fs/promises';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 
 function deriveFingerprint(data: (string | null | undefined)[]): string {
   const hash = createHash('sha1');
@@ -82,6 +83,11 @@ export class BackfillService {
     await this._runStep(
       'agent design preview visibility',
       (tx) => this.backfillAgentDesignPreviews(tx),
+      true,
+    );
+    await this._runStep(
+      'file storage identity keys',
+      (tx) => this.backfillFileStorageIdentityKeys(tx),
       true,
     );
     await this._runStep(
@@ -671,6 +677,44 @@ export class BackfillService {
           data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
         });
       }
+    }
+  }
+
+  /**
+   * Persist canonical storage-object identity keys for every existing File row
+   * (path + thumbnail) so refused save-media cleanup can use the bounded,
+   * indexed reference lookup. New rows are populated by FileRepository.
+   * Processes empty arrays only; a canonicalization failure writes an
+   * org-scoped unresolved marker so cleanup fails closed for that org.
+   */
+  private async backfillFileStorageIdentityKeys(tx: Prisma.TransactionClient) {
+    const BATCH_SIZE = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await tx.file.findMany({
+        where: {
+          storageIdentityKeys: { isEmpty: true },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: { id: true, organizationId: true, path: true, thumbnail: true },
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        await tx.file.update({
+          where: { id: row.id },
+          data: {
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              row.organizationId,
+              row.path,
+              row.thumbnail,
+            ),
+          },
+        });
+      }
+      if (rows.length < BATCH_SIZE) break;
+      cursor = rows[rows.length - 1].id;
     }
   }
 

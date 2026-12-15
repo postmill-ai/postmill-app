@@ -39,6 +39,10 @@ type Tx = {
     updateMany: ReturnType<typeof vi.fn>;
   };
   migrationLedger: { create: ReturnType<typeof vi.fn> };
+  file: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+  };
   $queryRaw: ReturnType<typeof vi.fn>;
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
@@ -85,6 +89,10 @@ const makeTx = (): Tx => ({
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
   migrationLedger: { create: vi.fn().mockResolvedValue({}) },
+  file: {
+    findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn().mockResolvedValue({}),
+  },
   $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
   integration: { findMany: vi.fn().mockResolvedValue([]) },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
@@ -715,5 +723,52 @@ describe('BackfillService — agent design preview visibility', () => {
 
     await expect(runStep(tx)).resolves.toBeUndefined();
     expect(tx.file.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BackfillService — file storage identity keys', () => {
+  it('persists canonical identities for stored rows with safe dot segments', async () => {
+    const tx = makeTx();
+    tx.file.findMany.mockResolvedValue([
+      {
+        id: 'file-1',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/2026/01/15/./export.png',
+        thumbnail: 'https://app.example.com/uploads/org-1/thumb.png?v=2',
+      },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.file.update).toHaveBeenCalledWith({
+      where: { id: 'file-1' },
+      data: {
+        storageIdentityKeys: expect.arrayContaining([
+          'path:https://app.example.com/uploads/org-1/2026/01/15/export.png',
+          'flat:export.png',
+          'key:2026/01/15/export.png',
+          'flat:thumb.png',
+        ]),
+      },
+    });
+  });
+
+  it('writes an org-scoped unresolved marker for an uncanonicalizable stored path', async () => {
+    const tx = makeTx();
+    tx.file.findMany.mockResolvedValue([
+      {
+        id: 'file-bad',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/bad%ZZ.png',
+        thumbnail: null,
+      },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.file.update).toHaveBeenCalledWith({
+      where: { id: 'file-bad' },
+      data: { storageIdentityKeys: ['unresolved:org-1'] },
+    });
   });
 });

@@ -18,6 +18,7 @@ import { Readable } from 'stream';
 import {
   canonicalizeStorageObjectPath,
   storageObjectIdentityKeys,
+  unresolvedStorageIdentityKey,
 } from './storage-object-path';
 
 export interface ImportFromPathResult {
@@ -46,7 +47,10 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
-const TRACKED_PATH_PAGE_SIZE = 500;
+// Legacy lightweight repositories (tests/older deployments) that do not
+// implement the indexed reference lookup get one bounded fallback page. If the
+// page is full we fail closed instead of paging the whole table.
+const TRACKED_PATH_FALLBACK_LIMIT = 500;
 
 const SVG_RASTER_MAX_EDGE = 2048;
 
@@ -885,17 +889,6 @@ export class FileService {
         return false;
       }
 
-      // Check both the raw request path and its canonical identity so a row
-      // persisted with either form keeps its bytes. The lookup is deliberately
-      // path-global: custom storage providers can share a publicUrl, so another
-      // organization's File row may own the same object URL.
-      for (const candidate of new Set([canonicalPath, filePath])) {
-        const tracked = await this._fileRepository.findAnyByPath(candidate);
-        if (tracked) {
-          return false;
-        }
-      }
-
       // Resolve the folder adapter before the reference guard so cleanup
       // compares the actual object identity that adapter would remove.
       // Org-mounted S3-family/R2 adapters delete by flat basename, while
@@ -924,67 +917,95 @@ export class FileService {
         flatKey: adapterUsesFlatObjectKey(adapter, configId),
       };
 
-      // A stored File row can hold a query, fragment, or percent-encoded
-      // variant of the same object URL because save-media persists body.path
-      // verbatim. It can also use another configured public alias for the same
-      // adapter object (for example the frontend upload URL versus the direct
-      // public/CDN URL). A separate thumbnail object is also owned by its File
-      // row. Match path and thumbnail across every live and trashed row in
-      // every organization by storage-object identity so cleanup never deletes
-      // bytes a row still owns.
       const requestIdentities = storageObjectIdentityKeys(
         canonicalPath,
         canonicalPrefixes,
         orgId,
         identityOptions
       );
-      const sharesRequestObject = (candidate: string) => {
-        const candidateIdentities = storageObjectIdentityKeys(
-          candidate,
-          canonicalPrefixes,
-          orgId,
-          identityOptions
-        );
-        for (const identity of candidateIdentities) {
-          if (requestIdentities.has(identity)) {
-            return true;
+      const identityKeys = [
+        ...new Set([
+          ...requestIdentities,
+          // Fail closed when a stored row for this org could not be
+          // canonicalized (unresolvedStorageIdentityKey).
+          unresolvedStorageIdentityKey(orgId),
+        ]),
+      ];
+      // Check both the raw request path and its canonical identity so a row
+      // persisted with either form keeps its bytes. The lookup is deliberately
+      // path-global: custom storage providers can share a publicUrl, so another
+      // organization's File row may own the same object URL.
+      const rawPaths = [...new Set([canonicalPath, filePath])];
+
+      const repository = this._fileRepository as unknown as {
+        findStorageReference?: FileRepository['findStorageReference'];
+        findAnyByPath?: (candidate: string) => Promise<{ id: string } | null>;
+        findStoragePaths?: (
+          limit: number,
+          cursor?: string
+        ) => Promise<
+          Array<{ id: string; path: string; thumbnail?: string | null }>
+        >;
+      };
+      if (typeof repository.findStorageReference === 'function') {
+        const tracked = await repository.findStorageReference({
+          identityKeys,
+          rawPaths,
+        });
+        if (tracked) {
+          return false;
+        }
+      } else {
+        // Compatibility for lightweight repositories that only expose the
+        // older exact/paged methods. Exact raw/canonical checks first, then a
+        // single bounded page of stored rows canonicalized (including safe dot
+        // segments); a full page fails closed rather than paginating the table.
+        if (typeof repository.findAnyByPath === 'function') {
+          for (const candidate of rawPaths) {
+            const tracked = await repository.findAnyByPath(candidate);
+            if (tracked) {
+              return false;
+            }
           }
         }
-        return false;
-      };
-
-      const findStoragePaths = (
-        this._fileRepository as Partial<FileRepository>
-      ).findStoragePaths;
-      if (typeof findStoragePaths === 'function') {
-        let cursor: string | undefined;
-        for (;;) {
-          const rows = await findStoragePaths.call(
-            this._fileRepository,
-            TRACKED_PATH_PAGE_SIZE,
-            cursor
+        if (typeof repository.findStoragePaths === 'function') {
+          const rows = await repository.findStoragePaths(
+            TRACKED_PATH_FALLBACK_LIMIT,
+            undefined
           );
           if (!Array.isArray(rows)) {
             throw new Error('Could not read tracked storage paths');
           }
-          if (rows.length === 0) {
-            break;
+          for (const row of rows) {
+            for (const candidate of [row.path, row.thumbnail]) {
+              if (typeof candidate !== 'string' || !candidate) continue;
+              const candidateIdentities = storageObjectIdentityKeys(
+                candidate,
+                canonicalPrefixes,
+                orgId,
+                {
+                  ...identityOptions,
+                  resolveDotSegments: true,
+                  includeAllSuffixes: true,
+                }
+              );
+              if (candidateIdentities.size === 0) {
+                // A stored path that cannot be canonicalized may still alias
+                // the storage object; keep it rather than risk deleting bytes
+                // a File row owns.
+                return false;
+              }
+              for (const identity of candidateIdentities) {
+                if (requestIdentities.has(identity)) {
+                  return false;
+                }
+              }
+            }
           }
-          if (
-            rows.some((row) =>
-              [row.path, row.thumbnail].some(
-                (candidate) =>
-                  typeof candidate === 'string' &&
-                  sharesRequestObject(candidate)
-              )
-            )
-          ) {
+          if (rows.length >= TRACKED_PATH_FALLBACK_LIMIT) {
+            // Cannot establish that no later row references this object.
             return false;
           }
-          if (rows.length < TRACKED_PATH_PAGE_SIZE) {
-            break;
-          }
-          cursor = rows[rows.length - 1].id;
         }
       }
 

@@ -123,48 +123,129 @@ describe('FileRepository — findAnyByPath', () => {
   });
 });
 
-describe('FileRepository — findStoragePaths', () => {
-  it('pages every stored path and thumbnail across organizations, live and trashed', async () => {
+describe('FileRepository — findStorageReference', () => {
+  it('queries only the bounded indexed identity/raw candidates across organizations, live and trashed', async () => {
     const { repo, model } = makeRepo();
-    model.file.findMany.mockResolvedValue([
-      {
-        id: 'file-1',
-        path: '/uploads/org-1/clip.mp4?v=2',
-        thumbnail: '/uploads/org-1/thumb.png',
-      },
-    ]);
+    model.file.findFirst.mockResolvedValue({ id: 'trashed-file' });
 
     await expect(
-      repo.findStoragePaths(500, 'file-0'),
-    ).resolves.toEqual([
-      {
-        id: 'file-1',
-        path: '/uploads/org-1/clip.mp4?v=2',
-        thumbnail: '/uploads/org-1/thumb.png',
-      },
-    ]);
-    expect(model.file.findMany).toHaveBeenCalledWith({
+      repo.findStorageReference({
+        identityKeys: ['path:https://cdn.example.com/uploads/x.png', 'flat:x.png'],
+        rawPaths: ['https://cdn.example.com/uploads/x.png'],
+      }),
+    ).resolves.toEqual({ id: 'trashed-file' });
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
-        id: { gt: 'file-0' },
+        OR: [
+          {
+            storageIdentityKeys: {
+              hasSome: [
+                'path:https://cdn.example.com/uploads/x.png',
+                'flat:x.png',
+              ],
+            },
+          },
+          { path: { in: ['https://cdn.example.com/uploads/x.png'] } },
+          { thumbnail: { in: ['https://cdn.example.com/uploads/x.png'] } },
+        ],
       },
-      orderBy: { id: 'asc' },
-      take: 500,
-      select: { id: true, path: true, thumbnail: true },
+      select: { id: true },
     });
   });
 
-  it('starts from the beginning when no cursor is supplied', async () => {
+  it('returns null without querying when there are no candidate identities', async () => {
     const { repo, model } = makeRepo();
-    model.file.findMany.mockResolvedValue([]);
 
-    await repo.findStoragePaths(500);
+    await expect(
+      repo.findStorageReference({ identityKeys: [], rawPaths: [] }),
+    ).resolves.toBeNull();
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+});
 
-    expect(model.file.findMany).toHaveBeenCalledWith({
-      where: {},
-      orderBy: { id: 'asc' },
-      take: 500,
-      select: { id: true, path: true, thumbnail: true },
+describe('FileRepository — storage identity keys maintenance', () => {
+  it('persists canonical path identities on saveFile', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'export.png',
+      'https://app.example.com/uploads/org-1/2026/01/15/./export.png?v=2',
+      'export.png',
+      undefined,
+      1000,
+    );
+
+    const keys = model.file.create.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(expect.arrayContaining([
+      'path:https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      'flat:export.png',
+      'key:2026/01/15/export.png',
+    ]));
+  });
+
+  it('persists path identities on saveGeneratedMedia', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-2' });
+
+    await repo.saveGeneratedMedia('org-1', {
+      name: 'generated.png',
+      path: 'https://cdn.example.com/generated.png',
+      type: 'image',
     });
+
+    expect(model.file.create.mock.calls[0][0].data.storageIdentityKeys)
+      .toEqual(expect.arrayContaining(['flat:generated.png']));
+  });
+
+  it('refreshes combined path and thumbnail identities when saving media information', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveMediaInformation('org-1', {
+      id: 'file-1',
+      alt: '',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+      thumbnailTimestamp: 2,
+    } as any);
+
+    const keys = model.file.update.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(expect.arrayContaining([
+      'flat:clip.mp4',
+      'flat:thumb.png',
+      'key:org-1/clip.mp4',
+      'key:org-1/thumb.png',
+    ]));
+  });
+
+  it('refreshes path identities while preserving thumbnail identities on move', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+
+    await repo.moveFileWithPath(
+      'org-1',
+      'file-1',
+      'folder-2',
+      'https://cdn.example.com/org-1/moved.mp4',
+    );
+
+    const data = model.file.update.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      folderId: 'folder-2',
+      path: 'https://cdn.example.com/org-1/moved.mp4',
+    });
+    expect(data.storageIdentityKeys).toEqual(expect.arrayContaining([
+      'flat:moved.mp4',
+      'flat:thumb.png',
+    ]));
   });
 });
 
