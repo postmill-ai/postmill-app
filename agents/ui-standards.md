@@ -206,7 +206,7 @@ openModal({
 
 ## Feedback
 
-- **Toasts**: `useToaster().show(text, 'success' | 'warning')` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`.
+- **Toasts**: `useToaster().show(text, 'success' | 'warning', href?, hrefLabel?, sticky?)` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. Pass `sticky = true` when the result's only other trace is a passive list row (for example media saved after its owning view closed); sticky toasts stay visible with an explicit dismiss button until dismissed.
 - **Tooltips**: one global `react-tooltip` instance (`components/layout/top.tip.tsx`, `<Tooltip id="tooltip"/>`). Attach with attributes on the element: `data-tooltip-id="tooltip"` + `data-tooltip-content="..."`. Do not mount additional `Tooltip` instances.
 
 ## State conventions per context

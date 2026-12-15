@@ -3222,6 +3222,7 @@
   "try_different_keyword": "Try a different keyword or one of these popular searches.",
   "upload_target_removed": "The post this upload belonged to was removed, so the attachment was not added to another post.",
   "upload_failed": "Upload failed",
+  "upload_finished_after_view_closed": "The upload finished after you left the page. Saved to Files: {{files}}",
   "uploaded_n_files": "Uploaded {{count}} file",
   "uploading_ellipsis": "Uploading…",
   "uploading_to_all_files": "Uploading to All Files",

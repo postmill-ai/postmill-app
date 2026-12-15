@@ -9,6 +9,19 @@ const ToastControls = () => {
     <>
       <button onClick={() => toast.show('First message')}>Show first</button>
       <button onClick={() => toast.show('Second message', 'warning')}>Show second</button>
+      <button
+        onClick={() =>
+          toast.show(
+            'Saved to Files',
+            'success',
+            '/files?highlight=file-1',
+            'Open in Files',
+            true
+          )
+        }
+      >
+        Show sticky
+      </button>
     </>
   );
 };
@@ -50,5 +63,33 @@ describe('Toaster dismissal timing', () => {
     expect(vi.getTimerCount()).toBe(1);
     unmount();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a sticky toast until it is dismissed', () => {
+    renderToaster();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show sticky' }));
+    act(() => vi.advanceTimersByTime(10000));
+
+    expect(screen.getByText('Saved to Files')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open in Files' })).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText('Saved to Files')).toBeNull();
+  });
+
+  it('shows a queued transient toast after a sticky notice is dismissed', () => {
+    renderToaster();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show sticky' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show first' }));
+    expect(screen.getByText('Saved to Files')).toBeTruthy();
+    expect(screen.queryByText('First message')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.getByText('First message')).toBeTruthy();
+    act(() => vi.advanceTimersByTime(4300));
+    expect(screen.queryByText('First message')).toBeNull();
   });
 });

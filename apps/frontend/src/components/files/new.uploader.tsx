@@ -276,6 +276,98 @@ export function useUppyUploader(props: {
     };
   }, []);
 
+  const showTransloaditSaveRefusal = (
+    savedCount: number,
+    total: number,
+    refusedNames: string[],
+    sticky = false
+  ) => {
+    if (refusedNames.length === 0) return;
+    const refused = refusedNames.join(', ');
+    const message =
+      total > 1
+        ? tRef.current(
+            'upload_save_partial',
+            'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+            {
+              saved: savedCount,
+              total,
+              files: refused,
+              interpolation: { escapeValue: false },
+            }
+          )
+        : tRef.current(
+            'upload_save_failed',
+            'Could not save the uploaded media "{{file}}".',
+            {
+              file: refused,
+              interpolation: { escapeValue: false },
+            }
+          );
+    if (sticky) {
+      toastRef.current.show(message, 'warning', undefined, undefined, true);
+    } else {
+      toastRef.current.show(message, 'warning');
+    }
+  };
+
+  // A Transloadit save can outlive the composer/media picker that started it:
+  // the save requests already reached the backend, so the resulting File rows
+  // are durable even if the owning view unmounted while they were in flight.
+  // The unmounted host cannot reveal them, so keep a sticky global notice
+  // naming the saved files and linking straight to the library row they can
+  // open in Files.
+  const notifySavedMediaAfterViewClosed = (
+    savedRows: any[],
+    refusedNames: string[],
+    total: number
+  ) => {
+    const names = savedRows
+      .map((file) => file?.originalName || file?.name)
+      .filter(
+        (name): name is string =>
+          typeof name === 'string' && name.trim().length > 0
+      );
+    const shown = names.slice(0, 3);
+    const remaining = names.length - shown.length;
+    const namedFiles = shown.length
+      ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
+      : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: savedRows.length,
+        });
+    const firstId = savedRows.find(
+      (file) => typeof file?.id === 'string' && file.id.length > 0
+    )?.id;
+    const href = firstId
+      ? `/files?highlight=${encodeURIComponent(firstId)}`
+      : '/files';
+    const savedMessage = tRef.current(
+      'upload_finished_after_view_closed',
+      'The upload finished after you left the page. Saved to Files: {{files}}',
+      { files: namedFiles, interpolation: { escapeValue: false } }
+    );
+    const message =
+      refusedNames.length > 0
+        ? `${savedMessage} ${tRef.current(
+            'upload_save_partial',
+            'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+            {
+              saved: savedRows.length,
+              total,
+              files: refusedNames.join(', '),
+              interpolation: { escapeValue: false },
+            }
+          )}`
+        : savedMessage;
+    toastRef.current.show(
+      message,
+      refusedNames.length > 0 ? 'warning' : 'success',
+      href,
+      tRef.current('open_in_files', 'Open in Files'),
+      true
+    );
+  };
+
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
   useEffect(() => {
@@ -522,37 +614,33 @@ export function useUppyUploader(props: {
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
 
-        if (disposedRef.current) return;
+        if (disposedRef.current) {
+          if (savedRows.length > 0) {
+            notifySavedMediaAfterViewClosed(
+              savedRows,
+              refusedNames,
+              toSave.length
+            );
+          } else {
+            showTransloaditSaveRefusal(
+              savedRows.length,
+              toSave.length,
+              refusedNames,
+              true
+            );
+          }
+          return;
+        }
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
-          toastRef.current.show(
-            toSave.length > 1
-              ? tRef.current(
-                  'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
-                  {
-                    saved: savedRows.length,
-                    total: toSave.length,
-                    files: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                )
-              : tRef.current(
-                  'upload_save_failed',
-                  'Could not save the uploaded media "{{file}}".',
-                  {
-                    file: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                ),
-            'warning'
-          );
-        }
+        showTransloaditSaveRefusal(
+          savedRows.length,
+          toSave.length,
+          refusedNames
+        );
 
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
