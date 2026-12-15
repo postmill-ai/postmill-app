@@ -43,7 +43,7 @@ import {
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import { canSplitClipAt } from './timeline-split';
+import { canSplitClipAt, splitClipAnimation } from './timeline-split';
 import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -3031,15 +3031,30 @@ export const createDesignerStore = (
             // the points for the source window it plays, re-based to its own
             // start. Both ramped and constant-speed clips split their trim-in
             // through the same forward/reverse source mapping.
-            const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
-            const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
+            const cutOffsetMs = splitPoint - original.startMs;
+            const sourceSplit = splitSourceForClip(original, cutOffsetMs);
+            const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
-              splitPoint - original.startMs,
+              cutOffsetMs,
               original.endMs - original.startMs
             );
+            // Fades and keyframes are clip-relative edges/windows, not timeline
+            // state: dividing them keeps the cut free of a fade dip and stops
+            // the second half replaying the entrance animation. Destructure the
+            // originals out so the spread cannot copy them back onto each half.
+            const {
+              fadeInMs: _fadeInMs,
+              fadeOutMs: _fadeOutMs,
+              keyframes: _keyframes,
+              transitionIn: _transitionIn,
+              transitionOut: _transitionOut,
+              ...baseClip
+            } = original;
+            const animationSplit = splitClipAnimation(original, cutOffsetMs);
             const first: VideoClip = {
-              ...original,
+              ...baseClip,
+              ...animationSplit.first,
               id: genId(),
               endMs: splitPoint,
               // The freeze tail hangs off the clip's end, so it belongs to the
@@ -3052,7 +3067,8 @@ export const createDesignerStore = (
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
             };
             const second: VideoClip = {
-              ...original,
+              ...baseClip,
+              ...animationSplit.second,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
