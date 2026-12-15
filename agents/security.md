@@ -129,8 +129,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - **Never store secrets plaintext.** Encrypt via `EncryptionService`
   (`libraries/nestjs-libraries/src/encryption/encryption.service.ts`) — a thin wrapper
-  over `AuthService.fixedEncryption`/`fixedDecryption`
-  (`libraries/helpers/src/auth/auth.service.ts:100-113`).
+  over `AuthService.fixedEncryption`/`fixedDecryption` in
+  `libraries/helpers/src/auth/auth.service.ts`.
 - Algorithm: AES-256-GCM, random 12-byte IV, stored value prefixed `v2:`
   (`V2_PREFIX`, `auth.service.ts:5-8`). `fixedDecryption` is **GCM-only** (v1.0.0):
   it throws on any non-`v2:` value — the legacy AES-256-CBC read path and the
@@ -187,7 +187,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'` by default). Browser session
+- New tokens carry `exp` with sliding renewal: `AuthService.signJWT` in
+  `libraries/helpers/src/auth/auth.service.ts` sets `expiresIn: '30d'`. Browser session
   JWTs also carry `sid`; `AuthContextResolver` and `getValidSession` reject a missing,
   revoked, expired, or wrong-user `Session` on every HTTP and collaboration resolution.
   Sliding renewal preserves `sid` and extends the session for 30 days when either the
