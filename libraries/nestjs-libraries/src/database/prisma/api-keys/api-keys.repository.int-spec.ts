@@ -85,6 +85,9 @@ describe('ApiKeysRepository (integration)', () => {
           providerName: 'LOCAL',
         },
       });
+      await prisma.userOrganization.create({
+        data: { userId, organizationId },
+      });
 
       const oldKey = await repository.create({
         organizationId,
