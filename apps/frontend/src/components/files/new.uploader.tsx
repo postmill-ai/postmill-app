@@ -189,6 +189,12 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
 export function useUppyUploader(props: {
   // @ts-ignore
   onUploadSuccess: (result: UploadResult) => void;
+  /**
+   * Called when one or more files finish persisting to Files after the owning
+   * view unmounted (for example, save-media was already in flight when the
+   * composer closed). The host can use it to surface a persistent notice.
+   */
+  onLateUpload?: (saved: any[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
@@ -200,6 +206,7 @@ export function useUppyUploader(props: {
 }) {
   const {
     onUploadSuccess,
+    onLateUpload,
     onFileUploadSuccess,
     onFileUploadError,
     allowedFileTypes,
@@ -225,6 +232,7 @@ export function useUppyUploader(props: {
   const folderIdRef = useRef(folderId);
   const callbacksRef = useRef({
     onUploadSuccess,
+    onLateUpload,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -244,6 +252,7 @@ export function useUppyUploader(props: {
   folderIdRef.current = folderId;
   callbacksRef.current = {
     onUploadSuccess,
+    onLateUpload,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -522,7 +531,7 @@ export function useUppyUploader(props: {
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
 
-        if (disposedRef.current) return;
+        const disposed = disposedRef.current;
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
@@ -552,6 +561,16 @@ export function useUppyUploader(props: {
                 ),
             'warning'
           );
+        }
+
+        if (disposed) {
+          // The view is gone, but save-media already persisted rows. Hand
+          // them to the optional late-save hook so the host can surface a
+          // persistent notice instead of silently leaving them in Files.
+          if (savedRows.length > 0) {
+            callbacksRef.current.onLateUpload?.(savedRows);
+          }
+          return;
         }
 
         // Never confirm an empty batch: the host treats the callbacks as proof

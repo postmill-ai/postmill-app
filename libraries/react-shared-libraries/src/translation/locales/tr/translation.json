@@ -4880,6 +4880,8 @@
   "remove_from_post": "Gönderiden kaldır",
   "failed_to_load_templates": "Şablonlar yüklenemedi",
   "upload_in_progress": "Yükleme devam ediyor, lütfen bekleyin ve tekrar deneyin.",
+  "media_saved_to_files_not_attached": "{{count}} dosya Dosyalar'a yüklemeyi tamamladı ancak gönderinize eklenemedi. Bulmak için Dosyalar'ı açın.",
+  "open_files": "Dosyaları Aç",
   "invalid_value": "Geçersiz değer",
   "failed_to_update_plug": "Eklenti güncellenemedi",
   "plug_updated": "Eklenti güncellendi",

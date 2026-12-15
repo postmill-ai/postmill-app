@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Toaster, useToaster } from '@postmill-ai/react/toaster/toaster';
 
+// Toaster reads its dismiss label through useT, which suspends until i18next
+// has loaded catalogs; this timing spec does not need real translations.
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string) => fallback ?? key,
+}));
+
 const ToastControls = () => {
   const toast = useToaster();
   return (

@@ -4885,6 +4885,8 @@
   "remove_from_post": "Rimuovi dal post",
   "failed_to_load_templates": "Impossibile caricare i modelli",
   "upload_in_progress": "Caricamento in corso, attendere e riprovare.",
+  "media_saved_to_files_not_attached": "{{count}} file hanno completato il caricamento in File ma non è stato possibile allegarli al tuo post. Apri File per trovarli.",
+  "open_files": "Apri File",
   "invalid_value": "Valore non valido",
   "failed_to_update_plug": "Impossibile aggiornare il plug",
   "plug_updated": "Plug aggiornato",

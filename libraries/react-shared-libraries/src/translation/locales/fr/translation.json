@@ -4885,6 +4885,8 @@
   "remove_from_post": "Retirer de la publication",
   "failed_to_load_templates": "Échec du chargement des modèles",
   "upload_in_progress": "Téléchargement en cours, veuillez patienter puis réessayer.",
+  "media_saved_to_files_not_attached": "{{count}} fichier(s) ont terminé d’être téléversés dans Fichiers, mais n’ont pas pu être joints à votre publication. Ouvrez Fichiers pour les retrouver.",
+  "open_files": "Ouvrir Fichiers",
   "invalid_value": "Valeur invalide",
   "failed_to_update_plug": "Échec de la mise à jour du plug",
   "plug_updated": "Plug mis à jour",

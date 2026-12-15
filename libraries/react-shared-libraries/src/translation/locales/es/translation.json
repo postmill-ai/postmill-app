@@ -4885,6 +4885,8 @@
   "remove_from_post": "Eliminar de la publicación",
   "failed_to_load_templates": "Error al cargar plantillas",
   "upload_in_progress": "La subida está en curso, espera e inténtalo de nuevo.",
+  "media_saved_to_files_not_attached": "{{count}} archivo(s) terminaron de subirse a Archivos, pero no se pudieron adjuntar a tu publicación. Abre Archivos para encontrarlos.",
+  "open_files": "Abrir Archivos",
   "invalid_value": "Valor no válido",
   "failed_to_update_plug": "Error al actualizar el plug",
   "plug_updated": "Plug actualizado",

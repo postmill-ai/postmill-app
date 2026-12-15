@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -144,20 +144,29 @@ const completeBatch = (names: string[]) => ({
   ],
 });
 
-const renderUploader = () => {
+const renderUploader = (
+  props: { onLateUpload?: (saved: any[]) => void } = {}
+) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
-  renderHook(() =>
+  const view = renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
+      onLateUpload: props.onLateUpload,
       onFileUploadSuccess,
       onStart: vi.fn(),
       onEnd,
       allowedFileTypes: 'image/*',
     })
   );
-  return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
+  return {
+    uppy: h.instances[0],
+    onUploadSuccess,
+    onFileUploadSuccess,
+    onEnd,
+    unmount: view.unmount,
+  };
 };
 
 const addFiles = (uppy: any, names: string[]) => {
@@ -372,5 +381,51 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     ]);
     expect(h.toast).not.toHaveBeenCalled();
     expect(h.locked).toBe(false);
+  });
+
+  // KAN-1810 — the composer can close while /files/save-media is in flight.
+  // The rows are durable, but the unmounted host no longer receives success
+  // callbacks; the late-save hook is the only way to surface them.
+  it('hands files persisted after unmount to onLateUpload instead of host callbacks', async () => {
+    let resolveSave!: (value: any) => void;
+    const pendingSave = new Promise((resolve) => {
+      resolveSave = resolve;
+    });
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') return pendingSave;
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    const onLateUpload = vi.fn();
+    const { uppy, unmount, onUploadSuccess, onFileUploadSuccess } =
+      renderUploader({ onLateUpload });
+    await act(async () => {});
+
+    addFiles(uppy, ['late.png']);
+    let batch!: Promise<unknown>;
+    act(() => {
+      batch = uppy.emit('complete', completeBatch(['late.png']));
+    });
+    await waitFor(() =>
+      expect(h.fetch).toHaveBeenCalledWith(
+        '/files/save-media',
+        expect.anything()
+      )
+    );
+
+    unmount();
+    await act(async () => {
+      resolveSave(
+        response({ ok: true, status: 200, body: savedMedia('late.png') })
+      );
+      await batch;
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateUpload).toHaveBeenCalledTimes(1);
+    expect(onLateUpload).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-late.png', path: '/uploads/late.png' }),
+    ]);
   });
 });

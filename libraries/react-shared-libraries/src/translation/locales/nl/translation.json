@@ -4880,6 +4880,8 @@
   "remove_from_post": "Uit bericht verwijderen",
   "failed_to_load_templates": "Sjablonen laden mislukt",
   "upload_in_progress": "Er wordt nog geüpload. Wacht even en probeer het dan opnieuw.",
+  "media_saved_to_files_not_attached": "{{count}} bestand(en) zijn klaar met uploaden naar Bestanden, maar konden niet aan je bericht worden gekoppeld. Open Bestanden om ze te vinden.",
+  "open_files": "Bestanden openen",
   "invalid_value": "Ongeldige waarde",
   "failed_to_update_plug": "Plug bijwerken mislukt",
   "plug_updated": "Plug bijgewerkt",

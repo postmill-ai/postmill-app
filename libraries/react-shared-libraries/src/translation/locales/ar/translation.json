@@ -4912,6 +4912,8 @@
   "remove_from_post": "إزالة من المنشور",
   "failed_to_load_templates": "فشل تحميل القوالب",
   "upload_in_progress": "الرفع قيد التقدم، يرجى الانتظار ثم المحاولة مرة أخرى.",
+  "media_saved_to_files_not_attached": "تم الانتهاء من رفع {{count}} ملف إلى الملفات ولكن تعذّر إرفاقها بمنشورك. افتح الملفات للعثور عليها.",
+  "open_files": "فتح الملفات",
   "invalid_value": "قيمة غير صالحة",
   "failed_to_update_plug": "فشل تحديث المكون",
   "plug_updated": "تم تحديث المكون",

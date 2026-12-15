@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 type ToasterEvent = {
   text: string;
@@ -10,7 +11,15 @@ type ToasterEvent = {
   /** Optional action link rendered after the text (e.g. "Open settings"). */
   href?: string;
   hrefLabel?: string;
+  /**
+   * A persistent toast stays on screen until the user dismisses it. Use it
+   * when the outcome can arrive after the surface that started the work is
+   * gone (for example, an upload that finishes after the composer closes).
+   */
+  persistent?: boolean;
 };
+
+type ToastMessage = Omit<ToasterEvent, 'persistent'>;
 
 class ToasterEmitter extends EventTarget {
   show(params: ToasterEvent) {
@@ -19,55 +28,38 @@ class ToasterEmitter extends EventTarget {
 }
 
 const toaster = new ToasterEmitter();
-export const Toaster = () => {
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [showToaster, setShowToaster] = useState(false);
-  const [toasterText, setToasterText] = useState('');
-  const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
-    ''
-  );
-  const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
-  const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    const onShow = (event: Event) => {
-      const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel } = params;
-      setToasterText(text);
-      setToasterType(type || 'success');
-      setToasterHref(href);
-      setToasterHrefLabel(hrefLabel);
-      setShowToaster(true);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-      timeoutRef.current = setTimeout(() => {
-        setShowToaster(false);
-        timeoutRef.current = null;
-      }, 4200);
-    };
-    toaster.addEventListener('show', onShow);
-    return () => {
-      toaster.removeEventListener('show', onShow);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-    };
-  }, []);
-  if (!showToaster) {
-    return <></>;
-  }
-  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
-  // fixed toast loses the stacking battle against the settings nav and the
-  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
-  const toast = (
+
+const ToastCard = ({
+  message,
+  persistent,
+  onDismiss,
+  dismissLabel,
+}: {
+  message: ToastMessage;
+  persistent: boolean;
+  onDismiss: () => void;
+  dismissLabel: string;
+}) => {
+  const type = message.type || 'success';
+  // A persistent and a transient card can be mounted together, so the glow
+  // filter needs a slot-specific id to stay valid HTML.
+  const filterId = persistent
+    ? 'filter0_f_376_2968_persistent'
+    : 'filter0_f_376_2968';
+  return (
     <div
+      // A persistent notice outlives the surface that created it, so announce
+      // it assertively; the transient copy stays polite.
+      role={persistent ? 'alert' : 'status'}
+      aria-live={persistent ? 'assertive' : 'polite'}
+      aria-atomic="true"
       className={clsx(
-        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] h-[56px] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
-        toasterType === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : toasterType === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
+        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] relative text-textColor h-[56px] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
+        type === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : type === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
       )}
     >
       <div>
-        {toasterType === 'success' ? (
+        {type === 'success' ? (
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="24"
@@ -95,13 +87,37 @@ export const Toaster = () => {
           </svg>
         )}
       </div>
-      <div className="flex-1 text-textColor">{toasterText}</div>
-      {toasterHref && (
+      <div className="flex-1 text-textColor">{message.text}</div>
+      {message.href && (
         // Plain <a>: the shared library has no next/link dependency, and a
         // toast action navigating away loses nothing by a full load.
-        <a href={toasterHref} className="shrink-0 underline text-textColor">
-          {toasterHrefLabel || toasterHref}
+        <a href={message.href} className="shrink-0 underline text-textColor">
+          {message.hrefLabel || message.href}
         </a>
+      )}
+      {persistent && (
+        <button
+          type="button"
+          aria-label={dismissLabel}
+          onClick={onDismiss}
+          className="shrink-0 rounded-[6px] p-[4px] text-textColor/70 transition-colors hover:bg-boxHover hover:text-textColor"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M4 4l8 8M12 4l-8 8"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
       )}
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -111,18 +127,18 @@ export const Toaster = () => {
         fill="none"
         className="absolute top-0 start-0"
       >
-        <g filter="url(#filter0_f_376_2968)">
+        <g filter={`url(#${filterId})`}>
           <ellipse
             cx="-12"
             cy="28"
             rx="28"
             ry="13"
-            fill={toasterType === 'success' ? '#6CE9A6' : '#FEC84B'}
+            fill={type === 'success' ? '#6CE9A6' : '#FEC84B'}
           />
         </g>
         <defs>
           <filter
-            id="filter0_f_376_2968"
+            id={filterId}
             x="-84"
             y="-29"
             width="144"
@@ -146,6 +162,79 @@ export const Toaster = () => {
       </svg>
     </div>
   );
+};
+
+export const Toaster = () => {
+  const t = useT();
+  // Normal toasts and persistent notices live in separate slots: a later toast
+  // must never replace or time out a notice the ticket requires to stay until
+  // the user dismisses it.
+  const [transient, setTransient] = useState<ToastMessage | null>(null);
+  const [persistent, setPersistent] = useState<ToastMessage | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onShow = (event: Event) => {
+      const { persistent: isPersistent, ...message } = (
+        event as CustomEvent<ToasterEvent>
+      ).detail;
+
+      if (isPersistent) {
+        setPersistent(message);
+        return;
+      }
+
+      setTransient(message);
+      clearHideTimer();
+      hideTimer.current = setTimeout(() => {
+        setTransient(null);
+        hideTimer.current = null;
+      }, 4200);
+    };
+    toaster.addEventListener('show', onShow);
+    return () => {
+      toaster.removeEventListener('show', onShow);
+      clearHideTimer();
+    };
+  }, [clearHideTimer]);
+
+  if (!transient && !persistent) {
+    return <></>;
+  }
+
+  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
+  // fixed toast loses the stacking battle against the settings nav and the
+  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
+  const toast = (
+    <div className="fixed start-[50%] top-[32px] z-[1000] flex w-max max-w-[calc(100vw-32px)] -translate-x-[50%] flex-col items-center gap-[8px]">
+      {persistent && (
+        <ToastCard
+          message={persistent}
+          persistent
+          onDismiss={() => setPersistent(null)}
+          dismissLabel={t('dismiss', 'Dismiss')}
+        />
+      )}
+      {transient && (
+        <ToastCard
+          message={transient}
+          persistent={false}
+          onDismiss={() => {
+            clearHideTimer();
+            setTransient(null);
+          }}
+          dismissLabel={t('dismiss', 'Dismiss')}
+        />
+      )}
+    </div>
+  );
   return typeof document !== 'undefined'
     ? createPortal(toast, document.body)
     : toast;
@@ -160,5 +249,21 @@ export const useToaster = () => {
         hrefLabel,
       });
     }, []),
+    /**
+     * Like `show`, but the toast remains until the user dismisses it. Use it
+     * when the result arrives after the surface that started the work is gone.
+     */
+    showPersistent: useCallback(
+      (text: string, type?: 'success' | 'warning', href?: string, hrefLabel?: string) => {
+        toaster.show({
+          text,
+          type,
+          href,
+          hrefLabel,
+          persistent: true,
+        });
+      },
+      []
+    ),
   };
 };

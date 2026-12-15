@@ -317,6 +317,7 @@ describe('ManageModal sub-modals keep the composer open (KAN-861)', () => {
       settingsRevision: 0,
       hide: false,
       setHide: vi.fn(),
+      setSubmissionPending: vi.fn(),
       repeater: undefined,
       setRepeater: vi.fn(),
       tags: [],

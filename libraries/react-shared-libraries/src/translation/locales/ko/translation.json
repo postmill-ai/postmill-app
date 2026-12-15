@@ -4880,6 +4880,8 @@
   "remove_from_post": "게시물에서 제거",
   "failed_to_load_templates": "템플릿을 불러오지 못했습니다",
   "upload_in_progress": "업로드가 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+  "media_saved_to_files_not_attached": "{{count}}개 파일이 파일로 업로드되었지만 게시물에 첨부하지 못했습니다. 파일을 열어 찾아보세요.",
+  "open_files": "파일 열기",
   "invalid_value": "잘못된 값",
   "failed_to_update_plug": "플러그 업데이트 실패",
   "plug_updated": "플러그 업데이트됨",

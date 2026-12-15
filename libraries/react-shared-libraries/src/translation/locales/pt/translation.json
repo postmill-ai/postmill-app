@@ -4885,6 +4885,8 @@
   "remove_from_post": "Remover da publicação",
   "failed_to_load_templates": "Falha ao carregar modelos",
   "upload_in_progress": "O upload está em andamento, aguarde e tente novamente.",
+  "media_saved_to_files_not_attached": "{{count}} arquivo(s) terminaram de ser enviados para Arquivos, mas não puderam ser anexados à sua publicação. Abra Arquivos para encontrá-los.",
+  "open_files": "Abrir Arquivos",
   "invalid_value": "Valor inválido",
   "failed_to_update_plug": "Falha ao atualizar plug",
   "plug_updated": "Plug atualizado",

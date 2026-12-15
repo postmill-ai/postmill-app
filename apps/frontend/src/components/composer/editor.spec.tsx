@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,16 +8,51 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EditorWrapper, replacePostContents } from './editor';
+
+const h = vi.hoisted(() => {
+  // jsdom in this runner does not expose localStorage; the composer store reads
+  // the timezone from it at module import time.
+  if (typeof globalThis.localStorage === 'undefined') {
+    const values = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+        clear: () => values.clear(),
+      },
+    });
+  }
+  return {
+    deleteDialog: vi.fn(),
+    uploaderOptions: [] as {
+      onUploadSuccess: (result: any[]) => void;
+      onLateUpload?: (result: any[]) => void;
+    }[],
+    toaster: {
+      show: vi.fn(),
+      showPersistent: vi.fn(),
+    },
+    queue: new Set<string>(),
+  };
+});
+
+const deleteDialogMock = h.deleteDialog;
+
+const fakeUppy = {
+  addFile: vi.fn(),
+  getFiles: () => [...h.queue].map((id) => ({ id })),
+  clear: vi.fn(),
+};
+
+import { Editor, EditorWrapper, replacePostContents } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
-const { deleteDialogMock } = vi.hoisted(() => ({
-  deleteDialogMock: vi.fn(),
-}));
-
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
-  deleteDialog: deleteDialogMock,
+  // `vi.mock` factories are hoisted above top-level declarations, so reference
+  // the `vi.hoisted` object directly instead of the `deleteDialogMock` alias.
+  deleteDialog: h.deleteDialog,
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -64,7 +100,13 @@ vi.mock(
   () => ({ useExistingData: () => ({}) })
 );
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
-  useUppyUploader: () => ({ clear: vi.fn(), addFile: vi.fn() }),
+  useUppyUploader: (options: any) => {
+    h.uploaderOptions.push(options);
+    return fakeUppy;
+  },
+}));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => h.toaster,
 }));
 vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
 vi.mock('react-dropzone', () => ({
@@ -91,6 +133,16 @@ vi.mock('@postmill-ai/frontend/components/composer/toolbar-dropdown', () => ({
 vi.mock('@postmill-ai/frontend/components/signature', () => ({
   SignatureBox: () => null,
 }));
+
+const latestUploader = () => h.uploaderOptions[h.uploaderOptions.length - 1];
+
+beforeEach(() => {
+  h.uploaderOptions = [];
+  h.queue = new Set(['batch-a', 'batch-b']);
+  h.toaster.show.mockClear();
+  h.toaster.showPersistent.mockClear();
+  fakeUppy.clear.mockClear();
+});
 
 const dribbble = {
   id: 'dribbble-1',
@@ -463,5 +515,214 @@ describe('replacePostContents', () => {
     expect(result[2].id).not.toBe('post-2');
     expect(result[2].key).not.toBe('post-1-key');
     expect(result[2].key).not.toBe('post-2-key');
+  });
+});
+
+
+const seedUploadDraft = () => {
+  useLaunchStore.getState().reset();
+  useLaunchStore.setState({
+    comments: true,
+    current: 'global',
+    editor: 'normal',
+    global: [
+      {
+        id: 'post-1',
+        key: 'post-1-key',
+        content: '',
+        delay: 0,
+        media: [],
+      },
+    ],
+    integrations: [channel],
+    internal: [],
+    loaded: true,
+    postComment: PostComment.ALL,
+    selectedIntegrations: [{ integration: channel, settings: {} }],
+    submissionPending: false,
+  });
+};
+
+const renderWrapperWithUploadDraft = () => {
+  seedUploadDraft();
+  return render(<EditorWrapper totalPosts={1} value="" />);
+};
+
+const renderStandaloneEditor = (appendImages = vi.fn()) => {
+  const view = render(
+    <Editor
+      comments
+      totalPosts={1}
+      value=""
+      onChange={vi.fn()}
+      appendImages={appendImages}
+      selectedIntegration={[]}
+      dummy={false}
+      chars={{}}
+    />
+  );
+  return { ...view, appendImages };
+};
+
+describe('composer upload completion', () => {
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('attaches a batch that finishes while the composer is still editable', () => {
+    seedUploadDraft();
+    const build = renderStandaloneEditor();
+    build.appendImages.mockReturnValue(undefined);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    latestUploader().onUploadSuccess(uploaded);
+
+    expect(build.appendImages).toHaveBeenCalledWith(uploaded);
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
+  });
+
+  it('keeps a persistent notice when the batch finishes after the composer closes', () => {
+    const { unmount } = renderWrapperWithUploadDraft();
+    const inFlight = latestUploader();
+    expect(inFlight).toBeTruthy();
+
+    unmount();
+    // Closing the composer resets the launch store, so the draft this uploader
+    // owned no longer exists.
+    useLaunchStore.getState().reset();
+
+    const uploaded = [
+      { id: 'media-a', name: 'a.png' },
+      { id: 'media-b', name: 'b.png' },
+    ];
+    // The real uploader suppresses host success callbacks after unmount and
+    // hands the already-persisted rows to the late-save hook instead.
+    inFlight.onLateUpload?.(uploaded);
+
+    expect(useLaunchStore.getState().global).toEqual([]);
+    expect(h.toaster.showPersistent).toHaveBeenCalledWith(
+      expect.stringContaining('2 file(s)'),
+      'warning',
+      '/files',
+      'Open Files'
+    );
+  });
+
+  it('keeps a persistent notice when the batch finishes after the payload was frozen', () => {
+    renderWrapperWithUploadDraft();
+    const inFlight = latestUploader();
+    useLaunchStore.getState().setSubmissionPending(true);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    inFlight.onUploadSuccess(uploaded);
+
+    expect(useLaunchStore.getState().global[0].media).toEqual([]);
+    expect(h.toaster.showPersistent).toHaveBeenCalledWith(
+      expect.stringContaining('could not be attached to your post'),
+      'warning',
+      '/files',
+      'Open Files'
+    );
+  });
+
+  it('keeps a persistent notice when the target row was removed while files were saving', () => {
+    const build = renderStandaloneEditor();
+    build.appendImages.mockReturnValue(false);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    latestUploader().onUploadSuccess(uploaded);
+
+    expect(h.toaster.showPersistent).toHaveBeenCalledTimes(1);
+    expect(h.toaster.show).not.toHaveBeenCalledWith(
+      expect.stringContaining('upload belonged to was removed'),
+      'warning'
+    );
+  });
+
+  it('does not claim a file was saved when the completion carried no saved row', () => {
+    const build = renderStandaloneEditor();
+    build.appendImages.mockReturnValue(false);
+
+    latestUploader().onUploadSuccess([{ message: 'Payment required' }]);
+
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
+    expect(h.toaster.show).toHaveBeenCalledWith(
+      'The post this upload belonged to was removed, so the attachment was not added to another post.',
+      'warning'
+    );
+  });
+
+  it('does not show a saved-to-Files notice for an unsaved batch after submit freezes', () => {
+    renderWrapperWithUploadDraft();
+    const inFlight = latestUploader();
+    useLaunchStore.getState().setSubmissionPending(true);
+
+    inFlight.onUploadSuccess([{ message: 'Payment required' }]);
+
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
+  });
+
+  // KAN-1810 — a reorder keeps the upload bound to the thread item's client
+  // key rather than attaching to whichever row now occupies the old index.
+  it('attaches an in-flight batch to its own row after a thread reorder', () => {
+    seedUploadDraft();
+    useLaunchStore.getState().setGlobalValue([
+      { id: 'post-1', key: 'key-1', content: 'first', delay: 0, media: [] },
+      { id: 'post-2', key: 'key-2', content: 'second', delay: 0, media: [] },
+    ]);
+    render(<EditorWrapper totalPosts={2} value="" />);
+    const inFlight = h.uploaderOptions[0];
+    expect(inFlight).toBeTruthy();
+
+    act(() => {
+      useLaunchStore.getState().changeOrderGlobal(0, 'down');
+    });
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    inFlight.onUploadSuccess(uploaded);
+
+    const rows = useLaunchStore.getState().global;
+    expect(rows[0].media).toEqual([]);
+    expect(rows[1].key).toBe('key-1');
+    expect(rows[1].media).toEqual(uploaded);
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
+  });
+
+  // KAN-1810 review — a remount/switch can unmount the Editor while the
+  // composer (and its store rows) stay alive. The batch must attach to the
+  // surviving row rather than produce a false late-save notice.
+  it('attaches an in-flight batch when the editor unmounts but the draft survives', () => {
+    const { unmount } = renderWrapperWithUploadDraft();
+    const inFlight = latestUploader();
+    expect(inFlight).toBeTruthy();
+
+    unmount();
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    inFlight.onUploadSuccess(uploaded);
+
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
+  });
+
+  // KAN-1810 review — switching to a per-channel editor must not misclassify
+  // the in-flight global upload as a submitted/closed late save.
+  it('attaches an in-flight global upload after switching to a per-channel editor', () => {
+    renderWrapperWithUploadDraft();
+    const inFlight = h.uploaderOptions[0];
+    expect(inFlight).toBeTruthy();
+
+    act(() => {
+      useLaunchStore.getState().addRemoveInternal(channel.id);
+      useLaunchStore.getState().setCurrent(channel.id);
+    });
+    expect(useLaunchStore.getState().current).toBe(channel.id);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    inFlight.onUploadSuccess(uploaded);
+
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(h.toaster.showPersistent).not.toHaveBeenCalled();
   });
 });

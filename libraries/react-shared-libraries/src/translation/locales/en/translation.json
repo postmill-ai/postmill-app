@@ -4897,6 +4897,8 @@
   "remove_from_post": "Remove from post",
   "failed_to_load_templates": "Failed to load templates",
   "upload_in_progress": "Upload current in progress, please wait and then try again.",
+  "media_saved_to_files_not_attached": "{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.",
+  "open_files": "Open Files",
   "invalid_value": "Invalid value",
   "failed_to_update_plug": "Failed to update plug",
   "plug_updated": "Plug updated",
