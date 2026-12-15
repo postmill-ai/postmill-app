@@ -731,11 +731,14 @@ export class AnalyticsRepository {
         ],
         // Soft-deleted posts must not keep being polled for provider metrics.
         deletedAt: null,
+        // Keyset, not Prisma `cursor` + `skip: 1`: the cursor row can leave the
+        // filter between pages (soft-deleted after page one), and Prisma then
+        // positions relative to it and `skip: 1` drops the next live post.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       include: { integration: true },
       orderBy: { id: 'asc' },
       take,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
   }
 

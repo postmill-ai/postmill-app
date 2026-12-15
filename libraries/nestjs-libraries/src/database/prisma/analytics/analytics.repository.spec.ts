@@ -990,3 +990,49 @@ describe('AnalyticsRepository — post snapshot eligibility', () => {
     ]);
   });
 });
+
+describe('AnalyticsRepository — post snapshot sweep keyset paging (KAN-1631)', () => {
+  const makeRepo = () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    return { repo, findMany };
+  };
+
+  it('starts the sweep without a keyset boundary', async () => {
+    const { repo, findMany } = makeRepo();
+    const since = new Date('2024-01-01');
+
+    await repo.findPostsForSnapshots('org1', since, 2);
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.where).toMatchObject({
+      organizationId: 'org1',
+      releaseId: { not: null },
+      publishDate: { gte: since },
+      deletedAt: null,
+    });
+    expect(args.where.id).toBeUndefined();
+    expect(args.cursor).toBeUndefined();
+    expect(args.skip).toBeUndefined();
+    expect(args.orderBy).toEqual({ id: 'asc' });
+    expect(args.take).toBe(2);
+  });
+
+  it('continues with a keyset boundary instead of a cursor row lookup', async () => {
+    const { repo, findMany } = makeRepo();
+    const since = new Date('2024-01-01');
+
+    await repo.findPostsForSnapshots('org1', since, 2, 'post-2');
+
+    const args = findMany.mock.calls[0][0];
+    // The boundary is expressed in the filter, so the sweep does not depend on
+    // the boundary post still existing or still matching `deletedAt: null`.
+    expect(args.where.id).toEqual({ gt: 'post-2' });
+    expect(args.where.deletedAt).toBeNull();
+    expect(args.cursor).toBeUndefined();
+    expect(args.skip).toBeUndefined();
+    expect(args.orderBy).toEqual({ id: 'asc' });
+    expect(args.take).toBe(2);
+  });
+});
