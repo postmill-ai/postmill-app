@@ -298,6 +298,7 @@ export class CommsInboundService {
         title: 'Comms account linked',
         message: `Your ${event.identifier} account${identity?.displayName ? ` (${identity.displayName})` : ''} was linked for agent chat and notifications.`,
         targetUserIds: [link.userId],
+        inAppTargetUserId: link.userId,
         channels: { comms: false },
       });
     } catch (err) {
