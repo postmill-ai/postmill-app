@@ -199,10 +199,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   including the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less
   session tokens are rejected. Non-session flows (invite/reset/activation/webhook/extension)
   verify only tokens they minted via `signJWT`, which always embeds `exp`.
-- Activation links are signed with `purpose: 'activation'` and a 7-day `exp`. `activate`
-  accepts that purpose or a legacy purpose-free pending-activation link (`activated: false`);
-  reset, session and malformed tokens return the invalid-link result before any user lookup.
-  `UsersRepository.getUserByEmail` returns `null` for an empty email without querying Prisma.
+- **Password-reset and activation tokens are purpose-scoped** (`signPurposeJWT`). Reset links
+  carry `purpose: 'password_reset'` with a real 20-minute `exp` and an HMAC of the current password
+  hash; `forgotReturn` requires the purpose and a matching fingerprint, so a link is single-use and
+  dies on any password change. Activation links carry `purpose: 'activation'` with a 7-day `exp`.
+- **Session verification rejects non-session shapes**, not just the `purpose` claim
+  (`AuthService.isSessionPayload`): the pre-purpose reset link shape (`{ id, expires }`) and the
+  pending-activation shape (`activated: false`) are rejected by `AuthContextResolver` and therefore
+  the HTTP/public-API middleware and collaboration socket auth.
+- `activate` accepts the activation purpose or a legacy purpose-free pending-activation link
+  (`activated: false`); reset, session and malformed tokens return the invalid-link result before any
+  user lookup. `UsersRepository.getUserByEmail` returns `null` for an empty email without querying
+  Prisma.
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
   strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
   purpose claim; any `purpose` other than `invite` is rejected.
