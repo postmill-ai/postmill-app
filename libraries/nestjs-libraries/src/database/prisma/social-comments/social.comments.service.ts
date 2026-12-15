@@ -28,7 +28,7 @@ import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prism
 import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import dayjs from 'dayjs';
 import { timer } from '@postmill-ai/helpers/utils/timer';
-import { BadBody, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { BadBody, NotEnoughScopes, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import {
   SocialProvider,
   SocialCommentDTO,
@@ -426,6 +426,12 @@ export class SocialCommentsService {
       throw new BadRequestException('Post not found or missing release ID');
     }
 
+    if (post.integration.commentsRefreshNeeded) {
+      throw new NotEnoughScopes(
+        'This channel needs to be reconnected before you can reply to comments.'
+      );
+    }
+
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
@@ -449,6 +455,7 @@ export class SocialCommentsService {
         message,
         post.integration,
         clientInformation,
+        JSON.parse(post.settings || '{}'),
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -737,6 +744,7 @@ export class SocialCommentsService {
           cursor,
           post.integration,
           clientInformation,
+          JSON.parse(post.settings || '{}'),
         );
 
         const comments = result.comments ?? [];
@@ -797,6 +805,16 @@ export class SocialCommentsService {
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
+        if (err instanceof NotEnoughScopes) {
+          // Missing history scopes pause comment sync for this channel only.
+          // Do NOT mark the channel refreshNeeded: that would also stop
+          // scheduled publishing. A reconnect clears this flag.
+          await this._integrationService.commentsRefreshNeeded(
+            orgId,
+            post.integration.id
+          );
+          await this._integrationManager.invalidateIntegrationListCache(orgId);
+        }
         const detail = err instanceof RefreshToken || err instanceof BadBody
           ? err.message
           : undefined;
@@ -1200,6 +1218,12 @@ Return valid JSON matching the requested schema.`,
       throw new BadRequestException('Post not found or missing release ID');
     }
 
+    if (post.integration.commentsRefreshNeeded) {
+      throw new NotEnoughScopes(
+        'This channel needs to be reconnected before you can reply to comments.'
+      );
+    }
+
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
@@ -1223,6 +1247,7 @@ Return valid JSON matching the requested schema.`,
         message,
         post.integration,
         clientInformation,
+        JSON.parse(post.settings || '{}'),
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call

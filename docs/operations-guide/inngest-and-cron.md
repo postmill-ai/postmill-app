@@ -127,7 +127,7 @@ Rollup behaviour:
 | `SOCIAL_COMMENT_RETENTION_DAYS` | 90 days | Comments soft-deleted after this age |
 | `COMMENTS_SWEEP_INTERVAL_MINUTES` | 30 minutes | Interval between comment collection sweeps |
 
-A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` by the publishing/token-refresh lifecycle are skipped; comment sync does not change channel credential state. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync.
+A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` (publishing/token-refresh lifecycle) or `commentsRefreshNeeded` are skipped. Comment sync can pause comment collection for a channel without pausing publishing: when a provider reports missing OAuth scopes (Slack's `missing_scope` after the history scopes were added), the channel is marked `commentsRefreshNeeded`, comment sync and inbox replies for it stop, and the channel shows a reconnect prompt. Publishing continues until the user reconnects; a successful reconnect clears the flag. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync.
 
 ### Retention purge
 

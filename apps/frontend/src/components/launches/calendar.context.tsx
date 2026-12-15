@@ -194,6 +194,8 @@ export interface Integrations {
   id: string;
   disabled?: boolean;
   inBetweenSteps: boolean;
+  refreshNeeded?: boolean;
+  commentsRefreshNeeded?: boolean;
   editor: 'none' | 'normal' | 'markdown' | 'html';
   stripLinks?: boolean;
   display: string;

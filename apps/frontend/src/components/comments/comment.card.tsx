@@ -52,6 +52,7 @@ export interface InboxComment {
       name: string;
       providerIdentifier: string;
       picture?: string;
+      commentsRefreshNeeded?: boolean;
     };
   };
 }
@@ -350,7 +351,10 @@ export const CommentCard: FC<CommentCardProps> = ({
               {likeCount > 0 && likeCount}
             </button>
           )}
-          {enableReply && comment.canReply !== false && postId && (
+          {enableReply &&
+            comment.canReply !== false &&
+            postId &&
+            !integration?.commentsRefreshNeeded && (
             <button
               type="button"
               onClick={() => setReplying((v) => !v)}
@@ -382,6 +386,15 @@ export const CommentCard: FC<CommentCardProps> = ({
             {t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
           </span>
         </div>
+
+        {integration?.commentsRefreshNeeded && (
+          <p className="mt-[8px] text-[11px] text-priorityMedium">
+            {t(
+              'comment_inbox.channel_reconnect_required',
+              'Reconnect this channel to resume comment sync and replies. Publishing keeps working.'
+            )}
+          </p>
+        )}
 
         {assigning && teamMembers && (
           <div className="mt-[8px]">

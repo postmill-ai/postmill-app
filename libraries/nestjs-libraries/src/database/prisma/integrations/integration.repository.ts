@@ -366,6 +366,7 @@ export class IntegrationRepository {
         ...postTimes,
         organizationId: org,
         refreshNeeded: false,
+        commentsRefreshNeeded: false,
         rootInternalId: rootInternalId || internalId,
         ...(customInstanceDetails ? { customInstanceDetails } : {}),
         ...(providerConfigId ? { providerConfigId } : {}),
@@ -407,6 +408,10 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
         refreshNeeded: false,
+        // A user-initiated reconnect re-authorizes the channel and may have
+        // granted the scopes comment sync was waiting for. Token refreshes
+        // (no username) must leave the comment pause in place.
+        ...(username ? { commentsRefreshNeeded: false } : {}),
         // Only an explicit version (a connect or an explicit upgrade) may
         // change the pin. Refresh/re-auth callers omit it, so the stored
         // version survives — see AGENTS.md: rows keep their version until an
@@ -479,6 +484,18 @@ export class IntegrationRepository {
       },
       data: {
         refreshNeeded: true,
+      },
+    });
+  }
+
+  commentsRefreshNeeded(org: string, id: string) {
+    return this._integration.model.integration.update({
+      where: {
+        id,
+        organizationId: org,
+      },
+      data: {
+        commentsRefreshNeeded: true,
       },
     });
   }

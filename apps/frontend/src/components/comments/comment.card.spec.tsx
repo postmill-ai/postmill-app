@@ -235,6 +235,26 @@ describe('CommentCard', () => {
 
     expect(screen.queryByLabelText('Like')).toBeNull();
   });
+
+  it('hides Reply and explains the reconnect when comment sync is paused', () => {
+    const comment: InboxComment = {
+      ...baseComment,
+      post: {
+        ...baseComment.post!,
+        integration: {
+          ...baseComment.post!.integration!,
+          commentsRefreshNeeded: true,
+        },
+      },
+    };
+
+    render(<CommentCard comment={comment} onChanged={vi.fn()} enableReply />);
+
+    expect(screen.queryByText('Reply')).toBeNull();
+    expect(
+      screen.getByText(/Reconnect this channel to resume comment sync and replies/i)
+    ).toBeTruthy();
+  });
 });
 
 describe('CommentCard relative time localization', () => {
