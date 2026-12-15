@@ -1,4 +1,12 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { AIMediaJob } from '@prisma/client';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
@@ -230,7 +238,9 @@ export class MediaStudioService {
         const result = await adapter.generateImage(promptStr, options);
         const url = result.image || result.images?.[0];
         if (!url) throw new Error('Provider returned no image');
-        const ok = await this._lifecycle.completeJob(job, url, result.metadata, job.folderId);
+        const ok = await this._lifecycle.completeJob(job, url, result.metadata, job.folderId, {
+          rethrowStorageQuota: true,
+        });
         if (!ok) throw new Error('Failed to store generated image');
         // Multi-image generations bill for the whole batch (Higgsfield Soul, Ideogram/Recraft
         // n>1, OpenAI-compatible hubs, …): land every extra image as its own sibling completed
@@ -249,7 +259,9 @@ export class MediaStudioService {
 
       // Sync providers return the finished artifact inline — complete immediately.
       if (submit.artifactUrl) {
-        const ok = await this._lifecycle.completeJob(job, submit.artifactUrl, submit.metadata, job.folderId);
+        const ok = await this._lifecycle.completeJob(job, submit.artifactUrl, submit.metadata, job.folderId, {
+          rethrowStorageQuota: true,
+        });
         if (!ok) throw new Error('Failed to store generated artifact');
         return { jobId: job.id };
       }
@@ -258,8 +270,14 @@ export class MediaStudioService {
       return { jobId: job.id };
     } catch (err) {
       const original = err as Error;
-      const failure =
-        original instanceof ProviderUpstreamError
+      // completeJob already failed the job before rethrowing the storage 402;
+      // failing it again would only overwrite the same row.
+      const storageQuotaFailure =
+        original instanceof HttpException &&
+        original.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+      const failure = storageQuotaFailure
+        ? original
+        : original instanceof ProviderUpstreamError
           ? original
           : classifyUpstream(undefined, original.message) === 'quota'
             ? upstreamErrorFromBody(
@@ -273,10 +291,12 @@ export class MediaStudioService {
                 original.message,
               )
             : original;
-      await this._lifecycle.failJob(job, failure.message, {
-        notify: false,
-        ...(failure instanceof ProviderUpstreamError ? { kind: failure.kind } : {}),
-      });
+      if (!storageQuotaFailure) {
+        await this._lifecycle.failJob(job, failure.message, {
+          notify: false,
+          ...(failure instanceof ProviderUpstreamError ? { kind: failure.kind } : {}),
+        });
+      }
       throw failure;
     }
   }

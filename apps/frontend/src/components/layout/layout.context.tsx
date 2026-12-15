@@ -158,9 +158,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
-        // Clone before reading: afterRequest now hands the response back to
-        // the caller whether or not the user moves to billing, so its body must
-        // stay readable for the caller's own error handling.
+        // Clone before reading: afterRequest hands the response back whether or
+        // not the user moves to billing, so its body stays readable for the
+        // caller's own error handling — including the storage-specific reason
+        // inline (e.g. the Designer AI panel) after the dialog is dismissed.
         const paymentMessage = (await response.clone().json()).message;
         if (
           await deleteDialog(

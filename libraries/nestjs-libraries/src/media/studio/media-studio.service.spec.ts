@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { MediaStudioService, StudioGenerateParams } from './media-studio.service';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
@@ -217,6 +218,7 @@ describe('MediaStudioService', () => {
         'https://provider.test/out.png',
         undefined,
         undefined,
+        { rethrowStorageQuota: true },
       );
     });
 
@@ -294,6 +296,26 @@ describe('MediaStudioService', () => {
       );
     });
 
+    it('rethrows a storage-quota 402 from completion instead of turning it into a generic 500', async () => {
+      const { service, adapter, lifecycle } = makeService();
+      const quota = new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      );
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockRejectedValueOnce(quota);
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(quota);
+
+      // completeJob already marked the job failed before rethrowing.
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
+    });
+
     it('rejects when the provider is not configured', async () => {
       const { service, orgSettings } = makeService();
       orgSettings.getConfigForProvider.mockResolvedValue({
@@ -349,6 +371,7 @@ describe('MediaStudioService', () => {
         'https://provider.test/a.png',
         metadata,
         undefined,
+        { rethrowStorageQuota: true },
       );
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledTimes(1);
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledWith(
