@@ -78,6 +78,7 @@ export default defineConfig({
       'src/components/settings/brand/**/*.spec.{ts,tsx}',
       'src/components/settings/media-providers/**/*.spec.{ts,tsx}',
       'src/components/sets/**/*.spec.{ts,tsx}',
+      'src/components/settings/content/**/*.spec.{ts,tsx}',
       'src/components/shared/**/*.spec.{ts,tsx}',
       'src/components/ai/**/*.spec.{ts,tsx}',
       'src/components/webhooks/**/*.spec.{ts,tsx}',
