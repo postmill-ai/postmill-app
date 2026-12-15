@@ -1,67 +1,164 @@
 import React from 'react';
-import { render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
 
 const mockFetch = vi.fn();
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
 const mockMutate = vi.fn();
 let menuItems: any[];
+let permissions: Record<string, boolean> = {};
+let permissionsResolved = true;
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionsResolved,
+    hasPermission: (resource: string, action: string) =>
+      permissions[`${resource}:${action}`] === true,
+  }),
+}));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
+
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockShow }),
 }));
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}));
+
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
 }));
+
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: (...args: any[]) => mockDeleteDialog(...args),
 }));
+
+vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
+  KebabMenu: ({ items }: { items: any[] }) => {
+    menuItems = items;
+    return (
+      <div>
+        {items
+          .filter((item) => item.label)
+          .map((item) => (
+            <button key={item.label} type="button" onClick={item.onClick}>
+              {item.label}
+            </button>
+          ))}
+      </div>
+    );
+  },
+}));
+
 vi.mock('@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal', () => ({
   CreateEditCampaignModal: () => null,
 }));
+
 vi.mock('@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal', () => ({
   CopyCampaignModal: () => null,
-}));
-vi.mock('@postmill-ai/frontend/components/ui/kebab-menu', () => ({
-  KebabMenu: ({ items }: any) => {
-    menuItems = items;
-    return null;
-  },
 }));
 
 import { DashboardHeader } from './dashboard-header';
 
-const campaign = {
-  id: 'campaign-1',
+const campaign: any = {
+  id: 'c1',
   name: 'Launch',
+  color: null,
+  description: null,
+  startDate: null,
+  endDate: null,
   archived: false,
   tags: [],
-  createdAt: '2026-01-01T00:00:00.000Z',
+  utmEnabled: false,
+  createdAt: '2026-01-01T00:00:00Z',
+  shareEnabled: false,
+  shareToken: null,
 };
+
+const renderHeader = (overrides = {}) =>
+  render(
+    <DashboardHeader
+      campaign={{ ...campaign, ...overrides }}
+      onMutate={vi.fn()}
+      onNewPost={vi.fn()}
+    />
+  );
 
 const action = (label: string) => menuItems.find((item) => item.label === label).onClick;
 
 beforeEach(() => {
   vi.clearAllMocks();
   menuItems = [];
-  mockDeleteDialog.mockResolvedValue(true);
-  render(
-    <DashboardHeader
-      campaign={campaign}
-      onMutate={mockMutate}
-      onNewPost={vi.fn()}
-    />,
-  );
+  permissions = {
+    'posts:create': true,
+    'posts:update': true,
+    'posts:delete': true,
+  };
+  permissionsResolved = true;
+});
+
+describe('campaign DashboardHeader permissions', () => {
+  it('keeps only read actions for a viewer', () => {
+    permissions = {};
+    renderHeader();
+
+    expect(screen.queryByRole('button', { name: 'Share report' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New post' })).toBeNull();
+    for (const label of ['Edit', 'Copy', 'Archive', 'Delete']) {
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
+    }
+    for (const label of ['Replies', 'Download CSV', 'Download PDF']) {
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    }
+  });
+
+  it('allows create-only actions without exposing update or delete actions', () => {
+    permissions = { 'posts:create': true };
+    renderHeader();
+
+    expect(screen.getByRole('button', { name: 'New post' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+    for (const label of ['Share report', 'Edit', 'Archive', 'Delete']) {
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
+    }
+  });
+
+  it('keeps public-link copying available without update permission', () => {
+    permissions = {};
+    renderHeader({ shareEnabled: true, shareToken: 'public-token' });
+
+    expect(screen.getByRole('button', { name: 'Share report' })).toBeTruthy();
+  });
+
+  it('retains controls while permissions are unresolved', () => {
+    permissions = {};
+    permissionsResolved = false;
+    renderHeader();
+
+    expect(screen.getByRole('button', { name: 'Share report' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New post' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+  });
 });
 
 describe('DashboardHeader mutation failures', () => {
+  beforeEach(() => {
+    mockDeleteDialog.mockResolvedValue(true);
+    render(
+      <DashboardHeader
+        campaign={campaign}
+        onMutate={mockMutate}
+        onNewPost={vi.fn()}
+      />
+    );
+  });
+
   it('warns instead of reporting success when archive returns an HTTP error', async () => {
     mockFetch.mockResolvedValue({ ok: false });
 
