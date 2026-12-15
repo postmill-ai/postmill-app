@@ -1485,24 +1485,43 @@ export class AiMediaService {
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        await this._persistJob({
-          operation: 'stt',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          userId: options?.userId,
-        });
-
-        // §11.1: persist the transcript as a document under documents/ (best-effort).
+        // §11.1: persist the transcript as a document under documents/ (best-effort)
+        // BEFORE writing the job row, so the completed row references its stored
+        // transcript. The media queue's Copy / To composer actions fetch
+        // `artifactUrl`; a row written without it renders actions that always fail
+        // ("Could not load transcript"). A failed store leaves the row artifact-less
+        // and the queue hides those actions for it.
+        let transcriptPath: string | undefined;
         if (options?.orgId && this._lifecycle) {
           try {
-            await this._lifecycle.storeTranscript({
+            const stored = await this._lifecycle.storeTranscript({
               organizationId: options.orgId,
               provider: candidate.adapter.identifier,
               text,
             });
+            transcriptPath = stored.path;
           } catch (err) {
             this._logger.warn(`Transcript storage failed (non-fatal): ${(err as Error).message}`);
           }
+        }
+
+        // A job-history write failure must not look like a provider failure: the
+        // shared catch below would call the next STT candidate (another charge)
+        // and store a second transcript. Once the provider has produced the
+        // text, log the failed row write and return it — the transcript is still
+        // in Files; only the queue card is missing.
+        try {
+          await this._persistJob({
+            operation: 'stt',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            artifactUrl: transcriptPath,
+          });
+        } catch (err) {
+          this._logger.warn(
+            `Media job history write failed for ${candidate.adapter.identifier} STT (non-fatal): ${(err as Error).message}`,
+          );
         }
 
         return text;
