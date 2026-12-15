@@ -64,7 +64,10 @@ What the fetch wrapper does automatically:
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. If it returns false the fetch never resolves — don't swallow that.
+  **406 → finish-trial dialog**. When the hook returns `false` (handled) the wrapper withholds the
+  response by default, so a caller cannot treat a refused mutation as success. A caller that checks
+  `response.ok` may pass `settleOnHandledResponse: true` to receive the raw refusal instead — the
+  save-media batch does this so it can persist partial results, warn, and release its upload lock.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
