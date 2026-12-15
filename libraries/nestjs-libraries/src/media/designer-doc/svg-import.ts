@@ -87,7 +87,7 @@ const NON_RENDERED = new Set([
 const SHAPE_TAGS = ['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon'];
 
 interface SvgTagToken {
-  /** Lower-case element name. */
+  /** Lower-case local element name; a namespace prefix is stripped. */
   name: string;
   /** Raw source of the tag, used for attribute reads. */
   raw: string;
@@ -174,8 +174,11 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
     index = cursor + 1;
     const head = /^<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:._-]*)/.exec(raw);
     if (!head) continue; // `< ` or similar is not an element
+    const qualifiedName = head[2].toLowerCase();
+    // A namespace prefix (`svg:foreignObject`) is not part of the element name;
+    // only the local name decides whether it is unsupported or non-rendered.
     yield {
-      name: head[2].toLowerCase(),
+      name: qualifiedName.slice(qualifiedName.lastIndexOf(':') + 1),
       raw,
       closing: head[1] === '/',
       selfClosing: /\/\s*>$/.test(raw),
