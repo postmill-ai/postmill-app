@@ -204,6 +204,7 @@ describe('FileRepository — storage identity keys maintenance', () => {
     const { repo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({
       path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: null,
     });
     model.file.update.mockResolvedValue({ id: 'file-1' });
 
@@ -214,6 +215,10 @@ describe('FileRepository — storage identity keys maintenance', () => {
       thumbnailTimestamp: 2,
     } as any);
 
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1' },
+      select: { path: true, thumbnail: true },
+    });
     const keys = model.file.update.mock.calls[0][0].data.storageIdentityKeys;
     expect(keys).toEqual(expect.arrayContaining([
       'flat:clip.mp4',
@@ -221,6 +226,50 @@ describe('FileRepository — storage identity keys maintenance', () => {
       'key:org-1/clip.mp4',
       'key:org-1/thumb.png',
     ]));
+  });
+
+  it('preserves existing thumbnail identities when metadata update omits thumbnail', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveMediaInformation('org-1', {
+      id: 'file-1',
+      alt: 'updated alt',
+    } as any);
+
+    const keys = model.file.update.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(expect.arrayContaining([
+      'flat:clip.mp4',
+      'flat:thumb.png',
+      'key:org-1/clip.mp4',
+      'key:org-1/thumb.png',
+    ]));
+  });
+
+  it('clears thumbnail identities when metadata update sets an explicit empty thumbnail', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveMediaInformation('org-1', {
+      id: 'file-1',
+      alt: 'updated alt',
+      thumbnail: '',
+    } as any);
+
+    const keys = model.file.update.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(expect.arrayContaining([
+      'flat:clip.mp4',
+      'key:org-1/clip.mp4',
+    ]));
+    expect(keys).not.toContain('flat:thumb.png');
   });
 
   it('refreshes path identities while preserving thumbnail identities on move', async () => {

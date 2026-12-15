@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { storedFileStorageIdentityKeys } from '../file/storage-object-path';
 
 @Injectable()
 export class StorageRepository {
@@ -158,10 +159,26 @@ export class StorageRepository {
     });
   }
 
-  updateMediaLocation(orgId: string, id: string, path: string, folderId: string | null) {
+  async updateMediaLocation(orgId: string, id: string, path: string, folderId: string | null) {
+    const existing = await this._file.model.file.findFirst({
+      where: { id, organizationId: orgId },
+      select: { thumbnail: true },
+    });
     return this._file.model.file.update({
       where: { id, organizationId: orgId },
-      data: { path, folderId },
+      data: {
+        path,
+        folderId,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                orgId,
+                path,
+                existing.thumbnail
+              ),
+            }
+          : {}),
+      },
     });
   }
 

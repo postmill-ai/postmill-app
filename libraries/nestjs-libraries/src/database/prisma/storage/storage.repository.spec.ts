@@ -21,6 +21,7 @@ const mockModel = {
   },
   file: {
     findMany: vi.fn(),
+    findFirst: vi.fn(),
     count: vi.fn(),
     aggregate: vi.fn(),
     groupBy: vi.fn(),
@@ -155,14 +156,35 @@ describe('StorageRepository', () => {
 
   describe('updateMediaLocation', () => {
     it('updates a media item path and folder scoped by org', async () => {
+      mockModel.file.findFirst.mockResolvedValue({
+        thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+      });
       mockModel.file.update.mockResolvedValue({ id: 'm1' });
       const repo = makeRepo();
 
-      await repo.updateMediaLocation('org-1', 'm1', 'new-path', 'folder-1');
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'https://cdn.example.com/org-1/new-path.png',
+        'folder-1'
+      );
 
+      expect(mockModel.file.findFirst).toHaveBeenCalledWith({
+        where: { id: 'm1', organizationId: 'org-1' },
+        select: { thumbnail: true },
+      });
       expect(mockModel.file.update).toHaveBeenCalledWith({
         where: { id: 'm1', organizationId: 'org-1' },
-        data: { path: 'new-path', folderId: 'folder-1' },
+        data: {
+          path: 'https://cdn.example.com/org-1/new-path.png',
+          folderId: 'folder-1',
+          storageIdentityKeys: expect.arrayContaining([
+            'flat:new-path.png',
+            'flat:thumb.png',
+            'key:org-1/new-path.png',
+            'key:org-1/thumb.png',
+          ]),
+        },
       });
     });
   });

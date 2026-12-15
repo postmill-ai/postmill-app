@@ -702,8 +702,10 @@ export class BackfillService {
       });
       if (!rows.length) break;
       for (const row of rows) {
-        await tx.file.update({
-          where: { id: row.id },
+        // updateMany: a row deleted between the read and the write must not
+        // throw P2025 and roll the whole one-time step back on every boot.
+        await tx.file.updateMany({
+          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
           data: {
             storageIdentityKeys: storedFileStorageIdentityKeys(
               row.organizationId,

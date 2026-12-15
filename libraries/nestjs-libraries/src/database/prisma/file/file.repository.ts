@@ -537,7 +537,7 @@ export class FileRepository {
   async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     const existing = await this._file.model.file.findFirst({
       where: { id: data.id, organizationId: org },
-      select: { path: true },
+      select: { path: true, thumbnail: true },
     });
     return this._file.model.file.update({
       where: {
@@ -553,7 +553,7 @@ export class FileRepository {
               storageIdentityKeys: storedFileStorageIdentityKeys(
                 org,
                 existing.path,
-                data.thumbnail
+                data.thumbnail ?? existing.thumbnail
               ),
             }
           : {}),

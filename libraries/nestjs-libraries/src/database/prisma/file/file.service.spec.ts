@@ -39,6 +39,8 @@ vi.mock('@aws-sdk/client-s3', () => ({
 import { FileService } from './file.service';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
+import { StorageRepository } from '../storage/storage.repository';
+import { storedFileStorageIdentityKeys } from './storage-object-path';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -1759,6 +1761,199 @@ describe('FileService — discarding a refused import', () => {
       expect(s3Send).toHaveBeenCalledTimes(1);
       const command = s3Send.mock.calls[0][0] as { config: { Key: string } };
       expect(command.config.Key).toBe('abcdef1234567890.png');
+    });
+  });
+
+  describe('with persisted repository identities and the real local adapter', () => {
+    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+
+    type StoredFileRecord = {
+      id: string;
+      organizationId: string;
+      path: string;
+      thumbnail: string | null;
+      storageIdentityKeys: string[];
+      alt?: string;
+    };
+
+    function makePersistentService(rows: StoredFileRecord[], adapter: LocalStorage) {
+      const file = {
+        findFirst: vi.fn(async (args: any) => {
+          if (Array.isArray(args.where?.OR)) {
+            return (
+              rows.find((row) =>
+                args.where.OR.some((clause: any) => {
+                  if (clause.storageIdentityKeys?.hasSome) {
+                    return clause.storageIdentityKeys.hasSome.some((key: string) =>
+                      row.storageIdentityKeys.includes(key)
+                    );
+                  }
+                  if (clause.path?.in) return clause.path.in.includes(row.path);
+                  if (clause.thumbnail?.in) {
+                    return (
+                      row.thumbnail !== null &&
+                      clause.thumbnail.in.includes(row.thumbnail)
+                    );
+                  }
+                  return false;
+                })
+              ) ?? null
+            );
+          }
+          return (
+            rows.find(
+              (row) =>
+                row.id === args.where?.id &&
+                (!args.where?.organizationId ||
+                  row.organizationId === args.where.organizationId)
+            ) ?? null
+          );
+        }),
+        update: vi.fn(async (args: any) => {
+          const row = rows.find(
+            (candidate) =>
+              candidate.id === args.where.id &&
+              candidate.organizationId === args.where.organizationId
+          );
+          if (!row) throw new Error('P2025');
+          for (const [key, value] of Object.entries(args.data)) {
+            if (value !== undefined) {
+              (row as any)[key] = value;
+            }
+          }
+          return { ...row };
+        }),
+      };
+      const model = { file };
+      const fileRepository = new FileRepository(
+        { model } as any,
+        { model } as any,
+      );
+      const storageRepository = new StorageRepository(
+        { model } as any,
+        { model } as any,
+        { model } as any,
+        { model } as any,
+      );
+      const storage = {
+        getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([
+          'http://localhost:4200/uploads/org-a/',
+          'https://cdn.example.com/org-a/',
+        ]),
+        resolveAdapterForFolderWithConfigId: vi
+          .fn()
+          .mockResolvedValue({ adapter, configId: null }),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      };
+      return {
+        service: new FileService(fileRepository as any, storage as any),
+        fileRepository,
+        storageRepository,
+      };
+    }
+
+    async function withLocalWorkspace(
+      run: (
+        adapter: LocalStorage,
+        root: string,
+        writeObject: (filename: string) => { file: string; url: string }
+      ) => Promise<void>
+    ) {
+      const previousFrontendUrl = process.env.FRONTEND_URL;
+      const previousS3PublicUrl = process.env.S3_PUBLIC_URL;
+      process.env.FRONTEND_URL = 'http://localhost:4200';
+      process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+      const root = mkdtempSync(path.join(tmpdir(), 'discard-storage-identity-'));
+      try {
+        const writeObject = (filename: string) => {
+          const dir = path.join(root, 'org-a', '2026', '01', '15');
+          mkdirSync(dir, { recursive: true });
+          const file = path.join(dir, filename);
+          writeFileSync(file, Buffer.from(`${filename} bytes`));
+          return {
+            file,
+            url: `http://localhost:4200/uploads/org-a/2026/01/15/${filename}`,
+          };
+        };
+        await run(new LocalStorage(logger, root, 'org-a'), root, writeObject);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        if (previousFrontendUrl === undefined) {
+          delete process.env.FRONTEND_URL;
+        } else {
+          process.env.FRONTEND_URL = previousFrontendUrl;
+        }
+        if (previousS3PublicUrl === undefined) {
+          delete process.env.S3_PUBLIC_URL;
+        } else {
+          process.env.S3_PUBLIC_URL = previousS3PublicUrl;
+        }
+      }
+    }
+
+    it('refreshes storage identities on a migrated row so cleanup through an alias keeps its bytes', async () => {
+      await withLocalWorkspace(async (adapter, _root, writeObject) => {
+        const moved = writeObject('export.png');
+        const oldPath = 'http://localhost:4200/uploads/org-a/2026/01/14/old.png';
+        const rows: StoredFileRecord[] = [
+          {
+            id: 'file-1',
+            organizationId: 'org-a',
+            path: oldPath,
+            thumbnail: null,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              'org-a',
+              oldPath,
+              null
+            ),
+          },
+        ];
+        const { service, storageRepository } = makePersistentService(rows, adapter);
+
+        await storageRepository.updateMediaLocation(
+          'org-a',
+          'file-1',
+          moved.url,
+          null
+        );
+        const directAlias = 'https://cdn.example.com/org-a/2026/01/15/export.png';
+
+        await expect(
+          service.discardUntrackedStorageObject('org-a', directAlias)
+        ).resolves.toBe(false);
+        expect(existsSync(moved.file)).toBe(true);
+      });
+    });
+
+    it('keeps existing thumbnail identities on an alt-only metadata update', async () => {
+      await withLocalWorkspace(async (adapter, _root, writeObject) => {
+        const video = writeObject('clip.mp4');
+        const thumb = writeObject('thumb.png');
+        const rows: StoredFileRecord[] = [
+          {
+            id: 'file-1',
+            organizationId: 'org-a',
+            path: video.url,
+            thumbnail: thumb.url,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              'org-a',
+              video.url,
+              thumb.url
+            ),
+          },
+        ];
+        const { service, fileRepository } = makePersistentService(rows, adapter);
+
+        await fileRepository.saveMediaInformation('org-a', {
+          id: 'file-1',
+          alt: 'updated alt',
+        } as any);
+
+        await expect(
+          service.discardUntrackedStorageObject('org-a', thumb.url)
+        ).resolves.toBe(false);
+        expect(existsSync(thumb.file)).toBe(true);
+      });
     });
   });
 });

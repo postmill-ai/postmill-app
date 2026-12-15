@@ -42,6 +42,7 @@ type Tx = {
   file: {
     findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
   $queryRaw: ReturnType<typeof vi.fn>;
   // legacy secret re-encryption targets not already listed above
@@ -92,6 +93,7 @@ const makeTx = (): Tx => ({
   file: {
     findMany: vi.fn().mockResolvedValue([]),
     update: vi.fn().mockResolvedValue({}),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
   $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
   integration: { findMany: vi.fn().mockResolvedValue([]) },
@@ -740,8 +742,8 @@ describe('BackfillService — file storage identity keys', () => {
 
     await makeService(tx).backfill();
 
-    expect(tx.file.update).toHaveBeenCalledWith({
-      where: { id: 'file-1' },
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'file-1', storageIdentityKeys: { isEmpty: true } },
       data: {
         storageIdentityKeys: expect.arrayContaining([
           'path:https://app.example.com/uploads/org-1/2026/01/15/export.png',
@@ -766,9 +768,40 @@ describe('BackfillService — file storage identity keys', () => {
 
     await makeService(tx).backfill();
 
-    expect(tx.file.update).toHaveBeenCalledWith({
-      where: { id: 'file-bad' },
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'file-bad', storageIdentityKeys: { isEmpty: true } },
       data: { storageIdentityKeys: ['unresolved:org-1'] },
+    });
+  });
+
+  it('ignores a row deleted before the write and continues with the remaining rows', async () => {
+    const tx = makeTx();
+    tx.file.findMany.mockResolvedValue([
+      {
+        id: 'file-gone',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/gone.png',
+        thumbnail: null,
+      },
+      {
+        id: 'file-kept',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/kept.png',
+        thumbnail: null,
+      },
+    ]);
+    tx.file.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await expect(makeService(tx).backfill()).resolves.toBeUndefined();
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'file-kept', storageIdentityKeys: { isEmpty: true } },
+      data: {
+        storageIdentityKeys: expect.arrayContaining(['flat:kept.png']),
+      },
     });
   });
 });
