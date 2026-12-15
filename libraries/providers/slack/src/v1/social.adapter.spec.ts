@@ -421,9 +421,9 @@ describe('SlackProvider.fetchComments', () => {
     expect(result.comments).toHaveLength(1);
     expect(result.comments[0]).toMatchObject({
       platformCommentId: '1700000000.000200',
-      parentPlatformCommentId: undefined,
       content: 'First reply',
     });
+    expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
   });
 
   it('excludes the root and sibling replies when polling a thread-child post', async () => {
