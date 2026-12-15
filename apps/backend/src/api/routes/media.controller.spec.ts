@@ -31,11 +31,6 @@ import { MediaBudgetFilter } from './media-budget.filter';
 // Import from the SAME module the controller catches against so `instanceof` holds.
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
-import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import {
-  AuthorizationActions,
-  Sections,
-} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const org = { id: 'org-1' } as any;
 const user = { id: 'user-1' } as any;
