@@ -59,10 +59,11 @@ describe('convertLiveToSnapshots (R4.1)', () => {
     );
 
     expect(rows).toHaveLength(1);
-    // persisted at local midnight so it collides with the daily-sweep key
-    // instead of adding a second same-day row.
-    expect(dayjs(rows[0].date).format('HH:mm:ss')).toBe('00:00:00');
-    expect(dayjs(rows[0].date).isSame(dayjs('2026-01-15'), 'day')).toBe(true);
+    // persisted at UTC midnight so it collides with the @db.Date daily-sweep
+    // key instead of adding a second same-day row.
+    expect(rows[0].date.toISOString()).toBe('2026-01-15T00:00:00.000Z');
+    expect(dayjs.utc(rows[0].date).format('HH:mm:ss')).toBe('00:00:00');
+    expect(dayjs.utc(rows[0].date).isSame(dayjs.utc('2026-01-15'), 'day')).toBe(true);
   });
 });
 

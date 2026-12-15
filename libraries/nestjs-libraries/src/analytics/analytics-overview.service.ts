@@ -243,7 +243,7 @@ export class AnalyticsOverviewService {
               );
 
               const currentFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
-                org, integrationIds, dbIntegrations, fromDate, toDate, snapshots
+                org, integrationIds, dbIntegrations, snapshotFromDate, snapshotToDate, snapshots
               );
               snapshots = currentFallback.snapshots;
               for (const id of currentFallback.fallbackIntegrationIds) {
@@ -262,13 +262,6 @@ export class AnalyticsOverviewService {
                   snapshotFromDate,
                   snapshotToDate
                 );
-                // The live-fallback window keeps the calendar-day bounds it had
-                // before (KAN-802 compares provider date strings as days).
-                const {
-                  prevFromDate: prevDisplayFromDate,
-                  prevToDate: prevDisplayToDate,
-                } = this.getPreviousDisplayWindow(fromDate, toDate);
-
                 previousSnapshots = await this.getSnapshots(
                   org.id,
                   integrationIds,
@@ -277,7 +270,7 @@ export class AnalyticsOverviewService {
                 );
 
                 const previousFallback = await this.liveFallback.applyLiveFallbackIfNeeded(
-                  org, integrationIds, dbIntegrations, prevDisplayFromDate, prevDisplayToDate, previousSnapshots
+                  org, integrationIds, dbIntegrations, prevSnapshotFromDate, prevSnapshotToDate, previousSnapshots
                 );
                 previousSnapshots = previousFallback.snapshots;
                 for (const id of previousFallback.fallbackIntegrationIds) {
@@ -979,14 +972,6 @@ export class AnalyticsOverviewService {
       .subtract(daysBack, 'day')
       .startOf('day')
       .toDate();
-    // Live provider data is date-only, so keep the calendar-day window KAN-802
-    // compares.
-    const liveToDate = dayjs().endOf('day').toDate();
-    const liveFromDate = dayjs()
-      .subtract(daysBack, 'day')
-      .startOf('day')
-      .toDate();
-
     let snapshots = await this.analyticsRepository.getPostDetailSnapshots(org.id, postId, fromDate, toDate);
 
     if (snapshots.length === 0) {
@@ -1010,8 +995,8 @@ export class AnalyticsOverviewService {
             providerData,
             org.id,
             integrationMap,
-            liveFromDate,
-            liveToDate,
+            fromDate,
+            toDate,
           );
           if (liveRows.length > 0) {
             snapshots = liveRows.map((r) => ({
@@ -1089,11 +1074,12 @@ export class AnalyticsOverviewService {
       );
     }
 
-    const fromDate = dayjs()
+    const fromDate = dayjs
+      .utc()
       .subtract(REFRESH_WINDOW_DAYS, 'day')
       .startOf('day')
       .toDate();
-    const toDate = dayjs().endOf('day').toDate();
+    const toDate = dayjs.utc().endOf('day').toDate();
 
     const rows = this.liveFallback.convertLiveToSnapshots(
       { [integrationId]: Array.isArray(data) ? data : [] },

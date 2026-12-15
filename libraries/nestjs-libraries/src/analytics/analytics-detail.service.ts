@@ -137,9 +137,10 @@ export class AnalyticsDetailService {
             metric,
             f,
             t,
-            offset
+            offset,
+            true
           )
-        : buildFilledDayMap(rows, metric, f, t, def.kind, offset);
+        : buildFilledDayMap(rows, metric, f, t, def.kind, offset, true);
 
     let snapshots: SnapshotLike[];
     if (scoped) {
@@ -237,8 +238,8 @@ export class AnalyticsDetailService {
     }
 
     const series: MetricSeries[] = [];
-    let cursor = dayjs(fromDate);
-    const end = dayjs(toDate);
+    let cursor = dayjs.utc(fromDate);
+    const end = dayjs.utc(toDate);
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
       const key = cursor.format('YYYY-MM-DD');
       series.push({
@@ -571,7 +572,8 @@ export class AnalyticsDetailService {
       fromDate,
       toDate,
       def.kind,
-      0
+      0,
+      true
     );
 
     let prevDailyMap: Record<string, number> = {};
@@ -592,13 +594,14 @@ export class AnalyticsDetailService {
         prevFromDate,
         prevToDate,
         def.kind,
-        dateOffset
+        dateOffset,
+        true
       );
     }
 
     const series: MetricSeries[] = [];
-    let cursor = dayjs(fromDate);
-    const end = dayjs(toDate);
+    let cursor = dayjs.utc(fromDate);
+    const end = dayjs.utc(toDate);
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
       const key = cursor.format('YYYY-MM-DD');
       series.push({
@@ -629,7 +632,7 @@ export class AnalyticsDetailService {
 
     const dayTotals: Record<string, number> = {};
     for (const row of snapshots) {
-      const key = dayjs(row.date).format('YYYY-MM-DD');
+      const key = dayjs.utc(row.date).format('YYYY-MM-DD');
       dayTotals[key] = (dayTotals[key] || 0) + row.value;
     }
     const byDay = Object.entries(dayTotals).map(([date, value]) => ({

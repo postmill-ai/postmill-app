@@ -1276,6 +1276,276 @@ describe('AnalyticsService', () => {
         expect(calls[1][4].toISOString()).toBe('2026-05-31T23:59:59.999Z');
       }
     );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns metric-detail series keyed by the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([
+          { date: new Date('2026-06-01T00:00:00.000Z') },
+          { date: new Date('2026-06-02T00:00:00.000Z') },
+        ]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 100,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 200,
+            date: new Date('2026-06-02T00:00:00.000Z'),
+          },
+        ]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        const r = await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-02',
+          ['i1'],
+          false
+        );
+
+        expect(r.total).toBe(300);
+        expect(r.series).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns campaign metric-detail series keyed by the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (
+          analyticsRepository.getPostSnapshotsByCampaigns as any
+        ).mockResolvedValue([
+          {
+            postId: 'p1',
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 100,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+          {
+            postId: 'p1',
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 300,
+            date: new Date('2026-06-02T00:00:00.000Z'),
+          },
+        ]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        const r = await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-02',
+          [],
+          false,
+          { campaignIds: ['A'] }
+        );
+
+        expect(
+          r.series.map(({ date, value }) => ({ date, value }))
+        ).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns channel metric-detail series and byDay keyed by the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([
+          { date: new Date('2026-06-01T00:00:00.000Z') },
+        ]);
+        (
+          analyticsRepository.getChannelAnalyticsSnapshots as any
+        ).mockResolvedValue([
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 100,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+        ]);
+        (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue(
+          []
+        );
+
+        const r = await service.getChannelMetric(
+          mockOrg as any,
+          'i1',
+          'impressions',
+          '2026-06-01',
+          '2026-06-01',
+          false
+        );
+
+        expect(r.series).toEqual([{ date: '2026-06-01', value: 100 }]);
+        expect(r.byDay).toEqual([{ date: '2026-06-01', value: 100 }]);
+      }
+    );
+
+    it('retains the first UTC day of metric-detail live fallback on an Asia/Tokyo host', async () => {
+      stubHostZone('Asia/Tokyo');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+      (integrationService.checkAnalytics as any).mockResolvedValue([
+        {
+          label: 'Impressions',
+          data: [
+            { date: '2026-06-01', total: 100 },
+            { date: '2026-06-02', total: 200 },
+          ],
+        },
+      ]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+        []
+      );
+
+      const r = await service.getMetricDetail(
+        mockOrg as any,
+        'impressions',
+        '2026-06-01',
+        '2026-06-02',
+        ['i1'],
+        false
+      );
+
+      expect(r.total).toBe(300);
+      expect(r.series).toEqual([
+        { date: '2026-06-01', value: 100 },
+        { date: '2026-06-02', value: 200 },
+      ]);
+    });
+
+    it('retains the first UTC day of previous-window live fallback on an Asia/Tokyo host', async () => {
+      stubHostZone('Asia/Tokyo');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+      (analyticsRepository.checkCoverage as any)
+        .mockResolvedValueOnce([
+          { date: new Date('2026-06-01T00:00:00.000Z') },
+          { date: new Date('2026-06-02T00:00:00.000Z') },
+        ])
+        .mockResolvedValueOnce([]);
+      (analyticsRepository.getSnapshots as any)
+        .mockResolvedValueOnce([
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 50,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+        ])
+        .mockResolvedValueOnce([]);
+      (integrationService.checkAnalytics as any).mockResolvedValue([
+        {
+          label: 'Impressions',
+          data: [
+            { date: '2026-05-30', total: 100 },
+            { date: '2026-05-31', total: 200 },
+          ],
+        },
+      ]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+        []
+      );
+
+      const r = await service.getMetricDetail(
+        mockOrg as any,
+        'impressions',
+        '2026-06-01',
+        '2026-06-02',
+        ['i1'],
+        true
+      );
+
+      expect(r.total).toBe(50);
+      expect(r.previousTotal).toBe(300);
+      expect(r.series).toEqual([
+        { date: '2026-06-01', value: 50, previousValue: 100 },
+        { date: '2026-06-02', value: 0, previousValue: 200 },
+      ]);
+    });
+
+    it('retains the first UTC day of channel current and previous live fallback on an Asia/Tokyo host', async () => {
+      stubHostZone('Asia/Tokyo');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+      (
+        analyticsRepository.getChannelAnalyticsSnapshots as any
+      ).mockResolvedValue([]);
+      (integrationService.checkAnalytics as any)
+        .mockResolvedValueOnce([
+          {
+            label: 'Impressions',
+            data: [
+              { date: '2026-06-01', total: 100 },
+              { date: '2026-06-02', total: 200 },
+            ],
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            label: 'Impressions',
+            data: [
+              { date: '2026-05-30', total: 100 },
+              { date: '2026-05-31', total: 200 },
+            ],
+          },
+        ]);
+      (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue(
+        []
+      );
+
+      const r = await service.getChannelMetric(
+        mockOrg as any,
+        'i1',
+        'impressions',
+        '2026-06-01',
+        '2026-06-02',
+        true
+      );
+
+      expect(r.series).toEqual([
+        { date: '2026-06-01', value: 100, previousValue: 100 },
+        { date: '2026-06-02', value: 200, previousValue: 200 },
+      ]);
+      expect(r.byDay).toEqual([
+        { date: '2026-06-01', value: 100 },
+        { date: '2026-06-02', value: 200 },
+      ]);
+    });
   });
 
   describe('getOverview (campaign scope, 1.3)', () => {

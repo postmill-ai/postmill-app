@@ -115,24 +115,32 @@ export function buildFilledDayMap(
   from: Date,
   to: Date,
   kind: string,
-  dateOffset: number
+  dateOffset: number,
+  useUtcDays = false
 ): Record<string, number> {
   const def = getMetricDef(metric);
   const isPercent = def.format === 'percent';
+  // Snapshot rows are @db.Date (UTC calendar days). Detail responses opt into
+  // UTC fill cursors/keys so requested UTC days stay aligned on every host;
+  // overview keeps its local calendar-day display window by default.
+  const dayKey = (date: Date) =>
+    (useUtcDays ? dayjs.utc(date) : dayjs(date)).format('YYYY-MM-DD');
+  const startCursor = () => (useUtcDays ? dayjs.utc(from) : dayjs(from));
+  const endCursor = () => (useUtcDays ? dayjs.utc(to) : dayjs(to));
 
   if (kind === 'stock') {
     const perInt: Record<string, Record<string, number>> = {};
     for (const row of snapshots) {
       if (row.metric !== metric) continue;
-      const key = dayjs(row.date).format('YYYY-MM-DD');
+      const key = dayKey(row.date);
       if (!perInt[row.integrationId]) perInt[row.integrationId] = {};
       perInt[row.integrationId][key] = row.value;
     }
 
     const result: Record<string, number> = {};
     const lastSeen: Record<string, number> = {};
-    let cursor = dayjs(from);
-    const end = dayjs(to);
+    let cursor = startCursor();
+    const end = endCursor();
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
       const rawKey = cursor.format('YYYY-MM-DD');
       const outKey = dateOffset
@@ -159,15 +167,15 @@ export function buildFilledDayMap(
   const dayMap: Record<string, { total: number; count: number }> = {};
   for (const row of snapshots) {
     if (row.metric !== metric) continue;
-    const key = dayjs(row.date).format('YYYY-MM-DD');
+    const key = dayKey(row.date);
     if (!dayMap[key]) dayMap[key] = { total: 0, count: 0 };
     dayMap[key].total += row.value;
     dayMap[key].count += 1;
   }
 
   const result: Record<string, number> = {};
-  let cursor = dayjs(from);
-  const end = dayjs(to);
+  let cursor = startCursor();
+  const end = endCursor();
   while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
     const rawKey = cursor.format('YYYY-MM-DD');
     const outKey = dateOffset
@@ -505,21 +513,26 @@ export function buildPostSnapshotSeries(
   metric: string,
   from: Date,
   to: Date,
-  dateOffset = 0
+  dateOffset = 0,
+  useUtcDays = false
 ): Record<string, number> {
   const def = getMetricDef(metric);
+  const dayKey = (date: Date) =>
+    (useUtcDays ? dayjs.utc(date) : dayjs(date)).format('YYYY-MM-DD');
+  const startCursor = () => (useUtcDays ? dayjs.utc(from) : dayjs(from));
+  const endCursor = () => (useUtcDays ? dayjs.utc(to) : dayjs(to));
 
   // postId -> (YYYY-MM-DD -> level). Last write wins per (post, day).
   const perPost: Record<string, Record<string, number>> = {};
   for (const row of rows) {
     if (row.metric !== metric) continue;
-    const key = dayjs(row.date).format('YYYY-MM-DD');
+    const key = dayKey(row.date);
     if (!perPost[row.postId]) perPost[row.postId] = {};
     perPost[row.postId][key] = row.value;
   }
 
   const result: Record<string, number> = {};
-  const end = dayjs(to);
+  const end = endCursor();
 
   if (def.format === 'percent') {
     // Seed the carried level from each in-window post's pre-window baseline so
@@ -530,7 +543,7 @@ export function buildPostSnapshotSeries(
       const baseline = baselines.get(postId);
       if (baseline !== undefined) lastLevel[postId] = baseline;
     }
-    let cursor = dayjs(from);
+    let cursor = startCursor();
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
       const rawKey = cursor.format('YYYY-MM-DD');
       const outKey = dateOffset
@@ -555,7 +568,7 @@ export function buildPostSnapshotSeries(
     prevKnown[postId] = baselines.get(postId) ?? 0;
   }
 
-  let cursor = dayjs(from);
+  let cursor = startCursor();
   while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
     const rawKey = cursor.format('YYYY-MM-DD');
     const outKey = dateOffset
