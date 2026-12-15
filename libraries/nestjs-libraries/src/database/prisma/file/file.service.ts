@@ -111,6 +111,31 @@ async function rasterizeSvgBuffer(buffer: Buffer, contentType: string): Promise<
   }
 }
 
+// Determine whether the resolved adapter reduces any URL/path to its last path
+// segment before removing it. Org-mounted S3-family, R2, and MediaLocker
+// adapters extract the basename (flat key), while LOCAL and the platform S3
+// base adapter keep the tenant-relative path. Unknown adapters (e.g. lightweight
+// test doubles) are treated conservatively so cleanup never deletes a tracked
+// object.
+function adapterUsesFlatObjectKey(
+  adapter: { type?: unknown },
+  configId: string | null | undefined,
+): boolean {
+  const type = typeof adapter?.type === 'string' ? adapter.type : undefined;
+  if (!type) {
+    return true;
+  }
+  if (type === 'LOCAL') {
+    return false;
+  }
+  // The platform S3 base adapter has no provider config id and maps
+  // tenant-prefixed paths; an org-mounted S3 config has a config id.
+  if (type === 'S3' && configId === null) {
+    return false;
+  }
+  return true;
+}
+
 @Injectable()
 export class FileService {
   private readonly _logger = new Logger(FileService.name);
@@ -871,6 +896,34 @@ export class FileService {
         }
       }
 
+      // Resolve the folder adapter before the reference guard so cleanup
+      // compares the actual object identity that adapter would remove.
+      // Org-mounted S3-family/R2 adapters delete by flat basename, while
+      // platform S3 and LOCAL adapters delete by tenant-relative path.
+      const resolveWithConfigId = (
+        this._storageService as Partial<StorageService>
+      ).resolveAdapterForFolderWithConfigId;
+      let adapter: IStorageAdapter;
+      let configId: string | null | undefined;
+      if (typeof resolveWithConfigId === 'function') {
+        const resolved = await resolveWithConfigId.call(
+          this._storageService,
+          folderId,
+          orgId
+        );
+        adapter = resolved.adapter;
+        configId = resolved.configId;
+      } else {
+        adapter = await this._storageService.resolveAdapterForFolder(
+          folderId,
+          orgId
+        );
+        configId = undefined;
+      }
+      const identityOptions = {
+        flatKey: adapterUsesFlatObjectKey(adapter, configId),
+      };
+
       // A stored File row can hold a query, fragment, or percent-encoded
       // variant of the same object URL because save-media persists body.path
       // verbatim. It can also use another configured public alias for the same
@@ -882,13 +935,15 @@ export class FileService {
       const requestIdentities = storageObjectIdentityKeys(
         canonicalPath,
         canonicalPrefixes,
-        orgId
+        orgId,
+        identityOptions
       );
       const sharesRequestObject = (candidate: string) => {
         const candidateIdentities = storageObjectIdentityKeys(
           candidate,
           canonicalPrefixes,
-          orgId
+          orgId,
+          identityOptions
         );
         for (const identity of candidateIdentities) {
           if (requestIdentities.has(identity)) {
@@ -933,10 +988,6 @@ export class FileService {
         }
       }
 
-      const adapter = await this._storageService.resolveAdapterForFolder(
-        folderId,
-        orgId
-      );
       await adapter.removeFile(canonicalPath);
       return true;
     } catch (err) {

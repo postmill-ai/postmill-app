@@ -126,18 +126,30 @@ export function canonicalizeStorageObjectPath(
   }`;
 }
 
+export interface StorageObjectIdentityOptions {
+  /**
+   * True when the resolved storage adapter maps a URL or path to its last
+   * path segment as the object key (org-mounted S3-family/R2/MediaLocker).
+   * Including that basename identity keeps a tracked flat-key object safe when
+   * the cleanup request arrives through another configured URL alias or an
+   * extra-segment path.
+   */
+  flatKey?: boolean;
+}
+
 /**
  * Identity keys used to match a stored File path/thumbnail to a cleanup
  * candidate even when they use different configured storage URL aliases for
  * the same adapter object (for example the frontend upload URL and the direct
  * public/CDN URL). Includes the canonical URL plus the adapter-relative key
  * after each matching configured prefix and after the owning organization
- * segment.
+ * segment. For flat-key adapters it also includes the last path segment.
  */
 export function storageObjectIdentityKeys(
   rawPath: string,
   canonicalPrefixes: readonly string[],
   orgId?: string,
+  options: StorageObjectIdentityOptions = {},
 ): Set<string> {
   const identities = new Set<string>();
   const canonicalPath = canonicalizeStorageObjectPath(rawPath);
@@ -146,6 +158,17 @@ export function storageObjectIdentityKeys(
   }
 
   identities.add(`path:${canonicalPath}`);
+
+  if (options.flatKey) {
+    const pathname = HTTP_URL.test(canonicalPath)
+      ? canonicalPath.slice(canonicalPath.indexOf('://') + 3).replace(/^[^/]*/, '')
+      : canonicalPath;
+    const segments = pathname.split('/').filter(Boolean);
+    const basename = segments[segments.length - 1];
+    if (basename) {
+      identities.add(`flat:${basename}`);
+    }
+  }
 
   // Different configured public aliases (frontend `/uploads/<orgId>/...` and
   // a direct public/CDN URL) can point at the same adapter object. The part

@@ -4,11 +4,36 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
+import { S3StorageBase } from '@postmill-ai/provider-kernel';
 import { LocalStorage } from '../../../../../providers/local/src/v1/storage.adapter';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
+}));
+
+const s3Send = vi.hoisted(() => vi.fn());
+vi.mock('@aws-sdk/client-s3', () => ({
+  S3Client: class {
+    send(...args: unknown[]) {
+      return s3Send(...args);
+    }
+  },
+  PutObjectCommand: class {
+    constructor(public config: unknown) {}
+  },
+  GetObjectCommand: class {
+    constructor(public config: unknown) {}
+  },
+  DeleteObjectCommand: class {
+    constructor(public config: unknown) {}
+  },
+  ListObjectsV2Command: class {
+    constructor(public config: unknown) {}
+  },
+  HeadBucketCommand: class {
+    constructor(public config: unknown) {}
+  },
 }));
 
 import { FileService } from './file.service';
@@ -1590,6 +1615,74 @@ describe('FileService — discarding a refused import', () => {
         ).resolves.toBe(true);
         expect(existsSync(own.file)).toBe(false);
       });
+    });
+  });
+
+  describe('with a real org-mounted S3 adapter', () => {
+    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const trackedUrl = 'https://cdn.example.com/abcdef1234567890.png';
+    const requestPath =
+      'https://app.example.com/uploads/org-a/2026/01/15/abcdef1234567890.png';
+
+    function makeOrgS3Service(trackedPaths: Array<{ id: string; path: string }>) {
+      s3Send.mockReset();
+      s3Send.mockResolvedValue({});
+      const adapter = new S3StorageBase(
+        logger,
+        async () => new Response(),
+        'S3',
+        'us-east-1',
+        { accessKeyId: 'key', secretAccessKey: 'secret' },
+        'bucket',
+        undefined,
+        'https://cdn.example.com',
+      );
+      const repository = {
+        findAnyByPath: vi.fn(async (candidate: string) =>
+          trackedPaths.some((row) => row.path === candidate)
+            ? { id: 'file-1' }
+            : null
+        ),
+        findStoragePaths: vi.fn(async () =>
+          trackedPaths.map((row) => ({ ...row, thumbnail: null }))
+        ),
+      };
+      const storage = {
+        getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([
+          'https://app.example.com/uploads/org-a/',
+          'https://cdn.example.com/',
+        ]),
+        resolveAdapterForFolderWithConfigId: vi
+          .fn()
+          .mockResolvedValue({ adapter, configId: 's3-config-1' }),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      };
+      const service = new FileService(repository as any, storage as any);
+      return { service, repository, storage, adapter };
+    }
+
+    it('keeps a tracked flat-key object reached through another configured alias', async () => {
+      const { service } = makeOrgS3Service([
+        { id: 'file-1', path: trackedUrl },
+      ]);
+
+      await expect(
+        service.discardUntrackedStorageObject('org-a', requestPath, 'folder-s3'),
+      ).resolves.toBe(false);
+
+      expect(s3Send).not.toHaveBeenCalled();
+    });
+
+    it('removes an untracked flat-key object and deletes the adapter basename key', async () => {
+      const { service } = makeOrgS3Service([]);
+
+      await expect(
+        service.discardUntrackedStorageObject('org-a', requestPath, 'folder-s3'),
+      ).resolves.toBe(true);
+
+      expect(s3Send).toHaveBeenCalledTimes(1);
+      const command = s3Send.mock.calls[0][0] as { config: { Key: string } };
+      expect(command.config.Key).toBe('abcdef1234567890.png');
     });
   });
 });
