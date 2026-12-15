@@ -24,6 +24,12 @@ describe('parseSvgDocument', () => {
       width: 24,
       height: 24,
     });
+    expect(parseSvgDocument('<svg viewBox="-0.5,-0.5,10,10"></svg>').viewBox).toEqual({
+      minX: -0.5,
+      minY: -0.5,
+      width: 10,
+      height: 10,
+    });
     expect(parseSvgDocument('<svg width="48" height="32"></svg>').viewBox).toEqual({
       minX: 0,
       minY: 0,
@@ -452,6 +458,21 @@ describe('svgToPathElements', () => {
     expect(elements[0].y).toBeCloseTo(100, 3);
     expect(elements[1].x).toBeCloseTo(280, 3);
     expect(elements[1].y).toBeCloseTo(280, 3);
+  });
+
+  it('applies shape and group transforms relative to a nonzero viewBox origin', () => {
+    const svg = `<svg viewBox="10 10 100 100">
+      <g transform="translate(5 5)">
+        <rect x="10" y="10" width="10" height="10" transform="translate(50 20)"/>
+      </g>
+    </svg>`;
+    const { elements } = svgToPathElements(svg, { x: 0, y: 0, width: 100, height: 100 });
+    expect(elements).toHaveLength(1);
+    // 1× fit: source (65,35) minus the (10,10) viewport origin.
+    expect(elements[0].x).toBeCloseTo(55, 3);
+    expect(elements[0].y).toBeCloseTo(25, 3);
+    expect(elements[0].width).toBeCloseTo(10, 3);
+    expect(elements[0].height).toBeCloseTo(10, 3);
   });
 
   it('scales uniformly, so nothing is distorted by a non-square box', () => {
