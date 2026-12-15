@@ -276,6 +276,7 @@
   "clicks": "Klicks",
   "repeat_post_every": "Wiederholen: Nie",
   "repeat": "Wiederholen",
+  "repeat_interval": "Wiederholungsintervall",
   "use_this_media": "Diese Media verwenden",
   "create_new_post": "Beitrag erstellen",
   "update_post": "Vorhandenen Beitrag aktualisieren",
