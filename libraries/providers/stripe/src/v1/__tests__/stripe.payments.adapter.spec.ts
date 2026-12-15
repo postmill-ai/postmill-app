@@ -1,44 +1,53 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const mockStripe = vi.hoisted(() => ({
-  webhooks: { constructEvent: vi.fn() },
-  subscriptions: {
-    retrieve: vi.fn(),
-    list: vi.fn().mockResolvedValue({ data: [] }),
-    update: vi.fn().mockResolvedValue({}),
-    cancel: vi.fn().mockResolvedValue({}),
-    create: vi.fn().mockResolvedValue({}),
-  },
-  customers: { create: vi.fn(), update: vi.fn().mockResolvedValue({}) },
-  products: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
-  prices: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
-  checkout: { sessions: { create: vi.fn() } },
-  promotionCodes: { list: vi.fn().mockResolvedValue({ data: [] }) },
-  charges: { list: vi.fn().mockResolvedValue({ data: [] }), retrieve: vi.fn() },
-  invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
-  refunds: { create: vi.fn() },
-  paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
-  paymentIntents: { create: vi.fn(), cancel: vi.fn().mockResolvedValue({}) },
-  billingPortal: { sessions: { create: vi.fn().mockResolvedValue({ url: 'https://portal' }) } },
-}));
+// Build a fresh client mock per test: implementations set by one test (e.g.
+// products.list) must never leak into another, which matters under shuffle.
+const stripeMockState = vi.hoisted(() => {
+  const build = () => ({
+    webhooks: { constructEvent: vi.fn() },
+    subscriptions: {
+      retrieve: vi.fn(),
+      list: vi.fn().mockResolvedValue({ data: [] }),
+      update: vi.fn().mockResolvedValue({}),
+      cancel: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockResolvedValue({}),
+    },
+    customers: { create: vi.fn(), update: vi.fn().mockResolvedValue({}) },
+    products: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
+    prices: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
+    checkout: { sessions: { create: vi.fn() } },
+    promotionCodes: { list: vi.fn().mockResolvedValue({ data: [] }) },
+    charges: { list: vi.fn().mockResolvedValue({ data: [] }), retrieve: vi.fn() },
+    invoicePayments: { list: vi.fn().mockResolvedValue({ data: [] }) },
+    invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
+    refunds: { create: vi.fn() },
+    paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
+    paymentIntents: { create: vi.fn(), cancel: vi.fn().mockResolvedValue({}) },
+    billingPortal: { sessions: { create: vi.fn().mockResolvedValue({ url: 'https://portal' }) } },
+  });
+  return { build, current: build() };
+});
 
 vi.mock('stripe', () => ({
   default: class MockStripe {
-    webhooks = mockStripe.webhooks;
-    subscriptions = mockStripe.subscriptions;
-    customers = mockStripe.customers;
-    products = mockStripe.products;
-    prices = mockStripe.prices;
-    checkout = mockStripe.checkout;
-    promotionCodes = mockStripe.promotionCodes;
-    charges = mockStripe.charges;
-    invoices = mockStripe.invoices;
-    refunds = mockStripe.refunds;
-    paymentMethods = mockStripe.paymentMethods;
-    paymentIntents = mockStripe.paymentIntents;
-    billingPortal = mockStripe.billingPortal;
+    webhooks = stripeMockState.current.webhooks;
+    subscriptions = stripeMockState.current.subscriptions;
+    customers = stripeMockState.current.customers;
+    products = stripeMockState.current.products;
+    prices = stripeMockState.current.prices;
+    checkout = stripeMockState.current.checkout;
+    promotionCodes = stripeMockState.current.promotionCodes;
+    charges = stripeMockState.current.charges;
+    invoicePayments = stripeMockState.current.invoicePayments;
+    invoices = stripeMockState.current.invoices;
+    refunds = stripeMockState.current.refunds;
+    paymentMethods = stripeMockState.current.paymentMethods;
+    paymentIntents = stripeMockState.current.paymentIntents;
+    billingPortal = stripeMockState.current.billingPortal;
   },
 }));
+
+let mockStripe = stripeMockState.current;
 
 import { StripePaymentsAdapter } from '../payments.adapter';
 import { PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
@@ -65,7 +74,7 @@ const subEvent = (type: string, status = 'active', metadata: Record<string, stri
 let adapter: StripePaymentsAdapter;
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  mockStripe = stripeMockState.current = stripeMockState.build();
   process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
   process.env.STRIPE_SECRET_KEY = 'sk_test';
   process.env.STRIPE_SIGNING_KEY = 'whsec';
@@ -169,7 +178,32 @@ describe('receiveWebhook', () => {
         data: { object: { customer: 'cus_1', parent: { subscription_details: { subscription: { id: 'sub_1' } } } } },
       }),
     );
-    expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' });
+    expect(failed.events[0]).toEqual({ type: 'payment.failed', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1', isAddon: false });
+  });
+
+  it('classifies a failed add-on invoice using its subscription metadata', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_addon',
+      customer: 'cus_1',
+      status: 'past_due',
+      metadata: { service: 'postmill', addon: 'channels' },
+    });
+
+    const failed = await adapter.receiveWebhook(
+      webhookInput({
+        id: 'evt_addon_fail',
+        type: 'invoice.payment_failed',
+        data: { object: { customer: 'cus_1', parent: { subscription_details: { subscription: 'sub_addon' } } } },
+      }),
+    );
+
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith('sub_addon');
+    expect(failed.events[0]).toEqual({
+      type: 'payment.failed',
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_addon',
+      isAddon: true,
+    });
   });
 
   it('maps trial_will_end using the invoice preview amount and trial charge date', async () => {
@@ -684,11 +718,90 @@ describe('cancel', () => {
     expect(r).toEqual({ cancelAt: null, cancelAtPeriodEnd: false, canceledNow: false });
   });
 
-  it('cancels immediately when the latest payment already failed', async () => {
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: { status: 'open' } })] });
+  it('cancels immediately when the latest invoice was written off', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'uncollectible' });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledWith('in_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('keeps a period-end cancel while an active renewal payment is still processing', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [base({ latest_invoice: 'in_1' })] });
+    mockStripe.invoices.retrieve.mockResolvedValue({ status: 'open' });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r).toEqual({
+      cancelAt: new Date(1_800_000_000 * 1000),
+      cancelAtPeriodEnd: true,
+      canceledNow: false,
+    });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch the latest invoice of a past_due base', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base({ status: 'past_due', latest_invoice: 'in_1' })],
+    });
     const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
     expect(r.canceledNow).toBe(true);
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+    expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('finds and cancels a past_due base subscription (KAN-650)', async () => {
+    // The status alone (no open/uncollectible invoice) must reach the cancel call.
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [base({ status: 'past_due', latest_invoice: null })],
+    });
+    const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(r.canceledNow).toBe(true);
+    expect(r).toMatchObject({ cancelAtPeriodEnd: false, canceledNow: true });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_1');
+  });
+
+  it('still prefers an active base subscription over a past_due one', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({ id: 'sub_old', status: 'past_due' }),
+        base({ id: 'sub_new', status: 'active' }),
+      ],
+    });
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_new', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill' },
+    });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('does not widen other base-subscription lookups to past_due (KAN-650)', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        base({
+          status: 'past_due',
+          items: { data: [{ id: 'si', price: { recurring: { interval: 'month' } } }] },
+        }),
+      ],
+    });
+
+    await expect(
+      adapter.changePlan({
+        customerRef: 'cus_1',
+        currentTier: 'TEAM',
+        plan: PLAN,
+        period: 'MONTHLY',
+        direction: 'downgrade',
+        identifier: 'id-1',
+        userId: 'u',
+        metadata: {},
+      })
+    ).rejects.toThrow('No active base subscription to downgrade');
+
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'cus_1' })).resolves.toBeNull();
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
   });
 
   it('cancelNow cancels the base and every related add-on, regardless of list order', async () => {
@@ -814,17 +927,34 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
   });
 
-  it('listCharges decorates succeeded charges with invoice PDFs', async () => {
+  it('listCharges resolves invoice PDFs through the invoice payment for the charge payment intent (KAN-927)', async () => {
     mockStripe.charges.list.mockResolvedValue({
       data: [
-        { id: 'ch_1', status: 'succeeded', amount: 2900, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: 'x', receipt_url: 'r', invoice: 'in_1' },
-        { id: 'ch_2', status: 'failed' },
+        { id: 'ch_1', status: 'succeeded', payment_intent: 'pi_1', amount: 2900, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: 'x', receipt_url: 'r' },
+        { id: 'ch_2', status: 'failed', payment_intent: 'pi_failed' },
       ],
     });
-    mockStripe.invoices.retrieve.mockResolvedValue({ invoice_pdf: 'pdf' });
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [
+        {
+          id: 'inpay_1',
+          object: 'invoice_payment',
+          payment: { type: 'payment_intent', payment_intent: 'pi_1' },
+          status: 'paid',
+          invoice: { id: 'in_1', object: 'invoice', invoice_pdf: 'https://invoice.stripe.com/in_1.pdf' },
+        },
+      ],
+    });
+
     expect(await adapter.listCharges('cus_1')).toEqual([
-      { id: 'ch_1', amountCents: 2900, currency: 'usd', createdAt: new Date(1_700_000_000 * 1000), refunded: false, amountRefundedCents: 0, description: 'x', receiptUrl: 'r', invoicePdfUrl: 'pdf' },
+      { id: 'ch_1', amountCents: 2900, currency: 'usd', createdAt: new Date(1_700_000_000 * 1000), refunded: false, amountRefundedCents: 0, description: 'x', receiptUrl: 'r', invoicePdfUrl: 'https://invoice.stripe.com/in_1.pdf' },
     ]);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledTimes(1);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledWith({
+      payment: { type: 'payment_intent', payment_intent: 'pi_1' },
+      limit: 100,
+      expand: ['data.invoice'],
+    });
     mockStripe.charges.retrieve.mockImplementation(async (id: string) => ({
       id,
       customer: id === 'ch_foreign' ? 'cus_other' : 'cus_1',
@@ -833,6 +963,21 @@ describe('discounts, add-ons, charges', () => {
     expect(await adapter.refund('cus_1', ['ch_1', 'ch_2', 'ch_foreign'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2', 'ch_foreign'] });
     expect(mockStripe.refunds.create).toHaveBeenCalledTimes(2);
     expect(mockStripe.refunds.create).not.toHaveBeenCalledWith({ charge: 'ch_foreign' });
+  });
+
+  it('listCharges keeps charges when they have no payment intent or the invoice lookup fails', async () => {
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        { id: 'ch_1', status: 'succeeded', payment_intent: null, amount: 1000, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
+        { id: 'ch_2', status: 'succeeded', payment_intent: 'pi_err', amount: 2000, currency: 'usd', created: 1_700_000_001, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
+      ],
+    });
+    mockStripe.invoicePayments.list.mockRejectedValueOnce(new Error('stripe down'));
+
+    const charges = await adapter.listCharges('cus_1');
+
+    expect(charges.map((charge) => charge.invoicePdfUrl)).toEqual([null, null]);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledTimes(1);
   });
 
   it('pages past the first 100 charges so older invoices are still listed (KAN-917)', async () => {
@@ -846,7 +991,7 @@ describe('discounts, add-ons, charges', () => {
       amount_refunded: 0,
       description: null,
       receipt_url: null,
-      invoice: null,
+      payment_intent: null,
     }));
     mockStripe.charges.list.mockImplementation(async (params: any) =>
       params.starting_after
@@ -862,14 +1007,16 @@ describe('discounts, add-ons, charges', () => {
                 amount_refunded: 0,
                 description: 'old charge',
                 receipt_url: null,
-                invoice: 'in_old',
+                payment_intent: 'pi_old',
               },
             ],
             has_more: false,
           }
         : { data: firstPage, has_more: true },
     );
-    mockStripe.invoices.retrieve.mockResolvedValue({ invoice_pdf: 'pdf-old' });
+    mockStripe.invoicePayments.list.mockResolvedValue({
+      data: [{ invoice: { id: 'in_old', object: 'invoice', invoice_pdf: 'pdf-old' } }],
+    });
 
     const charges = await adapter.listCharges('cus_1');
 

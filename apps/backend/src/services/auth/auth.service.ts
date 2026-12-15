@@ -6,6 +6,7 @@ import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/user
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
+import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot-return.password.dto';
@@ -13,6 +14,7 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import crypto from 'crypto';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
 // Fixed bcrypt hash at the same cost as `AuthService.hashPassword` (12).
 // LOCAL login compares against it when the email is unknown, so the bcrypt
@@ -42,7 +44,7 @@ export class AuthService {
     const refreshToken = this.generateRefreshToken();
     const tokenHash = this.hashToken(refreshToken);
 
-    await this._userService.createSession({
+    const session = await this._userService.createSession({
       userId,
       tokenHash,
       expiresAt: dayjs().add(30, 'day').toDate(),
@@ -50,7 +52,7 @@ export class AuthService {
       userAgent,
     });
 
-    return refreshToken;
+    return { refreshToken, sessionId: session.id };
   }
 
   private async handleProviderPicture(
@@ -186,8 +188,12 @@ export class AuthService {
         // Set Gravatar avatar for local email signups.
         await this.handleProviderPicture(user.id, user.email, null);
 
-        const jwt = await this.jwt(user);
-        const refreshToken = await this.createSession(user.id, ip, userAgent);
+        const { refreshToken, sessionId } = await this.createSession(
+          user.id,
+          ip,
+          userAgent
+        );
+        const jwt = await this.jwt(user, sessionId);
 
         await this._notificationService.sendEmail(
           body.email,
@@ -243,8 +249,12 @@ export class AuthService {
       );
     }
 
-    const jwt = await this.jwt(user);
-    const refreshToken = await this.createSession(user.id, ip, userAgent);
+    const { refreshToken, sessionId } = await this.createSession(
+      user.id,
+      ip,
+      userAgent
+    );
+    const jwt = await this.jwt(user, sessionId);
 
     return { addedOrg, jwt, refreshToken };
   }
@@ -286,6 +296,32 @@ export class AuthService {
     }
   }
 
+  /**
+   * Atomically consume a single-use provider credential (Wallet challenge)
+   * right before this exchange issues a session. Optional on the adapter: OAuth
+   * access tokens are reusable, so most providers omit it.
+   * A failed consumption means the payload was already redeemed — never mint a
+   * session for a replay.
+   */
+  private async _consumeProviderToken(
+    providerInstance: AuthProviderAbstract,
+    providerToken: string
+  ) {
+    try {
+      await providerInstance.consumeToken?.(providerToken);
+    } catch (error) {
+      Logger.warn(
+        `Provider credential consumption failed: ${
+          (error as Error)?.message ?? String(error)
+        }`,
+        AuthService.name
+      );
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -299,6 +335,11 @@ export class AuthService {
     if (!providerUser) {
       throw new Error('Invalid provider token');
     }
+
+    // The signed payload is the credential, so burn it before touching the
+    // account: a replay must fail even if the first exchange stopped at the
+    // register screen. (checkExists leaves the token intact for this hop.)
+    await this._consumeProviderToken(providerInstance, body.providerToken);
 
     const user = await this._userService.getUserByProvider(
       providerUser.id,
@@ -433,11 +474,16 @@ export class AuthService {
       expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
     });
 
-    await this._notificationService.sendEmail(
+    // Awaiting the enqueue would make known accounts answer slower than unknown ones.
+    this._notificationService.sendEmail(
       user.email,
       'Reset your password',
       `You have requested to reset your password. <br />Click <a href="${process.env.FRONTEND_URL}/auth/forgot/${resetValues}">here</a> to reset your password<br />The link will expire in 20 minutes`
-    );
+    ).catch((err) => {
+      Logger.warn(
+        `Password reset email failed: ${(err as Error)?.message ?? String(err)}`
+      );
+    });
   }
 
   forgotReturn(body: ForgotReturnPasswordDto) {
@@ -456,14 +502,21 @@ export class AuthService {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string };
+    let user: { id: string; activated: boolean; email: string; sid?: string };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
-      return false;
+      return null;
     }
     if (user.id && !user.activated) {
-      const getUserAgain = await this._userService.getUserByEmail(user.email);
+      // The activation token identifies the account by id: the email may have
+      // been reused by a newly registered user after this account was deleted.
+      // A missing row means the link is stale — treat it like an invalid token
+      // instead of dereferencing null (500) or activating a different account.
+      const getUserAgain = await this._userService.getUserById(user.id);
+      if (!getUserAgain) {
+        return null;
+      }
       if (getUserAgain.activated) {
         return false;
       }
@@ -480,11 +533,16 @@ export class AuthService {
         provider: 'LOCAL',
         context: 'activated',
       });
+      const session = user.sid
+        ? await getValidSession(this._userService, user.id, user.sid)
+        : null;
+      const sessionId =
+        session?.id ?? (await this.createSession(user.id, '', '')).sessionId;
       // Sign from the fresh DB row, NOT the verified token payload: the
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload
       // 500s every activation (found by live probe 2026-09-11).
-      return this.jwt({ ...getUserAgain, activated: true });
+      return this.jwt({ ...getUserAgain, activated: true }, sessionId);
     }
 
     return false;
@@ -499,7 +557,11 @@ export class AuthService {
       return true;
     }
 
-    const jwt = await this.jwt(user);
+    const sessions = (await this._userService.getUserSessions(user.id)) ?? [];
+    const sessionId =
+      sessions[0]?.id ??
+      (await this.createSession(user.id, '', '')).sessionId;
+    const jwt = await this.jwt(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
     // waiting for the mail provider would make it answer slower than an
@@ -530,7 +592,9 @@ export class AuthService {
     code: string,
     redirectUri?: string,
     state?: string,
-    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
+    ip = '',
+    userAgent = ''
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
@@ -549,6 +613,13 @@ export class AuthService {
       }
       throw error;
     }
+    // A one-time credential that was already consumed or has expired (Wallet)
+    // yields no token; fail with the same recoverable 400, never a 500.
+    if (!token) {
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
     const user = await providerInstance.getUser(token);
     if (!user) {
       throw new Error('Invalid user');
@@ -558,6 +629,12 @@ export class AuthService {
       provider as Provider
     );
     if (checkExists) {
+      // Single-use credentials are burned here — before the session JWT is
+      // minted — so replaying the same callback payload cannot mint a second
+      // session while the provider-side TTL is still running. The no-account
+      // branch below returns the token for the /auth/register hop, which
+      // consumes it when it creates the account.
+      await this._consumeProviderToken(providerInstance, token);
       let addedOrg: UserOrganization | false = false;
       if (addToOrg && typeof addToOrg !== 'boolean') {
         // A stale invite (deleted role or org) must not block a normal sign-in.
@@ -585,8 +662,13 @@ export class AuthService {
         }
       }
 
-      const jwt = await this.jwt(checkExists);
-      return { jwt, userId: checkExists.id, addedOrg };
+      const { refreshToken, sessionId } = await this.createSession(
+        checkExists.id,
+        ip,
+        userAgent
+      );
+      const jwt = await this.jwt(checkExists, sessionId);
+      return { jwt, refreshToken, userId: checkExists.id, addedOrg };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -652,6 +734,14 @@ export class AuthService {
     if (!rotation.count) {
       throw new Error('Invalid refresh token');
     }
+    const extension = await this._userService.extendSession(
+      session.userId,
+      session.id,
+      dayjs().add(30, 'day').toDate()
+    );
+    if (extension.count !== 1) {
+      throw new Error('Session is no longer active');
+    }
 
     // Issue new JWT
     const user = await this._userService.getUserById(session.userId);
@@ -659,7 +749,10 @@ export class AuthService {
       throw new Error('User not found');
     }
 
-    return { jwt: await this.jwt(user), refreshToken: newRefreshToken };
+    return {
+      jwt: await this.jwt(user, session.id),
+      refreshToken: newRefreshToken,
+    };
   }
 
   async getUserSessions(userId: string) {
@@ -685,10 +778,13 @@ export class AuthService {
     return this._userService.findSessionByTokenHash(tokenHash);
   }
 
-  private async jwt(user: Partial<User> & Pick<User, 'id'>) {
+  private async jwt(user: Partial<User> & Pick<User, 'id'>, sessionId?: string) {
     if (user.password) {
       delete user.password;
     }
-    return AuthChecker.signJWT(user);
+    return AuthChecker.signJWT({
+      ...user,
+      ...(sessionId ? { sid: sessionId } : {}),
+    });
   }
 }

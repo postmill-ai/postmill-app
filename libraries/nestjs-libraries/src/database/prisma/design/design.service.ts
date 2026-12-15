@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createReadStream, promises as fs } from 'fs';
 import { resolve, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
@@ -26,7 +26,9 @@ import {
   FileRefRemap,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { FileService, nameMatchingMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
@@ -370,12 +372,14 @@ export class DesignService {
     previewFileId?: string;
     folderId?: string | null;
     isUserNamed?: boolean;
+    updatedAt?: string;
   }) {
     if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
     // A rename through the API carries a name but not the marker; only the
     // Designer's own autosave sends one. Leave the flag untouched on a
     // doc-only save so an existing user-named design is never reset.
-    const payload: typeof data & { doc?: any } = { ...data };
+    const { updatedAt, ...updateData } = data;
+    const payload: Omit<typeof data, 'updatedAt'> & { doc?: any } = { ...updateData };
     if (payload.isUserNamed === undefined && data.name !== undefined) {
       payload.isUserNamed = true;
     }
@@ -386,11 +390,26 @@ export class DesignService {
       this._storageService
     );
     try {
-      return await this.updateDesignPersisted(orgId, id, { ...payload, doc });
+      return await this.updateDesignPersisted(orgId, id, { ...payload, doc }, updatedAt);
     } catch (error) {
       await cleanupDesignerInlineFiles(orgId, createdFileIds, this._fileService);
       throw error;
     }
+  }
+
+  private async persistDesignUpdate(
+    id: string,
+    orgId: string,
+    data: Parameters<DesignRepository['update']>[2],
+    expectedUpdatedAt?: string,
+  ) {
+    const updated = expectedUpdatedAt
+      ? await this._designRepository.update(id, orgId, data, new Date(expectedUpdatedAt))
+      : await this._designRepository.update(id, orgId, data);
+    if (updated !== null) return updated;
+    const current = await this._designRepository.findById(orgId, id);
+    if (!current) throw new NotFoundException('Design not found');
+    throw new ConflictException('Design changed since it was loaded');
   }
 
   private async updateDesignPersisted(orgId: string, id: string, data: {
@@ -402,7 +421,7 @@ export class DesignService {
     previewFileId?: string;
     folderId?: string | null;
     isUserNamed?: boolean;
-  }) {
+  }, expectedUpdatedAt?: string) {
     let payload: any = { ...data };
     if (data.previewFileId) {
       await this._assertOwnedFile(orgId, data.previewFileId);
@@ -413,7 +432,7 @@ export class DesignService {
       const previous = payload.previewFileId !== undefined
         ? await this._designRepository.findById(orgId, id)
         : null;
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       await this._cleanupReplacedFile(orgId, previous?.previewFileId, payload.previewFileId);
       return updated;
     }
@@ -431,7 +450,7 @@ export class DesignService {
       const previous = payload.previewFileId !== undefined
         ? await this._designRepository.findById(orgId, id)
         : null;
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       await this._cleanupReplacedFile(orgId, previous?.previewFileId, payload.previewFileId);
       return updated;
     }
@@ -449,7 +468,7 @@ export class DesignService {
       payload.previewDataUrl = null;
     }
     try {
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       if (regenId) {
         await this._cleanupReplacedFile(orgId, previous?.previewFileId, regenId);
       }
@@ -793,6 +812,8 @@ export class DesignService {
     thumbnailFileId?: string;
     brandProfileId?: string | null;
   }) {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
     if (data.brandProfileId) await this._brandsService.getBrandStrict(orgId, data.brandProfileId);
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
       orgId,
@@ -857,6 +878,8 @@ export class DesignService {
   }
 
   async deleteTemplate(orgId: string, id: string) {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
     return this._designRepository.deleteTemplate(id, orgId);
   }
 
@@ -1110,11 +1133,27 @@ export class DesignService {
             `The .pdesign file is missing the bundled asset ${entry.path}`
           );
         }
-        const buffer = Buffer.from(bytes);
+        let data = Buffer.from(bytes);
+        let mime = entry.mime;
+        let originalName = entry.originalName || oldId;
+        // The manifest's mime is declared by the file; writeBuffer re-sniffs the
+        // bytes, so detect TIFF from the payload too.
+        if ((await fromBuffer(data))?.mime === 'image/tiff') {
+          try {
+            const png = await convertTiffToPng(data);
+            data = png.data;
+            mime = 'image/png';
+            originalName = nameMatchingMime(originalName, mime);
+          } catch {
+            throw new BadRequestException(
+              `Bundled asset "${entry.originalName}" could not be stored: unsupported TIFF`
+            );
+          }
+        }
         let path: string;
         try {
           // writeBuffer re-sniffs and enforces STORED_ARTIFACT_ALLOWED_MIME.
-          path = await adapter.writeBuffer(buffer, entry.mime);
+          path = await adapter.writeBuffer(data, mime);
         } catch (err) {
           throw new BadRequestException(
             `Bundled asset "${entry.originalName}" could not be stored: ${(err as Error)?.message}`
@@ -1126,11 +1165,11 @@ export class DesignService {
           // the hosted storage cap.
           const saved = await this._fileService.saveFile(
             orgId,
-            entry.originalName || oldId,
+            originalName,
             path,
-            entry.originalName,
+            originalName,
             undefined,
-            buffer.length
+            data.length
           );
           map.set(oldId, { id: saved.id, path });
         } catch (err) {

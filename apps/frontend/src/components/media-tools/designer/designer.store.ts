@@ -16,7 +16,7 @@ import {
 import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
 import { DESIGNER_DOC_VERSION, MAX_DIMENSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
-import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
+import { splitSourceForClip, splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import {
   pageChildren,
   withPageChildren,
@@ -56,6 +56,7 @@ import {
 import {
   hasFrozenOutputMutation,
   isOutputFrozen,
+  structurallyEqual,
   withOutputFrozen,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import {
@@ -238,6 +239,7 @@ export interface DesignerState {
   designFolder: { id: string; name: string } | null;
   isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
+  designUpdatedAt: string | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
   isPreviewing: boolean;
@@ -487,7 +489,8 @@ export interface DesignerActions {
   undo: () => void; redo: () => void; pushHistory: (label?: string) => void;
   /** Jump straight to a history entry, as Photoshop's History panel does. */
   jumpToHistory: (index: number) => void;
-  markSaved: () => void; setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
+  markSaved: (updatedAt?: string) => void; setDesignUpdatedAt: (updatedAt: string | null) => void;
+  setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
   setSaveRetryPaused: (paused: boolean) => void;
   reset: (width?: number, height?: number) => void;
   loadDesign: (
@@ -817,7 +820,7 @@ export const createDesignerStore = (
       designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
       designFolder: null,
       isUserNamed: false,
-      isDirty: false, isSaving: false, lastSaved: null,
+      isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null,
       previewRevision: 0,
       isPreviewing: false,
       previewPatches: null,
@@ -1399,6 +1402,9 @@ export const createDesignerStore = (
       duplicateElements: (ids) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         const children = activePageChildren();
+        // One remap per selection: copies of elements that shared a reflow group
+        // must share one NEW group, not get a separate group per element.
+        const groupRemap: Record<string, string> = {};
         const selectedIds: string[] = [];
         const copiedIds = new Map<string, string>();
         const copies = [...new Set(ids)].flatMap((id) => {
@@ -1410,7 +1416,6 @@ export const createDesignerStore = (
           const sourceIds = [id, ...subtree];
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
           idMap.forEach((copyId, sourceId) => copiedIds.set(sourceId, copyId));
-          const groupRemap: Record<string, string> = {};
           selectedIds.push(idMap.get(id) as string);
 
           return children
@@ -1532,6 +1537,9 @@ export const createDesignerStore = (
               id: idMap.get(sourceElement.id)!,
               originId: genId(),
               parentId: el.parentId ? idMap.get(el.parentId) ?? el.parentId : el.parentId,
+              // Re-point a background at the pasted product, dropping the link
+              // when the product isn't part of the paste, like duplicate.
+              ...(el.productSceneProductId ? { productSceneProductId: idMap.get(el.productSceneProductId) } : {}),
             };
           });
         } else {
@@ -2408,6 +2416,28 @@ export const createDesignerStore = (
         const { doc, history, historyLabels, historyIndex, savedHistoryIndex, isDirty } = get();
         // Documents are immutable snapshots: every store edit replaces the
         // affected doc/output/element objects, so unchanged branches are shared.
+        //
+        // A continuous control can end a gesture back at the value the cursor
+        // already holds — a stop dragged away and released at its original
+        // offset, or the already-active gradient type clicked again. The write
+        // itself is accepted (it is a real document object with identical
+        // values), but the snapshot matches `history[historyIndex]`, so pushing
+        // it would leave an Undo that changes nothing. Shared branches keep this
+        // comparison proportional to what the gesture replaced, not to the
+        // document, and it never serializes (history stays reference-based).
+        //
+        // Adopt the live doc as the cursor snapshot in place instead of
+        // returning silently: `doc === history[historyIndex]` is the invariant
+        // `markSaved` and the remove-format Undo rely on, and the values are
+        // already identical. This keeps the history ARRAY identity (paid async
+        // result guards depend on it) and adds no entry.
+        if (structurallyEqual(history[historyIndex], doc)) {
+          if (history[historyIndex] !== doc) {
+            history[historyIndex] = doc;
+            set({ history });
+          }
+          return;
+        }
         const newHistory = history.slice(0, historyIndex + 1);
         const newLabels = historyLabels.slice(0, historyIndex + 1);
         newHistory.push(doc);
@@ -2495,17 +2525,22 @@ export const createDesignerStore = (
         reconcileBuffersWithDoc(nextDoc);
       },
 
-      markSaved: () => {
+      markSaved: (updatedAt) => {
         const { doc, history, historyIndex } = get();
         set({
           isDirty: false,
           isSaving: false,
           saveFailed: false,
           saveRetryPaused: false,
-          lastSaved: new Date(),
+          lastSaved: updatedAt ? new Date(updatedAt) : new Date(),
+          designUpdatedAt: updatedAt ?? get().designUpdatedAt,
           savedHistoryIndex: history[historyIndex] === doc ? historyIndex : -1,
         });
       },
+      setDesignUpdatedAt: (updatedAt) => set({
+        designUpdatedAt: updatedAt,
+        lastSaved: updatedAt ? new Date(updatedAt) : null,
+      }),
       setSaving: (saving) => set({ isSaving: saving }),
       setSaveFailed: (failed) => set({ saveFailed: failed }),
       setSaveRetryPaused: (paused) => set({ saveRetryPaused: paused }),
@@ -2523,7 +2558,7 @@ export const createDesignerStore = (
           history: [newDoc], historyLabels: ['new'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2552,6 +2587,7 @@ export const createDesignerStore = (
           designFolder: metadata?.folder || null,
           isUserNamed: metadata?.isUserNamed ?? false,
           lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
+          designUpdatedAt: metadata?.updatedAt ?? null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset
           // them and ask for a fit: leaving a stale zoom on screen for a frame
@@ -2991,11 +3027,11 @@ export const createDesignerStore = (
             if (idx < 0) return t;
             const original = t.clips[idx];
             const splitPoint = atMs;
-            // A ramped clip splits its CURVE at the cut: each side keeps the
-            // points for the source window it plays, re-based to its own
-            // start, with trim-in fixed so the source stays continuous (see
-            // splitSpeedCurveForClip — it also handles the reverse mirror).
-            // Without a curve the legacy trim advance applies unchanged.
+            // A ramped clip also splits its CURVE at the cut: each side keeps
+            // the points for the source window it plays, re-based to its own
+            // start. Both ramped and constant-speed clips split their trim-in
+            // through the same forward/reverse source mapping.
+            const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
             const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
@@ -3012,20 +3048,16 @@ export const createDesignerStore = (
               // a duplicated hold (one authored hold becomes two).
               freezeAtMs: undefined,
               motionPath: motionSplit.first,
-              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
+              trimInMs: sourceSplit.first.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
             };
-            // The second half must advance its source trim-in so it continues from
-            // where the first half ended, otherwise it replays the source from 0
-            // (sourceTimeForPlayhead adds trimInMs). Applies even when the original
-            // had no trimIn.
             const second: VideoClip = {
               ...original,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
-              ...(curveSplit
-                ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-                : { trimInMs: (original.trimInMs ?? 0) + (splitPoint - original.startMs) }),
+              trimInMs: sourceSplit.second.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
@@ -3215,12 +3247,16 @@ export const createDesignerStore = (
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
         if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const track = vo.tracks.find((t) => t.id === trackId);
+        if (!track) return;
         const trimmed = name.trim();
+        const nextName = trimmed || undefined;
+        if ((track.name ?? undefined) === nextName) return;
         const updated: VideoOutput = {
           ...vo,
           // Clearing the name stores undefined (not '') so the label falls back
           // to the track type and the field stays absent from the saved doc.
-          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: trimmed || undefined } : t),
+          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: nextName } : t),
         };
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
@@ -3290,10 +3326,14 @@ export const createDesignerStore = (
       renameMarker: (outputIndex, markerId, name) => {
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo) || !vo.markers?.some((m) => m.id === markerId)) return;
+        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const marker = vo.markers?.find((m) => m.id === markerId);
+        if (!marker) return;
         const trimmed = name.trim();
-        const markers = vo.markers.map((m) =>
-          m.id === markerId ? { ...m, name: trimmed || undefined } : m
+        const nextName = trimmed || undefined;
+        if ((marker.name ?? undefined) === nextName) return;
+        const markers = (vo.markers ?? []).map((m) =>
+          m.id === markerId ? { ...m, name: nextName } : m
         );
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };

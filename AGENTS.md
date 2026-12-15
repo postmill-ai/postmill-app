@@ -188,8 +188,11 @@ The one-paragraph version of the conventions — details and recipes in the link
 - **Channel credentials:** per-org `OrgProviderConfiguration` (encrypted) always wins; the platform
   env OAuth-app fallback is live, per-request, never persisted, and **channels only** — AI,
   short-link, and other provider credentials do NOT get an env fallback. Resolution funnels through
-  `IntegrationManager.getClientInformation`. Channels can opt into VPN-region proxy egress
-  (SOCKS5/HTTP-CONNECT only).
+  `IntegrationManager.getClientInformation`. **Comms platform apps are the explicit, opt-in
+  exception to "channels-only":** an operator-configured shared app is copied into the org's
+  encrypted `CommsProviderConfig.credentials` only when a user clicks connect
+  (`CommsConfigService.platformConnect` / Slack OAuth), then resolved from that row — never a
+  per-request env fallback. Channels can opt into VPN-region proxy egress (SOCKS5/HTTP-CONNECT only).
 
 ### Numbers stated once (do not let them drift)
 
@@ -223,10 +226,17 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   `ioRedis.duplicate()`.
 - **Inngest idempotency ids must be event-unique** — a constant id black-holes reschedules.
 - **Imported posts:** `CreationMethod.IMPORT` rows are insert-only snapshots from connected channels, unique on `(integrationId, releaseId)` for real platform ids (the legacy `'missing'` sentinel is exempt). They are excluded from monthly post quotas and never enter publishing/webhook/notification/streak flows; content, scheduling, release, color, and deletion are read-only, while campaign, tags, and internal notes remain editable. First-release import providers: X, Threads, Mastodon, Bluesky (30 days / 50 posts, provider-hosted media URLs).
-- **JWT** verification pins `algorithms: ['HS256']`; new tokens carry `exp` with sliding renewal;
-  session-auth verify sites require `exp` (legacy exp-less session tokens rejected). Invite cookies
+- **JWT** verification pins `algorithms: ['HS256']`; new browser tokens carry `exp` and
+  the backing session ID (`sid`). HTTP and collaboration auth resolution reject
+  missing/revoked/expired/wrong-user sessions; sliding renewal preserves `sid` and
+  extends active sessions. Legacy unbound tokens expire at their existing `exp`
+  without renewal; legacy exp-less session tokens are rejected. Invite cookies
   require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
-  rejected. IDs/secrets use CSPRNG.
+  rejected.
+  `POST /enterprise/create-user`, `/enterprise/url`, and `/enterprise/delete-channel` use only
+  a separate `ENTERPRISE_PROVISIONING_SECRET`, require
+  `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fail closed when unconfigured.
+  IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
   `authenticatedController` array get it automatically). The **global validation pipe rejects unknown
   fields** (`whitelist` + `forbidNonWhitelisted`) — declare new optional fields on their DTO.

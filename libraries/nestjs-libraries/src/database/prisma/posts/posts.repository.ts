@@ -303,25 +303,22 @@ export class PostsRepository {
       }
 
       const addMorePosts = [];
-      let startingDate = dayjs.utc(post.publishDate);
-      if (options.complete && startingDate.isBefore(startDate)) {
-        const intervalMs = post.intervalInDays * 24 * 60 * 60 * 1000;
-        const occurrencesToSkip = Math.ceil(
-          dayjs.utc(startDate).diff(startingDate) / intervalMs,
-        );
-        startingDate = startingDate.add(
-          occurrencesToSkip * post.intervalInDays,
-          'days',
-        );
-      }
+      const firstDate = dayjs.utc(post.publishDate);
+      const daysToStart = dayjs.utc(startDate).diff(firstDate, 'day', true);
+      const firstOffset = Math.max(
+        0,
+        Math.ceil(daysToStart / post.intervalInDays)
+      );
+      let startingDate = firstDate.add(
+        firstOffset * post.intervalInDays,
+        'days'
+      );
       while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
-        if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
-          addMorePosts.push({
-            ...post,
-            publishDate: startingDate.toDate(),
-            actualDate: post.publishDate,
-          });
-        }
+        addMorePosts.push({
+          ...post,
+          publishDate: startingDate.toDate(),
+          actualDate: post.publishDate,
+        });
 
         startingDate = startingDate.add(post.intervalInDays, 'days');
       }
@@ -976,6 +973,19 @@ export class PostsRepository {
     return result;
   }
 
+  async changePostStatus(id: string, state: State, orgId: string) {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        state: { in: [State.DRAFT, State.QUEUE, State.ERROR] },
+        deletedAt: null,
+      },
+      data: { state },
+    });
+    return count;
+  }
+
   async changeState(id: string, state: State, orgId: string, err?: any, body?: any) {
     const update = await this._post.model.post.update({
       where: {
@@ -1245,17 +1255,23 @@ export class PostsRepository {
     return !!post;
   }
 
-  async createOrUpdatePost(
+  private async _upsertPostValues(
+    db: {
+      post: any;
+      tagsPosts: any;
+      tags: any;
+    },
     state: 'draft' | 'schedule' | 'now' | 'update',
     orgId: string,
     date: string | undefined,
     body: PostBody,
     tags: { value: string; label: string }[],
     creationMethod: CreationMethod,
-    inter?: number,
-    campaignId?: string,
-    brandId?: string,
-    createdById?: string,
+    inter: number | undefined,
+    campaignId: string | undefined,
+    brandId: string | undefined,
+    createdById: string | undefined,
+    group: string,
   ) {
     const posts: Prisma.PostGetPayload<{
       select: {
@@ -1270,7 +1286,6 @@ export class PostsRepository {
         };
       };
     }>[] = [];
-    const uuid = uuidv4();
 
     for (const value of body.value) {
       const updateData = (type: 'create' | 'update') => ({
@@ -1304,7 +1319,7 @@ export class PostsRepository {
           : {}),
         content: value.content,
         delay: value.delay || 0,
-        group: uuid,
+        group,
         intervalInDays: inter ? +inter : null,
 
         ...(type === 'create' ? { creationMethod } : {}),
@@ -1326,7 +1341,7 @@ export class PostsRepository {
       });
 
       posts.push(
-        await this._post.model.post.upsert({
+        await db.post.upsert({
           where: {
             // 0.1: org-scope the upsert key (extendedWhereUnique). A client-supplied
             // `value.id` belonging to another org fails this where and falls through to
@@ -1335,10 +1350,20 @@ export class PostsRepository {
             id: value.id || uuidv4(),
             organizationId: orgId,
           },
-          create: { ...updateData('create'), ...(campaignId ? { campaign: { connect: { id: campaignId } } } : {}), ...(brandId ? { brand: { connect: { id: brandId } } } : {}) },
+          create: {
+            ...updateData('create'),
+            ...(campaignId
+              ? { campaign: { connect: { id: campaignId, organizationId: orgId } } }
+              : {}),
+            ...(brandId
+              ? { brand: { connect: { id: brandId, organizationId: orgId } } }
+              : {}),
+          },
           update: {
             ...updateData('update'),
-
+            // A resubmitted id may still be soft-deleted by an older, buggy
+            // per-channel group save. Editing it must bring the row back.
+            deletedAt: null,
           },
           select: {
             id: true,
@@ -1355,7 +1380,7 @@ export class PostsRepository {
       );
 
       if (posts.length === 1) {
-        await this._tagsPosts.model.tagsPosts.deleteMany({
+        await db.tagsPosts.deleteMany({
           where: {
             post: {
               id: posts[0].id,
@@ -1365,7 +1390,7 @@ export class PostsRepository {
         });
 
         if (tags.length) {
-          const tagsList = await this._tags.model.tags.findMany({
+          const tagsList = await db.tags.findMany({
             where: {
               orgId: orgId,
               deletedAt: null,
@@ -1376,7 +1401,7 @@ export class PostsRepository {
           });
 
           if (tagsList.length) {
-            await this._post.model.post.update({
+            await db.post.update({
               where: {
                 id: posts[posts.length - 1].id,
                 organizationId: orgId,
@@ -1396,40 +1421,156 @@ export class PostsRepository {
       }
     }
 
-    const previousPost = body.group
-      ? (
-          await this._post.model.post.findFirst({
-            where: {
-              group: body.group,
-              // 0.2: org-scope the group cleanup so a guessed foreign group uuid
-              // can't leak a foreign post id or soft-delete another org's thread.
-              organizationId: orgId,
-              deletedAt: null,
-              parentPostId: null,
-            },
-            select: {
-              id: true,
-            },
-          })
-        )?.id!
-      : undefined;
+    return posts;
+  }
 
-    if (body.group) {
-      await this._post.model.post.updateMany({
+  private async _reconcileGroup(
+    db: { post: any },
+    orgId: string,
+    group: string,
+  ) {
+    const previousPost = (
+      await db.post.findFirst({
         where: {
-          group: body.group,
-          // 0.2: org-scope the group cleanup (see above).
+          group,
+          // 0.2: org-scope the group cleanup so a guessed foreign group uuid
+          // can't leak a foreign post id or soft-delete another org's thread.
           organizationId: orgId,
           deletedAt: null,
-        },
-        data: {
           parentPostId: null,
-          deletedAt: new Date(),
         },
-      });
-    }
+        select: {
+          id: true,
+        },
+      })
+    )?.id;
+
+    await db.post.updateMany({
+      where: {
+        group,
+        // 0.2: org-scope the group cleanup (see above).
+        organizationId: orgId,
+        deletedAt: null,
+      },
+      data: {
+        parentPostId: null,
+        deletedAt: new Date(),
+      },
+    });
+
+    return previousPost;
+  }
+
+  async createOrUpdatePost(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    body: PostBody,
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    const posts = await this._upsertPostValues(
+      {
+        post: this._post.model.post,
+        tagsPosts: this._tagsPosts?.model?.tagsPosts,
+        tags: this._tags?.model?.tags,
+      },
+      state,
+      orgId,
+      date,
+      body,
+      tags,
+      creationMethod,
+      inter,
+      campaignId,
+      brandId,
+      createdById,
+      uuidv4()
+    );
+
+    const previousPost = body.group
+      ? await this._reconcileGroup(
+          { post: this._post.model.post },
+          orgId,
+          body.group
+        )
+      : undefined;
 
     return { previousPost, posts };
+  }
+
+  /**
+   * Persist every channel body of one edited group together.
+   *
+   * `createOrUpdatePost` mints a fresh group per body and reconciles the old
+   * group after each one. When a group edit arrives as one body per channel,
+   * the first body's reconcile soft-deletes the rows the later bodies are
+   * about to update. Upsert all bodies into one shared group first, then
+   * reconcile the old group exactly once.
+   */
+  async createOrUpdatePostGroup(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    bodies: PostBody[],
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    const oldGroup = bodies.find((body) => body.group)?.group;
+    const group = uuidv4();
+
+    return this._transaction.model.$transaction(async (tx) => {
+      const results: Prisma.PostGetPayload<{
+        select: {
+          id: true;
+          state: true;
+          integration: {
+            select: {
+              id: true;
+              providerIdentifier: true;
+              providerVersion: true;
+            };
+          };
+        };
+      }>[][] = [];
+
+      for (const body of bodies) {
+        results.push(
+          await this._upsertPostValues(
+            {
+              post: tx.post,
+              tagsPosts: tx.tagsPosts,
+              tags: tx.tags,
+            },
+            state,
+            orgId,
+            date,
+            body,
+            tags,
+            creationMethod,
+            inter,
+            campaignId,
+            brandId,
+            createdById,
+            group
+          )
+        );
+      }
+
+      const previousPost = oldGroup
+        ? await this._reconcileGroup({ post: tx.post }, orgId, oldGroup)
+        : undefined;
+
+      return { previousPost, posts: results.flat(), results };
+    });
   }
 
   async getPostById(id: string, org: string) {

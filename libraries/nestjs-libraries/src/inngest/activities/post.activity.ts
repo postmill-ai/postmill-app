@@ -5,6 +5,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Integration, Post, State } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -19,6 +20,7 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
@@ -418,14 +420,16 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      lastPostId,
-      integration.token,
-      commentPayload,
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        lastPostId,
+        integration.token,
+        commentPayload,
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -475,31 +479,33 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      undefined,
-      integration.token,
-      [
-        {
-          id: makeId(10),
-          message: stripHtmlValidation(
-            getIntegration.editor,
-            firstComment,
-            true,
-            false,
-            !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-            getIntegration.mentionFormat
-          ),
-          // Providers whose comments need the original post's targeting (e.g.
-          // Discord's settings.channel for the thread's parent channel) must
-          // see it — an empty settings object 404s the thread creation.
-          settings: originalSettings || {},
-          media: [],
-        },
-      ],
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        undefined,
+        integration.token,
+        [
+          {
+            id: makeId(10),
+            message: stripHtmlValidation(
+              getIntegration.editor,
+              firstComment,
+              true,
+              false,
+              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+              getIntegration.mentionFormat
+            ),
+            // Providers whose comments need the original post's targeting (e.g.
+            // Discord's settings.channel for the thread's parent channel) must
+            // see it — an empty settings object 404s the thread creation.
+            settings: originalSettings || {},
+            media: [],
+          },
+        ],
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -640,10 +646,15 @@ export class PostActivity {
       this._socialBreaker.recordSuccess(breakerKey);
     } catch (err) {
       // Only count infra-class failures (timeouts, 5xx, network) toward the breaker.
-      // A BadBodyError is a permanent per-post content/4xx rejection (NonRetriableError) —
-      // it does NOT mean the provider is down, so a batch of legitimately-bad posts must
-      // not open the breaker and delay this org's good posts. Leave the breaker untouched.
-      if (!(err instanceof BadBodyError)) {
+      // BadBodyError is a permanent per-post content/4xx rejection and
+      // RefreshTokenError is a channel-level auth failure — neither says the
+      // provider is down. Counting them would let one revoked token (or a batch
+      // of legitimately-bad posts) open the provider×org breaker and fast-fail
+      // every other healthy channel of that provider in the org.
+      if (
+        !(err instanceof BadBodyError) &&
+        !(err instanceof RefreshTokenError)
+      ) {
         this._socialBreaker.recordFailure(breakerKey);
       }
       throw err;
@@ -802,6 +813,9 @@ export class PostActivity {
 
     const post = await this._postService.getPostByForWebhookId(postId, orgId);
     const root = Array.isArray(post) ? post[0] : post;
+    // Multi-destination posts store a comma-joined releaseURL; keep `url` a
+    // usable single URL and expose every permalink in `urls`.
+    const releaseUrls = splitReleaseUrls(root?.releaseURL);
 
     // D4: stable, documented minimal subset — never ship the raw Prisma row.
     const envelope = {
@@ -813,7 +827,8 @@ export class PostActivity {
         providerIdentifier: root?.integration?.providerIdentifier ?? null,
         integrationName: root?.integration?.name ?? null,
         content: root?.content ?? null,
-        url: root?.releaseURL ?? null,
+        url: releaseUrls[0] ?? null,
+        urls: releaseUrls,
         state: root?.state ?? null,
         publishDate: root?.publishDate
           ? new Date(root.publishDate).toISOString()
@@ -921,9 +936,8 @@ export class PostActivity {
     );
 
     try {
-      const refresh = await this._refreshIntegrationService.refresh(
-        integration,
-        cause
+      const refresh = await this._channelEgressService.run(integration, () =>
+        this._refreshIntegrationService.refresh(integration, cause)
       );
       if (!refresh) {
         return false;

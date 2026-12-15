@@ -17,7 +17,11 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 }));
 
 import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
-import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
+import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { XDto } from '@postmill-ai/provider-kernel/domains/social-dtos';
 
 // Minimal constructor stub — the methods under test only touch a handful of deps.
@@ -327,6 +331,93 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
   });
 });
 
+describe('PostActivity non-root channel egress', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerVersion: 'v1',
+    providerConfigId: 'config-1',
+    internalId: 'internal-1',
+    token: 'token-1',
+  } as any;
+  const dispatcher = { id: 'vpn-dispatcher' };
+  const channelEgressService = () => ({
+    run: vi.fn(async (_integration: any, operation: () => any) =>
+      runWithVpnDispatcher(dispatcher, operation)
+    ),
+  });
+
+  it('publishes thread comments inside the channel VPN context', async () => {
+    let observedDispatcher: any;
+    const comment = vi.fn(async () => {
+      observedDispatcher = getVpnDispatcher();
+      return [{ postId: 'comment-1', releaseURL: 'https://x/comment-1' }];
+    });
+    const egress = channelEgressService();
+    const { activity } = build({
+      _channelEgressService: egress,
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({ editor: 'normal', comment }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn(async () => []),
+      },
+    });
+
+    await activity.postComment('root-release', undefined, integration, [
+      { id: 'post-1', content: 'comment', settings: '{}', image: '[]' } as any,
+    ]);
+
+    expect(egress.run).toHaveBeenCalledWith(integration, expect.any(Function));
+    expect(observedDispatcher).toBe(dispatcher);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it('publishes the first comment inside the channel VPN context', async () => {
+    let observedDispatcher: any;
+    const comment = vi.fn(async () => {
+      observedDispatcher = getVpnDispatcher();
+      return [{ postId: 'first-comment', releaseURL: 'https://x/first-comment' }];
+    });
+    const egress = channelEgressService();
+    const { activity } = build({
+      _channelEgressService: egress,
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({ editor: 'normal', comment }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+    await activity.postFirstComment('root-release', integration, 'first comment', {});
+
+    expect(egress.run).toHaveBeenCalledWith(integration, expect.any(Function));
+    expect(observedDispatcher).toBe(dispatcher);
+  });
+
+  it('refreshes a publishing token inside the channel VPN context', async () => {
+    const egress = channelEgressService();
+    const refresh = vi.fn(async () => ({
+      accessToken: 'rotated',
+      dispatcher: getVpnDispatcher(),
+    }));
+    const { activity } = build({
+      _channelEgressService: egress,
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({ refreshWait: false }),
+      },
+      _refreshIntegrationService: { refresh },
+    });
+
+    const result = await activity.refreshTokenWithCause(integration, 'expired');
+
+    expect(egress.run).toHaveBeenCalledWith(integration, expect.any(Function));
+    expect(result).toEqual({ accessToken: 'rotated', dispatcher });
+  });
+});
+
 describe('postSocial/postComment delete-after-claim guard', () => {
   it('postSocial returns [] without touching the provider when the post was deleted', async () => {
     const isDeleted = vi.fn().mockResolvedValue(true);
@@ -367,6 +458,107 @@ describe('postSocial/postComment delete-after-claim guard', () => {
   });
 });
 
+describe('postSocial provider circuit breaker (KAN-830)', () => {
+  const integration = (id: string, internalId: string, token: string) =>
+    ({
+      id,
+      organizationId: 'org-1',
+      providerIdentifier: 'linkedin',
+      internalId,
+      token,
+    } as any);
+  const post = (id: string) =>
+    ({
+      id,
+      content: 'hi',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+    } as any);
+
+  const buildForPublish = (postSpy: any) =>
+    build({
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          post: postSpy,
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+  it('repeated RefreshTokenError on channel A does not open the breaker for channel B of the same provider and org', async () => {
+    const revoked = new RefreshTokenError(
+      'linkedin',
+      '{}',
+      '' as BodyInit,
+      'revoked'
+    );
+    const postSpy = vi.fn(async (internalId: string) => {
+      if (internalId === 'channel-a') throw revoked;
+      return [{ postId: 'release-b', releaseURL: 'https://example.com/b' }];
+    });
+    const { activity } = buildForPublish(postSpy);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await expect(
+        activity.postSocial(integration('int-a', 'channel-a', 'TOKEN-A'), [
+          post('p-a'),
+        ])
+      ).rejects.toThrow('revoked');
+    }
+
+    await expect(
+      activity.postSocial(integration('int-b', 'channel-b', 'TOKEN-B'), [
+        post('p-b'),
+      ])
+    ).resolves.toEqual([
+      { postId: 'release-b', releaseURL: 'https://example.com/b' },
+    ]);
+
+    expect(postSpy).toHaveBeenCalledWith(
+      'channel-b',
+      'TOKEN-B',
+      expect.any(Array),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('still opens the breaker after repeated infrastructure failures', async () => {
+    const postSpy = vi.fn(async (internalId: string) => {
+      if (internalId === 'channel-a') throw new Error('upstream 503');
+      return [{ postId: 'release-b', releaseURL: 'https://example.com/b' }];
+    });
+    const { activity } = buildForPublish(postSpy);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await expect(
+        activity.postSocial(integration('int-a', 'channel-a', 'TOKEN-A'), [
+          post('p-a'),
+        ])
+      ).rejects.toThrow('upstream 503');
+    }
+
+    await expect(
+      activity.postSocial(integration('int-b', 'channel-b', 'TOKEN-B'), [
+        post('p-b'),
+      ])
+    ).rejects.toThrow(/circuit open/);
+    expect(postSpy).not.toHaveBeenCalledWith(
+      'channel-b',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+});
+
 describe('PostActivity.sendWebhooks event subscription filter', () => {
   const webhook = (over: Partial<Record<string, any>> = {}) => ({
     id: 'hook-1',
@@ -376,14 +568,17 @@ describe('PostActivity.sendWebhooks event subscription filter', () => {
     ...over,
   });
 
-  const buildForSend = (webhooks: any[]) =>
+  const buildForSend = (
+    webhooks: any[],
+    releaseURL = 'https://x.com/post/1'
+  ) =>
     build({
       _webhookService: { getWebhooks: vi.fn().mockResolvedValue(webhooks) },
       _postService: {
         getPostByForWebhookId: vi.fn().mockResolvedValue({
           id: 'p1',
           content: 'hi',
-          releaseURL: 'https://x.com/post/1',
+          releaseURL,
           state: 'PUBLISHED',
           publishDate: new Date('2026-06-09T00:00:00.000Z'),
           integration: { providerIdentifier: 'x', name: 'My X' },
@@ -430,6 +625,22 @@ describe('PostActivity.sendWebhooks event subscription filter', () => {
 
     expect(safeFetchMock.mock.calls.map((c) => c[0])).toEqual([
       'https://example.com/match',
+    ]);
+  });
+
+  it('sends a single url plus every destination in urls for a comma-joined releaseURL', async () => {
+    const { activity } = buildForSend(
+      [webhook({ events: ['post.published'] })],
+      'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/'
+    );
+
+    await activity.sendWebhooks('p1', 'org-1', 'int-1');
+
+    const body = JSON.parse(safeFetchMock.mock.calls[0][1].body);
+    expect(body.data.url).toBe('https://www.reddit.com/r/a/comments/1/post/');
+    expect(body.data.urls).toEqual([
+      'https://www.reddit.com/r/a/comments/1/post/',
+      'https://www.reddit.com/r/b/comments/2/post/',
     ]);
   });
 });

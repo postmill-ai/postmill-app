@@ -1,9 +1,10 @@
 'use client';
 
-import { FC, useEffect } from 'react';
+import { FC, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useAnomalies, AnomalyRow } from '../hooks/useAnomalies';
+import { useAlertRules, AlertComparator } from '../hooks/useAlertRules';
 import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { CANONICAL_METRICS, formatCompactNumber, FetchError } from '../utils';
@@ -27,10 +28,11 @@ function metricLink(a: AnomalyRow): string {
   return `/analytics?tab=overview&integrations=${a.integrationId}&metric=${a.metric}`;
 }
 
-const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = ({
-  anomaly,
-  onDismiss,
-}) => {
+const AlertCard: FC<{
+  anomaly: AnomalyRow;
+  ruleComparator?: AlertComparator;
+  onDismiss: (id: string) => void;
+}> = ({ anomaly, ruleComparator, onDismiss }) => {
   const t = useT();
   const isSpike = anomaly.direction === 'spike';
   // Token colours only — spike = positive token, drop = amber-600 (repo
@@ -42,6 +44,16 @@ const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = 
   const deviationPct = `${anomaly.deviation >= 0 ? '+' : ''}${Math.round(
     anomaly.deviation * 100
   )}%`;
+  const baseline = formatCompactNumber(anomaly.baseline);
+  // Name what the stored baseline actually is. A rule-fired row's baseline is
+  // the rule threshold (gte/lte) or the prior 7-day SUM (change_pct), never the
+  // automatic detector's average.
+  const baselineCopy =
+    anomaly.ruleId && ruleComparator === 'change_pct'
+      ? { key: 'analytics_alert_vs_prior_7d', fallback: 'vs {{baseline}} prior 7 days' }
+      : anomaly.ruleId && (ruleComparator === 'gte' || ruleComparator === 'lte')
+        ? { key: 'analytics_alert_vs_threshold', fallback: 'vs {{baseline}} threshold' }
+        : { key: 'analytics_alert_vs_baseline', fallback: 'vs {{baseline}} avg' };
 
   return (
     <div className="bg-newBgColorInner rounded-[12px] border border-newTableBorder p-[16px] flex flex-col gap-[12px]">
@@ -90,9 +102,7 @@ const AlertCard: FC<{ anomaly: AnomalyRow; onDismiss: (id: string) => void }> = 
           </div>
         </div>
         <div className="text-[12px] text-newTableText">
-          {t('analytics_alert_vs_baseline', 'vs {{baseline}} avg', {
-            baseline: formatCompactNumber(anomaly.baseline),
-          })}
+          {t(baselineCopy.key, baselineCopy.fallback, { baseline })}
         </div>
         <div className={`text-[13px] font-semibold tabular-nums ${dirColor}`}>
           {deviationPct}
@@ -127,6 +137,16 @@ export const AlertsSection: FC<AlertsSectionProps> = ({ onContentStatus }) => {
   const t = useT();
   const modal = useModals();
   const { data, isLoading, error, dismiss, mutate } = useAnomalies();
+  // Rule-fired rows store only the evaluation result (baseline/value), not the
+  // comparator that produced it. Look the fired rule up so the card can name
+  // the baseline correctly: a threshold for gte/lte, or the prior 7-day total
+  // for change_pct.
+  const { data: rules } = useAlertRules();
+  const ruleComparators = useMemo(() => {
+    const comparators = new Map<string, AlertComparator>();
+    for (const rule of rules || []) comparators.set(rule.id, rule.comparator);
+    return comparators;
+  }, [rules]);
   const alerts = data || [];
   const hasContent = alerts.length > 0;
 
@@ -171,7 +191,12 @@ export const AlertsSection: FC<AlertsSectionProps> = ({ onContentStatus }) => {
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-[12px]">
         {alerts.map((a) => (
-          <AlertCard key={a.id} anomaly={a} onDismiss={dismiss} />
+          <AlertCard
+            key={a.id}
+            anomaly={a}
+            ruleComparator={a.ruleId ? ruleComparators.get(a.ruleId) : undefined}
+            onDismiss={dismiss}
+          />
         ))}
       </div>
     );

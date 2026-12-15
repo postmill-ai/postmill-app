@@ -1,4 +1,4 @@
-import { inject } from 'vitest';
+import { inject, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { RetentionRepository } from './retention.repository';
@@ -270,19 +270,48 @@ describe('RetentionRepository — blank design purge (integration)', () => {
 
   it('does not count or trash previews for a design another writer deleted', async () => {
     const designId = `concurrent-${suffix}`;
-    await seedFile(`concurrent-preview-${suffix}`);
-    await seedDesign({ id: designId, previewFileId: `concurrent-preview-${suffix}` });
+    const previewId = `concurrent-preview-${suffix}`;
+    await seedFile(previewId);
+    await seedDesign({ id: designId, previewFileId: previewId });
 
-    const raced = withSaveAfterCandidateRead(prisma, async () => {
-      await prisma.design.update({
+    // Hold the competing delete in an explicit uncommitted transaction until
+    // the sweep has read its candidate snapshot, then let it commit before the
+    // sweep's destructive write. Freezing the clock to one millisecond removes
+    // the timestamp-collision luck: the old timestamp-matching predicate
+    // matches this competing delete 100% of the time.
+    const frozen = new Date();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(frozen);
+    const writer = getTestPrisma(inject('dbUrl'));
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (markLocked = resolve));
+    let releaseWriter!: () => void;
+    const writerGate = new Promise<void>((resolve) => (releaseWriter = resolve));
+    const writerDone = writer.$transaction(async (tx) => {
+      await tx.design.update({
         where: { id: designId },
         data: { deletedAt: new Date() },
       });
+      markLocked();
+      await writerGate;
     });
-    const repo = new RetentionRepository(raced as any);
 
-    expect(await repo.purgeBlankDesigns(cutoff())).toBe(0);
-    expect(await deletedAtOf('file', `concurrent-preview-${suffix}`)).toBeNull();
+    try {
+      await locked;
+      const raced = withSaveAfterCandidateRead(prisma, async () => {
+        releaseWriter();
+        await writerDone;
+      });
+      const repo = new RetentionRepository(raced as any);
+
+      expect(await repo.purgeBlankDesigns(cutoff())).toBe(0);
+      expect(await deletedAtOf('file', previewId)).toBeNull();
+    } finally {
+      releaseWriter();
+      await writerDone.catch(() => undefined);
+      await writer.$disconnect();
+      vi.useRealTimers();
+    }
   });
 
   it('does not trash a preview that a live design still references', async () => {

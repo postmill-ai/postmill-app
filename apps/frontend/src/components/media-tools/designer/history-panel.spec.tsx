@@ -30,6 +30,10 @@ const shape = (name: string): DesignerElement =>
     name,
   }) as DesignerElement;
 
+// A history entry is a changed document, so every fixture edit writes first.
+const edit = (store: ReturnType<typeof createDesignerStore>, x: number) =>
+  store.getState().updateElement(store.getState().doc.outputs[0].children[0].id, { x });
+
 describe('history labels', () => {
   it('starts with the document being opened', () => {
     const store = createDesignerStore();
@@ -38,26 +42,33 @@ describe('history labels', () => {
 
   it('stays exactly as long as the snapshot list', () => {
     const store = createDesignerStore();
-    store.getState().pushHistory('add_shape');
+    store.getState().addElement(shape('first'));
+    edit(store, 10);
     store.getState().pushHistory('Move');
     expect(store.getState().historyLabels).toHaveLength(store.getState().history.length);
   });
 
   it('falls back to a generic label — no caller is forced to name its edit', () => {
     const store = createDesignerStore();
+    store.getState().addElement(shape('first'));
+    edit(store, 12);
     store.getState().pushHistory();
-    expect(store.getState().historyLabels[1]).toBe('edit');
+    expect(store.getState().historyLabels[2]).toBe('edit');
   });
 
   it('truncates the redo tail with the snapshots, not separately', () => {
     const store = createDesignerStore();
+    store.getState().addElement(shape('first'));
+    edit(store, 10);
     store.getState().pushHistory('One');
+    edit(store, 20);
     store.getState().pushHistory('Two');
     store.getState().undo();
+    edit(store, 30);
     store.getState().pushHistory('Three');
 
-    expect(store.getState().historyLabels).toEqual(['open', 'One', 'Three']);
-    expect(store.getState().history).toHaveLength(3);
+    expect(store.getState().historyLabels).toEqual(['open', 'add_shape', 'One', 'Three']);
+    expect(store.getState().history).toHaveLength(4);
   });
 
   it('resets to a single entry on a new document', () => {
@@ -113,7 +124,8 @@ describe('jumpToHistory', () => {
 describe('HistoryPanel', () => {
   const withHistory = () => {
     const store = createDesignerStore();
-    store.getState().pushHistory('add_shape');
+    store.getState().addElement(shape('first'));
+    store.getState().updateElement(store.getState().doc.outputs[0].children[0].id, { x: 40 });
     store.getState().pushHistory('Move');
     return store;
   };

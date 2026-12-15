@@ -134,4 +134,22 @@ describe('OAuthBlockField', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('shows an error and restores Connect when the response has no URL', async () => {
+    storageSetMock.mockReturnValue(true);
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) });
+    renderField();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect with Bitly' }));
+
+    await waitFor(() => {
+      expect(showMock).toHaveBeenCalledWith('Failed to start OAuth flow', 'warning');
+    });
+    expect(location.href).toBe('https://app.example.com/settings?tab=shortlinks');
+    expect(storageSetMock).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole('button', { name: 'Connect with Bitly' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
 });

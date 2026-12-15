@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiDesignerSaverService } from './ai-designer-saver.service';
 
@@ -43,8 +44,12 @@ describe('AiDesignerSaverService file naming', () => {
   let adapter: {
     writeBuffer: ReturnType<typeof vi.fn>;
     removeFile: ReturnType<typeof vi.fn>;
+    readFile: ReturnType<typeof vi.fn>;
   };
-  let storageService: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
+  let storageService: {
+    getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
+    assertWithinQuota: ReturnType<typeof vi.fn>;
+  };
   let fileService: {
     saveGeneratedMedia: ReturnType<typeof vi.fn>;
     findAiDesignerDeliveryPreviews: ReturnType<typeof vi.fn>;
@@ -72,9 +77,11 @@ describe('AiDesignerSaverService file naming', () => {
     adapter = {
       writeBuffer: vi.fn(async () => '/uploads/render.png'),
       removeFile: vi.fn(async () => undefined),
+      readFile: vi.fn(async () => Buffer.alloc(64, 3)),
     };
     storageService = {
       getLocalAdapterForOrg: vi.fn(async () => adapter),
+      assertWithinQuota: vi.fn(async () => undefined),
     };
     fileService = {
       saveGeneratedMedia: vi.fn(async (_org: string, data: { path: string }) => ({
@@ -317,6 +324,11 @@ describe('AiDesignerSaverService deferred preview registration', () => {
   let adapter: {
     writeBuffer: ReturnType<typeof vi.fn>;
     removeFile: ReturnType<typeof vi.fn>;
+    readFile: ReturnType<typeof vi.fn>;
+  };
+  let storageService: {
+    getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
+    assertWithinQuota: ReturnType<typeof vi.fn>;
   };
   let fileService: {
     saveGeneratedMedia: ReturnType<typeof vi.fn>;
@@ -326,6 +338,8 @@ describe('AiDesignerSaverService deferred preview registration', () => {
   let designService: {
     createDesign: ReturnType<typeof vi.fn>;
     updateDesign: ReturnType<typeof vi.fn>;
+    getDesign: ReturnType<typeof vi.fn>;
+    deleteDesign: ReturnType<typeof vi.fn>;
   };
   let service: AiDesignerSaverService;
 
@@ -345,6 +359,13 @@ describe('AiDesignerSaverService deferred preview registration', () => {
         .mockResolvedValueOnce('/uploads/pass-2.png')
         .mockResolvedValue('/uploads/pass-n.png'),
       removeFile: vi.fn(async () => undefined),
+      // Safety-net read when a delivered preview was not written by this
+      // saver instance (see `_deliveredPreviewSize`).
+      readFile: vi.fn(async () => Buffer.alloc(64, 3)),
+    };
+    storageService = {
+      getLocalAdapterForOrg: vi.fn(async () => adapter),
+      assertWithinQuota: vi.fn(async () => undefined),
     };
     fileService = {
       saveGeneratedMedia: vi.fn(async (_org: string, data: { path: string }) => ({
@@ -358,10 +379,11 @@ describe('AiDesignerSaverService deferred preview registration', () => {
       createDesign: vi.fn(async () => ({ id: 'design-1' })),
       updateDesign: vi.fn(async () => undefined),
       getDesign: vi.fn(async () => null),
+      deleteDesign: vi.fn(async () => undefined),
     };
     service = new AiDesignerSaverService(
       renderService as any,
-      { getLocalAdapterForOrg: vi.fn(async () => adapter) } as any,
+      storageService as any,
       fileService as any,
       designService as any
     );
@@ -726,5 +748,235 @@ describe('AiDesignerSaverService deferred preview registration', () => {
       ['old-page-1', 'org1'],
       ['old-page-3', 'org1'],
     ]);
+  });
+
+  it('records each delivered page’s own byte size on its File row', async () => {
+    // Two pages of different sizes. Delivery used to register rows from the
+    // already-written objects with no size, so every row stored 0 and escaped
+    // the org's usage/quota meter (KAN-1678).
+    const pages = [Buffer.alloc(4096, 1), Buffer.alloc(512, 2)];
+    renderService.renderAllPages.mockResolvedValue(pages);
+    adapter.writeBuffer.mockReset();
+    adapter.writeBuffer
+      .mockResolvedValueOnce('/uploads/page-0.png')
+      .mockResolvedValueOnce('/uploads/page-1.png');
+
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { name: 'announcement-v1', registerPreviews: false }
+    );
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+
+    await service.registerPreviews('org1', saved.designId, saved, {
+      name: 'announcement-v1',
+    });
+
+    expect(
+      fileService.saveGeneratedMedia.mock.calls.map(([, data]) => data.fileSize)
+    ).toEqual([4096, 512]);
+  });
+
+  it('gates the whole page set before the first storage write and keeps the per-page backstop', async () => {
+    const pages = [Buffer.alloc(4096, 1), Buffer.alloc(2048, 2)];
+    renderService.renderAllPages.mockResolvedValue(pages);
+    adapter.writeBuffer.mockReset();
+    adapter.writeBuffer
+      .mockResolvedValueOnce('/uploads/page-0.png')
+      .mockResolvedValueOnce('/uploads/page-1.png');
+
+    await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { name: 'announcement-v1', registerPreviews: false }
+    );
+
+    // Aggregate set first, then the per-page backstop before each write.
+    expect(storageService.assertWithinQuota.mock.calls).toEqual([
+      ['org1', 6144],
+      ['org1', 4096],
+      ['org1', 2048],
+    ]);
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[0]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[1]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[2]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[1]);
+  });
+
+  it('rejects an over-quota multi-page set before writing any object or creating the design row', async () => {
+    // Remaining 6,000 bytes; pages 4,096 + 2,048 each fit alone but the set
+    // does not. Each per-page check used to pass and write both pages; then
+    // registration minted page 1 and threw 402 on page 2 (KAN-1678 review).
+    const pages = [Buffer.alloc(4096, 1), Buffer.alloc(2048, 2)];
+    renderService.renderAllPages.mockResolvedValue(pages);
+    storageService.assertWithinQuota.mockImplementation(
+      async (_org: string, bytes: number) => {
+        if (bytes > 6000) {
+          throw new HttpException('Hosted storage limit reached.', 402);
+        }
+      }
+    );
+
+    await expect(
+      service.saveDesign(
+        'org1',
+        'user1',
+        'v1',
+        makePagesDoc(2),
+        { name: 'announcement-v1', registerPreviews: false }
+      )
+    ).rejects.toMatchObject({ status: 402 });
+    expect(adapter.writeBuffer).not.toHaveBeenCalled();
+    expect(designService.createDesign).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('checks the hosted quota with the page bytes before each storage write', async () => {
+    const bytes = Buffer.alloc(2048, 9);
+    renderService.renderAllPages.mockResolvedValue([bytes]);
+
+    await service.saveDesign('org1', 'user1', 'v1', makeDoc(), {
+      name: 'announcement-v1',
+      registerPreviews: false,
+    });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith(
+      'org1',
+      bytes.length
+    );
+    expect(
+      storageService.assertWithinQuota.mock.invocationCallOrder[0]
+    ).toBeLessThan(adapter.writeBuffer.mock.invocationCallOrder[0]);
+  });
+
+  it('refuses an over-quota page before writing it', async () => {
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException('Hosted storage limit reached.', 402)
+    );
+
+    await expect(
+      service.saveDesign('org1', 'user1', 'v1', makeDoc(), {
+        name: 'announcement-v1',
+        registerPreviews: false,
+      })
+    ).rejects.toMatchObject({ status: 402 });
+    expect(adapter.writeBuffer).not.toHaveBeenCalled();
+    expect(designService.createDesign).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('removes written objects and the new design row when a deferred save fails after the gate', async () => {
+    renderService.renderAllPages.mockResolvedValue([
+      Buffer.from('page-1'),
+      Buffer.from('page-2'),
+    ]);
+    adapter.writeBuffer.mockReset();
+    adapter.writeBuffer
+      .mockResolvedValueOnce('/uploads/page-1.png')
+      .mockRejectedValueOnce(new Error('storage write failed'));
+
+    await expect(
+      service.saveDesign(
+        'org1',
+        'user1',
+        'v1',
+        makePagesDoc(2),
+        { name: 'announcement-v1', registerPreviews: false }
+      )
+    ).rejects.toThrow('storage write failed');
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/page-1.png');
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org1', 'design-1');
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('gates the whole delivered set once in registerPreviews before minting any row', async () => {
+    const pages = [Buffer.alloc(4096, 1), Buffer.alloc(2048, 2)];
+    renderService.renderAllPages.mockResolvedValue(pages);
+    adapter.writeBuffer.mockReset();
+    adapter.writeBuffer
+      .mockResolvedValueOnce('/uploads/page-0.png')
+      .mockResolvedValueOnce('/uploads/page-1.png');
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { name: 'announcement-v1', registerPreviews: false }
+    );
+    storageService.assertWithinQuota.mockClear();
+    storageService.assertWithinQuota.mockRejectedValueOnce(
+      new HttpException('Hosted storage limit reached.', 402)
+    );
+
+    await expect(
+      service.registerPreviews('org1', saved.designId, saved, {
+        name: 'announcement-v1',
+      })
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org1', 6144);
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+    expect(fileService.softDelete).not.toHaveBeenCalled();
+    expect(designService.updateDesign).not.toHaveBeenCalled();
+  });
+
+  it('rolls back every minted delivery row when the design pointer update fails', async () => {
+    renderService.renderAllPages.mockResolvedValue([
+      Buffer.from('page-1'),
+      Buffer.from('page-2'),
+    ]);
+    const saved = await service.saveDesign(
+      'org1',
+      'user1',
+      'v1',
+      makePagesDoc(2),
+      { name: 'announcement-v1', registerPreviews: false }
+    );
+    designService.updateDesign.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.registerPreviews('org1', saved.designId, saved, {
+        name: 'announcement-v1',
+      })
+    ).rejects.toThrow('db down');
+
+    expect(fileService.softDelete.mock.calls).toEqual([
+      ['file-for-/uploads/pass-1.png', 'org1'],
+      ['file-for-/uploads/pass-2.png', 'org1'],
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the stored object size when the write is not tracked', async () => {
+    // A preview set this instance did not write (e.g. registration after a
+    // restart) still must not land as a 0-byte row.
+    const untracked = {
+      designId: 'design-other',
+      variantId: 'v1',
+      outputPreviews: [
+        { formatId: 'ig-post', fileId: '', url: '/uploads/untracked.png' },
+      ],
+    };
+
+    await service.registerPreviews('org1', 'design-other', untracked as any, {
+      name: 'announcement-v1',
+    });
+
+    expect(adapter.readFile).toHaveBeenCalledWith('/uploads/untracked.png');
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org1', 64);
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalledWith(
+      'org1',
+      expect.objectContaining({ fileSize: 64 })
+    );
   });
 });

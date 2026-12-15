@@ -20,6 +20,9 @@ model Organization {
   updatedAt           DateTime             @updatedAt
   setupCompletedAt    DateTime?            // null = onboarding wizard not finished; additive, nullable
   pausedAt            DateTime?
+  resumeDispatchPausedAt DateTime?
+  resumeDispatchPendingAt DateTime?
+  resumeDispatchClaimedAt DateTime?
   pausedById          String?
   pausedBy            User?                @relation("organizationPausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
   allowTrial          Boolean              @default(false)
@@ -88,6 +91,8 @@ model Organization {
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
   calendarShares       CalendarShare[]
+  analyticsShares      AnalyticsShare[]
+  analyticsAlertRules  AnalyticsAlertRule[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -189,7 +194,7 @@ model UsedCodes {
   updatedAt    DateTime     @updatedAt
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@index([code])
+  @@unique([code])
 }
 
 model UserOrganization {
@@ -463,6 +468,9 @@ model AnalyticsAlertRule {
   // (a dangling rule would silently never fire; SetNull would silently widen
   // the rule to every channel).
   integration     Integration? @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  // Org-scope is the lifetime owner: organization erasure must remove both
+  // channel-scoped and org-wide (integrationId = null) rules.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   metric          String
   comparator      String   // 'gte' | 'lte' | 'change_pct'
   threshold       Float
@@ -486,6 +494,10 @@ model AnalyticsShare {
   config          Json?    // { integrations?: string[], rangePreset?: string }
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+
+  // The public token's lifetime is the organization's: erasure cascades the
+  // share row so the old URL becomes unknown (404), not an orphaned report.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 }
 
 // Platform-wide (super-admin curated) list of "featured" providers. A provider
@@ -719,6 +731,9 @@ model InboxSavedReply {
 model Notifications {
   id             String       @id @default(uuid())
   organizationId String
+  // Null = visible to the whole organization (legacy/default). A user id
+  // restricts the row to that member only (e.g. a user's own late export).
+  targetUserId   String?
   type           String       @default("general")
   title          String?
   content        String
@@ -731,6 +746,7 @@ model Notifications {
   reads          NotificationRead[]
 
   @@index([organizationId, createdAt])
+  @@index([organizationId, targetUserId, createdAt])
   @@index([organizationId, type])
   @@index([deletedAt])
 }

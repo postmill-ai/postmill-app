@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed; fixed `0_init` baseline (June 2026) + later timestamped migrations |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -122,8 +122,8 @@ restoring the previous shape. For a migration that failed mid-apply, use
 
 ## Enum additions for new providers
 
-- **Storage providers**: extend `enum StorageProviderType` (schema.prisma:815; currently `LOCAL, S3, CLOUDFLARE_R2, BACKBLAZE_B2, IDRIVE_E2, WASABI, DIGITALOCEAN_SPACES, HETZNER, STORJ, SCALEWAY, VULTR, LINODE, S3_COMPATIBLE, MEDIALOCKER`). Precedent migration: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line: `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
-- **Login providers**: extend `enum Provider` (schema.prisma:1621; currently `LOCAL, GITHUB, GOOGLE, FARCASTER, WALLET, GENERIC`). No precedent migration exists yet — follow the medialocker pattern. See `agents/providers/auth.md`.
+- **Storage providers**: extend `enum StorageProviderType` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values; do not copy a value list from docs. Precedent migration: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line: `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
+- **Login providers**: extend `enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values; do not copy a value list from docs. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` and `migrations/20260915120000_add_apple_auth_provider/migration.sql` — one `ALTER TYPE "Provider" ADD VALUE '<VALUE>';` line per new value. See `agents/providers/auth.md`.
 - Other provider domains (AI/media/shortlink/VPN/contentpack/email) key their config rows on string ids, not enums — no enum change needed. See `agents/providers/overview.md`.
 
 ## Access convention
@@ -136,7 +136,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 `agents/backend.md`. Connection-pool tuning via env `DATABASE_CONNECTION_LIMIT` /
 `DATABASE_POOL_TIMEOUT` (appended to `DATABASE_URL` by `PrismaService` when set).
 
-## Data model overview (96 models — read `schema.prisma` for ground truth)
+## Data model overview (read `schema.prisma` for ground truth)
 
 | Domain | Key models |
 |---|---|
@@ -160,7 +160,12 @@ is in `AuditLog`; clearing the organization pause must not clear missed-post hol
 Recurring execution uses `Post.repeatGeneration` to invalidate superseded restart chains and
 `Post.lastRepeatOccurrence` for the atomic per-occurrence publish claim. The repeat claim is gated by
 the organization pause, active generation and occurrence cursor, not `Post.pausedAt`, so a
-resume-dispatched future repeat can proceed while its missed-post hold remains visible.
+resume-dispatched future repeat can proceed while its missed-post hold remains visible. The nullable
+`Organization.resumeDispatchPausedAt`/`resumeDispatchPendingAt` cursors retain the earliest
+unfinished pause and latest post-commit transition until every resume dispatch succeeds. Later pause
+cycles preserve that intent; an already-unpaused Resume retries it, and completion clears it only when
+both the pending timestamp and `resumeDispatchClaimedAt` claimant still match. A conditional claim
+serializes retries, with a five-minute stale-claim recovery window.
 
 ## Checklist
 

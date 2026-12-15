@@ -109,7 +109,9 @@ Update the status of a comment as you triage it:
 
 When viewing a post detail modal (from the schedule), the comments section is **capability-aware**:
 
-- **Reply and Like actions** are only shown for providers that support them (`comments: true`).
+- **Reply** is shown for providers with `comments: true`, except Dev.to.
+- **Like** is shown only when the provider can like comments on the platform (not, for example, on
+  Dev.to, YouTube, Reddit, Threads, Hashnode, Slack, Telegram, TikTok or WordPress).
 - **Unread comments** are highlighted.
 - **Mark as Read** marks all comments on that post as read for you.
 - **Unread count** is available per post.
@@ -117,6 +119,9 @@ When viewing a post detail modal (from the schedule), the comments section is **
 Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, Instagram
 Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
 Friendica, Misskey, Sharkey, Bluesky, Telegram, Dev.to, Hashnode, WordPress.
+
+Dev.to comments are synced and shown read-only: **Reply** and **Like** are hidden because Forem's
+public API has no endpoint for creating comments or reacting to them.
 
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,

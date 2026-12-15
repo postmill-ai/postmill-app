@@ -35,6 +35,7 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
 | `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
+| `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | HTML body for digest-queue items. |
 
 Fan-out mechanics (`notify`, :105-194):
@@ -58,7 +59,8 @@ Fan-out mechanics (`notify`, :105-194):
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
-`notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyAnalyticsAnomaly` (digest),
+`notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
+`notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
@@ -66,10 +68,15 @@ optional `targetUserIds`/`targetRoles` filters.
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
-(no `override`). The media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for
-24 hours before calling it, including when the ordinary failure notification is suppressed with
-`notify: false`. Redis and notification errors are best-effort and must not change job completion
-or failure behavior.
+(no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
+the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
+caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
+backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
+only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
+media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
+calling it, including when the ordinary failure notification is suppressed with `notify: false`.
+Redis and notification errors are best-effort and must not change job completion or failure
+behavior.
 
 Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
 generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then

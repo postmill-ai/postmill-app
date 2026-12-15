@@ -317,6 +317,10 @@ export class PostDeletionService {
           ? posts.find((candidate) => candidate.id === post.parentPostId)?.releaseId ??
             undefined
           : undefined;
+        const rootReleaseId = posts.find(
+          (candidate) =>
+            candidate.integrationId === post.integrationId && !candidate.parentPostId
+        )?.releaseId ?? undefined;
 
         return provider.deletePost!(
           integration.internalId,
@@ -325,6 +329,7 @@ export class PostDeletionService {
             id: post.id,
             releaseId: post.releaseId!,
             parentReleaseId,
+            rootReleaseId,
             settings: this._parseSettings(post.settings),
             releaseURL: post.releaseURL,
           },
@@ -336,9 +341,10 @@ export class PostDeletionService {
       return { postId: post.id, status: result.status };
     } catch (error) {
       if (
-        error instanceof RefreshTokenError &&
         canRetry &&
-        !refreshState.attempted
+        !refreshState.attempted &&
+        (error instanceof RefreshTokenError ||
+          (this._errorStatus(error) === 401 && !!post.integration.refreshToken))
       ) {
         try {
           await runWithVpnDispatcher(dispatcher, () =>
@@ -431,17 +437,33 @@ export class PostDeletionService {
     }
   }
 
+  private _errorStatus(error: unknown): number | undefined {
+    if (!error || typeof error !== 'object') return undefined;
+    const candidate = error as {
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      response?: { status?: unknown; statusCode?: unknown };
+    };
+    return [
+      candidate.status,
+      candidate.statusCode,
+      candidate.code,
+      candidate.response?.status,
+      candidate.response?.statusCode,
+    ].find((value): value is number => typeof value === 'number');
+  }
+
   private _errorCode(error: unknown): RemoteDeletionErrorCode {
     if (error instanceof RemoteDeletionError) return error.code;
     if (error instanceof SocialRateLimitError) return 'rate_limited';
     if (error instanceof RefreshTokenError) return 'reconnect_required';
-    if (error instanceof BadBodyError) {
-      if (error.status === 401) return 'reconnect_required';
-      if (error.status === 403) return 'permission_denied';
-      if (error.status === 429) return 'rate_limited';
-      if (error.status && error.status >= 500) return 'provider_unavailable';
-      return 'provider_rejected';
-    }
+    const status = this._errorStatus(error);
+    if (status === 401) return 'reconnect_required';
+    if (status === 403) return 'permission_denied';
+    if (status === 429) return 'rate_limited';
+    if (status && status >= 500) return 'provider_unavailable';
+    if (error instanceof BadBodyError) return 'provider_rejected';
     if (error instanceof Error && error.name === 'TimeoutError') {
       return 'provider_unavailable';
     }

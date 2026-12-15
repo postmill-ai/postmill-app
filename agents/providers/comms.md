@@ -33,7 +33,7 @@ conformance-required; everything else is optional and declared via `CommsAdapter
 | Provider | Outbound | Inbound | Quirks |
 |---|---|---|---|
 | slack | `conversations.open` + `chat.postMessage` | Events API webhook (HMAC `v0:{ts}:{body}` vs `x-slack-signature`, 5-min skew guard); `url_verification` → `ackResponse`; channel `app_mention` → `isDirectMessage: false` + `replyToMessageId` | Needs scopes `chat:write`, `im:write`, `im:history`, `app_mentions:read` + events `message.im`/`app_mention`; outbound mrkdwn is escaped (`&`, `<`, `>`) so `<!channel>`/`<@U…>` cannot be injected |
-| telegram | Bot API `sendMessage` via `ctx.fetch` (**never** `node-telegram-bot-api` — it bypasses safeFetch) | Webhook; `X-Telegram-Bot-Api-Secret-Token` equality; `registerWebhook` = `setWebhook` with an internally-generated `webhookSecret` stored inside the encrypted credentials | |
+| telegram | Bot API `sendMessage` via `ctx.fetch` (**never** `node-telegram-bot-api` — it bypasses safeFetch) | Webhook; `X-Telegram-Bot-Api-Secret-Token` equality; `registerWebhook` = `setWebhook` with an internally-generated `webhookSecret` stored inside the encrypted credentials | Uses a **dedicated chat bot** (`TELEGRAM_COMMS_TOKEN`) — never the posting bot, whose channel connect/comment sync needs `getUpdates` |
 | discord | DM channel (`/users/@me/channels`) + channel message; outbound text escapes markdown link syntax (`[label](url)` → literal) so user/post content cannot mask a link destination, and escaped text over 2,000 characters is split into multiple messages | Interactions endpoint (ed25519); PING → `ackResponse {"type":1}`; the `/postmill` slash command → message **with a type-4 ephemeral `ackResponse`** (interactions demand a response body in 3s; the real reply arrives as a DM); `provision()` upserts the command via POST (never PUT — PUT replaces the app's whole command set) | |
 | matrix | direct room (created `is_direct` on first send, then reused via `externalChannelId`) | **No webhook** — `pollInbound(cursor)` = `/sync` long-poll driven by the `comms-matrix-sync` Inngest cron; **null cursor = priming sync** (store `next_batch`, drop events — never replay history) | Drop own-user events (`/whoami`) |
 | line | `POST /v2/bot/message/push` (1:1 — **not** the social adapter's broadcast) | Webhook; `X-Line-Signature` base64 HMAC of the raw body | User must friend the bot first |
@@ -58,23 +58,35 @@ invariant existed.
 > **One webhook per app/bot**: Telegram `setWebhook` and the Slack/Discord/LINE endpoint URLs
 > are global per app. Per-org own-app (Advanced) configs therefore still mean one Postmill org
 > per bot/app. **Platform apps** (shared, env-configured) solve this with the platform route
-> below — one app/bot serves all orgs, inbound routed per org.
+> below — one app/bot serves all orgs, inbound routed per org. Telegram additionally needs a
+> dedicated comms bot (`TELEGRAM_COMMS_TOKEN`) because its posting bot must stay on `getUpdates`.
 
-> **Telegram comms never shares a posting-channel bot.** `setWebhook` and `getUpdates` are
-> mutually exclusive per bot, so `CommsConfigService` rejects a chat token that matches any of
-> the org's `OrgProviderConfiguration` Telegram `clientId` values (400). Legacy rows that already
-> share one are flagged (`webhookRegistered: false` + reconnect error) and healed: the service
-> calls `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
+> **Telegram comms never shares a posting-channel bot.** The platform comms app uses a dedicated
+> `TELEGRAM_COMMS_TOKEN` bot, and `setWebhook` and `getUpdates` are mutually exclusive per bot.
+> `CommsConfigService` rejects a chat token that matches a Telegram channel bot token used by
+> **any** org (400 `telegram_bot_in_use_by_channel`), and `OrgProviderConfigService` rejects a
+> channel bot token that any org's comms config uses (400 `telegram_bot_in_use_by_comms`). Both
+> saves are refused with a translated message in their settings dialog. Two posting channels may
+> share a bot; only channel-vs-comms reuse is refused. Legacy rows that already share one are
+> flagged (`webhookRegistered: false` + reconnect error) and healed: the service calls
+> `unregisterWebhook()` on the comms adapter (`deleteWebhook`) and the social adapter
 > detaches a stale webhook on the polled bot before retrying `getUpdates` — but only when that
-> webhook points at Postmill's own `/webhooks/comms/` route, so a BYO bot's app webhook is left
-> alone and the conflict is surfaced instead.
+> webhook is **this org's** own comms route (`/webhooks/comms/telegram/<this org's webhookToken>`).
+> A webhook registered by another org — or by another deployment sharing the same bot — is left
+> alone and the channel connect dialog shows the `telegram_webhook_conflict` error instead of
+> polling silently, so one org's poll can never break another's chat. A BYO bot's app webhook is
+> likewise left alone.
 
 ## Platform apps (env-configured, shared across orgs)
 
-Mirrors the channels env-fallback idea but comms-scoped
-(`libraries/nestjs-libraries/src/comms/comms-platform-env.ts`): slack = OAuth
+Mirrors the channels platform-app idea but comms-scoped
+(`libraries/nestjs-libraries/src/comms/comms-platform-env.ts`). Unlike the channels
+per-request env path, comms env credentials are copied into the org's encrypted
+`CommsProviderConfig` row only on an explicit one-click connect (org-scoped
+resolution never falls back to env; only the shared platform webhook verifies
+signatures with the env credentials): slack = OAuth
 (`SLACK_ID`/`SLACK_SECRET`/`SLACK_SIGNING_SECRET`), discord/telegram/line = one-click env
-credentials (`DISCORD_CLIENT_ID`/`DISCORD_BOT_TOKEN`/`DISCORD_PUBLIC_KEY`, `TELEGRAM_TOKEN`,
+credentials (`DISCORD_CLIENT_ID`/`DISCORD_BOT_TOKEN`/`DISCORD_PUBLIC_KEY`, `TELEGRAM_COMMS_TOKEN`,
 `LINE_CHANNEL_ACCESS_TOKEN`/`LINE_CHANNEL_SECRET`). All vars present ⇒ `platformConfigured` ⇒
 the settings modal shows "Connect with Slack" / "Use the Postmill app" by default with manual
 credentials collapsed under Advanced; absent ⇒ flat manual mode. Matrix has no platform app.

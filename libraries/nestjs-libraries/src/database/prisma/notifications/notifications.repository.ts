@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { NotificationCategory } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 
 export interface CreateNotificationInput {
@@ -9,6 +10,8 @@ export interface CreateNotificationInput {
   content: string;
   link?: string;
   metadata?: Record<string, any>;
+  /** When set, only this member sees the row (list, unread count, read state). */
+  targetUserId?: string;
 }
 
 @Injectable()
@@ -19,10 +22,22 @@ export class NotificationsRepository {
     private _user: PrismaRepository<'user'>
   ) {}
 
+  /**
+   * A row is either org-wide (no targetUserId) or addressed to exactly one
+   * member. Every read path applies this so a targeted notice can never leak
+   * into another member's list or unread badge.
+   */
+  private _audience(userId: string): Prisma.NotificationsWhereInput {
+    return userId
+      ? { OR: [{ targetUserId: null }, { targetUserId: userId }] }
+      : { targetUserId: null };
+  }
+
   async createNotification(input: CreateNotificationInput) {
     return this._notifications.model.notifications.create({
       data: {
         organizationId: input.organizationId,
+        targetUserId: input.targetUserId ?? null,
         type: input.type,
         title: input.title ?? null,
         content: input.content,
@@ -85,6 +100,7 @@ export class NotificationsRepository {
       where: {
         organizationId,
         deletedAt: null,
+        ...this._audience(userId),
         reads: {
           none: {
             userId,
@@ -102,9 +118,10 @@ export class NotificationsRepository {
     const limit = 100;
     const skip = page * limit;
 
-    const where = {
+    const where: Prisma.NotificationsWhereInput = {
       organizationId,
-      deletedAt: null as Date | null,
+      deletedAt: null,
+      ...this._audience(userId),
     };
 
     const [notifications, total] = await Promise.all([
@@ -149,6 +166,7 @@ export class NotificationsRepository {
       where: {
         organizationId,
         deletedAt: null,
+        ...this._audience(userId),
       },
       orderBy: { createdAt: 'desc' },
       take: 10,
@@ -182,9 +200,15 @@ export class NotificationsRepository {
     userId: string,
     organizationId: string
   ) {
-    // Only mark read a notification that belongs to the caller's org.
+    // Only mark read a notification that belongs to the caller's org and is
+    // either org-wide or addressed to this caller.
     const owned = await this._notifications.model.notifications.findFirst({
-      where: { id: notificationId, organizationId, deletedAt: null },
+      where: {
+        id: notificationId,
+        organizationId,
+        deletedAt: null,
+        ...this._audience(userId),
+      },
       select: { id: true },
     });
     if (!owned) return;
@@ -212,6 +236,7 @@ export class NotificationsRepository {
       where: {
         organizationId,
         deletedAt: null,
+        ...this._audience(userId),
         reads: {
           none: {
             userId,
@@ -233,10 +258,15 @@ export class NotificationsRepository {
     });
   }
 
-  async deleteNotification(id: string, organizationId: string) {
-    // Org-scoped soft delete — updateMany so a cross-org id is a no-op, not an IDOR.
+  async deleteNotification(id: string, organizationId: string, userId: string) {
+    // Org-scoped soft delete — updateMany so a cross-org id is a no-op, not an
+    // IDOR. A targeted row is only deletable by its addressee.
     await this._notifications.model.notifications.updateMany({
-      where: { id, organizationId },
+      where: {
+        id,
+        organizationId,
+        ...this._audience(userId),
+      },
       data: { deletedAt: new Date() },
     });
   }

@@ -113,11 +113,10 @@ export class ShortioAdapter implements ShortLinkCapability {
             clicks: String(data.clicks || '0'),
           });
         } else {
-          // Keep one entry per input (base-class contract) — don't drop the link on a non-2xx.
-          results.push({ short: link, original: '', clicks: '0' });
+          // Omit an unreadable link: a failure is never reported as zero clicks.
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;

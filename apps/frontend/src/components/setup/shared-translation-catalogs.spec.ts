@@ -19,6 +19,8 @@ const expectedEnglish = {
   no_colors_yet: 'No colors yet',
   brand_color_roles_hint: 'Optionally tell AI Designer how to use each color. Colors can share a role as ordered choices; unassigned colors stay in the palette.',
   brand_color_role_for: 'Color role for {{color}}',
+  color_palette: 'Your brand colors',
+  brand_enforcement_description_v2: "When on, you'll get a gentle heads-up before saving a design that uses colors or fonts outside your brand.",
   replace: 'Replace',
   saving: 'Saving...',
   brand_create_failed: 'Failed to create brand',

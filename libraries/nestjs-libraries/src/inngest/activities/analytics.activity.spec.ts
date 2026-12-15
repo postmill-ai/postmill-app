@@ -2035,6 +2035,14 @@ describe('AnalyticsActivity', () => {
       // exactly one row for the shared key, and it carries the rule attribution
       expect(impressionRows).toHaveLength(1);
       expect(impressionRows[0].ruleId).toBe('rule-42');
+      // The merged row stores the RULE evaluation, not the detector's trailing
+      // mean: baseline 500 is the rule threshold, value 900 / deviation 0.8 are
+      // the rule's actual result. The card labels this row `vs 500 threshold`;
+      // keeping the detector baseline (100) would label it `vs 100 threshold`.
+      expect(impressionRows[0].value).toBe(900);
+      expect(impressionRows[0].baseline).toBe(500);
+      expect(impressionRows[0].deviation).toBeCloseTo(0.8, 6);
+      expect(impressionRows[0].direction).toBe('spike');
       // exactly one notification, carrying the rule result rather than the detector baseline
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].rule).toEqual({
@@ -2052,6 +2060,57 @@ describe('AnalyticsActivity', () => {
       expect(
         analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][3]
       ).toBeInstanceOf(Date);
+    });
+
+    it('merges a change_pct rule onto a detector row with the prior-7-day sum as the stored baseline', async () => {
+      // 14 flat days of 100 likes, then a day-15 spike to 10,000. The detector
+      // fires on the raw spike; a change_pct rule on the SAME (integration,
+      // metric, day) also fires (trailing 7 days = 10,600 vs prior 7 = 700).
+      // The merged row must store the rule's 7-day sums, not a detector mean.
+      // Relative dates: the sweep only tests a fresh latest point (yesterday),
+      // so fixed historical dates would be skipped as stale.
+      const rows = Array.from({ length: 14 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 100,
+        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 10000,
+        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-change-merge',
+          integrationId: null,
+          metric: 'likes',
+          comparator: 'change_pct',
+          threshold: 20,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      const likeRows = persisted.filter(
+        (r: any) => r.integrationId === 'i1' && r.metric === 'likes'
+      );
+      expect(likeRows).toHaveLength(1);
+      expect(likeRows[0].ruleId).toBe('rule-change-merge');
+      // The card resolves the rule comparator to `change_pct` and renders the
+      // baseline as `vs 700 prior 7 days`; a detector baseline here would be
+      // ~100 and mislabel the stored sum as an average.
+      expect(likeRows[0].value).toBe(10600);
+      expect(likeRows[0].baseline).toBe(700);
+      expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
+      expect(likeRows[0].direction).toBe('spike');
     });
   });
 

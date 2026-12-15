@@ -319,6 +319,32 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(2);
   });
 
+  it('KAN-830 — a failed token refresh marks the post ERROR and never retries the dead token', async () => {
+    const refreshErr = Object.assign(new Error('revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      postSocial: vi.fn().mockRejectedValue(refreshErr),
+      refreshTokenWithCause: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.refreshTokenWithCause).toHaveBeenCalledTimes(1);
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      refreshErr,
+      expect.any(Array)
+    );
+    // The channel-level reconnect notification is RefreshIntegrationService's
+    // job; publishing only fails the post.
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+  });
+
   it('2.5 — the refresh-token step output carries no token values', async () => {
     const refreshErr = Object.assign(new Error('x'), {
       name: 'RefreshTokenError',
@@ -475,6 +501,112 @@ describe('runPostPublish handler', () => {
     expect(
       activity.changeState.mock.calls.some((call: any[]) => call[1] === 'ERROR')
     ).toBe(false);
+  });
+
+  it('KAN-789 — a failed refresh for a delayed comment marks only the child ERROR', async () => {
+    const root = rootPost();
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      delay: 5,
+      integration: root.integration,
+    };
+    const refreshErr = Object.assign(new Error('token revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw refreshErr;
+      }),
+      refreshTokenWithCause: vi.fn(async () => false),
+      updatePost: vi.fn(async (id: string) => {
+        if (id === root.id) {
+          root.state = 'PUBLISHED';
+        }
+      }),
+      changeState: vi.fn(async (id: string, state: string) => {
+        const post = id === root.id ? root : child;
+        post.state = state;
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(root.state).toBe('PUBLISHED');
+    expect(child.state).toBe('ERROR');
+    expect(activity.changeState).toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      'org-1',
+      refreshErr,
+      [child]
+    );
+    expect(activity.refreshTokenWithCause).toHaveBeenCalledWith(
+      root.integration,
+      'token revoked'
+    );
+    expect(step.run).toHaveBeenCalledWith(
+      'mark-error-refresh-failed',
+      expect.any(Function)
+    );
+  });
+
+  it('KAN-789 — a failed refresh on a delayed comment still runs the post-loop for the live root', async () => {
+    const root = rootPost({ intervalInDays: 1 });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      delay: 0,
+      integration: root.integration,
+    };
+    const refreshErr = Object.assign(new Error('token revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw refreshErr;
+      }),
+      refreshTokenWithCause: vi.fn(async () => false),
+      updatePost: vi.fn(async (id: string) => {
+        if (id === root.id) {
+          root.state = 'PUBLISHED';
+        }
+      }),
+      changeState: vi.fn(async (id: string, state: string) => {
+        const post = id === root.id ? root : child;
+        post.state = state;
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-2']);
+    expect(root.state).toBe('PUBLISHED');
+    expect(child.state).toBe('ERROR');
+    // The live root still gets its webhooks and schedules the next recurrence.
+    expect(activity.sendWebhooks).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      'int-1'
+    );
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      'repeat-post-0',
+      expect.objectContaining({ name: 'post/publish' })
+    );
   });
 
   it('2.3 — a mid-thread failure keeps the root PUBLISHED, notifies, and still sends webhooks', async () => {

@@ -142,7 +142,7 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
       return {
         id: log.id,
         text,
-        date: dayjs(log.createdAt).fromNow(),
+        date: dayjsForLanguage(log.createdAt, language).fromNow(),
         // Pin the tooltip to the selected UI language instead of Dayjs's global
         // locale, which only follows the UI after the calendar has been visited.
         fullDate: dayjsForLanguage(log.createdAt, language).format('lll'),

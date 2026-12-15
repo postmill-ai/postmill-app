@@ -2,6 +2,9 @@ import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/pri
 import { Injectable } from '@nestjs/common';
 import { CampaignEntityType, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 @Injectable()
 export class CampaignsRepository {
@@ -274,13 +277,15 @@ export class CampaignsRepository {
   }
 
   findActiveCampaigns(organizationId: string, limit: number) {
-    const now = dayjs.utc().toDate();
+    // Campaign end dates are stored as midnight UTC of the last day, so keep
+    // campaigns active through that whole day instead of dropping them at 00:00.
+    const startOfToday = dayjs.utc().startOf('day').toDate();
     return this._prisma.campaign.findMany({
       where: {
         organizationId,
         deletedAt: null,
         archived: false,
-        OR: [{ endDate: null }, { endDate: { gte: now } }],
+        OR: [{ endDate: null }, { endDate: { gte: startOfToday } }],
       },
       orderBy: { createdAt: 'desc' },
       take: limit,

@@ -20,6 +20,7 @@ import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-mo
 import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/billing/cancellation-feedback';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 import {
   refreshSubscriptionData,
   useSubscription,
@@ -299,6 +300,9 @@ export const SubscriptionPanel: React.FC = () => {
   const capabilities = billingConfig?.org?.capabilities;
   const managedByStore = billingConfig?.org?.checkoutMode === 'native';
   const manageUrl = billingConfig?.org?.manageUrl ?? null;
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume is meaningless for them (KAN-929).
+  const manualOrLifetime = !!subscription && (subscription.isLifetime || subscription.provider === 'manual');
   // Hold provider-specific sections until the config resolves (no flash of
   // Stripe-only affordances for a store-billed org); show everything only if
   // the config endpoint itself fails.
@@ -333,7 +337,7 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
+          billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
           'warning'
         );
         return;
@@ -383,7 +387,7 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('cancel_failed', 'Failed to update cancellation'),
+          billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
           'warning'
         );
         return;
@@ -439,7 +443,7 @@ export const SubscriptionPanel: React.FC = () => {
       const body = await res.json();
       if (!res.ok) {
         toaster.show(
-          body?.message || t('undo_pending_failed', 'Failed to undo pending change'),
+          billingErrorMessage(t, body, 'undo_pending_failed', 'Failed to undo pending change'),
           'warning'
         );
         return;
@@ -464,7 +468,7 @@ export const SubscriptionPanel: React.FC = () => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           toaster.show(
-            body?.message || t('addon_update_failed', 'Failed to update add-on'),
+            billingErrorMessage(t, body, 'addon_update_failed', 'Failed to update add-on'),
             'warning'
           );
           return;
@@ -490,7 +494,7 @@ export const SubscriptionPanel: React.FC = () => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           toaster.show(
-            body?.message || t('addon_remove_failed', 'Failed to remove add-on'),
+            billingErrorMessage(t, body, 'addon_remove_failed', 'Failed to remove add-on'),
             'warning'
           );
           return;
@@ -623,6 +627,12 @@ export const SubscriptionPanel: React.FC = () => {
               <a href={manageUrl} target="_blank" rel="noreferrer">
                 <Button secondary>{t('billing_manage_in_store', 'Manage subscription')}</Button>
               </a>
+            ) : null
+          ) : manualOrLifetime ? (
+            subscription?.provider === 'manual' && !subscription.isLifetime ? (
+              <span className="text-[13px] text-newTableText">
+                {t('billing_managed_by_admin', 'Managed by your administrator')}
+              </span>
             ) : null
           ) : !configReady ? null : subscription?.cancelAt && !can('periodEndCancel') ? (
             <span className="text-[13px] text-newTableText">

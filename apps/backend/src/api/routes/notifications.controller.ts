@@ -24,6 +24,7 @@ import {
   UpdateNotificationPreferenceDto,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
+import { DesignerExportCompleteDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/designer-export-complete.dto';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 
 @ApiTags('Notifications')
@@ -92,12 +93,31 @@ export class NotificationsController {
     return { success: true };
   }
 
+  @Post('/designer-export-complete')
+  async designerExportComplete(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() organization: Organization,
+    @Body() body: DesignerExportCompleteDto
+  ) {
+    await this._notificationsService.notifyDesignerExportCompleted(
+      organization.id,
+      user.id,
+      body.count
+    );
+    return { success: true };
+  }
+
   @Delete('/:id')
   async deleteNotification(
+    @GetUserFromRequest() user: User,
     @GetOrgFromRequest() organization: Organization,
     @Param('id') id: string
   ) {
-    await this._notificationsService.deleteNotification(id, organization.id);
+    await this._notificationsService.deleteNotification(
+      id,
+      organization.id,
+      user.id
+    );
     return { success: true };
   }
 
