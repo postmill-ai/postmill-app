@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Kuota ekspor video diperlukan",
   "sell_uncertain_title": "Hasil unggahan tidak pasti",
   "sell_preparing_title": "Mempersiapkan desain Anda untuk ditinjau",
-  "sell_progress_description": "Anda dapat menutup jendela ini. Pengajuan yang tersimpan akan tetap diproses di server dan dilanjutkan di sini saat Anda membuka kembali Jual Desain.",
+  "sell_progress_description": "Anda dapat menutup jendela ini. Pengajuan tetap diproses di server, dan kami akan memberi tahu Anda saat diterima oleh toko atau jika gagal.",
   "sell_resume": "Lanjutkan pengajuan",
   "sell_close_continue": "Tutup dan lanjutkan di latar belakang",
   "sell_tag_limit": "Anda telah mencapai batas tag.",

@@ -5829,7 +5829,7 @@
   "sell_credits_title": "Video-export allowance is needed",
   "sell_uncertain_title": "The upload outcome is uncertain",
   "sell_preparing_title": "Preparing your design for review",
-  "sell_progress_description": "You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.",
+  "sell_progress_description": "You can close this window. The submission continues on the server, and we'll notify you when it is accepted by the store or fails.",
   "sell_resume": "Resume submission",
   "sell_close_continue": "Close and continue in background",
   "sell_tag_limit": "You have reached the tag limit.",

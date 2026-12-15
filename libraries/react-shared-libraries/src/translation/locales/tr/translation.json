@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Video dışa aktarma kontenjanı gerekiyor",
   "sell_uncertain_title": "Yükleme sonucu belirsiz",
   "sell_preparing_title": "Tasarımınız inceleme için hazırlanıyor",
-  "sell_progress_description": "Bu pencereyi kapatabilirsiniz. Kaydedilen gönderim sunucuda çalışmaya devam eder ve Tasarımı Sat ekranını yeniden açtığınızda burada kaldığı yerden devam eder.",
+  "sell_progress_description": "Bu pencereyi kapatabilirsiniz. Gönderim sunucuda devam eder; mağaza kabul ettiğinde veya bir hata oluştuğunda sizi bilgilendiririz.",
   "sell_resume": "Gönderime devam et",
   "sell_close_continue": "Kapat ve arka planda devam et",
   "sell_tag_limit": "Etiket sınırına ulaştınız.",

@@ -5889,7 +5889,7 @@
   "sell_credits_title": "Wymagany jest limit eksportu wideo",
   "sell_uncertain_title": "Wynik przesyłania jest niepewny",
   "sell_preparing_title": "Przygotowywanie projektu do weryfikacji",
-  "sell_progress_description": "Możesz zamknąć to okno. Zapisane zgłoszenie będzie nadal przetwarzane na serwerze, a po ponownym otwarciu opcji „Sprzedam projekt” zostanie tutaj wznowione.",
+  "sell_progress_description": "Możesz zamknąć to okno. Zgłoszenie jest nadal przetwarzane na serwerze, a my powiadomimy Cię, gdy sklep je przyjmie lub wystąpi błąd.",
   "sell_resume": "Wznów zgłoszenie",
   "sell_close_continue": "Zamknij i kontynuuj w tle",
   "sell_tag_limit": "Osiągnięto limit tagów.",

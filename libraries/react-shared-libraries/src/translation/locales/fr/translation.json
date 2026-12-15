@@ -5822,7 +5822,7 @@
   "sell_credits_title": "Un quota d’exportations vidéo est requis",
   "sell_uncertain_title": "Le résultat du téléversement est incertain",
   "sell_preparing_title": "Préparation de votre design en vue de son examen",
-  "sell_progress_description": "Vous pouvez fermer cette fenêtre. La soumission enregistrée se poursuit sur le serveur et reprendra ici lorsque vous rouvrirez « Vendre le design ».",
+  "sell_progress_description": "Vous pouvez fermer cette fenêtre. La soumission continue sur le serveur et nous vous préviendrons lorsqu'elle sera acceptée par la boutique ou en cas d'échec.",
   "sell_resume": "Reprendre la soumission",
   "sell_close_continue": "Fermer et poursuivre en arrière-plan",
   "sell_tag_limit": "Vous avez atteint la limite d’étiquettes.",

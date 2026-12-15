@@ -5822,7 +5822,7 @@
   "sell_credits_title": "È necessaria una quota di esportazioni video",
   "sell_uncertain_title": "L'esito del caricamento è incerto",
   "sell_preparing_title": "Preparazione del progetto per la revisione",
-  "sell_progress_description": "Puoi chiudere questa finestra. L'invio salvato continua sul server e riprenderà qui quando riaprirai Vendi progetto.",
+  "sell_progress_description": "Puoi chiudere questa finestra. L'invio continua sul server e ti avviseremo quando il negozio lo accetta o in caso di errore.",
   "sell_resume": "Riprendi l'invio",
   "sell_close_continue": "Chiudi e continua in secondo piano",
   "sell_tag_limit": "Hai raggiunto il limite di tag.",

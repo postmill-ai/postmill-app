@@ -5817,7 +5817,7 @@
   "sell_credits_title": "需要视频导出额度",
   "sell_uncertain_title": "上传结果不确定",
   "sell_preparing_title": "正在准备您的设计以供审核",
-  "sell_progress_description": "您可以关闭此窗口。已保存的提交会继续在服务器上处理，重新打开“出售设计”后会在此恢复。",
+  "sell_progress_description": "您可以关闭此窗口。提交会继续在服务器上处理；当商店接受或提交失败时，我们会通知您。",
   "sell_resume": "继续此次提交",
   "sell_close_continue": "关闭并在后台继续",
   "sell_tag_limit": "您已达到标签数量上限。",

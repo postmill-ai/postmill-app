@@ -5817,7 +5817,7 @@
   "sell_credits_title": "動画エクスポート枠が必要です",
   "sell_uncertain_title": "アップロードの結果が不明です",
   "sell_preparing_title": "審査用にデザインを準備しています",
-  "sell_progress_description": "このウィンドウは閉じても構いません。保存された提出はサーバー上で処理が続行され、「デザインを販売」を再度開くとここから再開されます。",
+  "sell_progress_description": "このウィンドウは閉じても構いません。提出はサーバー上で処理が続行され、ストアが承認したとき、または失敗したときに通知します。",
   "sell_resume": "提出を再開",
   "sell_close_continue": "閉じてバックグラウンドで続行",
   "sell_tag_limit": "タグ数の上限に達しました。",

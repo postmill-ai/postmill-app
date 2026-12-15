@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Kontingent für Videoexporte erforderlich",
   "sell_uncertain_title": "Das Ergebnis des Uploads ist ungewiss",
   "sell_preparing_title": "Ihr Design wird für die Prüfung vorbereitet",
-  "sell_progress_description": "Sie können dieses Fenster schließen. Die gespeicherte Einreichung wird auf dem Server fortgesetzt und hier wieder aufgenommen, wenn Sie „Design verkaufen“ erneut öffnen.",
+  "sell_progress_description": "Sie können dieses Fenster schließen. Die Einreichung wird auf dem Server weiterverarbeitet, und wir benachrichtigen Sie, sobald der Store sie annimmt oder ein Fehler auftritt.",
   "sell_resume": "Einreichung fortsetzen",
   "sell_close_continue": "Schließen und im Hintergrund fortfahren",
   "sell_tag_limit": "Sie haben das Tag-Limit erreicht.",

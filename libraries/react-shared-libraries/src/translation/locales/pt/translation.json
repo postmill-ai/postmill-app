@@ -5822,7 +5822,7 @@
   "sell_credits_title": "É necessária uma cota de exportação de vídeos",
   "sell_uncertain_title": "O resultado do upload é incerto",
   "sell_preparing_title": "Preparando seu design para revisão",
-  "sell_progress_description": "Você pode fechar esta janela. O envio salvo continua no servidor e será retomado aqui quando você reabrir Vender design.",
+  "sell_progress_description": "Você pode fechar esta janela. O envio continua no servidor e avisaremos quando a loja o aceitar ou se houver uma falha.",
   "sell_resume": "Retomar envio",
   "sell_close_continue": "Fechar e continuar em segundo plano",
   "sell_tag_limit": "Você atingiu o limite de tags.",

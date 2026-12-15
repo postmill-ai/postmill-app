@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Video-exporttegoed is vereist",
   "sell_uncertain_title": "Het resultaat van de upload is onzeker",
   "sell_preparing_title": "Je ontwerp voorbereiden voor beoordeling",
-  "sell_progress_description": "Je kunt dit venster sluiten. De opgeslagen indiening gaat op de server verder en wordt hier hervat wanneer je Ontwerp verkopen opnieuw opent.",
+  "sell_progress_description": "Je kunt dit venster sluiten. De indiening gaat op de server verder en we laten je weten wanneer de winkel deze accepteert of als het mislukt.",
   "sell_resume": "Indiening hervatten",
   "sell_close_continue": "Sluiten en op de achtergrond doorgaan",
   "sell_tag_limit": "Je hebt het maximum aantal tags bereikt.",

@@ -14,6 +14,7 @@ import type { Organization, User } from '@prisma/client';
 import { TemplateStoreRepository } from './template-store.repository';
 import { TemplateStoreService } from './template-store.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { DesignExportService } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
@@ -38,6 +39,36 @@ export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
 
 const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
 const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
+
+// Store statuses worth telling the submitter about. The dialog polls only while
+// a submission is actionable, so a member who closes it learns these outcomes
+// only by reopening Sell Design — unless the outcome is delivered as a notice.
+const NOTIFIABLE_STORE_STATUSES = new Set([
+  'pending_review', 'live', 'rejected', 'moderated', 'suspended', 'delisted', 'deleted', 'failed',
+]);
+
+// User-facing failure copy for the codes this flow can end on. Never surface the
+// operator-facing backend message when a specific explanation exists.
+const FAILURE_COPY: Record<string, string> = {
+  handler_unavailable:
+    'The submission did not start in time. Reopen Sell Design and resume it; if this keeps happening, ask an administrator to check the background job system.',
+  render_failed: 'A video format could not be rendered. Reopen Sell Design to start a new attempt.',
+  render_missing: 'A temporary video render is no longer available. Start a new submission to render that format again.',
+  render_enqueue_failed: 'A video render could not be queued. Check video-export availability, then start a new submission.',
+  submission_too_large: 'The package exceeded the store size limits. Reduce embedded media or video sizes before starting a new submission.',
+  packaging_failed: 'Postmill could not build the editable design package. Start a new submission; if this repeats, check the design’s linked assets and fonts.',
+  artifact_invalid: 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.',
+  submission_expired: 'The submission expired before the store confirmed an outcome. Check the selling dashboard before creating another submission.',
+  upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
+};
+
+const escapeNotificationHtml = (value: string) =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
 interface RenderArtifact {
   outputId: string;
@@ -149,8 +180,122 @@ export class TemplateStoreSubmissionService {
     private readonly _storage: StorageService,
     private readonly _exports: DesignExportService,
     private readonly _video: VideoRenderService,
-    private readonly _brands: BrandsService
+    private readonly _brands: BrandsService,
+    private readonly _notifications: NotificationService
   ) {}
+
+  /**
+   * Terminal Sell Design outcomes must reach the submitter even when the dialog
+   * was closed long before: the only other surface is the latest-submission read
+   * on reopen. Best-effort — a notification failure never changes the outcome.
+   */
+  private async notifyOutcome(
+    submission: {
+      id: string;
+      organizationId: string;
+      submittedByUserId: string;
+      designId?: string | null;
+      sourceName?: string;
+    },
+    outcome: { kind: 'accepted' | 'failed' | 'listing'; status: string; title: string; message: string }
+  ) {
+    try {
+      await this._notifications.notify({
+        orgId: submission.organizationId,
+        category: 'media',
+        title: outcome.title,
+        message: outcome.message,
+        ...(submission.designId ? { link: `/media/designer?designId=${submission.designId}` } : {}),
+        metadata: {
+          templateStoreSubmissionId: submission.id,
+          sellDesignOutcome: outcome.kind,
+          sellDesignStatus: outcome.status,
+        },
+        // A submission is one member's action, not an org-wide event. The media
+        // category still obeys that member's email/push/in-app preferences.
+        targetUserIds: [submission.submittedByUserId],
+      });
+    } catch (error) {
+      this._logger.warn(
+        `Submission ${submission.id}: outcome notification failed: ${(error as Error)?.message}`
+      );
+    }
+  }
+
+  private notifyAccepted(submission: any, status: string) {
+    const name = escapeNotificationHtml(submission.sourceName || 'Your design');
+    if (status === 'live') {
+      return this.notifyOutcome(submission, {
+        kind: 'accepted',
+        status,
+        title: 'Your design is live',
+        message: `“${name}” is approved and on sale in Postmill Templates.`,
+      });
+    }
+    if (status === 'pending_review') {
+      return this.notifyOutcome(submission, {
+        kind: 'accepted',
+        status,
+        title: 'Your design is pending review',
+        message: `“${name}” was accepted by Postmill Templates. An operator now reviews it before it can go on sale.`,
+      });
+    }
+    return this.notifyOutcome(submission, {
+      kind: 'accepted',
+      status,
+      title: 'Your design was submitted',
+      message: `“${name}” was accepted by Postmill Templates and the store is processing it.`,
+    });
+  }
+
+  private notifyFailed(submission: any, code: string, detail?: string, status = 'failed') {
+    const fallback = detail
+      ? `The submission could not be completed: ${escapeNotificationHtml(detail)}`
+      : 'The submission could not be completed. Reopen Sell Design to start a new attempt.';
+    const message = FAILURE_COPY[code] || fallback;
+    return this.notifyOutcome(submission, {
+      kind: 'failed',
+      status,
+      title: status === 'needs_reconciliation'
+        ? 'Check your Sell Design submission'
+        : 'Your Sell Design submission failed',
+      message,
+    });
+  }
+
+  private notifyStoreStatus(submission: any, status: string, processingError?: string | null) {
+    if (!NOTIFIABLE_STORE_STATUSES.has(status)) return Promise.resolve();
+    if (status === 'pending_review' || status === 'live') return this.notifyAccepted(submission, status);
+    if (status === 'failed') {
+      return this.notifyFailed(submission, submission.errorCode || 'store_failed', processingError || undefined);
+    }
+    const name = escapeNotificationHtml(submission.sourceName || 'Your design');
+    const copy: Record<string, { title: string; message: string }> = {
+      rejected: {
+        title: 'Your design was not approved',
+        message: `The store did not approve “${name}”. Open the selling dashboard for the review details.`,
+      },
+      moderated: {
+        title: 'The store moderated your listing',
+        message: `The store changed the listing for “${name}”. Open the selling dashboard for the decision and next steps.`,
+      },
+      suspended: {
+        title: 'Your listing was paused by the store',
+        message: `The store paused the listing for “${name}”. Existing purchases are unaffected.`,
+      },
+      delisted: {
+        title: 'Your listing was removed from sale',
+        message: `“${name}” is no longer available for new purchases. Existing buyers keep their files.`,
+      },
+      deleted: {
+        title: 'Your listing was deleted from the storefront',
+        message: `The store removed “${name}” from the storefront.`,
+      },
+    };
+    const selected = copy[status];
+    if (!selected) return Promise.resolve();
+    return this.notifyOutcome(submission, { kind: 'listing', status, ...selected });
+  }
 
   private limits() {
     const part = Number(process.env.TEMPLATE_STORE_MAX_PART_BYTES) || TEMPLATE_STORE_MAX_PART_BYTES;
@@ -405,6 +550,7 @@ export class TemplateStoreSubmissionService {
       this._logger.warn(
         `Submission ${submission.id} was not consumed after ${this.queuedTimeoutMs()}ms; marked handler_unavailable`
       );
+      await this.notifyFailed(submission, 'handler_unavailable');
       await this.cleanup(submission.organizationId, submission.id, 'failed');
     }
   }
@@ -420,7 +566,10 @@ export class TemplateStoreSubmissionService {
         ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
         { status: 'needs_reconciliation', errorCode: 'submission_expired', errorMessage: 'The submission expired before a safe outcome was established', nextAttemptAt: null }
       );
-      if (transitioned.count) await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
+      if (transitioned.count) {
+        await this.notifyFailed(expired, 'submission_expired', undefined, 'needs_reconciliation');
+        await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
+      }
     }
     await this.failStalledQueued();
     const pending = await this._repository.pendingSubmissions();
@@ -708,7 +857,10 @@ export class TemplateStoreSubmissionService {
       const ended = await this.park(submission, {
         status: 'needs_reconciliation', errorCode: code, errorMessage: message, nextAttemptAt: null,
       });
-      if (ended.count) await this.cleanup(submission.organizationId, submission.id, 'needs_reconciliation');
+      if (ended.count) {
+        await this.notifyFailed(submission, code, message, 'needs_reconciliation');
+        await this.cleanup(submission.organizationId, submission.id, 'needs_reconciliation');
+      }
       return;
     }
     const delay = Math.min(3600, 30 * 2 ** Math.min(submission.attempts, 7));
@@ -782,7 +934,10 @@ export class TemplateStoreSubmissionService {
             nextAttemptAt: null,
           }
         );
-        if (accepted.count) await this.cleanup(submission.organizationId, submission.id, body.status || 'submitted');
+        if (accepted.count) {
+          await this.notifyAccepted(submission, body.status || 'submitted');
+          await this.cleanup(submission.organizationId, submission.id, body.status || 'submitted');
+        }
         return;
       }
       if (response.status === 401 || response.status === 403) {
@@ -825,7 +980,10 @@ export class TemplateStoreSubmissionService {
       ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'],
       { status: 'failed', errorCode: code, errorMessage: message.slice(0, 1000), nextAttemptAt: null }
     );
-    if (failed.count) await this.cleanup(submission.organizationId, submission.id, 'failed');
+    if (failed.count) {
+      await this.notifyFailed(submission, code, message);
+      await this.cleanup(submission.organizationId, submission.id, 'failed');
+    }
   }
 
   private async cleanup(orgId: string, id: string, status: string) {
@@ -955,12 +1113,23 @@ export class TemplateStoreSubmissionService {
       let changed = false;
       if (response.ok) {
         const state = await response.json() as any;
-        changed = state.status !== submission.status;
-        submission = await this._repository.updateSubmission(org.id, id, {
-          status: state.status,
-          errorMessage: state.processingError || null,
-          ...(changed ? { listingJson: null, listingEnrichedAt: null } : {}),
-        });
+        if (state.status !== submission.status) {
+          // Conditional write so concurrent reads (an open dialog polling plus
+          // a second tab) deliver the outcome notice exactly once.
+          const transitioned = await this._repository.transitionSubmission(org.id, id, [submission.status], {
+            status: state.status,
+            errorMessage: state.processingError || null,
+            listingJson: null,
+            listingEnrichedAt: null,
+          });
+          changed = transitioned.count > 0;
+          submission = await this._repository.findSubmission(org.id, id) || submission;
+          if (changed) await this.notifyStoreStatus(submission, state.status, state.processingError);
+        } else {
+          submission = await this._repository.updateSubmission(org.id, id, {
+            errorMessage: state.processingError || null,
+          });
+        }
       }
       if (['rejected', 'suspended', 'delisted', 'deleted', 'live'].includes(submission.status) && (changed || !submission.listingEnrichedAt)) {
         let found: any = null;

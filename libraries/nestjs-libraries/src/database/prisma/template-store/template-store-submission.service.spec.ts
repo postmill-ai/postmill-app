@@ -118,6 +118,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const designs = { getDesign: vi.fn() };
   const designerDocs = { validate: vi.fn((doc) => doc) };
   const jobsReady = vi.fn(async () => undefined);
+  const notifications = { notify: vi.fn(async () => undefined) };
   const service = new TemplateStoreSubmissionService(
     repository as any,
     store as any,
@@ -127,9 +128,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
     storage as any,
     exports as any,
     video as any,
-    brands as any
+    brands as any,
+    notifications as any
   );
-  return { service, submission, repository, local, bound, storage, files, store, exports, video, brands, designs, designerDocs, jobsReady };
+  return { service, submission, repository, local, bound, storage, files, store, exports, video, brands, designs, designerDocs, jobsReady, notifications };
 }
 
 const activeSubmissionStatuses = [
@@ -1193,5 +1195,136 @@ describe('TemplateStoreSubmissionService preflight', () => {
     ]);
     expect(result.videoExports).toEqual({ required: 2, available: null });
     expect(allowance).toHaveBeenCalledOnce();
+  });
+});
+
+describe('TemplateStoreSubmissionService terminal outcome notices', () => {
+  const notifyOptions = (title: string) => expect.objectContaining({
+    orgId: 'org-1',
+    category: 'media',
+    title,
+    targetUserIds: ['user-1'],
+    link: '/media/designer?designId=design-1',
+  });
+
+  it('notifies the submitter once when the store accepts the package for review', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.notifications.notify).not.toHaveBeenCalled();
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your design is pending review'));
+    expect(f.notifications.notify.mock.calls[0][0].message).toContain('“Launch”');
+    // No channel cap: the media category's email/push/in-app preferences decide.
+    expect(f.notifications.notify.mock.calls[0][0].channels).toBeUndefined();
+    expect(f.notifications.notify.mock.calls[0][0].metadata).toEqual({
+      templateStoreSubmissionId: 'sub-1',
+      sellDesignOutcome: 'accepted',
+      sellDesignStatus: 'pending_review',
+    });
+  });
+
+  it('still records the accepted submission when the notice cannot be delivered', async () => {
+    const f = fixture({ status: 'queued', archivePath: null, archiveSha256: null, archiveBytes: 0 });
+    f.store.request.mockResolvedValue(response(202, {
+      id: 'store-template-1',
+      status: 'pending_review',
+      processingError: null,
+    }));
+    f.notifications.notify.mockRejectedValue(new Error('email transport is down'));
+
+    await f.service.processOne(f.submission.id);
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('pending_review');
+    expect(f.submission.storeTemplateId).toBe('store-template-1');
+  });
+
+  it('notifies the submitter when the queued handler never consumes the submission', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your Sell Design submission failed'));
+    expect(f.notifications.notify.mock.calls[0][0].message).toMatch(/did not start in time/);
+    expect(f.notifications.notify.mock.calls[0][0].message).not.toMatch(/re-sync/);
+  });
+
+  it('notifies the submitter when an expired submission needs reconciliation', async () => {
+    const f = fixture({ status: 'ready' });
+    f.repository.expiredSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.status).toBe('needs_reconciliation');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Check your Sell Design submission'));
+    expect(f.notifications.notify.mock.calls[0][0].message).toMatch(/expired before the store confirmed/);
+  });
+
+  it('announces a store approval noticed on a later read exactly once', async () => {
+    const f = fixture({
+      status: 'pending_review',
+      storeTemplateId: 'store-1',
+      listingEnrichedAt: new Date(),
+      listingJson: null,
+    });
+    f.store.request.mockResolvedValue(response(200, { status: 'live', processingError: null }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(f.submission.status).toBe('live');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your design is live'));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+  });
+
+  it('announces a store rejection on a later read', async () => {
+    const f = fixture({
+      status: 'pending_review',
+      storeTemplateId: 'store-1',
+      listingEnrichedAt: new Date(),
+      listingJson: null,
+    });
+    f.store.request.mockResolvedValue(response(200, { status: 'rejected', processingError: 'Policy' }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your design was not approved'));
+  });
+
+  it('does not announce non-terminal or unrecognized store states', async () => {
+    const f = fixture({
+      status: 'pending_review',
+      storeTemplateId: 'store-1',
+      listingEnrichedAt: new Date(),
+      listingJson: null,
+    });
+    f.store.request.mockResolvedValue(response(200, { status: 'future_state', processingError: null }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('future_state');
+    expect(f.notifications.notify).not.toHaveBeenCalled();
   });
 });

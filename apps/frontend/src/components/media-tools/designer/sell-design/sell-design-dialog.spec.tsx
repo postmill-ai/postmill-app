@@ -488,6 +488,7 @@ describe('SellDesignDialog polling and progress', () => {
     expect(screen.getByText('Rendering')).toBeTruthy();
     expect(screen.getByText('0 of 1 formats rendered')).toBeTruthy();
     expect(screen.getByText(/temporary submission renders/)).toBeTruthy();
+    expect(screen.getByText(/we'll notify you when it is accepted by the store or fails/)).toBeTruthy();
   });
 });
 
