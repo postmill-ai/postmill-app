@@ -20,7 +20,7 @@ import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboar
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
-import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { applyTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -111,6 +111,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     setGlobalValueText,
     addGlobalValueMedia,
     addOrRemoveSelectedIntegration,
+    addRemoveInternal,
+    setInternalValue,
     setCurrent,
     repeater,
     setRepeater,
@@ -131,6 +133,8 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
+      addRemoveInternal: state.addRemoveInternal,
+      setInternalValue: state.setInternalValue,
       setCurrent: state.setCurrent,
       repeater: state.repeater,
       setRepeater: state.setRepeater,
@@ -226,47 +230,23 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const applyTemplate = useCallback(
     (template: TemplateItem) => {
-      const parsed = JSON.parse(template.content || '{}');
-      const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
-
-      reset();
-      // A template carries content and channels, not the repeat interval:
-      // keep the one already chosen in this composer.
+      applyTemplateContent(template.content, integrations, {
+        reset,
+        addOrRemoveSelectedIntegration,
+        addRemoveInternal,
+        setGlobalValue,
+        setInternalValue,
+        setCurrent,
+      });
+      // applyTemplateContent resets the store first; restore the composer
+      // session context afterwards so the active brand/campaign/date/tags,
+      // channel list, and repeat interval survive applying a template.
       if (repeater) setRepeater(repeater);
       setAllIntegrations(integrations);
       setBrandId(brandId);
       setCampaignId(campaignId);
       setDate(date);
       setTags(tags);
-      for (const post of posts) {
-        const integration = integrations.find(
-          (i) => i.id === post?.integration?.id
-        );
-        if (integration) {
-          addOrRemoveSelectedIntegration(integration, post.settings || {});
-        }
-      }
-
-      const values = (posts[0]?.value || []).map((v: any) => ({
-        id: makeId(10),
-        key: makeId(10),
-        content:
-          (v.content || '').indexOf('<p>') > -1
-            ? v.content
-            : (v.content || '')
-                .split('\n')
-                .map((line: string) => `<p>${line}</p>`)
-                .join(''),
-        delay: v.delay || 0,
-        media: (v.image || v.media || []).map(serializeComposerMedia),
-      }));
-
-      setGlobalValue(
-        values.length
-          ? values
-          : [{ content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] }]
-      );
-      setCurrent('global');
       onClose();
     },
     [
@@ -282,7 +262,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setDate,
       setTags,
       addOrRemoveSelectedIntegration,
+      addRemoveInternal,
       setGlobalValue,
+      setInternalValue,
       setCurrent,
       onClose,
       repeater,
