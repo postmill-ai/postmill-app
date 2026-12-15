@@ -566,6 +566,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   organization permissions on every route with `@RequirePermission`; they do not bypass
   RBAC. Role demotion applies without credential reissue. Their entitlement policies
   and OAuth consented-scope checks are orthogonal to RBAC.
+- **Teammate email is behind team-read access.** Campaign creator and inbox `handledBy` payloads
+  include email only when `RolesService.canReadTeam` confirms `members:read`/`members:manage`
+  (or the platform super-admin bypass), matching `GET /settings/team`. Campaign notes and changelog
+  payloads never include it.
+  Public display names never fall back to email: they use `name: null`; campaign surfaces render
+  `team_member_fallback` and the inbox handled-by label renders `comment_inbox.a_teammate`.
 
 ## Brand Kits and Knowledge isolation
 

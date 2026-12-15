@@ -14,6 +14,12 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 
+vi.mock('next/link', () => ({
+  default: ({ children, href }: { children: React.ReactNode; href: string }) => (
+    <a href={href}>{children}</a>
+  ),
+}));
+
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
     isResolved: permissionsResolved,
@@ -133,6 +139,13 @@ describe('campaign DashboardHeader permissions', () => {
     renderHeader({ shareEnabled: true, shareToken: 'public-token' });
 
     expect(screen.getByRole('button', { name: 'Share report' })).toBeTruthy();
+  });
+
+  it('uses the translated teammate fallback instead of creator email', () => {
+    renderHeader({ createdBy: { id: 'u1', name: null, email: 'private@example.com' } });
+
+    expect(screen.getByRole('link', { name: 'Team member' })).toBeTruthy();
+    expect(screen.queryByText(/private@example.com/)).toBeNull();
   });
 
   it('retains controls while permissions are unresolved', () => {
