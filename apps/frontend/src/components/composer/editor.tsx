@@ -771,7 +771,6 @@ export const Editor: FC<{
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
       const attached = appendImages?.(result) !== false;
-      uppy.clear();
       if (!attached) {
         toaster.show(
           t(
@@ -781,6 +780,9 @@ export const Editor: FC<{
           'warning'
         );
       }
+      // The uploader removes only the completed batch's successful files.
+      // Clearing the whole queue here would delete a second batch that is
+      // still queued or uploading.
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},
