@@ -215,6 +215,7 @@ export class TemplateStoreRepository {
   cleanupPendingSubmissions() {
     return this._submission.model.templateStoreSubmission.findMany({
       where: { errorCode: 'cleanup_pending' },
+      orderBy: { updatedAt: 'asc' },
       take: 50,
     });
   }
