@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import { DefaultsResolutionService } from './defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
-import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
+import {
+  AiMediaService,
+  type VideoGenerationResult,
+} from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 import {
   DefaultNotConfiguredError,
   DefaultOperationNotImplementedError,
@@ -371,9 +374,24 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
   }
 
-  async textToVideo(orgId: string, prompt: string) {
+  async textToVideoResult(
+    orgId: string,
+    prompt: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'text-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId });
+    return this._aiMediaService.generateVideoResult(prompt, {
+      orgId,
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
+  }
+
+  async textToVideo(
+    orgId: string,
+    prompt: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ): Promise<string> {
+    return (await this.textToVideoResult(orgId, prompt, opts)).artifact;
   }
 
   async textToSpeech(orgId: string, text: string, opts?: { voice?: string }) {
@@ -414,18 +432,51 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
   }
 
-  async imageToVideo(orgId: string, prompt: string, imageUrl: string) {
+  async imageToVideoResult(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'image-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId, sourceUrl: imageUrl });
+    return this._aiMediaService.generateVideoResult(prompt, {
+      orgId,
+      sourceUrl: imageUrl,
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
   }
 
-  async videoToVideo(orgId: string, prompt: string, videoUrl: string) {
+  async imageToVideo(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ): Promise<string> {
+    return (await this.imageToVideoResult(orgId, prompt, imageUrl, opts)).artifact;
+  }
+
+  async videoToVideoResult(
+    orgId: string,
+    prompt: string,
+    videoUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'video-to-video');
-    return this._aiMediaService.generateVideo(prompt, {
+    return this._aiMediaService.generateVideoResult(prompt, {
       orgId,
       sourceUrl: videoUrl,
       category: 'video-to-video',
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
     });
+  }
+
+  async videoToVideo(
+    orgId: string,
+    prompt: string,
+    videoUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal' },
+  ): Promise<string> {
+    return (await this.videoToVideoResult(orgId, prompt, videoUrl, opts)).artifact;
   }
 
   async imageSlide(

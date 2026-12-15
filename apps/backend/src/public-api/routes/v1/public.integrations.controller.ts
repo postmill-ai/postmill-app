@@ -69,6 +69,14 @@ interface GenerateVideoJobResponse {
   artifactUrl: string | null;
   provider: string | null;
   error: string | null;
+  /**
+   * Whether the selected provider honoured the required `output` orientation.
+   * `false` for source/avatar-driven providers whose geometry is fixed by the
+   * input (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) and
+   * providers with no aspect/size parameter (MiniMax). `null` for legacy jobs
+   * created before the orientation decision was recorded.
+   */
+  outputOrientationApplied: boolean | null;
 }
 
 const PUBLIC_API_ALLOWED_MIME = new Set<string>([
@@ -92,8 +100,15 @@ import {
   AiDefaultsService,
   DefaultNotConfiguredError,
 } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
-import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
-import { VideoDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
+import {
+  AiMediaService,
+  videoOrientationAppliedFromInputJson,
+  type VideoGenerationResult,
+} from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
+import {
+  VIDEO_GENERATION_TYPES,
+  VideoDto,
+} from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
@@ -550,6 +565,19 @@ export class PublicIntegrationsController {
   ): Promise<GenerateVideoJobResponse> {
     Sentry.metrics.count('public_api-request', 1);
 
+    // Validate the operation before the source-URL branches: otherwise an
+    // unknown type carrying imageUrl/videoUrl would start a paid job instead of
+    // returning the documented 400. The DTO's @IsIn also enforces this at the
+    // HTTP boundary; this guard covers direct/non-HTTP callers too.
+    if (!(VIDEO_GENERATION_TYPES as readonly string[]).includes(body.type)) {
+      throw new HttpException(
+        {
+          error: `Unsupported video type "${body.type}". Expected one of: ${VIDEO_GENERATION_TYPES.join(', ')}.`,
+        },
+        400
+      );
+    }
+
     const params = body.customParams || {};
     const prompt = typeof params.prompt === 'string' ? params.prompt : '';
     const hasSourceUrl = (value: unknown): value is string =>
@@ -572,29 +600,33 @@ export class PublicIntegrationsController {
       );
     }
 
-    let artifact: string;
+    let result: VideoGenerationResult;
     try {
       if (body.type === 'image-to-video' || params.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(
+        result = await this._aiDefaults.imageToVideoResult(
           org.id,
           prompt,
           params.imageUrl as string,
+          { orientation: body.output },
         );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
-        artifact = await this._aiDefaults.videoToVideo(
+        result = await this._aiDefaults.videoToVideoResult(
           org.id,
           prompt,
           params.videoUrl as string,
+          { orientation: body.output },
         );
       } else if (body.type === 'text-to-video') {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        result = await this._aiDefaults.textToVideoResult(org.id, prompt, {
+          orientation: body.output,
+        });
       } else {
-        // VideoDto's @IsIn already 400s unknown types at the HTTP boundary.
-        // Keep the rejection here too so non-HTTP/direct callers can never
-        // silently start a text-to-video job the caller did not request.
+        // Unreachable after the operation guard above; kept as a defensive
+        // rejection so a future branch change can never silently start a
+        // text-to-video job the caller did not request.
         throw new HttpException(
           {
-            error: `Unsupported video type "${body.type}". Expected one of: text-to-video, image-to-video, video-to-video.`,
+            error: `Unsupported video type "${body.type}". Expected one of: ${VIDEO_GENERATION_TYPES.join(', ')}.`,
           },
           400,
         );
@@ -621,6 +653,9 @@ export class PublicIntegrationsController {
     //   - `provider`   : the media provider that ran the job; null here (only
     //                    known on the job row, exposed by the poll route).
     //   - `error`      : failure reason on a failed job; null here.
+    //   - `outputOrientationApplied`: whether the selected provider honoured
+    //                    the required `output` orientation.
+    const artifact = result.artifact;
     const looksLikeUrl =
       typeof artifact === 'string' &&
       (artifact.startsWith('http') || artifact.startsWith('data:'));
@@ -632,6 +667,7 @@ export class PublicIntegrationsController {
         artifactUrl: artifact,
         provider: null,
         error: null,
+        outputOrientationApplied: result.orientationApplied,
       };
     }
 
@@ -641,6 +677,7 @@ export class PublicIntegrationsController {
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: result.orientationApplied,
     };
   }
 
@@ -670,6 +707,9 @@ export class PublicIntegrationsController {
       artifactUrl: completed ? job.artifactUrl || null : null,
       provider: job.provider,
       error: failed ? job.error || null : null,
+      outputOrientationApplied: videoOrientationAppliedFromInputJson(
+        job.inputJson
+      ),
     };
   }
 
