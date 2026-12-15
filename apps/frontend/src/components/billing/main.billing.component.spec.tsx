@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -10,11 +10,12 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockOpenModal: vi.fn(),
   mockCloseAll: vi.fn(),
   mockBillingConfig: vi.fn(),
+  mockTranslations: {} as Record<string, string>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (key: string, fallback: string) => mockTranslations[key] ?? fallback,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: mockToast }) }));
 vi.mock('@postmill-ai/helpers/utils/use.fire.events', () => ({ useFireEvents: () => mockEvents }));
@@ -72,6 +73,7 @@ const openDiscountOffer = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
   mockBillingConfig.mockReturnValue({
@@ -215,20 +217,28 @@ describe('MainBillingComponent cancellation actions', () => {
 });
 
 describe('MainBillingComponent retention discount', () => {
-  it('shows the server error and keeps the offer open when the discount fails', async () => {
+  it('shows translated copy, not the English server message, when the discount fails', async () => {
+    mockTranslations.error_occurred = "Une erreur s'est produite. Veuillez réessayer.";
     await openDiscountOffer();
+    const serverMessage = 'Discount is not available for this subscription';
     mockFetch.mockResolvedValueOnce({
       ok: false,
-      json: vi.fn().mockResolvedValue({ message: 'Discount unavailable' }),
+      json: vi.fn().mockResolvedValue({ message: serverMessage }),
     });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
     fireEvent.click(apply);
 
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Discount unavailable', 'warning'));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(mockTranslations.error_occurred, 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(serverMessage));
     expect(mockToast).not.toHaveBeenCalledWith('50% discount applied successfully');
     expect(mockCloseAll).not.toHaveBeenCalled();
     expect(apply.getAttribute('aria-busy')).toBeNull();
+    warn.mockRestore();
   });
 
   it('shows a generic error and re-enables the action when the request rejects', async () => {
