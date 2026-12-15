@@ -92,6 +92,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - **Bound remote bodies by streaming, not by `Content-Length` alone.** Storage
   `uploadSimple` remote reads go through `readRemoteUploadBody` (20 MB running cap) so a
   malicious picture host with a missing/false header cannot exhaust the backend heap.
+- **S3-compatible storage endpoints bypass `safeFetch` (the AWS SDK owns the socket), so they
+  get the same policy on two layers.** Save-time: `StorageService.#assertSafeStorageUrls` runs
+  `isSafePublicHttpsUrl` on tenant `endpoint`/`publicUrl` before persisting, so a rejected URL
+  causes no outbound request. Connect-time: `makeS3StorageModule` and the R2 adapter pass the
+  injected `ssrfSafeLookup` (the same lookup `ssrfSafeDispatcher` uses) to the SDK's
+  `NodeHttpHandler` agents, pinning DNS and rejecting blocked literal IPs before any SDK request.
+  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate.
 
 ## Media paths — owned rows or safeFetch, never raw user paths
 
