@@ -228,6 +228,14 @@ super-admin branch to the billing path.
 - Metered actions must record credits **after** confirmed completion (see the
   `video_export` charge in `MediaJobsActivity.processRenderJob` — a plain insert, never
   wrapped in an interactive transaction that a long render would outlive).
+- **Every classic media route answers a budget refusal with 429.** `MediaController`
+  (`/media/*`) attaches `MediaBudgetFilter` alongside `MediaCapabilityFilter`:
+  `AiMediaService` admits through `BudgetService.checkBudget('media', org, provider)` before
+  its per-adapter try/catch, so the typed `BudgetExceeded` leaves the service method. The
+  filter keeps that refusal a 429 `BudgetExceeded` envelope instead of letting the global
+  `SentryReportFilter` treat it as an unexpected error (500 + Sentry issue). Any new media
+  tool route on that controller inherits the mapping; do not wrap the admission call in the
+  per-adapter `try` — it must fail the whole request, not fall through to the next provider.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
