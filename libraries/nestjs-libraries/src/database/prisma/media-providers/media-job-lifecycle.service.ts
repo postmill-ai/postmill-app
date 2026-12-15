@@ -534,9 +534,8 @@ export class MediaJobLifecycleService {
     // fire one notification per extra. Without this aggregate notice the paid extras land in
     // Files silently — the primary's single "ready" notice doesn't mention them.
     if (saved > 0) {
-      await this._notify(
+      await this.notifyMediaJob(
         primary,
-        'success',
         `AI ${primary.operation} batch ready`,
         `${saved} extra file${saved === 1 ? '' : 's'} from this ${primary.operation} batch ${
           saved === 1 ? 'was' : 'were'
@@ -697,9 +696,8 @@ export class MediaJobLifecycleService {
       });
 
       if (options?.notify !== false) {
-        await this._notify(
+        await this.notifyMediaJob(
           current,
-          'success',
           `AI ${current.operation} ready`,
           `Your generated ${current.operation} is ready in the media library.`,
         );
@@ -891,14 +889,49 @@ export class MediaJobLifecycleService {
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
     if (options?.notify !== false) {
-      await this._notify(
+      await this.notifyMediaJob(
         job,
-        'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
       );
     }
     return true;
+  }
+
+  /**
+   * Best-effort, in-app only media-category notice for a job outcome. Provider
+   * jobs use it for their completed/failed transitions; Design Export also uses
+   * it because its artifact lands outside `_finishJobCompletion` — without it, a
+   * job that finishes after the initiating view closes leaves the artifact
+   * discoverable only as a passive Files row. Never throws: a failed
+   * notification must not change the job outcome.
+   */
+  async notifyMediaJob(
+    job: Pick<AIMediaJob, 'id' | 'organizationId' | 'operation'>,
+    title: string,
+    message: string,
+    options: {
+      link?: string;
+      /** Restrict fan-out to these members; omitted means every active org member. */
+      targetUserIds?: string[];
+      /** Extra in-app metadata merged over `mediaJobId` + `operation`. */
+      metadata?: Record<string, any>;
+    } = {},
+  ): Promise<void> {
+    try {
+      await this._notificationService.notify({
+        orgId: job.organizationId,
+        category: 'media',
+        title,
+        message,
+        link: options.link,
+        metadata: { mediaJobId: job.id, operation: job.operation, ...options.metadata },
+        channels: { email: false, push: false, inApp: true },
+        ...(options.targetUserIds?.length ? { targetUserIds: options.targetUserIds } : {}),
+      });
+    } catch (err) {
+      this._logger.warn(`Media job notification failed: ${(err as Error).message}`);
+    }
   }
 
   async failJob(
@@ -926,9 +959,8 @@ export class MediaJobLifecycleService {
     });
     if (kind === 'quota') await this._notifyQuotaOwners(job);
     if (options?.notify === false) return;
-    await this._notify(
+    await this.notifyMediaJob(
       job,
-      'fail',
       `AI ${job.operation} failed`,
       `Your ${job.operation} generation with ${job.provider} failed: ${canonicalMessage.slice(0, 200)}`,
     );
@@ -1312,25 +1344,5 @@ export class MediaJobLifecycleService {
       }
     }
 
-  }
-
-  private async _notify(
-    job: AIMediaJob,
-    type: 'success' | 'fail',
-    subject: string,
-    message: string,
-  ): Promise<void> {
-    try {
-      await this._notificationService.notify({
-        orgId: job.organizationId,
-        category: 'media',
-        title: subject,
-        message,
-        metadata: { mediaJobId: job.id, operation: job.operation },
-        channels: { email: false, push: false, inApp: true },
-      });
-    } catch (err) {
-      this._logger.warn(`Media job notification failed: ${(err as Error).message}`);
-    }
   }
 }

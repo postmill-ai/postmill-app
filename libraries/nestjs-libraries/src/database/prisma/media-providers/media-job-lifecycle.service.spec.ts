@@ -2271,3 +2271,68 @@ describe('MediaJobLifecycleService artifact quota refusal (KAN-1696)', () => {
     expect(jobs.get('job-1')!.error).toContain('storage limit');
   });
 });
+
+describe('MediaJobLifecycleService.notifyMediaJob', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('posts a persistent in-app media notice for a completed artifact', async () => {
+    const { service, notificationService } = makeService();
+
+    await service.notifyMediaJob(
+      makeJob({ operation: 'design-export' }),
+      'Design export ready',
+      'Your .pdesign export "Hero" is ready in the media library.',
+      { link: '/files' },
+    );
+
+    expect(notificationService.notify).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Design export ready',
+      message: 'Your .pdesign export "Hero" is ready in the media library.',
+      link: '/files',
+      metadata: { mediaJobId: 'job-1', operation: 'design-export' },
+      channels: { email: false, push: false, inApp: true },
+    });
+  });
+
+  it('restricts delivery to the initiator and merges caller metadata when asked', async () => {
+    const { service, notificationService } = makeService();
+
+    await service.notifyMediaJob(
+      makeJob({ operation: 'design-bulk-create' }),
+      'Bulk Create ready',
+      'Your batch is ready.',
+      {
+        link: '/files/Brand%20assets',
+        targetUserIds: ['user-1'],
+        metadata: { batchId: 'batch-1', designCount: 2 },
+      },
+    );
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetUserIds: ['user-1'],
+        link: '/files/Brand%20assets',
+        metadata: {
+          mediaJobId: 'job-1',
+          operation: 'design-bulk-create',
+          batchId: 'batch-1',
+          designCount: 2,
+        },
+        channels: { email: false, push: false, inApp: true },
+      }),
+    );
+  });
+
+  it('swallows notification failures so a landed artifact is never reported as failed', async () => {
+    const { service, notificationService } = makeService();
+    notificationService.notify.mockRejectedValueOnce(new Error('notification transport down'));
+
+    await expect(
+      service.notifyMediaJob(makeJob(), 'Bulk Create ready', 'Your batch is ready.')
+    ).resolves.toBeUndefined();
+  });
+});
