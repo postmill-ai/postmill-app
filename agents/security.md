@@ -225,8 +225,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 ## Organization OAuth grants — revocation is permanent
 
 - Revoking an approved OAuth app destroys the grant's access and refresh credentials
-  (`accessToken`, `tokenExpiresAt`, `refreshToken`, `refreshTokenExpiresAt` are nulled alongside
-  `revokedAt`), and re-authorizing the app starts from a credential-free grant. A refresh token
+  (`accessToken`, `tokenExpiresAt`, `refreshToken`, `previousRefreshToken`, `refreshTokenExpiresAt`
+  are nulled alongside `revokedAt`), and re-authorizing the app starts from a credential-free
+  grant. A refresh token
   issued before a revoke can therefore never become valid again — resetting `revokedAt` alone is
   not sufficient. Enforcement: `OAuthRepository.revokeAuthorization`,
   `OAuthRepository.revokeAllForApp`, `OAuthRepository.createAuthorization`.
