@@ -572,6 +572,7 @@ export class NotificationService {
         source: 'generated-image',
       },
       targetUserIds: [userId],
+      inAppTargetUserId: userId,
       channels: { email: false, push: false, inApp: true, comms: false },
     });
   }

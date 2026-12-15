@@ -734,6 +734,7 @@ describe('NotificationService', () => {
           category: 'media',
           link: '/files?fileId=file%201',
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           metadata: {
             fileId: 'file 1',
             name: 'generated-123.png',
