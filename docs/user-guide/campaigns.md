@@ -69,7 +69,7 @@ The **Team notes** tab holds the **Discussion** thread — an internal, team-onl
 Drafts created inside a campaign start with approval status **Pending**. A draft must be marked **Approved** before it can be promoted to the real publishing schedule. Manage them from the Posts tab's **Draft** filter (all drafts) or **In review** filter (pending drafts only):
 
 - **Approve / Reject** per draft, or in bulk via row selection.
-- **Promote** moves approved drafts from `DRAFT` to `QUEUE`. Promote a single draft from its row actions, or promote many selected drafts with the bulk **Promote N** button.
+- **Promote** moves approved drafts from `DRAFT` to `QUEUE`. A draft whose date has passed, or whose content does not meet the channel's requirements (settings, required media, length), stays a draft, and the workspace shows why. Promote a single draft from its row actions, or promote many selected drafts with the bulk **Promote N** button.
 - Rejected drafts stay in the workspace and can be approved later.
 - If the campaign's posts are shared through a calendar client link with approvals turned on (see [Calendar & Posts](./calendar.md#sharing-with-clients)), the client can approve a pending draft or request changes on it. This sets the draft to Approved or Rejected and records the client's name in Activity; it never promotes or schedules the post.
 
