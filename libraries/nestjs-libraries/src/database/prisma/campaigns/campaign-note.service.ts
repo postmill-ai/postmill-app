@@ -215,14 +215,17 @@ export class CampaignNoteService {
     recipients.delete(params.userId); // never notify yourself
     if (recipients.size === 0) return;
 
-    await this._notifications.notify({
-      orgId: params.organizationId,
-      category: 'comments',
-      title: 'New campaign discussion note',
-      message: 'You were mentioned in a campaign discussion.',
-      link: `/campaigns/${params.campaignId}`,
-      targetUserIds: [...recipients],
-    });
+    for (const recipient of recipients) {
+      await this._notifications.notify({
+        orgId: params.organizationId,
+        category: 'comments',
+        title: 'New campaign discussion note',
+        message: 'You were mentioned in a campaign discussion.',
+        link: `/campaigns/${params.campaignId}`,
+        targetUserIds: [recipient],
+        inAppTargetUserId: recipient,
+      });
+    }
   }
 
   async edit(

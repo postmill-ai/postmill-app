@@ -98,6 +98,37 @@ describe('CampaignNoteService', () => {
     const opts = notifications.notify.mock.calls[0][0];
     expect(opts.category).toBe('comments');
     expect(opts.targetUserIds).toEqual(['u2']); // outsider filtered, author removed
+    expect(opts.inAppTargetUserId).toBe('u2');
+  });
+
+  it('addresses each mentioned member their own in-app notice', async () => {
+    const { service, notifications } = makeService({
+      org: {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { user: { id: 'u1' } },
+            { user: { id: 'u2' } },
+            { user: { id: 'u3' } },
+          ],
+        }),
+      },
+    });
+    await service.create({
+      campaignId: 'c1',
+      organizationId: 'org1',
+      userId: 'u1',
+      content: '<p>hey</p>',
+      mentions: ['u2', 'u3'],
+    });
+    expect(notifications.notify).toHaveBeenCalledTimes(2);
+    expect(notifications.notify).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ targetUserIds: ['u2'], inAppTargetUserId: 'u2' })
+    );
+    expect(notifications.notify).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ targetUserIds: ['u3'], inAppTargetUserId: 'u3' })
+    );
   });
 
   it('derives mentions from the note HTML when no mentions array is sent (replies/edits)', async () => {
@@ -113,6 +144,7 @@ describe('CampaignNoteService', () => {
     expect(notes.create.mock.calls[0][0].mentions).toEqual(['u2']);
     expect(notifications.notify).toHaveBeenCalledTimes(1);
     expect(notifications.notify.mock.calls[0][0].targetUserIds).toEqual(['u2']);
+    expect(notifications.notify.mock.calls[0][0].inAppTargetUserId).toBe('u2');
   });
 
   it('does not notify when there are no valid recipients', async () => {
@@ -178,6 +210,7 @@ describe('CampaignNoteService', () => {
     );
     expect(notifications.notify).toHaveBeenCalledTimes(1);
     expect(notifications.notify.mock.calls[0][0].targetUserIds).toEqual(['u3']);
+    expect(notifications.notify.mock.calls[0][0].inAppTargetUserId).toBe('u3');
   });
 
   it('keeps mention notification failures best-effort after an edit', async () => {
