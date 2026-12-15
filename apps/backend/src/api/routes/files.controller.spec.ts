@@ -480,6 +480,26 @@ describe('FilesController', () => {
       expect(result).toEqual({ id: 'file-1' });
     });
 
+    it('rejects a content-pack source without an asset id instead of importing the preview', async () => {
+      const controller = makeController();
+      mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+
+      await expect(
+        controller.importFromUrl(org, {
+          url: 'https://premium.example/preview.jpg',
+          name: 'preview.jpg',
+          source: 'magnific',
+          type: 'photo',
+        } as any),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: 'Content pack imports require the provider asset id',
+      });
+
+      expect(mockImportContentPackAsset).not.toHaveBeenCalled();
+      expect(mockImportFromUrl).not.toHaveBeenCalled();
+    });
+
     it('returns 402 for ContentPackDailyCapError', async () => {
       const controller = makeController();
       mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);

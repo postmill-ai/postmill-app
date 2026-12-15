@@ -26,6 +26,9 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
     },
   }),
 }));
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
+  Composer: () => null,
+}));
 
 const mockRasterize = vi.fn();
 vi.mock('./media-svg', () => ({
@@ -131,5 +134,30 @@ describe('StockPreviewModal — Save to Files', () => {
     );
     expect(url).toBe('/files/upload-simple');
     expect(((svgInit.body as FormData).get('file') as File).name).toBe('pixabay-123.png');
+  });
+});
+
+describe('StockPreviewModal — Save & Post', () => {
+  it('mints a content-pack sticker from its id instead of posting the preview', async () => {
+    const sticker = {
+      ...iconItem('vecteezy'),
+      url: 'https://cdn.vecteezy/preview.gif',
+      thumbUrl: 'https://cdn.vecteezy/thumb.gif',
+    };
+
+    render(<StockPreviewModal item={sticker as any} type="sticker" />);
+    fireEvent.click(screen.getByText('Save & Post'));
+
+    await waitFor(() =>
+      expect(mockFetch.mock.calls.some(([u]) => u === '/files/import')).toBe(true)
+    );
+
+    const [, init] = mockFetch.mock.calls.find(([u]) => u === '/files/import')!;
+    expect(JSON.parse(init.body)).toMatchObject({
+      url: sticker.url,
+      source: 'vecteezy',
+      type: 'sticker',
+      downloadLocation: '123',
+    });
   });
 });
