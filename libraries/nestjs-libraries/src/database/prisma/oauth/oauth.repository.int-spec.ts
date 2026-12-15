@@ -32,6 +32,9 @@ describe('OAuthRepository (integration)', () => {
     const user = await prisma.user.create({
       data: { email: `kan-1358-${suffix}@example.test`, providerName: 'LOCAL' },
     });
+    await prisma.userOrganization.create({
+      data: { userId: user.id, organizationId: org.id },
+    });
     const app = await prisma.oAuthApp.create({
       data: {
         organizationId: org.id,
@@ -121,6 +124,7 @@ describe('OAuthRepository (integration)', () => {
         where: { oauthAppId: app.id },
       });
       await prisma.oAuthApp.deleteMany({ where: { id: app.id } });
+      await prisma.userOrganization.deleteMany({ where: { userId: user.id } });
       await prisma.user.deleteMany({ where: { id: user.id } });
       await prisma.organization.deleteMany({ where: { id: org.id } });
     }
