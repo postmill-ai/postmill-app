@@ -130,7 +130,11 @@ importing user's owner/admin membership, and revalidates the setup-incomplete/em
 ordinary write or membership change that committed during staging fails the import instead of
 merging with it, and writes that arrive after the lock wait until the import commits.
 Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
-check before any role rows are written.
+check before any role rows are written. Every user reference is remapped to the destination
+organization owner, so `_importModel` deduplicates mapped rows on each model's Prisma unique keys
+before insert (user-keyed rows such as note reactions and recent opens collapse to one).
+`CommsUserLink` is deliberately never imported: per-user external chat identities cannot be safely
+collapsed onto the owner, so members re-link after import.
 
 ---
 
