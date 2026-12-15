@@ -116,6 +116,7 @@ describe('CollaborationGateway socket auth', () => {
       cookie?: string;
       room?: string;
       origin?: string | null;
+      headers?: Record<string, string>;
     } = {}
   ): {
     socket: WebSocket;
@@ -129,6 +130,7 @@ describe('CollaborationGateway socket auth', () => {
     const headers: Record<string, string> = {};
     if (opts.origin !== null) headers.origin = opts.origin ?? FRONTEND_ORIGIN;
     if (opts.cookie) headers.cookie = opts.cookie;
+    Object.assign(headers, opts.headers ?? {});
     const socket = new WebSocket(
       `ws://127.0.0.1:${port}/collaboration?${params}`,
       { headers }
@@ -234,6 +236,47 @@ describe('CollaborationGateway socket auth', () => {
 
     expect(gateway.getConnectedCount('org-b:design_design-1')).toBe(1);
     expect(gateway.getConnectedCount('org-a:design_design-1')).toBe(0);
+    socket.close();
+  });
+
+  it('honours the requested org header when the cookie is absent', async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([
+      makeOrg('org-a'),
+      makeOrg('org-b'),
+    ]);
+
+    const { socket, firstMessage } = connect({
+      token: 'valid-token',
+      headers: { showorg: 'org-b' },
+    });
+    await firstMessage;
+
+    expect(gateway.getConnectedCount('org-b:design_design-1')).toBe(1);
+    expect(gateway.getConnectedCount('org-a:design_design-1')).toBe(0);
+    socket.close();
+  });
+
+  it('never joins an org the caller is not an active member of', async () => {
+    users.getUserById.mockResolvedValue(makeUser());
+    orgs.getOrgsByUserId.mockResolvedValue([
+      makeOrg('org-a'),
+      makeOrg('org-b'),
+    ]);
+
+    // A forged/stale `showorg` must not widen access: the resolver falls back
+    // to the caller's first active org, exactly like HTTP.
+    const { socket, firstMessage } = connect({
+      token: 'valid-token',
+      cookie: 'showorg=org-not-a-member',
+    });
+    await firstMessage;
+
+    expect(gateway.getConnectedCount('org-a:design_design-1')).toBe(1);
+    expect(gateway.getConnectedCount('org-b:design_design-1')).toBe(0);
+    expect(gateway.getConnectedCount('org-not-a-member:design_design-1')).toBe(
+      0
+    );
     socket.close();
   });
 
