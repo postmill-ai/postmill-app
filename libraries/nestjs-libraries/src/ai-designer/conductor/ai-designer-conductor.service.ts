@@ -5714,20 +5714,39 @@ export class AiDesignerConductorService {
     // Mint the delivery File rows for the final state (every save above ran
     // with registerPreviews: false). Optional call: mocked savers in tests
     // carry no registration step.
-    const deliveryPreviews = await this._saver.registerPreviews?.(
-      ctx.orgId,
-      render.designId,
-      render,
-      {
-        name: revisionName,
-        saveFolderId,
-        // The revision is a NEW Design row; its delivery replaces the target
-        // design's delivered pages, so registration retires those too
-        // (KAN-2104) instead of leaving every earlier revision's pages in
-        // Files and in hosted usage.
-        supersedesDesignId: targetDesignId,
-      }
-    );
+    //
+    // Fail-soft, exactly like the pipeline's per-variant registration above:
+    // saveDesign/updateDesign already persisted the Design row and its rendered
+    // pages, so a library-registration failure must not throw the finished
+    // revision into _recoverFromFailure. That path reset the session and sent
+    // only the generic "please try again" text, while the unnamed design sat in
+    // My Designs with no delivery message pointing at it. Deliver the revision
+    // from the transient buffers and record why its library rows are missing.
+    let deliveryPreviews: AiDesignerRenderResult['outputPreviews'] | undefined;
+    try {
+      deliveryPreviews = await this._saver.registerPreviews?.(
+        ctx.orgId,
+        render.designId,
+        render,
+        {
+          name: revisionName,
+          saveFolderId,
+          // The revision is a NEW Design row; its delivery replaces the target
+          // design's delivered pages, so registration retires those too
+          // (KAN-2104) instead of leaving every earlier revision's pages in
+          // Files and in hosted usage.
+          supersedesDesignId: targetDesignId,
+        }
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Preview registration failed for revision ${render.designId}: ${aiDesignerFailureLog(err)}`,
+        AiDesignerConductorService.name
+      );
+      notes.push(
+        "the revision's previews could not be added to your file library — the design itself is saved"
+      );
+    }
     if (deliveryPreviews) render = { ...render, outputPreviews: deliveryPreviews };
 
     // Show the revision immediately (mirrors the pipeline's preview emit) —
