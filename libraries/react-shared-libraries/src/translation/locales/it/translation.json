@@ -2712,7 +2712,6 @@
   "studio_runway_runway_image_to_video_desc": "Anima un'immagine sorgente in una clip video con Runway Gen-4.",
   "studio_runway_runway_image_to_video_model_label": "Modello",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "Immagine sorgente",
   "studio_runway_runway_image_to_video_prompt_label": "Prompt",
   "studio_runway_runway_image_to_video_prompt_placeholder": "Descrivi il movimento…",

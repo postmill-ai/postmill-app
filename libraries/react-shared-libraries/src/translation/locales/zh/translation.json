@@ -2709,7 +2709,6 @@
   "studio_runway_runway_image_to_video_desc": "使用 Runway Gen-4 将源图像转为动态视频片段。",
   "studio_runway_runway_image_to_video_model_label": "模型",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "源图像",
   "studio_runway_runway_image_to_video_prompt_label": "提示词",
   "studio_runway_runway_image_to_video_prompt_placeholder": "描述动作…",

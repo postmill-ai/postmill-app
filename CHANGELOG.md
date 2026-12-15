@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails, the container exits instead of serving. An unattended boot never auto-baselines an unknown
   database with no migration history (`--no-baseline`); it exits for operator review instead.
 
+### Removed
+
+- **Runway Gen-3 Alpha Turbo:** Runway retired `gen3a_turbo` for image-to-video on July 30, 2026, and requests using that model identifier fail. The Runway studio now offers Gen-4 Turbo only. A saved Gen-3 Alpha Turbo default is re-resolved automatically: it becomes Gen-4 Turbo when Runway remains the organization's auto-selected image-to-video provider, and otherwise the auto-selected provider's default applies.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

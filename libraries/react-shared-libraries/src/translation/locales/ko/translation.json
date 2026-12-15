@@ -2709,7 +2709,6 @@
   "studio_runway_runway_image_to_video_desc": "Runway Gen-4로 원본 이미지를 비디오 클립으로 애니메이션화합니다.",
   "studio_runway_runway_image_to_video_model_label": "모델",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "원본 이미지",
   "studio_runway_runway_image_to_video_prompt_label": "프롬프트",
   "studio_runway_runway_image_to_video_prompt_placeholder": "동작을 설명하세요…",

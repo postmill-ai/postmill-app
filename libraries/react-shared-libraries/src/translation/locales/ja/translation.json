@@ -2709,7 +2709,6 @@
   "studio_runway_runway_image_to_video_desc": "Runway Gen-4で元画像を動画クリップにアニメーション化します。",
   "studio_runway_runway_image_to_video_model_label": "モデル",
   "studio_runway_runway_image_to_video_model_opt0": "Gen-4 Turbo",
-  "studio_runway_runway_image_to_video_model_opt1": "Gen-3 Alpha Turbo",
   "studio_runway_runway_image_to_video_promptimage_label": "元画像",
   "studio_runway_runway_image_to_video_prompt_label": "プロンプト",
   "studio_runway_runway_image_to_video_prompt_placeholder": "動きを説明してください…",
