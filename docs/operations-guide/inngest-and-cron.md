@@ -114,6 +114,8 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `ANALYTICS_ANOMALY_Z` | 3 | Z-score threshold for anomaly detection on fresh channel snapshots |
 | `ANALYTICS_ANOMALY_COOLDOWN_DAYS` | 3 | Suppress repeat anomaly notifications for the same (channel, metric) |
 
+Analytics, short-link, and email-log retention values may be fractional (for example `0.5` = 12 hours). A value that is not positive and finite, or that is too small to produce a cutoff before the current time, falls back to its documented default.
+
 Rollup behaviour:
 
 - **Flow metrics** (likes, comments, views) — **summed** within each ISO week.

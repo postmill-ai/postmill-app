@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
@@ -107,6 +107,7 @@ describe('AnalyticsActivity', () => {
   let webhooksService: any;
   let watchlistService: any;
   let notificationService: any;
+  let emailLogService: { prune: ReturnType<typeof vi.fn>; recordSent: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -187,6 +188,10 @@ describe('AnalyticsActivity', () => {
       probeAndRecord: vi.fn().mockResolvedValue(undefined),
       markProbeFailed: vi.fn().mockResolvedValue(undefined),
     };
+    emailLogService = {
+      prune: vi.fn().mockResolvedValue({ count: 0 }),
+      recordSent: vi.fn().mockResolvedValue(undefined),
+    };
 
     const analyticsService = new AnalyticsService(
       analyticsRepository as any,
@@ -217,9 +222,7 @@ describe('AnalyticsActivity', () => {
       {
         resolveShortLink: vi.fn().mockReturnValue(null),
       } as unknown as ProviderResolutionService,
-      {
-        recordSent: vi.fn().mockResolvedValue(undefined),
-      } as unknown as EmailLogService,
+      emailLogService as unknown as EmailLogService,
       notificationService as any
     );
   });
@@ -1427,6 +1430,30 @@ describe('AnalyticsActivity', () => {
       }
     });
 
+    it('honours a fractional post-retention window in hours', async () => {
+      const prevPost = process.env.ANALYTICS_POST_RETENTION_DAYS;
+      const prevDaily = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+      process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+      const now = dayjs('2026-12-11T09:00:00');
+      vi.useFakeTimers();
+      vi.setSystemTime(now.toDate());
+
+      try {
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const postCutoff = dayjs(
+          (analyticsRepository.findPostSnapshotsBefore as any).mock.calls[0][2]
+        );
+        expect(postCutoff.format('YYYY-MM-DDTHH:mm')).toBe(
+          now.subtract(12, 'hour').startOf('day').format('YYYY-MM-DDTHH:mm')
+        );
+      } finally {
+        vi.useRealTimers();
+        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+      }
+    });
+
     it('no-ops the rollup when there are no rows beyond daily retention', async () => {
       (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([]);
 
@@ -2310,6 +2337,28 @@ describe('AnalyticsActivity', () => {
 
       expect(summary!.hasData).toBe(false);
       expect(notificationService.notifyWeeklyAnalyticsSummary).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pruneEmailLogs', () => {
+    afterEach(() => {
+      delete process.env.EMAIL_LOG_RETENTION_DAYS;
+    });
+
+    it('passes a fractional retention window through instead of flooring it to zero', async () => {
+      process.env.EMAIL_LOG_RETENTION_DAYS = '0.5';
+
+      await activity.pruneEmailLogs();
+
+      expect(emailLogService.prune).toHaveBeenCalledWith(0.5);
+    });
+
+    it('falls back to 90 days for an unusable retention value', async () => {
+      process.env.EMAIL_LOG_RETENTION_DAYS = '0.000000001';
+
+      await activity.pruneEmailLogs();
+
+      expect(emailLogService.prune).toHaveBeenCalledWith(90);
     });
   });
 });
