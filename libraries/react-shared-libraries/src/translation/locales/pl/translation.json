@@ -5889,7 +5889,7 @@
   "sell_credits_title": "Wymagany jest limit eksportu wideo",
   "sell_uncertain_title": "Wynik przesyłania jest niepewny",
   "sell_preparing_title": "Przygotowywanie projektu do weryfikacji",
-  "sell_progress_description": "Możesz zamknąć to okno. Zapisane zgłoszenie będzie nadal przetwarzane na serwerze, a po ponownym otwarciu opcji „Sprzedam projekt” zostanie tutaj wznowione.",
+  "sell_progress_description": "Możesz zamknąć to okno. Zgłoszenie jest nadal przetwarzane na serwerze, a my powiadomimy Cię, gdy sklep je przyjmie lub wystąpi błąd.",
   "sell_resume": "Wznów zgłoszenie",
   "sell_close_continue": "Zamknij i kontynuuj w tle",
   "sell_tag_limit": "Osiągnięto limit tagów.",
@@ -5976,6 +5976,7 @@
   "sell_error_artifact_invalid": "Sklep odrzucił pakiet projektu jako nieprawidłowy. Przed rozpoczęciem nowego zgłoszenia sprawdź zasoby i czcionki projektu.",
   "sell_error_submission_expired": "Zgłoszenie wygasło, zanim sklep potwierdził jego wynik. Przed utworzeniem kolejnego uzgodnij jego status w panelu sprzedaży.",
   "sell_error_upload_unknown": "Sklep nigdy nie potwierdził wyniku przesyłania. Przed rozpoczęciem kolejnego zgłoszenia sprawdź w panelu sprzedaży, czy nie powstał duplikat oferty.",
+  "sell_error_handler_unavailable": "Zgłoszenie nie rozpoczęło przetwarzania. Wybierz „Wznów zgłoszenie”, aby spróbować ponownie; jeśli nadal się nie udaje, poproś administratora o sprawdzenie systemu zadań w tle.",
   "sell_cancelled_title": "Zgłoszenie zostało anulowane",
   "sell_cancelled_description": "W wyniku tej próby nie utworzono żadnej oferty. Tymczasowe pliki zgłoszenia są usuwane. Nowe zgłoszenie możesz rozpocząć w dowolnym momencie.",
   "sell_moderated_title": "Oferta została zmieniona podczas moderacji",
@@ -8729,5 +8730,7 @@
   "remote_delete_confirmation_one": "Trwale usunąć {{count}} opublikowaną publikację z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
   "remote_delete_confirmation_few": "Trwale usunąć {{count}} opublikowane publikacje z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
   "remote_delete_confirmation_many": "Trwale usunąć {{count}} opublikowanych publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
-  "remote_delete_confirmation_other": "Trwale usunąć {{count}} opublikowanej publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć."
+  "remote_delete_confirmation_other": "Trwale usunąć {{count}} opublikowanej publikacji z Postmill i ze wszystkich obsługiwanych platform. Tej operacji nie można cofnąć.",
+  "transcript_label": "Transkrypcja",
+  "transcript_empty": "Nie wykryto mowy"
 }

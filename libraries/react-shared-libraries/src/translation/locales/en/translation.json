@@ -5829,7 +5829,7 @@
   "sell_credits_title": "Video-export allowance is needed",
   "sell_uncertain_title": "The upload outcome is uncertain",
   "sell_preparing_title": "Preparing your design for review",
-  "sell_progress_description": "You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.",
+  "sell_progress_description": "You can close this window. The submission continues on the server, and we'll notify you when it is accepted by the store or fails.",
   "sell_resume": "Resume submission",
   "sell_close_continue": "Close and continue in background",
   "sell_tag_limit": "You have reached the tag limit.",
@@ -5916,6 +5916,7 @@
   "sell_error_artifact_invalid": "The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.",
   "sell_error_submission_expired": "The submission expired before the store confirmed an outcome. Reconcile it in the selling dashboard before creating another one.",
   "sell_error_upload_unknown": "The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.",
+  "sell_error_handler_unavailable": "The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.",
   "sell_cancelled_title": "The submission was cancelled",
   "sell_cancelled_description": "No listing was created from this attempt. Temporary submission files are being removed. You can start a new submission whenever you are ready.",
   "sell_moderated_title": "The store moderated this listing",
@@ -8557,5 +8558,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Successful platform deletions cannot be undone. The post remains in Postmill so you can retry the failed channels.",
   "remote_delete_confirmation_one": "Permanently delete {{count}} published release from Postmill and every supported platform. This cannot be undone.",
-  "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone."
+  "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone.",
+  "transcript_label": "Transcript",
+  "transcript_empty": "No speech was detected."
 }

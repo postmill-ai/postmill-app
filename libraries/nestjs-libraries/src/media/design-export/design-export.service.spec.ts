@@ -12,6 +12,7 @@ vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
 const redisMock = vi.hoisted(() => ({
   get: vi.fn().mockResolvedValue(null),
   set: vi.fn().mockResolvedValue('OK'),
+  del: vi.fn().mockResolvedValue(1),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -93,6 +94,7 @@ const makeService = (over: {
   const aiSettings = {
     getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? over.job ?? null : null)),
     getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? over.job ?? null : null)),
+    claimMediaJobStatus: vi.fn(async () => 1),
     updateMediaJob: vi.fn(async () => undefined),
   };
   const designService = {
@@ -159,7 +161,8 @@ describe('DesignExportService.enqueueExport', () => {
     h.enabled = true;
     h.send.mockReset();
     redisMock.get.mockReset().mockResolvedValue(null);
-    redisMock.set.mockClear();
+    redisMock.set.mockReset().mockResolvedValue('OK');
+    redisMock.del.mockReset().mockResolvedValue(1);
   });
 
   it('creates an uncosted design-export job, stashes the payload, and dispatches a deterministic event', async () => {
@@ -194,6 +197,97 @@ describe('DesignExportService.enqueueExport', () => {
       data: { jobId: 'job-1' },
       id: `design-export-job-1-${Math.floor(now / 60000)}`,
     });
+  });
+
+  it('fails the pending job with the real error when the payload write fails', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    redisMock.set.mockRejectedValueOnce(new Error('Redis write failed'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Redis write failed');
+
+    // No event was sent and the row must not stay pending for the sweep to
+    // re-dispatch into a misleading "payload expired" failure.
+    expect(h.send).not.toHaveBeenCalled();
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'Redis write failed',
+    });
+    expect(redisMock.del).toHaveBeenCalledWith('design-export:payload:job-1');
+  });
+
+  it('fails the pending job and drops the payload when dispatch rejects', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
+
+    // Otherwise the still-written payload is picked up by the sweep and the
+    // export completes after the member was told the POST failed.
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'Queue unavailable',
+    });
+    expect(redisMock.del).toHaveBeenCalledWith('design-export:payload:job-1');
+  });
+
+  it('does not overwrite a job a runner already owns when dispatch rejects', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
+
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(redisMock.del).not.toHaveBeenCalled();
+  });
+
+  it('still fails the job when the payload cleanup cannot reach Redis', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+    redisMock.del.mockRejectedValueOnce(new Error('Redis unavailable'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed'
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed',
+      error: 'Queue unavailable',
+    });
+  });
+
+  it('surfaces the original enqueue error when recording the failure also fails', async () => {
+    const { service, aiSettings } = makeService({ design: { id: 'd1', name: 'Hero', doc: docWithMedia() } });
+    h.send.mockRejectedValueOnce(new Error('Queue unavailable'));
+    aiSettings.claimMediaJobStatus.mockRejectedValueOnce(new Error('Database unavailable'));
+
+    await expect(
+      service.enqueueExport('org-1', 'user-1', { kind: 'design', id: 'd1' })
+    ).rejects.toThrow('Queue unavailable');
   });
 
   it('404s at enqueue time for a design the org cannot see', async () => {

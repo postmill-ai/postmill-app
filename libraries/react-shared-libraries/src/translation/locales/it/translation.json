@@ -5822,7 +5822,7 @@
   "sell_credits_title": "È necessaria una quota di esportazioni video",
   "sell_uncertain_title": "L'esito del caricamento è incerto",
   "sell_preparing_title": "Preparazione del progetto per la revisione",
-  "sell_progress_description": "Puoi chiudere questa finestra. L'invio salvato continua sul server e riprenderà qui quando riaprirai Vendi progetto.",
+  "sell_progress_description": "Puoi chiudere questa finestra. L'invio continua sul server e ti avviseremo quando il negozio lo accetta o in caso di errore.",
   "sell_resume": "Riprendi l'invio",
   "sell_close_continue": "Chiudi e continua in secondo piano",
   "sell_tag_limit": "Hai raggiunto il limite di tag.",
@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "Il negozio ha rifiutato il pacchetto del progetto perché non è valido. Controlla le risorse e i font del progetto prima di avviare un nuovo invio.",
   "sell_error_submission_expired": "L'invio è scaduto prima che il negozio confermasse un esito. Riconcilia l'invio nella dashboard di vendita prima di crearne un altro.",
   "sell_error_upload_unknown": "Il negozio non ha mai confermato l'esito del caricamento. Controlla nella dashboard di vendita se esiste un duplicato prima di avviare un altro invio.",
+  "sell_error_handler_unavailable": "L'invio non ha iniziato l'elaborazione. Scegli «Riprendi l'invio» per riprovare; se continua a fallire, chiedi a un amministratore di controllare il sistema di job in background.",
   "sell_cancelled_title": "L'invio è stato annullato",
   "sell_cancelled_description": "Questo tentativo non ha creato alcuna inserzione. I file temporanei dell'invio sono in fase di rimozione. Puoi avviare un nuovo invio quando vuoi.",
   "sell_moderated_title": "Il negozio ha moderato questa inserzione",
@@ -8563,5 +8564,7 @@
   "remote_delete_partial_explanation": "Le eliminazioni riuscite sulle piattaforme non possono essere annullate. Il post rimane in Postmill così puoi riprovare i canali non riusciti.",
   "remote_delete_confirmation_one": "Elimina definitivamente {{count}} pubblicazione pubblicata da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "remote_delete_confirmation_many": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
-  "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata."
+  "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
+  "transcript_label": "Trascrizione",
+  "transcript_empty": "Non è stato rilevato alcun parlato"
 }

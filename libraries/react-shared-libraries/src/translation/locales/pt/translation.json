@@ -5822,7 +5822,7 @@
   "sell_credits_title": "É necessária uma cota de exportação de vídeos",
   "sell_uncertain_title": "O resultado do upload é incerto",
   "sell_preparing_title": "Preparando seu design para revisão",
-  "sell_progress_description": "Você pode fechar esta janela. O envio salvo continua no servidor e será retomado aqui quando você reabrir Vender design.",
+  "sell_progress_description": "Você pode fechar esta janela. O envio continua no servidor e avisaremos quando a loja o aceitar ou se houver uma falha.",
   "sell_resume": "Retomar envio",
   "sell_close_continue": "Fechar e continuar em segundo plano",
   "sell_tag_limit": "Você atingiu o limite de tags.",
@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "A loja rejeitou o pacote do design por considerá-lo inválido. Revise os ativos e as fontes do design antes de iniciar um novo envio.",
   "sell_error_submission_expired": "O envio expirou antes que a loja confirmasse um resultado. Faça a reconciliação no painel de vendas antes de criar outro envio.",
   "sell_error_upload_unknown": "A loja nunca confirmou o resultado do upload. Verifique no painel de vendas se há um anúncio duplicado antes de iniciar outro envio.",
+  "sell_error_handler_unavailable": "O envio não começou a ser processado. Escolha “Retomar envio” para tentar novamente; se continuar falhando, peça a um administrador que verifique o sistema de tarefas em segundo plano.",
   "sell_cancelled_title": "O envio foi cancelado",
   "sell_cancelled_description": "Nenhum anúncio foi criado nesta tentativa. Os arquivos temporários do envio estão sendo removidos. Você pode iniciar um novo envio quando estiver pronto.",
   "sell_moderated_title": "Este anúncio foi moderado pela loja",
@@ -8563,5 +8564,7 @@
   "remote_delete_partial_explanation": "As exclusões bem-sucedidas nas plataformas não podem ser desfeitas. A publicação permanece no Postmill para que você possa tentar novamente os canais que falharam.",
   "remote_delete_confirmation_one": "Excluir permanentemente {{count}} publicação publicada do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "remote_delete_confirmation_many": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
-  "remote_delete_confirmation_other": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita."
+  "remote_delete_confirmation_other": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
+  "transcript_label": "Transcrição",
+  "transcript_empty": "Nenhuma fala foi detectada"
 }

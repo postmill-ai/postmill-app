@@ -5822,7 +5822,7 @@
   "sell_credits_title": "Un quota d’exportations vidéo est requis",
   "sell_uncertain_title": "Le résultat du téléversement est incertain",
   "sell_preparing_title": "Préparation de votre design en vue de son examen",
-  "sell_progress_description": "Vous pouvez fermer cette fenêtre. La soumission enregistrée se poursuit sur le serveur et reprendra ici lorsque vous rouvrirez « Vendre le design ».",
+  "sell_progress_description": "Vous pouvez fermer cette fenêtre. La soumission continue sur le serveur et nous vous préviendrons lorsqu'elle sera acceptée par la boutique ou en cas d'échec.",
   "sell_resume": "Reprendre la soumission",
   "sell_close_continue": "Fermer et poursuivre en arrière-plan",
   "sell_tag_limit": "Vous avez atteint la limite d’étiquettes.",
@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "La boutique a rejeté le package du design, car il est invalide. Vérifiez les ressources et les polices du design avant de lancer une nouvelle soumission.",
   "sell_error_submission_expired": "La soumission a expiré avant que la boutique n’en confirme le résultat. Vérifiez-la dans le tableau de bord des ventes avant d’en créer une autre.",
   "sell_error_upload_unknown": "La boutique n’a jamais confirmé le résultat du téléversement. Vérifiez dans le tableau de bord des ventes qu’aucune fiche en double n’existe avant de lancer une autre soumission.",
+  "sell_error_handler_unavailable": "La soumission n’a pas commencé à être traitée. Choisissez « Reprendre la soumission » pour réessayer ; si l’échec persiste, demandez à un administrateur de vérifier le système de tâches en arrière-plan.",
   "sell_cancelled_title": "La soumission a été annulée",
   "sell_cancelled_description": "Aucune fiche n’a été créée à partir de cette tentative. Les fichiers temporaires de la soumission sont en cours de suppression. Vous pouvez lancer une nouvelle soumission quand vous le souhaitez.",
   "sell_moderated_title": "La boutique a modéré cette fiche",
@@ -8563,5 +8564,7 @@
   "remote_delete_partial_explanation": "Les suppressions réussies sur les plateformes sont irréversibles. La publication reste dans Postmill pour vous permettre de réessayer les canaux en échec.",
   "remote_delete_confirmation_one": "Supprimer définitivement {{count}} publication publiée de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
   "remote_delete_confirmation_many": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
-  "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible."
+  "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
+  "transcript_label": "Transcription",
+  "transcript_empty": "Aucune parole n'a été détectée"
 }

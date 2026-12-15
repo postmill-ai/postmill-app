@@ -297,6 +297,8 @@ export const StockVectors: FC<StockVectorsProps> = ({ mode = 'browse', onSelect,
                 thumbnail: vector.thumbUrl,
                 type: 'image' as const,
                 source: vector.source,
+                id: vector.id,
+                stockType: 'vector' as const,
                 attribution: vector.attribution,
                 name: vector.description || undefined,
               };

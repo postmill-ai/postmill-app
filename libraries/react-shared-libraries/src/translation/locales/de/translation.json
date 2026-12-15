@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Kontingent für Videoexporte erforderlich",
   "sell_uncertain_title": "Das Ergebnis des Uploads ist ungewiss",
   "sell_preparing_title": "Ihr Design wird für die Prüfung vorbereitet",
-  "sell_progress_description": "Sie können dieses Fenster schließen. Die gespeicherte Einreichung wird auf dem Server fortgesetzt und hier wieder aufgenommen, wenn Sie „Design verkaufen“ erneut öffnen.",
+  "sell_progress_description": "Sie können dieses Fenster schließen. Die Einreichung wird auf dem Server weiterverarbeitet, und wir benachrichtigen Sie, sobald der Store sie annimmt oder ein Fehler auftritt.",
   "sell_resume": "Einreichung fortsetzen",
   "sell_close_continue": "Schließen und im Hintergrund fortfahren",
   "sell_tag_limit": "Sie haben das Tag-Limit erreicht.",
@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "Der Store hat das Designpaket als ungültig abgelehnt. Prüfen Sie die Assets und Schriftarten des Designs, bevor Sie eine neue Einreichung starten.",
   "sell_error_submission_expired": "Die Einreichung ist abgelaufen, bevor der Store ein Ergebnis bestätigt hat. Gleichen Sie sie im Verkaufs-Dashboard ab, bevor Sie eine weitere Einreichung erstellen.",
   "sell_error_upload_unknown": "Der Store hat das Ergebnis des Uploads nie bestätigt. Prüfen Sie im Verkaufs-Dashboard, ob bereits ein Duplikat vorhanden ist, bevor Sie eine weitere Einreichung starten.",
+  "sell_error_handler_unavailable": "Die Einreichung wurde nicht verarbeitet. Wählen Sie „Einreichung fortsetzen“, um es erneut zu versuchen; wenn es weiterhin fehlschlägt, bitten Sie einen Administrator, das Hintergrund-Jobsystem zu prüfen.",
   "sell_cancelled_title": "Die Einreichung wurde abgebrochen",
   "sell_cancelled_description": "Aus diesem Versuch wurde kein Angebot erstellt. Temporäre Dateien der Einreichung werden entfernt. Sie können jederzeit eine neue Einreichung starten.",
   "sell_moderated_title": "Der Store hat dieses Angebot moderiert",
@@ -8557,5 +8558,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Erfolgreiche Löschungen auf Plattformen können nicht rückgängig gemacht werden. Der Beitrag bleibt in Postmill, damit du die fehlgeschlagenen Kanäle erneut versuchen kannst.",
   "remote_delete_confirmation_one": "{{count}} veröffentlichte Veröffentlichung endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
-  "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden."
+  "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
+  "transcript_label": "Transkript",
+  "transcript_empty": "Es wurde keine Sprache erkannt"
 }

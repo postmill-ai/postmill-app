@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Cần có hạn mức xuất video",
   "sell_uncertain_title": "Chưa chắc chắn về kết quả tải lên",
   "sell_preparing_title": "Đang chuẩn bị thiết kế của bạn để xét duyệt",
-  "sell_progress_description": "Bạn có thể đóng cửa sổ này. Lượt gửi đã lưu sẽ tiếp tục chạy trên máy chủ, và bạn có thể tiếp tục tại đây khi mở lại Bán thiết kế.",
+  "sell_progress_description": "Bạn có thể đóng cửa sổ này. Lượt gửi tiếp tục được xử lý trên máy chủ và chúng tôi sẽ thông báo khi cửa hàng chấp nhận hoặc nếu quá trình gửi thất bại.",
   "sell_resume": "Tiếp tục lượt gửi",
   "sell_close_continue": "Đóng và tiếp tục chạy ở chế độ nền",
   "sell_tag_limit": "Bạn đã đạt giới hạn số thẻ.",
@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "Cửa hàng đã từ chối gói thiết kế vì không hợp lệ. Hãy xem lại các tài nguyên và phông chữ của thiết kế trước khi bắt đầu lượt gửi mới.",
   "sell_error_submission_expired": "Lượt gửi đã hết hạn trước khi cửa hàng xác nhận kết quả. Hãy đối chiếu lượt gửi trong bảng điều khiển bán hàng trước khi tạo lượt gửi khác.",
   "sell_error_upload_unknown": "Cửa hàng chưa xác nhận kết quả tải lên. Hãy kiểm tra bảng điều khiển bán hàng xem có tin đăng trùng lặp không trước khi bắt đầu lượt gửi khác.",
+  "sell_error_handler_unavailable": "Lượt gửi chưa bắt đầu được xử lý. Chọn “Tiếp tục lượt gửi” để thử lại; nếu vẫn tiếp tục thất bại, hãy nhờ quản trị viên kiểm tra hệ thống tác vụ nền.",
   "sell_cancelled_title": "Lượt gửi đã bị hủy",
   "sell_cancelled_description": "Không có tin đăng nào được tạo từ lượt gửi này. Các tệp tạm thời của lượt gửi đang được xóa. Bạn có thể bắt đầu lượt gửi mới bất cứ khi nào sẵn sàng.",
   "sell_moderated_title": "Cửa hàng đã kiểm duyệt tin đăng này",
@@ -8557,5 +8558,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Các lượt xóa thành công trên nền tảng không thể hoàn tác. Bài đăng vẫn ở lại Postmill để bạn có thể thử lại các kênh bị lỗi.",
   "remote_delete_confirmation_one": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
-  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác."
+  "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
+  "transcript_label": "Bản chép lời",
+  "transcript_empty": "Không phát hiện thấy giọng nói"
 }

@@ -5822,7 +5822,7 @@
   "sell_credits_title": "Se requiere cuota de exportación de video",
   "sell_uncertain_title": "El resultado de la carga es incierto",
   "sell_preparing_title": "Preparando tu diseño para la revisión",
-  "sell_progress_description": "Puedes cerrar esta ventana. El envío guardado continúa en el servidor y se reanuda aquí cuando vuelves a abrir Vender diseño.",
+  "sell_progress_description": "Puedes cerrar esta ventana. El envío continúa en el servidor y te avisaremos cuando la tienda lo acepte o si falla.",
   "sell_resume": "Reanudar envío",
   "sell_close_continue": "Cerrar y continuar en segundo plano",
   "sell_tag_limit": "Has alcanzado el límite de etiquetas.",
@@ -5909,6 +5909,7 @@
   "sell_error_artifact_invalid": "La tienda rechazó el paquete del diseño por no ser válido. Revisa los recursos y las fuentes del diseño antes de iniciar un nuevo envío.",
   "sell_error_submission_expired": "El envío caducó antes de que la tienda confirmara un resultado. Concilia el envío en el panel de ventas antes de crear otro.",
   "sell_error_upload_unknown": "La tienda nunca confirmó el resultado de la carga. Comprueba si ya hay una publicación duplicada en el panel de ventas antes de iniciar otro envío.",
+  "sell_error_handler_unavailable": "El envío no empezó a procesarse. Elige «Reanudar envío» para intentarlo de nuevo; si sigue fallando, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_cancelled_title": "El envío fue cancelado",
   "sell_cancelled_description": "Este intento no creó ninguna publicación. Los archivos temporales del envío se están eliminando. Puedes iniciar un nuevo envío cuando quieras.",
   "sell_moderated_title": "La tienda moderó esta publicación",
@@ -8563,5 +8564,7 @@
   "remote_delete_partial_explanation": "Las eliminaciones correctas en las plataformas no se pueden deshacer. La publicación permanece en Postmill para que puedas reintentar los canales fallidos.",
   "remote_delete_confirmation_one": "Eliminar permanentemente {{count}} publicación publicada de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer.",
   "remote_delete_confirmation_many": "Eliminar permanentemente {{count}} publicaciones publicadas de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer.",
-  "remote_delete_confirmation_other": "Eliminar permanentemente {{count}} publicaciones publicadas de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer."
+  "remote_delete_confirmation_other": "Eliminar permanentemente {{count}} publicaciones publicadas de Postmill y de todas las plataformas compatibles. Esta acción no se puede deshacer.",
+  "transcript_label": "Transcripción",
+  "transcript_empty": "No se detectó ninguna voz"
 }

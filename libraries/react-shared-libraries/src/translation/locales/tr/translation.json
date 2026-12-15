@@ -5817,7 +5817,7 @@
   "sell_credits_title": "Video dışa aktarma kontenjanı gerekiyor",
   "sell_uncertain_title": "Yükleme sonucu belirsiz",
   "sell_preparing_title": "Tasarımınız inceleme için hazırlanıyor",
-  "sell_progress_description": "Bu pencereyi kapatabilirsiniz. Kaydedilen gönderim sunucuda çalışmaya devam eder ve Tasarımı Sat ekranını yeniden açtığınızda burada kaldığı yerden devam eder.",
+  "sell_progress_description": "Bu pencereyi kapatabilirsiniz. Gönderim sunucuda devam eder; mağaza kabul ettiğinde veya bir hata oluştuğunda sizi bilgilendiririz.",
   "sell_resume": "Gönderime devam et",
   "sell_close_continue": "Kapat ve arka planda devam et",
   "sell_tag_limit": "Etiket sınırına ulaştınız.",
@@ -5904,6 +5904,7 @@
   "sell_error_artifact_invalid": "Mağaza, tasarım paketini geçersiz olduğu için reddetti. Yeni bir gönderim başlatmadan önce tasarımın varlıklarını ve yazı tiplerini inceleyin.",
   "sell_error_submission_expired": "Mağaza bir sonuç bildirmeden gönderimin süresi doldu. Başka bir gönderim oluşturmadan önce satış panelinde bu gönderimin mutabakatını yapın.",
   "sell_error_upload_unknown": "Mağazadan yükleme sonucuna dair onay alınamadı. Başka bir gönderim başlatmadan önce satış panelinde yinelenen bir ilan olup olmadığını kontrol edin.",
+  "sell_error_handler_unavailable": "Gönderim işlenmeye başlamadı. Tekrar denemek için “Gönderime devam et” seçeneğini seçin; sorun devam ederse bir yöneticiden arka plan iş sistemini kontrol etmesini isteyin.",
   "sell_cancelled_title": "Gönderim iptal edildi",
   "sell_cancelled_description": "Bu denemeden ilan oluşturulmadı. Geçici gönderim dosyaları kaldırılıyor. Hazır olduğunuzda yeni bir gönderim başlatabilirsiniz.",
   "sell_moderated_title": "Mağaza bu ilana moderasyon uyguladı",
@@ -8557,5 +8558,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Platformlarda başarılı olan silme işlemleri geri alınamaz. Gönderi Postmill'de kalır; böylece başarısız kanalları yeniden deneyebilirsiniz.",
   "remote_delete_confirmation_one": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
-  "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz."
+  "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
+  "transcript_label": "Transkript",
+  "transcript_empty": "Konuşma algılanmadı"
 }

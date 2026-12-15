@@ -9,6 +9,7 @@ import { useStockSearch } from './use-stock-search';
 import { AudioPlayer } from './audio-player';
 import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { isContentPackSource } from './content-pack-sources';
 
 const SUGGESTED_SEARCHES = ['Upbeat', 'Cinematic', 'Lo-fi', 'Ambient', 'Corporate'];
 
@@ -74,6 +75,9 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
             name={`${item.source || 'jamendo'}-${item.id}.mp3`}
             source={item.source || 'jamendo'}
             type="audio"
+            downloadLocation={
+              isContentPackSource(item.source) ? item.id : undefined
+            }
             attribution={item.attribution}
             allowPost={false}
           />
@@ -215,6 +219,8 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
                     type: 'audio',
                     name: decodeEntities(item.name),
                     source: item.source || 'jamendo',
+                    id: item.id,
+                    stockType: 'audio',
                     attribution: item.attribution as Record<string, unknown> | undefined,
                   }, event)}
                   onClick={() => {
@@ -233,6 +239,8 @@ export const StockAudio: FC<StockAudioProps> = ({ mode = 'browse', onSelect, onS
                       type: 'audio',
                       name,
                       source: item.source || 'jamendo',
+                      id: item.id,
+                      stockType: 'audio',
                       attribution: item.attribution as Record<string, unknown> | undefined,
                     });
                     onSelect?.({ url, name });
