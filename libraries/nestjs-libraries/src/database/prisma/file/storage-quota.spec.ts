@@ -493,6 +493,95 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     });
   });
 
+  describe('StorageService.assertHostedStorageHeadroom', () => {
+    const gb = 1024 * 1024 * 1024;
+
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    });
+
+    it('refuses a platform/root destination with no hosted headroom', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      fileRepository.getStorageBytes.mockResolvedValue(1000 * gb);
+
+      await expect(
+        service.assertHostedStorageHeadroom('org-1', null)
+      ).rejects.toMatchObject({ status: 402 });
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1');
+    });
+
+    it('admits a platform destination while hosted usage is below the cap', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      fileRepository.getStorageBytes.mockResolvedValue(1 * gb);
+
+      await expect(
+        service.assertHostedStorageHeadroom('org-1')
+      ).resolves.toBeUndefined();
+    });
+
+    it('passes an entitled BYO destination even when the hosted meter is full', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      fileRepository.getStorageBytes.mockResolvedValue(1000 * gb);
+
+      await expect(
+        service.assertHostedStorageHeadroom('org-1', 's3-1')
+      ).resolves.toBeUndefined();
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+    });
+
+    it('meters a BYO destination on a plan that is not entitled to BYO storage', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'STARTER',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      fileRepository.getStorageBytes.mockResolvedValue(1000 * gb);
+
+      await expect(
+        service.assertHostedStorageHeadroom('org-1', 's3-1')
+      ).rejects.toMatchObject({ status: 402 });
+    });
+
+    it('is always waived in self-host mode without Stripe', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const { service, fileRepository } = buildStorageService();
+      fileRepository.getStorageBytes.mockResolvedValue(1000 * gb);
+
+      await expect(
+        service.assertHostedStorageHeadroom('org-1', null)
+      ).resolves.toBeUndefined();
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+    });
+  });
+
   describe('StorageService.withHostedStorageQuota', () => {
     const gb = 1024 * 1024 * 1024;
 

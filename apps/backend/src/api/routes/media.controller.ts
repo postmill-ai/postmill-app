@@ -330,6 +330,10 @@ export class MediaController {
     @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string
   ) {
+    // The generated image is saved to platform/root storage (saveUrlToFile
+    // writes through the platform base and no folder), so it is always a
+    // hosted write. Refuse a capped org before the provider is billed.
+    await this._storageService.assertHostedStorageHeadroom(org.id, null);
     const image = await this.generateImage(org, prompt, true);
     if (!image) {
       return false;

@@ -794,6 +794,29 @@ export class StorageService {
   }
 
   /**
+   * Pre-flight admission for a paid call whose artifact will be persisted
+   * after the provider runs: refuse when the destination has no hosted-storage
+   * headroom left. `configId` is the destination storage config resolved from
+   * the target folder or media-provider binding (`null`/omitted for platform
+   * writes). An entitled BYO destination is not hosted, so it passes even when
+   * the hosted meter is full.
+   */
+  async assertHostedStorageHeadroom(
+    orgId: string,
+    configId?: string | null
+  ): Promise<void> {
+    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    if (capBytes === null) {
+      return;
+    }
+
+    const used = await this._fileRepository.getStorageBytes(orgId);
+    if (used >= capBytes) {
+      throw this.#hostedQuotaError();
+    }
+  }
+
+  /**
    * Quota-check and media insert as one per-org critical section.
    *
    * `assertWithinQuota` alone is check-then-insert: concurrent uploads each

@@ -17,7 +17,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   })),
 }));
 
-import { BadRequestException, HttpStatus } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { EXCEPTION_FILTERS_METADATA } from '@nestjs/common/constants';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
@@ -83,19 +83,22 @@ function build(
     notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
     ...notificationOverride,
   };
+  const storageService = {
+    assertHostedStorageHeadroom: vi.fn().mockResolvedValue(undefined),
+  };
   const controller = new MediaController(
     aiDefaults as any,
     aiMediaService as any,
     {} as any, // _defaultsResolution
     fileService as any, // _fileService
-    {} as any, // _storageService
+    storageService as any,
     {} as any, // _stockMediaService
     {} as any, // _brandsService
     {} as any, // _videoSegmentTransform
     designerAssistant as any,
     notificationService as any
   );
-  return { controller, aiDefaults, aiMediaService, fileService, designerAssistant, notificationService };
+  return { controller, aiDefaults, aiMediaService, fileService, designerAssistant, notificationService, storageService };
 }
 
 afterEach(() => {
@@ -470,6 +473,44 @@ describe('MediaController — Designer AI-media routes', () => {
         [AuthorizationActions.Create, Sections.STORAGE],
         [AuthorizationActions.Create, Sections.MEDIA],
       ]);
+    });
+
+    it('refuses an over-cap platform org before the provider call', async () => {
+      const {
+        controller,
+        aiDefaults,
+        aiMediaService,
+        notificationService,
+        storageService,
+      } = build();
+      storageService.assertHostedStorageHeadroom.mockRejectedValue(
+        new HttpException('Hosted storage limit reached.', 402)
+      );
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+        'org-1',
+        null
+      );
+      expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
+      expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('checks hosted headroom on the platform destination before billing', async () => {
+      const { controller, aiDefaults, storageService } = build();
+
+      await controller.generateImageFromText(org, user, 'a cat');
+
+      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+        'org-1',
+        null
+      );
+      expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
     });
   });
 
