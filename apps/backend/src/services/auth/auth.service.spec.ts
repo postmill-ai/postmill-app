@@ -2069,6 +2069,10 @@ describe('AuthService (backend)', () => {
         'user-1',
         'newpass123'
       );
+      expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
+      expect(usersService.updatePassword.mock.invocationCallOrder[0]).toBeLessThan(
+        usersService.revokeAllUserSessions.mock.invocationCallOrder[0]
+      );
     });
 
     it('is single-use: the same token fails once the password has been updated', async () => {

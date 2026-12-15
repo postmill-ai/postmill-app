@@ -249,6 +249,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   The modify-subscription payload requires a non-empty `orgId` and a known `billing` tier.
   Enforcement: `AuthService.verifyEnterpriseProvisioningJWT`, `EnterpriseController.createUser`, and
   `SubscriptionService.modifyFromJwtToken`.
+- Password reset revokes every session belonging to the user. Password change revokes
+  every session except the current one (the JWT `sid`, or, for a token issued before
+  sessions were bound, the live session behind the refresh cookie); when neither
+  identifies a session, all sessions are revoked. Revocation happens only after the
+  password update succeeds.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 - Refresh fails closed for deactivated accounts. `AuthService.refreshAccessToken`

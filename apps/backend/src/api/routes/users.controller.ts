@@ -242,10 +242,20 @@ export class UsersController {
 
   @Post('/change-password')
   async changePassword(
-    @GetUserFromRequest() user: User,
-    @Body() body: ChangePasswordDto
+    @GetActorFromRequest() actor: User,
+    @Body() body: ChangePasswordDto,
+    @Req() req: Request
   ) {
-    await this._userService.changePassword(user.id, body.currentPassword, body.newPassword);
+    const currentSessionId = await this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies.auth) as string,
+      req.cookies?.refresh_token
+    );
+    await this._userService.changePassword(
+      actor.id,
+      body.currentPassword,
+      body.newPassword,
+      currentSessionId
+    );
     return { success: true };
   }
 
