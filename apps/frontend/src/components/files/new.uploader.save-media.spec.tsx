@@ -144,9 +144,9 @@ const completeBatch = (names: string[]) => ({
   ],
 });
 
-const renderUploader = () => {
+const renderUploader = (overrides: { onFileUploadSuccess?: () => void } = {}) => {
   const onUploadSuccess = vi.fn();
-  const onFileUploadSuccess = vi.fn();
+  const onFileUploadSuccess = vi.fn(overrides.onFileUploadSuccess);
   const onEnd = vi.fn();
   renderHook(() =>
     useUppyUploader({
@@ -214,8 +214,9 @@ afterEach(() => {
   cleanup();
 });
 
-describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
+describe('useUppyUploader save-media refusals (KAN-1854 / KAN-1843 / KAN-1896)', () => {
   it.each([
+    [400, 'bad request'],
     [402, 'Move to billing'],
     [404, 'storage read miss'],
     [406, 'trial dialog'],
@@ -405,6 +406,138 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     ]);
     expect(h.toast).toHaveBeenCalledWith(
       'Saved 1 of 2 files. Could not save: a.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('treats an unreadable 2xx body as a refused save and unlocks', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError('Unexpected token');
+          },
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png']);
+    await runBatch(uppy, ['a.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not save the uploaded media "a.png".',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('keeps the saved rows in add order when responses resolve out of order', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        return new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve(
+                response({ ok: true, status: 200, body: savedMedia(name) })
+              ),
+            name === 'a.png' ? 10 : 0
+          )
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('names every refused file when none of the batch saved', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve(
+          refusal(429, { statusCode: 429, message: 'Too many requests' })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('still warns when a host callback throws on the saved rows', async () => {
+    const events: string[] = [];
+    h.toast.mockImplementation(() => events.push('toast'));
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return Promise.resolve(
+            refusal(500, { statusCode: 500, message: 'Server error' })
+          );
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader({
+      onFileUploadSuccess: () => {
+        events.push('callback');
+        throw new Error('host folder refresh failed');
+      },
+    });
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await act(async () => {
+      await uppy
+        .emit('complete', completeBatch(['a.png', 'b.png']))
+        .catch(() => {});
+    });
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess.mock.calls[0][0].id).toBe('media-a.png');
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(events).toEqual(['callback', 'toast']);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
       'warning'
     );
     expect(h.locked).toBe(false);

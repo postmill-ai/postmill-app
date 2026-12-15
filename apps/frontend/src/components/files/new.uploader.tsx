@@ -610,41 +610,44 @@ export function useUppyUploader(props: {
         setLockedRef.current(false);
         fileOrderIndex = 0;
 
-        // Warn before invoking host callbacks so a throwing callback cannot
-        // suppress the only signal that part of the batch was not saved.
-        if (refusedNames.length > 0) {
-          const refused = refusedNames.join(', ');
-          toastRef.current.show(
-            toSave.length > 1
-              ? tRef.current(
-                  'upload_save_partial',
-                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
-                  {
-                    saved: savedRows.length,
-                    total: toSave.length,
-                    files: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                )
-              : tRef.current(
-                  'upload_save_failed',
-                  'Could not save the uploaded media "{{file}}".',
-                  {
-                    file: refused,
-                    interpolation: { escapeValue: false },
-                  }
-                ),
-            'warning'
-          );
-        }
-
-        // Never confirm an empty batch: the host treats the callbacks as proof
-        // that at least one result reached Files.
-        if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+        try {
+          // Never confirm an empty batch: the host treats the callbacks as
+          // proof that at least one result reached Files.
+          if (savedRows.length > 0) {
+            for (const savedFile of savedRows) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(savedRows);
           }
-          callbacksRef.current.onUploadSuccess(savedRows);
+        } finally {
+          // Warn even when a host callback throws, so a refused save is never
+          // silent. Emitting this last also keeps a host's success toast from
+          // replacing the refusal notice.
+          if (refusedNames.length > 0) {
+            const refused = refusedNames.join(', ');
+            toastRef.current.show(
+              toSave.length > 1
+                ? tRef.current(
+                    'upload_save_partial',
+                    'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                    {
+                      saved: savedRows.length,
+                      total: toSave.length,
+                      files: refused,
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media "{{file}}".',
+                    {
+                      file: refused,
+                      interpolation: { escapeValue: false },
+                    }
+                  ),
+              'warning'
+            );
+          }
         }
         return;
       }
