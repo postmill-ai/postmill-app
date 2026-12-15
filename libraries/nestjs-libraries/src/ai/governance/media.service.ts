@@ -30,6 +30,7 @@ import {
   MediaProviderCapabilities,
   MediaGenerationResult,
 } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
+import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { MediaGenerateOptions, OutpaintMode } from '@postmill-ai/provider-kernel';
 import { buildOutpaintPrompt } from '@postmill-ai/provider-kernel';
 // Type-only imports: SlideService/CaptionService both inject back into this AI module
@@ -824,8 +825,19 @@ export class AiMediaService {
       return { id: saved.id, path: saved.path, name: saved.name };
     } catch (err) {
       // The object is already written; a failed row save must not leave it orphaned.
-      await adapter.removeFile(path).catch(() => undefined);
+      // Cleanup is warn-only and never masks the original refusal.
+      await this._discardOrphanedObject(adapter, path);
       throw err;
+    }
+  }
+
+  private async _discardOrphanedObject(adapter: IStorageAdapter, path: string): Promise<void> {
+    try {
+      await adapter.removeFile(path);
+    } catch (cleanupErr) {
+      this._logger.warn(
+        `Could not remove orphaned object ${path}: ${(cleanupErr as Error)?.message}`,
+      );
     }
   }
 
