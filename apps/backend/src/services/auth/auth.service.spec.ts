@@ -1971,7 +1971,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
 
       await expect(service.activate('code', 'visitor-1')).resolves.toBe(
