@@ -12,8 +12,14 @@ function makeController() {
     readFile: vi.fn(),
   };
   const storageService = {
-    getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/org-1/']),
-    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    resolveAdapterForPath: vi.fn(async (_orgId: string, filePath: string) =>
+      filePath.startsWith('https://app.example.com/uploads/org-1/')
+        ? { adapter, configId: null }
+        : null,
+    ),
+    resolveAdapterForFolderWithConfigId: vi
+      .fn()
+      .mockResolvedValue({ adapter, configId: null }),
   };
   const fileService = {
     getFolder: vi.fn().mockResolvedValue({ id: 'f1', organizationId: 'org-1' }),
@@ -25,13 +31,13 @@ function makeController() {
     discardUntrackedStorageObject: vi.fn().mockResolvedValue(true),
     bulkSave: vi.fn().mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]),
     importFromPath: vi.fn(async (orgId: string, filePath: string, folderId?: string | null) => {
-      const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
-      if (!prefixes.some((prefix: string) => filePath.startsWith(prefix))) {
+      const source = await storageService.resolveAdapterForPath(orgId, filePath);
+      if (!source) {
         throw new HttpException('Invalid storage path', 400);
       }
-      const resolvedAdapter = await storageService.resolveAdapterForFolder(folderId, orgId);
+      await storageService.resolveAdapterForFolderWithConfigId(folderId, orgId);
       try {
-        const buffer = await resolvedAdapter.readFile(filePath);
+        const buffer = await source.adapter.readFile(filePath);
         return { buffer, fileSize: buffer.length, path: filePath };
       } catch (err) {
         throw new HttpException('Storage object not found', 404);
@@ -191,7 +197,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         ctrl.saveMedia(org, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
       expect(fileService.saveFile).not.toHaveBeenCalled();
     });
 
@@ -206,7 +212,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
       expect(fileService.saveFile).not.toHaveBeenCalled();
     });
 
@@ -218,7 +224,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         ctrl.saveMedia(org, { name: 'name', path: 'https://app.example.com/uploads/org-1/missing.png', originalName: 'missing.png' } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
 
-      expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
+      expect(storageService.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(undefined, 'org-1');
       expect(fileService.saveFile).not.toHaveBeenCalled();
     });
 
@@ -231,7 +237,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         { name: 'saved.png', path: 'https://app.example.com/uploads/org-1/owned.png', originalName: 'owned.png' } as any,
       );
 
-      expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
+      expect(storageService.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(undefined, 'org-1');
       expect(adapter.readFile).toHaveBeenCalledWith('https://app.example.com/uploads/org-1/owned.png');
       expect(fileService.saveFile).toHaveBeenCalledWith(
         'org-1',
