@@ -75,7 +75,7 @@ Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating
 - `DELETE /public/v1/posts/group/:group`
 - `DELETE /public/v1/integrations/:id`
 
-If Redis is unavailable the header is ignored and the request proceeds normally. A concurrent duplicate returns `409`.
+Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running returns `409`, including after the client disconnected from the first request. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally.
 
 ## Posts
 
