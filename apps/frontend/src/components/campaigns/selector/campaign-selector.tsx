@@ -30,6 +30,11 @@ export const CampaignSelector: FC<{
   const { data: allCampaigns } = useCampaigns();
   const { data: tagged } = useCampaignsForEntity(entityType, entityId);
 
+  // Stable fallback so the visible label always names the input, even when a
+  // caller does not supply an id.
+  const generatedId = React.useId();
+  const inputId = id ?? generatedId;
+
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -195,7 +200,7 @@ export const CampaignSelector: FC<{
     <div className="flex flex-col gap-[6px]">
       {!compact && (
         canUpdate ? (
-          <label htmlFor={id} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
+          <label htmlFor={inputId} className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</label>
         ) : (
           <span className="text-[14px] font-[500]">{label || t('campaigns', 'Campaigns')}</span>
         )
@@ -239,7 +244,7 @@ export const CampaignSelector: FC<{
             >
               <input
                 ref={inputRef}
-                id={id}
+                id={inputId}
                 type="text"
                 role="combobox"
                 aria-autocomplete="list"
