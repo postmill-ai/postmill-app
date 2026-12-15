@@ -299,12 +299,55 @@ export class DesignExportService {
       sourceId: source.id,
       enqueuedAt: new Date().toISOString(),
     };
-    await ioRedis.set(exportPayloadKey(job.id), JSON.stringify(payload), 'EX', PAYLOAD_TTL_SECONDS);
-
-    await this.dispatch(job.id);
+    try {
+      await ioRedis.set(exportPayloadKey(job.id), JSON.stringify(payload), 'EX', PAYLOAD_TTL_SECONDS);
+      await this.dispatch(job.id);
+    } catch (error) {
+      await this._failUnstartedExport(orgId, job.id, error);
+      throw error;
+    }
 
     this._logger.log(`Enqueued design export job ${job.id} (${source.kind} ${source.id}) for org ${orgId}`);
     return { id: job.id, status: job.status };
+  }
+
+  /**
+   * An enqueue that throws never started a runner, so its pending row must not
+   * survive for the media-jobs sweep to re-dispatch: a failed payload write
+   * would later fail as "payload expired", and a rejected dispatch would run
+   * an export the member was told had failed. Drop the (possibly partial)
+   * payload, claim the row pending → failed, and record the real reason.
+   * Every cleanup step is best-effort so the caller still receives the
+   * original enqueue error.
+   */
+  private async _failUnstartedExport(orgId: string, jobId: string, error: unknown): Promise<void> {
+    const message =
+      ((error instanceof Error ? error.message : String(error)) || 'Design export could not be started')
+        .slice(0, 1000);
+    let claimed = 0;
+    try {
+      claimed = await this._aiSettings.claimMediaJobStatus(orgId, jobId, ['pending'], 'failed');
+    } catch (cleanupError) {
+      this._logger.warn(
+        `Design export ${jobId}: failing the enqueue row failed: ${(cleanupError as Error)?.message}`
+      );
+      // The row may still be pending; dropping the payload stops the sweep
+      // from silently completing an export the member was told had failed.
+      await ioRedis.del(exportPayloadKey(jobId)).catch(() => undefined);
+      return;
+    }
+    if (!claimed) {
+      // A runner already owns the row — leave its payload intact.
+      return;
+    }
+    await ioRedis.del(exportPayloadKey(jobId)).catch(() => undefined);
+    try {
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+    } catch (cleanupError) {
+      this._logger.warn(
+        `Design export ${jobId}: recording the enqueue error failed: ${(cleanupError as Error)?.message}`
+      );
+    }
   }
 
   /** Send the media/design-export event; no-op when Inngest is off (the sweep drives it inline). */
