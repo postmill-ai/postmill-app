@@ -112,9 +112,11 @@ ${style}
         <div className="text-[14px]">{t('style', 'Style')}</div>
         <div className="flex flex-wrap gap-[8px]">
           {list.map((p) => (
-            <div
+            <button
+              type="button"
               key={p}
               onClick={() => setStyle(p)}
+              aria-pressed={style === p}
               className={clsx(
                 'cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                 style === p
@@ -123,7 +125,7 @@ ${style}
               )}
             >
               {p}
-            </div>
+            </button>
           ))}
         </div>
       </div>
