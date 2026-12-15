@@ -5,6 +5,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import { Input } from '@postmill-ai/react/form/input';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { runManualSave } from './manual-save';
+import { readErrorMessage } from './read-error-message';
 import type { createDesignerStore } from './designer.store';
 import type { DesignAutosave } from './designer-autosave';
 
@@ -123,11 +124,13 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
         headers: { 'X-Idempotency-Key': idempotencyKey },
         body: JSON.stringify({ pageDurationMs }),
       });
-      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        const message = Array.isArray(data?.message) ? data.message.join(' ') : data?.message;
-        throw new Error(message || t('edit_as_video_failed', 'Could not create the video design. Your source remains open and unchanged by the conversion.'));
+        throw new Error(await readErrorMessage(
+          response,
+          t('edit_as_video_failed', 'Could not create the video design. Your source remains open and unchanged by the conversion.')
+        ));
       }
+      const data = await response.json().catch(() => null);
       onConverted(data.design as ConvertedDesign);
       setSummary(data.summary as ConversionSummary);
     } catch (caught) {

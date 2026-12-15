@@ -13,7 +13,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     ),
 }));
 
-const response = (body: unknown, ok = true) => ({ ok, json: vi.fn(async () => body) });
+const response = (body: unknown, ok = true, status = ok ? 200 : 400) =>
+  ({ ok, status, json: vi.fn(async () => body) });
 const videoDoc = {
   version: 14,
   mode: 'video' as const,
@@ -144,6 +145,28 @@ describe('EditAsVideoDialog', () => {
     expect(fetchFn.mock.calls[0][1].headers['X-Idempotency-Key']).toBe(
       fetchFn.mock.calls[1][1].headers['X-Idempotency-Key'],
     );
+  });
+
+  it('shows the localized rate-limit notice instead of a throttled conversion body', async () => {
+    const store = makeStore();
+    const autosave = makeAutosave();
+    const fetchFn = vi.fn(async () =>
+      response(
+        { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+        false,
+        429
+      )
+    );
+    render(<EditAsVideoDialog
+      store={store} designAutosave={autosave as DesignAutosave} fetchFn={fetchFn as any}
+      onConverted={vi.fn()} onClose={vi.fn()}
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create video design' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/too many requests/i);
+    expect(alert.textContent).not.toContain('ThrottlerException');
   });
 
   it('does not call the conversion endpoint when the source save fails', async () => {
