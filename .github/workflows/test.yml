@@ -163,6 +163,9 @@ jobs:
       - name: Release deploy verification unit tests
         run: node --test tools/release/verify-deploy.test.mjs
 
+      - name: SDK publish workflow unit tests
+        run: node --test tools/release/publish-sdk-workflow.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
