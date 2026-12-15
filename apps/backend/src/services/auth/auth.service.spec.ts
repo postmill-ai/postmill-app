@@ -219,7 +219,7 @@ describe('AuthService (backend)', () => {
 
     it('rotates the token: new hash stored, new jwt + raw token returned', async () => {
       usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
-      usersService.getUserById.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: true });
 
       const oldToken = 'a'.repeat(128);
       const result = await service.refreshAccessToken(oldToken, '5.6.7.8', 'UA2');
@@ -253,13 +253,13 @@ describe('AuthService (backend)', () => {
 
     it('does not issue tokens when the session cannot be extended', async () => {
       usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: true });
       usersService.extendSession.mockResolvedValue({ count: 0 });
 
       await expect(
         service.refreshAccessToken('current-token', 'ip', 'ua')
       ).rejects.toThrow('Session is no longer active');
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
-      expect(usersService.getUserById).not.toHaveBeenCalled();
     });
 
     it('rejects the loser of a concurrent rotation without revoking the session', async () => {
@@ -270,7 +270,7 @@ describe('AuthService (backend)', () => {
         tokenHash: 'winner-hash',
         previousTokenHash: 'current-hash',
       });
-      usersService.getUserById.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: true });
 
       await expect(
         service.refreshAccessToken('a'.repeat(128), 'ip', 'ua')
@@ -278,7 +278,18 @@ describe('AuthService (backend)', () => {
 
       expect(usersService.findSessionByPreviousTokenHash).not.toHaveBeenCalled();
       expect(usersService.revokeSession).not.toHaveBeenCalled();
-      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('rejects a deactivated account without rotating or signing a jwt', async () => {
+      usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
+
+      await expect(
+        service.refreshAccessToken('deactivated-token', 'ip', 'ua')
+      ).rejects.toThrow('User is not activated');
+
+      expect(usersService.rotateSessionToken).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
@@ -360,6 +371,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.refreshAccessToken('orphan-token', 'ip', 'ua')
       ).rejects.toThrow('User not found');
+      expect(usersService.rotateSessionToken).not.toHaveBeenCalled();
     });
   });
 
