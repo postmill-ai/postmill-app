@@ -189,6 +189,8 @@ Campaign scoping runs only over `PostAnalyticsSnapshot` rows for posts belonging
 
 Because `PostAnalyticsSnapshot.value` is a **cumulative lifetime level**, a campaign KPI is the signed `lastLevelInWindow − baseline(post)` counter change per post, floored at zero per post, and summed across posts. Series are signed per-day level changes: a dip after an unlike, score correction, or provider counter revision is a negative point that nets against a later recovery, so the daily points sum to the KPI for a post that ends the window at or above its baseline. The per-post zero floor is the only case where they differ (a post whose window ends below its baseline). This makes a campaign KPI the net window delta, not the running total or the gross positive activity.
 
+The weekly analytics digest applies the same level semantics to its top-post selection: distinct posts are ranked by their contribution during the summarized week (`lastLevelInWindow − preWindowLevel`, clamped at zero), so a long-lived post with a high lifetime total cannot outrank the post that actually drove the week.
+
 ## Collection and anomaly pipeline
 
 Analytics are collected by the Inngest `analytics-collection` cron function (`apps/backend/src/inngest/functions/analytics-collection.ts`, daily 02:00 UTC — requires `USE_INNGEST=true`). Each sweep runs snapshot collection, prune/rollup, and anomaly detection.
