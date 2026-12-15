@@ -1257,6 +1257,43 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it('keeps an object referenced by a File row stored under another configured URL alias', async () => {
+    const directAlias =
+      'https://cdn.example.com/org-1/2026/01/15/export.png';
+    const frontendAlias =
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const aliases = [
+      'https://app.example.com/uploads/org-1/',
+      'https://cdn.example.com/org-1/',
+    ];
+
+    for (const [requestPath, storedPath] of [
+      [directAlias, frontendAlias],
+      [frontendAlias, directAlias],
+    ]) {
+      for (const storedRow of [
+        { id: 'file-1', path: storedPath },
+        {
+          id: 'file-1',
+          path: 'https://app.example.com/uploads/org-1/other.mp4',
+          thumbnail: storedPath,
+        },
+      ]) {
+        const { service, repository, adapter } = makeImportService({
+          prefixes: aliases,
+          storedPaths: [storedRow],
+        });
+
+        await expect(
+          service.discardUntrackedStorageObject('org-1', requestPath),
+        ).resolves.toBe(false);
+
+        expect(repository.findStoragePaths).toHaveBeenCalled();
+        expect(adapter.removeFile).not.toHaveBeenCalled();
+      }
+    }
+  });
+
   it('pages through stored paths until a canonical variant match is found', async () => {
     const { service, repository, adapter } = makeImportService();
     const firstPage = Array.from({ length: 500 }, (_, index) => ({
@@ -1289,9 +1326,14 @@ describe('FileService — discarding a refused import', () => {
 
     async function withLocalStorage(
       run: (adapter: LocalStorage, root: string) => Promise<void>,
+      options: { s3PublicUrl?: string } = {},
     ) {
       const previousFrontendUrl = process.env.FRONTEND_URL;
+      const previousS3PublicUrl = process.env.S3_PUBLIC_URL;
       process.env.FRONTEND_URL = 'http://localhost:4200';
+      if (options.s3PublicUrl !== undefined) {
+        process.env.S3_PUBLIC_URL = options.s3PublicUrl;
+      }
       const root = mkdtempSync(path.join(tmpdir(), 'discard-refused-import-'));
       try {
         await run(new LocalStorage(logger, root, 'org-a'), root);
@@ -1301,6 +1343,11 @@ describe('FileService — discarding a refused import', () => {
           delete process.env.FRONTEND_URL;
         } else {
           process.env.FRONTEND_URL = previousFrontendUrl;
+        }
+        if (previousS3PublicUrl === undefined) {
+          delete process.env.S3_PUBLIC_URL;
+        } else {
+          process.env.S3_PUBLIC_URL = previousS3PublicUrl;
         }
       }
     }
@@ -1330,10 +1377,13 @@ describe('FileService — discarding a refused import', () => {
     function makeRealAdapterService(
       adapter: LocalStorage,
       trackedRows: TrackedRow[] = [],
+      prefixes: string[] = ['http://localhost:4200/uploads/'],
     ) {
       const repository = {
         findAnyByPath: vi.fn(async (candidate: string) =>
-          trackedRows.some((row) => row.path === candidate)
+          trackedRows.some(
+            (row) => row.path === candidate || row.thumbnail === candidate
+          )
             ? { id: 'file-1' }
             : null,
         ),
@@ -1348,7 +1398,7 @@ describe('FileService — discarding a refused import', () => {
       const storage = {
         getOrgStoragePublicPrefixes: vi
           .fn()
-          .mockResolvedValue(['http://localhost:4200/uploads/']),
+          .mockResolvedValue(prefixes),
         resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
       };
       return new FileService(repository as any, storage as any);
@@ -1470,6 +1520,62 @@ describe('FileService — discarding a refused import', () => {
         });
       },
     );
+
+    it('keeps tracked bytes stored under the frontend alias when discard uses the direct public URL alias', async () => {
+      await withLocalStorage(
+        async (adapter, root) => {
+          const own = writeStoredObject(
+            root,
+            'org-a',
+            Buffer.from('org-a bytes'),
+          );
+          const directUrl =
+            'https://cdn.example.com/org-a/2026/01/15/export.png';
+          const service = makeRealAdapterService(
+            adapter,
+            [{ path: own.url }],
+            [
+              'http://localhost:4200/uploads/org-a/',
+              'https://cdn.example.com/org-a/',
+            ],
+          );
+
+          await expect(
+            service.discardUntrackedStorageObject('org-a', directUrl),
+          ).resolves.toBe(false);
+          expect(existsSync(own.file)).toBe(true);
+        },
+        { s3PublicUrl: 'https://cdn.example.com' },
+      );
+    });
+
+    it('keeps tracked bytes stored under the direct public URL alias when discard uses the frontend alias', async () => {
+      await withLocalStorage(
+        async (adapter, root) => {
+          const own = writeStoredObject(
+            root,
+            'org-a',
+            Buffer.from('org-a bytes'),
+          );
+          const directUrl =
+            'https://cdn.example.com/org-a/2026/01/15/export.png';
+          const service = makeRealAdapterService(
+            adapter,
+            [{ path: directUrl }],
+            [
+              'http://localhost:4200/uploads/org-a/',
+              'https://cdn.example.com/org-a/',
+            ],
+          );
+
+          await expect(
+            service.discardUntrackedStorageObject('org-a', own.url),
+          ).resolves.toBe(false);
+          expect(existsSync(own.file)).toBe(true);
+        },
+        { s3PublicUrl: 'https://cdn.example.com' },
+      );
+    });
 
     it('removes an untracked same-organization object reached through a variant URL', async () => {
       await withLocalStorage(async (adapter, root) => {

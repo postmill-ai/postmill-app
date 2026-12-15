@@ -125,3 +125,55 @@ export function canonicalizeStorageObjectPath(
     normalized.trailingSlash ? '/' : ''
   }`;
 }
+
+/**
+ * Identity keys used to match a stored File path/thumbnail to a cleanup
+ * candidate even when they use different configured storage URL aliases for
+ * the same adapter object (for example the frontend upload URL and the direct
+ * public/CDN URL). Includes the canonical URL plus the adapter-relative key
+ * after each matching configured prefix and after the owning organization
+ * segment.
+ */
+export function storageObjectIdentityKeys(
+  rawPath: string,
+  canonicalPrefixes: readonly string[],
+  orgId?: string,
+): Set<string> {
+  const identities = new Set<string>();
+  const canonicalPath = canonicalizeStorageObjectPath(rawPath);
+  if (!canonicalPath) {
+    return identities;
+  }
+
+  identities.add(`path:${canonicalPath}`);
+
+  // Different configured public aliases (frontend `/uploads/<orgId>/...` and
+  // a direct public/CDN URL) can point at the same adapter object. The part
+  // after each accepted prefix is the adapter-relative key for both.
+  for (const prefix of canonicalPrefixes) {
+    if (
+      canonicalPath.startsWith(prefix) &&
+      canonicalPath.length > prefix.length
+    ) {
+      identities.add(`key:${canonicalPath.slice(prefix.length)}`);
+    }
+  }
+
+  // Also relate an alias whose prefix is not org-scoped to the canonical
+  // org-scoped form by stripping the owning org segment from the pathname.
+  if (orgId) {
+    const pathname = HTTP_URL.test(canonicalPath)
+      ? canonicalPath.slice(canonicalPath.indexOf('://') + 3).replace(/^[^/]*/, '')
+      : canonicalPath;
+    const marker = `/${encodeURIComponent(orgId)}/`;
+    const markerIndex = pathname.indexOf(marker);
+    if (markerIndex !== -1) {
+      const suffix = pathname.slice(markerIndex + marker.length);
+      if (suffix) {
+        identities.add(`key:${suffix}`);
+      }
+    }
+  }
+
+  return identities;
+}

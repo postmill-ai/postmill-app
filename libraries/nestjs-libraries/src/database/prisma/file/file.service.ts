@@ -15,7 +15,10 @@ import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conv
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
-import { canonicalizeStorageObjectPath } from './storage-object-path';
+import {
+  canonicalizeStorageObjectPath,
+  storageObjectIdentityKeys,
+} from './storage-object-path';
 
 export interface ImportFromPathResult {
   buffer: Buffer;
@@ -870,10 +873,31 @@ export class FileService {
 
       // A stored File row can hold a query, fragment, or percent-encoded
       // variant of the same object URL because save-media persists body.path
-      // verbatim. A separate thumbnail object is also owned by its File row.
-      // Match path and thumbnail across every live and trashed row in every
-      // organization by canonical identity so cleanup never deletes bytes a row
-      // still owns.
+      // verbatim. It can also use another configured public alias for the same
+      // adapter object (for example the frontend upload URL versus the direct
+      // public/CDN URL). A separate thumbnail object is also owned by its File
+      // row. Match path and thumbnail across every live and trashed row in
+      // every organization by storage-object identity so cleanup never deletes
+      // bytes a row still owns.
+      const requestIdentities = storageObjectIdentityKeys(
+        canonicalPath,
+        canonicalPrefixes,
+        orgId
+      );
+      const sharesRequestObject = (candidate: string) => {
+        const candidateIdentities = storageObjectIdentityKeys(
+          candidate,
+          canonicalPrefixes,
+          orgId
+        );
+        for (const identity of candidateIdentities) {
+          if (requestIdentities.has(identity)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
       const findStoragePaths = (
         this._fileRepository as Partial<FileRepository>
       ).findStoragePaths;
@@ -896,7 +920,7 @@ export class FileService {
               [row.path, row.thumbnail].some(
                 (candidate) =>
                   typeof candidate === 'string' &&
-                  canonicalizeStorageObjectPath(candidate) === canonicalPath
+                  sharesRequestObject(candidate)
               )
             )
           ) {
