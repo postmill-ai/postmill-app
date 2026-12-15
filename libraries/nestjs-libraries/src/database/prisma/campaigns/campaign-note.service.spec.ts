@@ -131,6 +131,50 @@ describe('CampaignNoteService', () => {
     );
   });
 
+  it('still notifies remaining recipients when one recipient notify fails', async () => {
+    const { service, notifications } = makeService({
+      org: {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { user: { id: 'u1' } },
+            { user: { id: 'u2' } },
+            { user: { id: 'u3' } },
+          ],
+        }),
+      },
+    });
+    notifications.notify.mockImplementation((opts: any) =>
+      opts.targetUserIds?.[0] === 'u2'
+        ? Promise.reject(new Error('mail down'))
+        : Promise.resolve()
+    );
+    const logger = vi
+      .spyOn((service as any)._logger, 'warn')
+      .mockImplementation(() => {});
+
+    await expect(
+      service.create({
+        campaignId: 'c1',
+        organizationId: 'org1',
+        userId: 'u1',
+        content: '<p>hey</p>',
+        mentions: ['u2', 'u3'],
+      })
+    ).resolves.toEqual({ id: 'n1' });
+
+    expect(notifications.notify).toHaveBeenCalledTimes(2);
+    expect(notifications.notify).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ targetUserIds: ['u2'], inAppTargetUserId: 'u2' })
+    );
+    expect(notifications.notify).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ targetUserIds: ['u3'], inAppTargetUserId: 'u3' })
+    );
+    expect(logger).toHaveBeenCalledTimes(1);
+    logger.mockRestore();
+  });
+
   it('derives mentions from the note HTML when no mentions array is sent (replies/edits)', async () => {
     const { service, notifications, notes } = makeService();
     await service.create({

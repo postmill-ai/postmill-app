@@ -216,15 +216,21 @@ export class CampaignNoteService {
     if (recipients.size === 0) return;
 
     for (const recipient of recipients) {
-      await this._notifications.notify({
-        orgId: params.organizationId,
-        category: 'comments',
-        title: 'New campaign discussion note',
-        message: 'You were mentioned in a campaign discussion.',
-        link: `/campaigns/${params.campaignId}`,
-        targetUserIds: [recipient],
-        inAppTargetUserId: recipient,
-      });
+      try {
+        await this._notifications.notify({
+          orgId: params.organizationId,
+          category: 'comments',
+          title: 'New campaign discussion note',
+          message: 'You were mentioned in a campaign discussion.',
+          link: `/campaigns/${params.campaignId}`,
+          targetUserIds: [recipient],
+          inAppTargetUserId: recipient,
+        });
+      } catch (err) {
+        this._logger.warn(
+          `campaign-note notify failed for recipient ${recipient}: ${err?.message}`
+        );
+      }
     }
   }
 
