@@ -19,6 +19,7 @@ import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budge
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { PROMPT_CONSTANTS } from '@postmill-ai/nestjs-libraries/ai/prompt-constants.const';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 
 const logger = new Logger('AgentGraphService');
 
@@ -48,6 +49,7 @@ const MAX_GENERATED_ITEMS = 10;
 interface WorkflowChannelsState {
   messages: BaseMessage[];
   orgId: string;
+  userId?: string;
   question: string;
   hook?: string;
   fresearch?: string;
@@ -132,6 +134,7 @@ export class AgentGraphService {
     private _aiMediaService: AiMediaService,
     private _budget: BudgetService,
     private _guardrails: GuardrailService,
+    private _notificationService?: NotificationService,
   ) {}
 
   // Spend for the generator's LLM calls is recorded by the langchain model
@@ -152,6 +155,7 @@ export class AgentGraphService {
         tone: null,
         question: null,
         orgId: null,
+        userId: null,
         hook: null,
         content: null,
         date: null,
@@ -397,7 +401,58 @@ export class AgentGraphService {
       }
     }
 
+    const saved = all
+      .map((p) => p?.image)
+      .filter(
+        (image): image is { id: string; name?: string; path: string } =>
+          !!image &&
+          typeof image === 'object' &&
+          typeof image.id === 'string' &&
+          typeof image.path === 'string'
+      );
+    if (saved.length && state.userId) {
+      await this._notifyPicturesSaved(state.orgId, state.userId, saved);
+    }
+
     return { content: all };
+  }
+
+  /**
+   * The wizard can move on (or the tab can close) after the paid pictures are
+   * written to Files, and the composer handoff only covers the first post. Leave
+   * one durable in-app notice for the requesting user pointing at a saved file so
+   * the outputs are not discoverable only by browsing Files manually.
+   */
+  private async _notifyPicturesSaved(
+    orgId: string,
+    userId: string,
+    files: { id: string; name?: string; path: string }[]
+  ) {
+    const count = files.length;
+    const first = files[0];
+    try {
+      await this._notificationService?.notify({
+        orgId,
+        category: 'media',
+        title: count === 1 ? 'Generated picture ready' : 'Generated pictures ready',
+        message:
+          count === 1
+            ? `Your generated picture "${first.name || 'picture'}" was saved to Files.`
+            : `${count} generated pictures for your post were saved to Files.`,
+        link: `/files?highlight=${encodeURIComponent(first.id)}`,
+        metadata: {
+          fileIds: files.map((file) => file.id),
+          operation: 'generator',
+        },
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Generated picture notification failed: ${(err as Error).message}`
+      );
+    }
   }
 
   async isGeneratePicture(state: WorkflowChannelsState) {
@@ -412,7 +467,7 @@ export class AgentGraphService {
     return { date: await this._postsService.findFreeDateTime(state.orgId) };
   }
 
-  async start(orgId: string, body: GeneratorDto) {
+  async start(orgId: string, body: GeneratorDto, userId?: string) {
     // Resolve the run's primary provider once so the gate targets the right cap.
     // null (AI off) → the run fails at the first model call anyway.
     const cfg = await this._aiModelProvider.resolveConfigForScope('generator', orgId);
@@ -468,6 +523,7 @@ export class AgentGraphService {
         format: body.format,
         tone: body.tone,
         orgId,
+        userId,
       },
       {
         streamMode: 'values',

@@ -82,7 +82,11 @@ Media-job lifecycle success notices are in-app only (`email: false`, `push: fals
 generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
 `landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
 `{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice.
+`completeJob` returned true; a fan-out that stores nothing sends no notice. The post generator's
+`AgentGraphService.uploadPictures` likewise sends one aggregate in-app `media` notice addressed to
+the requesting user (`targetUserIds` and `inAppTargetUserId`), linking to
+`/files?highlight=<first saved file id>`, after it saves one or more generated pictures
+(best-effort; a failed notice never fails the generation).
 
 ## The 10 categories — three lockstep places
 
