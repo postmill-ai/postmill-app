@@ -86,10 +86,10 @@ function mockFetch(existsResponse: any) {
   return fetchMock;
 }
 
-function renderRegister() {
+function renderRegister(props: { initialError?: string } = {}) {
   return render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <Register />
+      <Register {...props} />
     </SWRConfig>
   );
 }
@@ -253,6 +253,27 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
     expect(close).toHaveBeenCalled();
   });
+
+  it.each([
+    ['credentials', /Invalid email or password/],
+    ['registration', /We couldn't create your account/],
+    ['throttled', /Too many attempts/],
+    ['unavailable', /authentication service is temporarily unavailable/],
+  ])(
+    'renders the native %s error code on the signup form instead of the OAuth failure view',
+    async (code, message) => {
+      searchParams = new URLSearchParams(`error=${code}`);
+      const fetchMock = mockFetch({});
+
+      renderRegister({ initialError: code });
+
+      await waitFor(() => expect(screen.getByText(message)).toBeTruthy());
+      expect(screen.getByPlaceholderText('Password')).toBeTruthy();
+      expect(screen.queryByText('Sign-in failed')).toBeNull();
+      expect(screen.queryByText('Back to login')).toBeNull();
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    }
+  );
 
   it('shows a well-formed provider error code and never error_description', async () => {
     searchParams = new URLSearchParams(
