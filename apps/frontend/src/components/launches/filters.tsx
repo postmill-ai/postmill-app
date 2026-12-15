@@ -908,7 +908,7 @@ export const Filters = () => {
           {appliedChips.map((chip) => (
             <div
               key={chip.key}
-              className="flex items-center gap-[6px] h-[30px] pl-[12px] pr-[6px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] max-w-[240px]"
+              className="flex items-center gap-[6px] h-[30px] ps-[12px] pe-[6px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] max-w-[240px]"
             >
               <span className="truncate">{chip.label}</span>
               <button
