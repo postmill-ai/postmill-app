@@ -29,6 +29,15 @@ export const INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS = 60;
 /** Maximum pagination depth for page / Business Manager discovery. */
 export const INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH = 100;
 
+/**
+ * Facebook-login Instagram stores its credential as `pageToken___userToken`
+ * (see `fetchPageInformation`). Comment APIs act on the Page's Instagram
+ * account, so they must send the page-token component alone. Standalone
+ * Instagram credentials have no delimiter and pass through unchanged.
+ */
+const instagramPageAccessToken = (token: string): string =>
+  token.split('___')[0];
+
 export const instagramOAuthErrorDetail = (body: string): string | undefined => {
   try {
     const payload = JSON.parse(body) as any;
@@ -1162,7 +1171,8 @@ export class InstagramProvider
     _integration: Integration
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${accessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      const pageAccessToken = instagramPageAccessToken(accessToken);
+      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1231,8 +1241,9 @@ export class InstagramProvider
     integration: Integration
   ) {
     try {
+      const pageAccessToken = instagramPageAccessToken(accessToken);
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${accessToken}`,
+        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
         {
           method: 'POST',
           headers: {
