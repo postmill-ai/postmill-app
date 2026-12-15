@@ -472,6 +472,71 @@ describe('FileRepository — AI Designer intermediate visibility', () => {
   });
 });
 
+describe('FileRepository — transient inline-edit input visibility', () => {
+  const AI_DESIGNER_EXCLUSION = {
+    NOT: { metadata: { path: ['aiDesigner'], not: expect.anything() } },
+  };
+  const INTERNAL_EXCLUSION = {
+    NOT: { metadata: { path: ['internal'], not: expect.anything() } },
+  };
+
+  it('stamps transient inputs as internal so every listing hides them while storage still counts them', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'inline-input-1' });
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.saveFile(
+      'org-1',
+      'inline-edit-input-1.png',
+      'https://uploads.example.com/uploads/org-1/inline.png',
+      'inline-edit-input-1.png',
+      undefined,
+      4,
+      { internal: 'design-asset', source: 'media-inline-edit-input' },
+    );
+
+    // The row is quota-metered (fileSize) and marked internal, so the same
+    // visibility clauses that hide Designer working files hide it too.
+    expect(model.file.create.mock.calls[0][0].data.metadata).toMatchObject({
+      internal: 'design-asset',
+      source: 'media-inline-edit-input',
+      fileSize: 4,
+    });
+
+    await repo.getFiles('org-1', 1);
+    expect(model.file.findMany.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+    expect(model.file.count.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.searchFiles('org-1', 'inline');
+    expect(model.file.findMany.mock.calls[1][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.getFilesByFolder('org-1', 'folder-1', 1);
+    expect(model.file.findMany.mock.calls[2][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    // Storage usage sums every non-deleted row, internal or not, so the
+    // transient input still counts against quota while it exists.
+    model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 4 } });
+    await expect(repo.getStorageBytes('org-1')).resolves.toBe(4);
+    expect(model.file.aggregate).toHaveBeenCalledWith({
+      _sum: { fileSize: true },
+      where: { organizationId: 'org-1', deletedAt: null },
+    });
+  });
+});
+
 describe('FileRepository — AI Designer session purge queries', () => {
   it('findAiDesignerSessionAssetFiles matches the asset stamp + session id', async () => {
     const { repo, model } = makeRepo();

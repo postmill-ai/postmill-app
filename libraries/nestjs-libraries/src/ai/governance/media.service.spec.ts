@@ -1271,7 +1271,10 @@ describe('AiMediaService', () => {
     const tinyPngDataUri = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')}`;
     const mintedUrl = 'https://uploads.example.com/uploads/org-1/2026/10/21/abc.png';
     const storageWith = (writeBuffer: ReturnType<typeof vi.fn>) => ({
-      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+        writeBuffer,
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      }),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -1314,6 +1317,11 @@ describe('AiMediaService', () => {
         resolve: vi.fn().mockResolvedValue({ providerId: 'replicate', version: 'v1', model: 'flux' }),
       };
       const { service } = setup([adapter], undefined, defaultsResolution, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn().mockResolvedValue({ id: 'inline-source', path: mintedUrl }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
 
       await service.generateImage('make it pop', { orgId: 'org-1', sourceUrl: tinyPngDataUri });
       expect(defaultsResolution.resolve).toHaveBeenCalledWith('media', 'image-to-image', 'org-1');
@@ -1322,6 +1330,107 @@ describe('AiMediaService', () => {
         'make it pop',
         expect.objectContaining({ sourceUrl: mintedUrl }),
       );
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-source');
+    });
+
+    it('meters a transient edit input as a File row and removes it after the provider call', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockResolvedValue('https://x/nobg.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn().mockResolvedValue({ id: 'inline-input-1', path: mintedUrl }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
+
+      await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
+
+      expect(fileService.saveFile).toHaveBeenCalledWith(
+        'org-1',
+        expect.stringMatching(/^inline-edit-input-.*\.png$/),
+        mintedUrl,
+        expect.stringMatching(/^inline-edit-input-.*\.png$/),
+        undefined,
+        4,
+        { internal: 'design-asset', source: 'media-inline-edit-input' },
+      );
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-input-1');
+    });
+
+    it('removes the transient File row even when the provider call fails', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockRejectedValue(new Error('provider down')),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn().mockResolvedValue({ id: 'inline-input-2', path: mintedUrl }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
+
+      await expect(service.removeBackground(tinyPngDataUri, { orgId: 'org-1' })).rejects.toThrow('provider down');
+
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-input-2');
+    });
+
+    it('removes both transient File rows after an inpaint call', async () => {
+      const writeBuffer = vi.fn()
+        .mockResolvedValueOnce('https://uploads.example.com/uploads/org-1/img.png')
+        .mockResolvedValueOnce('https://uploads.example.com/uploads/org-1/mask.png');
+      const adapter = makeAdapter('replicate', { inpaint: true }, {
+        inpaintImage: vi.fn().mockResolvedValue('https://x/inpainted.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn()
+          .mockResolvedValueOnce({ id: 'inline-image', path: 'https://uploads.example.com/uploads/org-1/img.png' })
+          .mockResolvedValueOnce({ id: 'inline-mask', path: 'https://uploads.example.com/uploads/org-1/mask.png' }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
+
+      await service.inpaintImage(tinyPngDataUri, tinyPngDataUri, 'fill sky', { orgId: 'org-1' });
+
+      expect(fileService.deleteFile).toHaveBeenCalledTimes(2);
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-image');
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-mask');
+    });
+
+    it('removes the raw stored object when no File service is available', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storage = { getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }) };
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockResolvedValue('https://x/nobg.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storage);
+
+      await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
+
+      expect(removeFile).toHaveBeenCalledWith(mintedUrl);
+    });
+
+    it('removes the raw stored object when the File row cannot be created', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storage = { getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }) };
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockResolvedValue('https://x/nobg.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storage);
+      (service as any)._fileService = {
+        saveFile: vi.fn().mockRejectedValue(new Error('quota exceeded')),
+        deleteFile: vi.fn(),
+      };
+
+      const result = await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
+
+      expect(result).toBe('https://x/nobg.png');
+      expect(removeFile).toHaveBeenCalledWith(mintedUrl);
+      expect(adapter.removeBackground).toHaveBeenCalledWith(tinyPngDataUri, expect.anything());
     });
 
     it('never degrades image-to-image to a generic adapter or the text-only facade', async () => {
