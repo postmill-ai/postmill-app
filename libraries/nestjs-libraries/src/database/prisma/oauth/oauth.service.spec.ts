@@ -18,7 +18,11 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       createAuthorization: vi.fn().mockResolvedValue({}),
       getAppByClientId: vi.fn(),
       findByCode: vi.fn(),
-      exchangeCodeForToken: vi.fn().mockResolvedValue({ count: 1 }),
+      exchangeCodeForToken: vi.fn().mockResolvedValue({
+        count: 1,
+        organizationId: 'org-1',
+        organization: { paymentId: 'cus-1' },
+      }),
       findByRefreshToken: vi.fn(),
       findByPreviousRefreshToken: vi.fn(),
       updateTokens: vi.fn().mockResolvedValue({ count: 1 }),
@@ -325,6 +329,78 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
 
       await expect(
         service.refreshAccessToken('old-refresh', 'client-1', 'pcs_secret')
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
+      expect(repository.updateTokens).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('refreshAccessToken', () => {
+    const app = {
+      id: 'app-1',
+      clientSecret: sha256Lookup('pcs_secret'),
+    };
+    const storedAuth = {
+      id: 'auth-1',
+      oauthAppId: 'app-1',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      revokedAt: null,
+      refreshTokenExpiresAt: new Date(Date.now() + 60_000),
+    };
+
+    beforeEach(() => {
+      repository.getAppByClientId.mockResolvedValue(app);
+      repository.findByRefreshToken.mockResolvedValue(storedAuth);
+    });
+
+    it('rotates a refresh token that has a future expiry', async () => {
+      const result = await service.refreshAccessToken(
+        'posr_old',
+        'pca_client',
+        'pcs_secret'
+      );
+
+      expect(result.access_token).toMatch(/^pos_/);
+      expect(result.refresh_token).toMatch(/^posr_/);
+      expect(repository.findByRefreshToken).toHaveBeenCalledWith(
+        sha256Lookup('posr_old')
+      );
+      expect(repository.updateTokens).toHaveBeenCalledWith(
+        'auth-1',
+        'org-1',
+        'user-1',
+        expect.objectContaining({
+          refreshToken: sha256Lookup(result.refresh_token),
+        })
+      );
+    });
+
+    it('rejects a refresh token with no expiry', async () => {
+      repository.findByRefreshToken.mockResolvedValue({
+        ...storedAuth,
+        refreshTokenExpiresAt: null,
+      });
+
+      await expect(
+        service.refreshAccessToken('posr_legacy', 'pca_client', 'pcs_secret')
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
+      expect(repository.updateTokens).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired refresh token', async () => {
+      repository.findByRefreshToken.mockResolvedValue({
+        ...storedAuth,
+        refreshTokenExpiresAt: new Date(Date.now() - 1_000),
+      });
+
+      await expect(
+        service.refreshAccessToken('posr_expired', 'pca_client', 'pcs_secret')
       ).rejects.toMatchObject({
         status: 400,
         response: { error: 'invalid_grant' },
