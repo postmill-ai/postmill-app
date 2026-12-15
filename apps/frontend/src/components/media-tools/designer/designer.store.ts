@@ -395,8 +395,17 @@ export interface DesignerActions {
   ) => void;
   /** Atomically replace the active page through the freeze guard and commit one history entry. */
   commitActivePage: (children: DesignerElement[], selectedIds: string[], label: string) => boolean;
-  /** Atomically replace a video output through the freeze guard and commit one history entry. */
-  commitVideoOutput: (outputIndex: number, output: VideoOutput, label: string) => boolean;
+  /**
+   * Atomically replace a video output through the freeze guard and commit one history entry.
+   * `selection` names a clip in the committed output to make the primary/only selection —
+   * actions that replace clips (Freeze Frame) must not leave `selectedClip` on a removed id.
+   */
+  commitVideoOutput: (
+    outputIndex: number,
+    output: VideoOutput,
+    label: string,
+    selection?: { trackId: string; clipId: string }
+  ) => boolean;
   removeElement: (id: string, options?: ElementMutationOptions) => ElementMutationResult;
   removeElements: (ids: string[], options?: ElementMutationOptions) => ElementMutationResult;
   restoreMissingElements: (outputIndex: number) => number;
@@ -1184,12 +1193,22 @@ export const createDesignerStore = (
         return true;
       },
 
-      commitVideoOutput: (outputIndex, output, label) => {
+      commitVideoOutput: (outputIndex, output, label, selection) => {
         const { doc } = get();
         if (doc.mode !== 'video' || isOutputFrozen(doc.outputs[outputIndex])) return false;
         const outputs = [...doc.outputs];
         outputs[outputIndex] = output;
-        const accepted = mutate({ doc: { ...doc, outputs }, isDirty: true });
+        const accepted = mutate({
+          doc: { ...doc, outputs },
+          isDirty: true,
+          ...(selection
+            ? {
+                selectedClip: { outputIndex, ...selection },
+                selectedClips: [selection],
+                selectedIds: [],
+              }
+            : {}),
+        });
         if (!accepted) return false;
         get().pushHistory(label);
         return true;

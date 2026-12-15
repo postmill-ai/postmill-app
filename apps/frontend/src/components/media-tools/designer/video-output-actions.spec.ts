@@ -264,6 +264,26 @@ describe('video output actions', () => {
     });
   });
 
+  it('selects the inserted hold instead of leaving the primary on the removed clip', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setPlayhead(1500);
+    store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'source' });
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const hold = output.tracks[0].clips[1];
+    // The inspector follows selectedClip, so it must name a live clip; the
+    // original id was replaced by the split and no longer resolves.
+    expect(store.getState().selectedClip).toEqual({
+      outputIndex: 0, trackId, clipId: hold.id,
+    });
+    expect(store.getState().selectedClips).toEqual([{ trackId, clipId: hold.id }]);
+    expect(
+      output.tracks[0].clips.some((clip) => clip.id === store.getState().selectedClip?.clipId)
+    ).toBe(true);
+  });
+
   it('keeps the outgoing fade on the first part when no resumed half remains', () => {
     const { store, trackId } = videoStore();
     const transitionOut = { type: 'dissolve' as const, durationMs: 400 };
@@ -298,7 +318,6 @@ describe('video output actions', () => {
       const clips = clipsOf(store);
       expect(clips).toHaveLength(2);
       const [first, hold] = clips;
-      // The first part keeps the outgoing edge — no resumed half remains to carry it.
       expect(first).toMatchObject({
         startMs: 0, endMs: 3900, fadeOutMs: 400, transitionOut,
       });
@@ -315,8 +334,6 @@ describe('video output actions', () => {
         (store.getState().doc.outputs[0] as VideoOutput).tracks[0]
       );
       expect(windows).toEqual([]);
-
-      // The surviving external outgoing edge still fades the first part out.
       expect(getClipVisualState(first, 3800)?.props.opacity).toBeCloseTo(0.25);
     }
   });

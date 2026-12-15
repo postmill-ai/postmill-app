@@ -114,7 +114,7 @@ export const freezeFrameAt = (
     tracks: output.tracks.map((candidate) =>
       candidate.id === trackId ? { ...candidate, clips } : candidate
     ),
-  }, 'freeze_frame');
+  }, 'freeze_frame', { trackId, clipId: freeze.id });
 };
 
 export const commitCaptionClips = (

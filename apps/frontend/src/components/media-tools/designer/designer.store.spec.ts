@@ -4038,6 +4038,36 @@ describe('freeze review regressions', () => {
     expect((store.getState().doc.outputs[0] as import('./designer.store').VideoOutput).tracks).toHaveLength(1);
   });
 
+  it('commits a video output replacement with its new selection in one guarded edit', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as import('./designer.store').VideoOutput;
+    const trackId = output.tracks[0].id;
+    const updated = {
+      ...output,
+      tracks: [{
+        ...output.tracks[0],
+        clips: [{ id: 'kept', startMs: 0, endMs: 1000 }],
+      }],
+    } as import('./designer.store').VideoOutput;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().commitVideoOutput(0, updated, 'Freeze frame', { trackId, clipId: 'kept' })).toBe(true);
+    expect(store.getState().selectedClip).toEqual({ outputIndex: 0, trackId, clipId: 'kept' });
+    expect(store.getState().selectedClips).toEqual([{ trackId, clipId: 'kept' }]);
+    expect(store.getState().selectedIds).toEqual([]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+
+    store.getState().setSelectedClips([]);
+    store.getState().setOutputFrozen(0, true);
+    const frozenBefore = store.getState().doc;
+    const frozenHistoryLength = store.getState().history.length;
+    expect(store.getState().commitVideoOutput(0, updated, 'Freeze frame', { trackId, clipId: 'kept' })).toBe(false);
+    expect(store.getState().doc).toBe(frozenBefore);
+    expect(store.getState().selectedClip).toBeNull();
+    expect(store.getState().history).toHaveLength(frozenHistoryLength);
+  });
+
   it('rejects symbol-master edits referenced by a frozen output', () => {
     const store = createDesignerStore();
     addTextEl(store, 'Master');
