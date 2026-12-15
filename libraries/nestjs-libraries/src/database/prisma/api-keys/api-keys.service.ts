@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ApiKeysRepository } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.repository';
 import * as crypto from 'crypto';
 
@@ -15,8 +15,11 @@ export class ApiKeysService {
   }
 
   async createKey(userId: string, orgId: string, name: string, expiresAt?: string) {
-    const { plaintext, hashedKey, prefix } = this.generateKey();
     const expiresAtDate = expiresAt ? new Date(expiresAt) : null;
+    if (expiresAtDate && expiresAtDate.getTime() <= Date.now()) {
+      throw new BadRequestException('Choose a future expiry for the API key');
+    }
+    const { plaintext, hashedKey, prefix } = this.generateKey();
     await this.repo.create({ organizationId: orgId, userId, name, hashedKey, prefix, expiresAt: expiresAtDate });
     return { plaintext, prefix, name };
   }

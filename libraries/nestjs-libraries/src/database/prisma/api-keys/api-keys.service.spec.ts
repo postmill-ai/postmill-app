@@ -71,6 +71,19 @@ describe('ApiKeysService', () => {
       await service.createKey('user-1', 'org-1', 'forever');
       expect(repo.create.mock.calls[1][0].expiresAt).toBeNull();
     });
+
+    it('rejects a past expiresAt before writing any key', async () => {
+      await expect(
+        service.createKey(
+          'user-1',
+          'org-1',
+          'already expired',
+          '2020-01-01T00:00:00.000Z',
+        ),
+      ).rejects.toThrow('Choose a future expiry for the API key');
+
+      expect(repo.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('rotateKey', () => {
