@@ -159,7 +159,10 @@ describe('mergeClips', () => {
 
     // Audio chain uses acrossfade with bracketed labels.
     expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=0.5[a1];');
-    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2];');
+    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2]');
+
+    // ffmpeg 5.1 parses a trailing ';' as an empty filter ("No such filter: ''").
+    expect(filterComplex.endsWith(';')).toBe(false);
 
     // Audio labels never leak into the xfade expression.
     expect(filterComplex).not.toMatch(/xfade=[^[]*\[\d:a\]/);
@@ -235,7 +238,8 @@ describe('mergeClips', () => {
     expect(filterComplex).toContain(
       'anullsrc=r=48000:cl=stereo,atrim=end=4,asetpts=PTS-STARTPTS[sil1];',
     );
-    expect(filterComplex).toContain('[sil0][sil1]acrossfade=d=0.5[a1];');
+    expect(filterComplex).toContain('[sil0][sil1]acrossfade=d=0.5[a1]');
+    expect(filterComplex).not.toMatch(/;;|;$/);
     expect(filterComplex).not.toContain('[0:a]');
     expect(filterComplex).not.toContain('[1:a]');
 
@@ -268,7 +272,7 @@ describe('mergeClips', () => {
     expect(filterComplex).toContain(
       'anullsrc=r=48000:cl=stereo,atrim=end=5,asetpts=PTS-STARTPTS[sil0];',
     );
-    expect(filterComplex).toContain('[sil0][1:a]acrossfade=d=0.5[a1];');
+    expect(filterComplex).toContain('[sil0][1:a]acrossfade=d=0.5[a1]');
     expect(filterComplex).not.toContain('[0:a]');
   });
 
@@ -311,7 +315,7 @@ describe('mergeClips', () => {
     const args = getFfmpegArgs();
     const filterComplex = args[args.indexOf('-filter_complex') + 1];
 
-    expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=0.5[a1];');
+    expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=0.5[a1]');
     expect(filterComplex).not.toContain('anullsrc');
   });
 
@@ -346,7 +350,7 @@ describe('mergeClips', () => {
       'anullsrc=r=48000:cl=stereo,atrim=end=4,asetpts=PTS-STARTPTS[sil1];',
     );
     expect(filterComplex).toContain('[0:a][sil1]acrossfade=d=0.5[a1];');
-    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2];');
+    expect(filterComplex).toContain('[a1][2:a]acrossfade=d=0.5[a2]');
     expect(filterComplex).not.toContain('[1:a]');
   });
 
@@ -373,7 +377,8 @@ describe('mergeClips', () => {
     const filterComplex = args[filterIdx + 1];
 
     expect(filterComplex).toContain('[0:v][1:v]xfade=transition=wiperight:duration=1:offset=9[v1];');
-    expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=1[a1];');
+    expect(filterComplex).toContain('[0:a][1:a]acrossfade=d=1[a1]');
+    expect(filterComplex.endsWith(';')).toBe(false);
   });
 
   it('falls back to fade for unknown transition types', async () => {
