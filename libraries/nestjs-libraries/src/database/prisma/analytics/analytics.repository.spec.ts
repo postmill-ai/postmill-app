@@ -114,6 +114,46 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(queryRaw).not.toHaveBeenCalled();
   });
 
+  it('getLatestPostSnapshotsBeforeByIntegrations runs DISTINCT ON for one channel set + metric', async () => {
+    const { repo, queryRaw } = makeRawRepo();
+    const before = new Date('2024-02-01');
+
+    const rows = await repo.getLatestPostSnapshotsBeforeByIntegrations(
+      'org1',
+      ['i1', 'i2'],
+      'impressions',
+      before,
+    );
+
+    expect(rows).toEqual([{ postId: 'p1', metric: 'likes', value: 90 }]);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = queryRaw.mock.calls[0] as any[];
+    const sql = strings.join(' ');
+    expect(sql).toContain('DISTINCT ON');
+    expect(sql).toContain('"date" DESC');
+    expect(values).toContainEqual('org1');
+    expect(values).toContainEqual(before);
+    expect(values).toContainEqual('impressions');
+    const channelIds = values.find(
+      (v: any) => v && Array.isArray(v.values) && v.values.includes('i1')
+    );
+    expect(channelIds?.values).toEqual(['i1', 'i2']);
+  });
+
+  it('getLatestPostSnapshotsBeforeByIntegrations short-circuits on empty inputs', async () => {
+    const { repo, queryRaw } = makeRawRepo();
+
+    await expect(
+      repo.getLatestPostSnapshotsBeforeByIntegrations(
+        'org1',
+        [],
+        'impressions',
+        new Date()
+      )
+    ).resolves.toEqual([]);
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
   it('getPostsByCampaigns scopes by campaignId + org/date and includes integration', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
