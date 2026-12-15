@@ -205,6 +205,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           type: 'payment.failed',
           customerRef: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer.id,
           providerSubscriptionRef: sub.id,
+          isAddon: !!sub.metadata?.addon,
         });
         break;
       }

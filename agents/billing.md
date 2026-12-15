@@ -81,9 +81,10 @@ Per-section enforcement inside `check()`:
   idempotency key already belongs to a matching Designer render replays that job at the cap;
   a new or unrelated key remains blocked.
 
-**Dunning/grace:** a past-due subscription gets `Subscription.gracePeriodEnd` instead of an
+**Dunning/grace:** a past-due base subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` treats a lapsed grace window as no subscription
-(downgrade to `STARTER`). Recovery clears the marker in `PaymentsService.applyEvent`. The
+(downgrade to `STARTER`). Failed add-on invoices notify the billing contact without changing the
+organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`. The
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
