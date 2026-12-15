@@ -1237,12 +1237,10 @@ export class MediaJobLifecycleService {
       params.buffer.length,
       providerConfigId,
     );
-    if (providerConfigId && adapter.type !== StorageProviderType.LOCAL) {
-      // A BYO destination still honors the hosted meter when the plan does not
-      // grant the BYO waiver (e.g. after a downgrade). assertWithinQuota is a
-      // no-op when the entitlement waives it.
-      await this._storageService.assertWithinQuota(params.organizationId, params.buffer.length);
-    }
+    // saveGeneratedMedia re-checks the hosted quota while persisting the File
+    // row, so gate it before the paid write too. The entitlement waiver keeps
+    // this a no-op for eligible BYO destinations.
+    await this._storageService.assertWithinQuota(params.organizationId, params.buffer.length);
 
     const path = await adapter.writeBuffer(params.buffer, mime);
 
@@ -1313,6 +1311,7 @@ export class MediaJobLifecycleService {
         );
       }
     }
+
   }
 
   private async _notify(

@@ -2084,3 +2084,98 @@ describe('MediaJobLifecycleService artifact extension hardening', () => {
     );
   });
 });
+
+// KAN-1696: the save-time hosted-quota check must not run AFTER the artifact has
+// already been written to the tenant bucket. A near-cap org refuses the save but
+// used to keep an unreferenced (paid) object in storage forever.
+describe('MediaJobLifecycleService artifact quota refusal (KAN-1696)', () => {
+  const originalBackendUrl = process.env.NEXT_PUBLIC_BACKEND_URL;
+  const originalJwt = process.env.JWT_SECRET;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSafeFetch.mockReset();
+    process.env.JWT_SECRET = 'test-secret';
+    process.env.NEXT_PUBLIC_BACKEND_URL = 'https://api.example.com';
+  });
+
+  afterEach(() => {
+    if (originalBackendUrl === undefined) delete process.env.NEXT_PUBLIC_BACKEND_URL;
+    else process.env.NEXT_PUBLIC_BACKEND_URL = originalBackendUrl;
+    if (originalJwt === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = originalJwt;
+  });
+
+  function completedVideoJob() {
+    const ctx = makeService();
+    ctx.jobs.set('job-1', makeJob());
+    ctx.pollJob.mockResolvedValue({
+      status: 'completed',
+      artifactUrl: 'https://provider.example.com/out.mp4',
+      metadata: {},
+    });
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    });
+    return ctx;
+  }
+
+  const quotaRefusal = () =>
+    new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+
+  it('refuses before writing when the hosted quota is already exhausted', async () => {
+    const { service, jobs, redis, storageService, storageAdapter, mediaRepository } =
+      completedVideoJob();
+    storageService.assertWithinQuota.mockRejectedValue(quotaRefusal());
+
+    // KAN-1241's retry contract defers a storage refusal while the artifact retry
+    // budget remains, without writing any bytes.
+    expect(await service.processJob('job-1')).toBe('pending');
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4);
+    expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+
+    // Once the retry budget is spent, the job fails with the original refusal.
+    redis.client.incr.mockResolvedValue(6);
+    expect(await service.processJob('job-1')).toBe('failed');
+
+    // No paid bytes land in the bucket at all.
+    expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+    expect(jobs.get('job-1')!.status).toBe('failed');
+    expect(jobs.get('job-1')!.error).toContain('storage limit');
+  });
+
+  it('deletes the just-written object when the save is refused after the write', async () => {
+    // Headroom can be consumed between the pre-write gate and the save (another
+    // job in the same org) — the post-write refusal must clean up after itself.
+    const { service, jobs, redis, storageAdapter, mediaRepository } = completedVideoJob();
+    mediaRepository.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+    redis.client.incr.mockResolvedValue(6);
+
+    expect(await service.processJob('job-1')).toBe('failed');
+
+    expect(storageAdapter.writeBuffer).toHaveBeenCalled();
+    expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+    expect(jobs.get('job-1')!.status).toBe('failed');
+    expect(jobs.get('job-1')!.error).toContain('storage limit');
+  });
+
+  it('surfaces the original refusal when orphan cleanup also fails', async () => {
+    const { service, jobs, redis, storageAdapter, mediaRepository } = completedVideoJob();
+    mediaRepository.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+    storageAdapter.removeFile.mockRejectedValue(new Error('bucket unavailable'));
+    redis.client.incr.mockResolvedValue(6);
+
+    expect(await service.processJob('job-1')).toBe('failed');
+
+    // The cleanup failure is warn-only: the job failure and its message survive.
+    expect(jobs.get('job-1')!.status).toBe('failed');
+    expect(jobs.get('job-1')!.error).toContain('storage limit');
+  });
+});
