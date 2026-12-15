@@ -118,6 +118,15 @@ describe('AnalyticsActivity', () => {
   let watchlistService: any;
   let notificationService: any;
   let emailLogService: { prune: ReturnType<typeof vi.fn>; recordSent: ReturnType<typeof vi.fn> };
+  let shortLinkSettingsService: {
+    getActiveProvider: ReturnType<typeof vi.fn>;
+    getCollectionConfigs: ReturnType<typeof vi.fn>;
+    getLinksForOrg: ReturnType<typeof vi.fn>;
+    upsertSnapshotsBatch: ReturnType<typeof vi.fn>;
+  };
+  let providerResolutionService: {
+    resolveShortLink: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -203,6 +212,15 @@ describe('AnalyticsActivity', () => {
       prune: vi.fn().mockResolvedValue({ count: 0 }),
       recordSent: vi.fn().mockResolvedValue(undefined),
     };
+    shortLinkSettingsService = {
+      getActiveProvider: vi.fn().mockResolvedValue(null),
+      getCollectionConfigs: vi.fn().mockResolvedValue([]),
+      getLinksForOrg: vi.fn(),
+      upsertSnapshotsBatch: vi.fn(),
+    };
+    providerResolutionService = {
+      resolveShortLink: vi.fn().mockReturnValue(null),
+    };
 
     const analyticsService = new AnalyticsService(
       analyticsRepository as any,
@@ -243,12 +261,8 @@ describe('AnalyticsActivity', () => {
       refreshIntegrationService as any,
       webhooksService as any,
       watchlistService,
-      {
-        getActiveProvider: vi.fn().mockResolvedValue(null),
-      } as unknown as OrgShortLinkSettingsService,
-      {
-        resolveShortLink: vi.fn().mockReturnValue(null),
-      } as unknown as ProviderResolutionService,
+      shortLinkSettingsService as unknown as OrgShortLinkSettingsService,
+      providerResolutionService as unknown as ProviderResolutionService,
       emailLogService as unknown as EmailLogService,
       notificationService as any,
       channelEgressService
@@ -2352,6 +2366,65 @@ describe('AnalyticsActivity', () => {
       expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
       expect(likeRows[0].direction).toBe('spike');
     });
+  });
+
+  describe('collectShortLinkSnapshots', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      {
+        collectedAt: '2024-01-01T23:30:00.000Z',
+        expectedDay: '2024-01-01T00:00:00.000Z',
+      },
+      {
+        collectedAt: '2024-01-02T00:30:00.000Z',
+        expectedDay: '2024-01-02T00:00:00.000Z',
+      },
+    ])(
+      'dates snapshots by the UTC collection day at $collectedAt',
+      async ({ collectedAt, expectedDay }) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(collectedAt));
+        shortLinkSettingsService.getCollectionConfigs.mockResolvedValue([
+          {
+            identifier: 'bitly',
+            version: 'v1',
+            credentials: {},
+            isActive: true,
+          },
+        ]);
+        shortLinkSettingsService.getLinksForOrg.mockResolvedValue([
+          {
+            id: 'link-1',
+            shortUrl: 'https://bit.ly/abc',
+            provider: 'bitly',
+            providerVersion: 'v1',
+          },
+        ]);
+        providerResolutionService.resolveShortLink.mockReturnValue({
+          capabilities: { statistics: true },
+          credentialFields: [],
+          linkStatistics: vi.fn().mockResolvedValue([
+            { short: 'https://bit.ly/abc', clicks: '12' },
+          ]),
+        });
+
+        await activity.collectShortLinkSnapshots('org-1');
+
+        expect(
+          shortLinkSettingsService.upsertSnapshotsBatch,
+        ).toHaveBeenCalledWith([
+          {
+            shortLinkId: 'link-1',
+            organizationId: 'org-1',
+            date: new Date(expectedDay),
+            clicks: 12,
+          },
+        ]);
+      },
+    );
   });
 
   describe('buildWeeklySummary (6.9)', () => {

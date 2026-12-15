@@ -701,7 +701,7 @@ export class DemoSeeder {
           organizationId: orgId,
           shortLinkId: id,
           clicks: total,
-          date: dayjs().subtract(d, 'day').startOf('day').toDate(),
+          date: dayjs.utc().subtract(d, 'day').startOf('day').toDate(),
         });
       }
     }

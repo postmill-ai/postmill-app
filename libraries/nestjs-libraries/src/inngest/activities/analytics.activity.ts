@@ -15,6 +15,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { decryptIntegrationTokens, decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
@@ -31,6 +32,7 @@ import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
 // A `type` (not an `interface`) because Inngest v4's `staticSchema<T>` requires
 // `T extends Record<string, unknown>`, which interfaces don't satisfy.
@@ -844,7 +846,7 @@ export class AnalyticsActivity {
     }
 
     const batchSize = 20;
-    const today = dayjs().startOf('day').toDate();
+    const today = dayjs.utc().startOf('day').toDate();
 
     for (const [key, providerLinks] of linksByKey) {
       const config = configByKey.get(key);

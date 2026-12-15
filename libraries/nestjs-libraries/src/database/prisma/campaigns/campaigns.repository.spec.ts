@@ -222,6 +222,7 @@ describe('CampaignsRepository.findActiveCampaigns', () => {
   });
 });
 
+
 interface Snapshot {
   shortLinkId: string;
   clicks: number;
