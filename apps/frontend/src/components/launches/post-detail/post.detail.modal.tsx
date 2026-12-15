@@ -33,6 +33,7 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
 import type { Dayjs } from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import {
   KebabMenu,
   KebabMenuItem,
@@ -232,9 +233,10 @@ const formatDateTime = (
   timezone: string = getTimezone()
 ) =>
   value
-    ? newDayjs(value, timezone)
-        .local()
-        .format(isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm')
+    ? formatDateForLanguage(
+        newDayjs(value, timezone).local(),
+        isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
+      )
     : null;
 
 const StatePill: FC<{ state: string; error?: string | null }> = ({

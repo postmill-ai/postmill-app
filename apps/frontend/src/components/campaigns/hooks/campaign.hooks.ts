@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
 import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
@@ -366,7 +367,7 @@ export const useOrgEntities = (type?: CampaignEntitySlug) => {
           t('untitled_post', 'Untitled post'),
         icon: post.integration?.picture,
         subtitle: post.publishDate
-          ? dayjs(post.publishDate).format(t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
+          ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
           : post.state,
       }));
     }
