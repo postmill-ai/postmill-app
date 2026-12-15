@@ -117,8 +117,8 @@ export class AddWatchlistDto {
 // `/public/v1/analytics/*` is consumed by the dashboard (session cookie),
 // integrators (API key), and MCP clients (pos_ OAuth token) via the dual-auth
 // PublicAuthMiddleware. Cookie callers keep the app-route posture (RBAC +
-// entitlement + CSRF); API-key/OAuth callers get throttled, ungated read
-// parity (see the guards' authSource handling).
+// entitlement + CSRF); API-key/OAuth callers use the granting user's current
+// RBAC permissions without the entitlement gate.
 @ApiTags('Analytics')
 // Every route here is behind PublicAuthMiddleware: integrators use an API key or
 // OAuth bearer token, and the dashboard reuses the route with its session cookie.

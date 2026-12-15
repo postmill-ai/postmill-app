@@ -562,6 +562,10 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   an activated granting user with an enabled membership in the credential's own organization.
   Disabled/removed memberships and activation changes therefore take effect without credential
   reissue; an enabled membership in another org does not count.
+- Public API keys and OAuth access tokens use the granting user's current effective
+  organization permissions on every route with `@RequirePermission`; they do not bypass
+  RBAC. Role demotion applies without credential reissue. Their entitlement policies
+  and OAuth consented-scope checks are orthogonal to RBAC.
 
 ## Brand Kits and Knowledge isolation
 

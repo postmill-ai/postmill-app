@@ -323,20 +323,21 @@ describe('PublicAuthMiddleware', () => {
   });
 
   it('routes a read (GET) pos_ token through OAuthService and maps to the granting user\'s real org role', async () => {
+    const grantingUser = {
+      id: 'user-1',
+      organizations: [
+        {
+          organizationId: 'org-1',
+          roleId: 'role-member',
+          roleRef: { id: 'role-member', key: 'member' },
+        },
+      ],
+    };
     oauthService.getOrgByOAuthToken.mockResolvedValue({
       organizationId: 'org-1',
       scope: 'mcp:read',
       organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
-      user: {
-        id: 'user-1',
-        organizations: [
-          {
-            organizationId: 'org-1',
-            roleId: 'role-member',
-            roleRef: { id: 'role-member', key: 'member' },
-          },
-        ],
-      },
+      user: grantingUser,
     });
     const req = mockReq('pos_oauthtoken', 'GET');
     const res = mockRes();
@@ -348,6 +349,7 @@ describe('PublicAuthMiddleware', () => {
     // No longer hard-coded SUPERADMIN — the real membership role is used.
     expect(req.org.users[0].users.role).toBe('member');
     expect((req as any).user).toMatchObject({ id: 'user-1' });
+    expect(req.user).toBe(grantingUser);
     expect((req as any).oauthScopes).toEqual(['mcp:read']);
     expect(next).toHaveBeenCalled();
   });

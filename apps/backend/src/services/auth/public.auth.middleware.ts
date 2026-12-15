@@ -10,9 +10,10 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 // How the caller authenticated on the public API. Stamped on the request so
 // downstream guards can apply the right policy posture:
-// - 'api-key' / 'oauth' → integrators: throttled; RBAC stays off, while billing
-//   policy enforcement follows PoliciesGuard (read-only analytics parity is
-//   waived, mutations and the public v1 API entitlement are enforced).
+// - 'api-key' / 'oauth' → integrators: throttled; RBAC uses the granting user's
+//   current organization permissions, while billing policy enforcement follows
+//   PoliciesGuard (read-only analytics parity is waived, mutations and the public
+//   v1 API entitlement are enforced).
 // - 'cookie' → dashboard session: RBAC + entitlement enforced exactly as on
 //   the app routes, mutations protected by CsrfMiddleware.
 export type PublicAuthSource = 'api-key' | 'oauth' | 'cookie';
