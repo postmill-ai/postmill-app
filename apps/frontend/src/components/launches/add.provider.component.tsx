@@ -22,6 +22,8 @@ import Image from 'next/image';
 import copy from 'copy-to-clipboard';
 import { capitalize } from 'lodash';
 
+import { resolveOAuthStart } from '@postmill-ai/frontend/components/launches/helpers/oauth-start';
+
 // `IntegrationsController.init` converts provider/credential-set failures into
 // HTTP 200 `{ err: true }`, so a resolved fetch is NOT success. Only a 2xx
 // response carrying a state `url` may be navigated to; anything else would send
@@ -634,15 +636,13 @@ export const AddProviderComponent: FC<{
           ]
             .filter(Boolean)
             .join('&');
-          let url: string;
-          let err: string;
+          let response: Response;
+          let data: unknown;
           try {
-            const response = await fetch(
+            response = await fetch(
               `/integrations/social/${identifier}${params ? `?${params}` : ''}`
             );
-            const data = await response.json();
-            url = data.url;
-            err = data.err;
+            data = await response.json().catch(() => ({}));
           } catch {
             toaster.show(
               t(
@@ -653,16 +653,24 @@ export const AddProviderComponent: FC<{
             );
             return;
           }
-          if (err) {
+
+          // The endpoint resolves HTTP errors as normal responses, so a
+          // non-OK status, an `{ err: true }` envelope, or a missing/invalid
+          // URL must stop the flow here — before navigating, opening a window,
+          // or reporting that an invite link was copied.
+          const start = resolveOAuthStart(response, data);
+          if (!start.ok || !start.url) {
             toaster.show(
-              t(
-                'could_not_connect_to_platform',
-                'Could not connect to the platform'
-              ),
+              start.message ||
+                t(
+                  'could_not_connect_to_platform',
+                  'Could not connect to the platform'
+                ),
               'warning'
             );
             return;
           }
+          const url = start.url;
 
           if (invite) {
             toaster.show(
