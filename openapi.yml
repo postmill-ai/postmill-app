@@ -14231,6 +14231,8 @@ components:
           nullable: true
         isUserNamed:
           type: boolean
+        updatedAt:
+          type: string
     RegenPreviewsDto:
       type: object
       properties:

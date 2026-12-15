@@ -3,6 +3,7 @@ import {
   IsString,
   IsNumber,
   IsBoolean,
+  IsDateString,
   IsOptional,
 } from 'class-validator';
 
@@ -38,4 +39,8 @@ export class UpdateDesignDto {
   @IsOptional()
   @IsBoolean()
   isUserNamed?: boolean;
+
+  @IsOptional()
+  @IsDateString()
+  updatedAt?: string;
 }

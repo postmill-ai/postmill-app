@@ -104,6 +104,7 @@ export const VersionsPanel: FC<VersionsPanelProps> = ({ store, onSaveVersion, de
         // which watches store doc changes.
         store.getState().replaceDocTrusted(updated.doc);
         store.getState().pushHistory('restore_version');
+        store.getState().setDesignUpdatedAt(typeof updated.updatedAt === 'string' ? updated.updatedAt : null);
         toaster.show(t('designer_version_restored', 'Version restored'), 'success');
         mutate();
         if (designAutosave) {
