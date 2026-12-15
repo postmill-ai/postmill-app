@@ -151,19 +151,28 @@ describe('RolesService', () => {
   });
 
   describe('canReadTeam', () => {
-    it.each(['settings:read', 'settings:manage'])('allows %s', async (permission) => {
+    it.each(['members:read', 'members:manage'])('allows %s', async (permission) => {
       repository.getMemberEffectivePermissions.mockResolvedValue({
         id: 'uo1',
-        roleRef: { key: 'admin', permissions: [perm('settings', permission.split(':')[1])] },
+        roleRef: { key: 'admin', permissions: [perm('members', permission.split(':')[1])] },
       });
 
       await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(true);
     });
 
-    it('denies members without settings read access', async () => {
+    it('denies members without members read access', async () => {
       repository.getMemberEffectivePermissions.mockResolvedValue({
         id: 'uo1',
         roleRef: { key: 'member', permissions: [perm('comments', 'read')] },
+      });
+
+      await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(false);
+    });
+
+    it('denies a settings-only role that cannot read the team roster', async () => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleRef: { key: 'custom', permissions: [perm('settings', 'read')] },
       });
 
       await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(false);

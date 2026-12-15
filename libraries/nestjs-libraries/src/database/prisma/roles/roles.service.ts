@@ -402,7 +402,7 @@ export class RolesService {
     if (isSuperAdmin) return true;
     const effective = await this.getEffectivePermissions(orgId, userId);
     return !!effective?.permissions.some(
-      (permission) => permission === 'settings:read' || permission === 'settings:manage'
+      (permission) => permission === 'members:read' || permission === 'members:manage'
     );
   }
 }
