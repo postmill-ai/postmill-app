@@ -941,7 +941,9 @@ describe('ExportDialog video render billing', () => {
       'warning',
     ));
     expect(screen.queryByRole('button', { name: 'Enqueuing...' })).toBeNull();
+    expect(screen.queryByText('Processing video render...')).toBeNull();
     expect(screen.getByText('Render Failed')).toBeTruthy();
+    expect(screen.getByText('Your plan has reached its video export limit.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false);
   });
 });
