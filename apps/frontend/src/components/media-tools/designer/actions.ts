@@ -384,13 +384,25 @@ export const useDesignerActions = (
       const canMove = (element: DesignerElement) => !isEffectivelyLocked(pageEls, element);
       const targets = selectionGeometryTargets(pageEls, st.selectedIds);
       const moves = distribute(targets, mode);
+      let updated = false;
       for (const target of targets) {
         const update = moves[target.id];
         if (!update) continue;
         const patches = selectionTargetGeometryPatches(pageEls, target, update, canMove);
-        for (const patch of patches) st.updateElement(patch.id, patch.updates);
+        for (const patch of patches) {
+          const el = pageEls.find((candidate) => candidate.id === patch.id);
+          if (
+            el &&
+            Object.entries(patch.updates).every(
+              ([key, value]) => (el as unknown as Record<string, unknown>)[key] === value
+            )
+          ) {
+            continue;
+          }
+          updated = st.updateElement(patch.id, patch.updates) || updated;
+        }
       }
-      st.pushHistory('distribute');
+      if (updated) st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [
