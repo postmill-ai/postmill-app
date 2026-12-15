@@ -986,6 +986,31 @@ describe('AiMediaService', () => {
         service.speechToText(Buffer.from('audio'), { orgId: 'org-1' }),
       ).rejects.toThrow('deepgram rejected the credentials');
     });
+
+  });
+
+  describe('speechToTextWords', () => {
+    it('returns the words without falling back to plain STT when the job-history write fails', async () => {
+      const transcript = {
+        text: 'hello world',
+        words: [
+          { word: 'hello', start: 0, end: 0.5 },
+          { word: 'world', start: 0.5, end: 1 },
+        ],
+      };
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToTextWords: vi.fn().mockResolvedValue(transcript),
+        speechToText: vi.fn().mockResolvedValue('fallback transcript'),
+      });
+      const { service } = setup([adapter]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
+
+      const result = await service.speechToTextWords(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result).toEqual(transcript);
+      expect(adapter.speechToTextWords).toHaveBeenCalledTimes(1);
+      expect(adapter.speechToText).not.toHaveBeenCalled();
+    });
   });
 
   // ── Image edits ──
