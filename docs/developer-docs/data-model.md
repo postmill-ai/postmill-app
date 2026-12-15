@@ -231,7 +231,7 @@ All 6 models are managed by the Mastra framework. They are **not** accessed thro
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `AuditLog` | DB-backed audit log for credential and storage mutations | FK → `Organization` |
+| `AuditLog` | DB-backed audit log for credential, storage, and organization-lifecycle mutations. Organization deletion writes an `organization.delete` tombstone inside the deletion transaction after the org row is gone; the nullable `organizationId` is null on that row and the erased org id is retained in `entityId`/`details` | Nullable FK → `Organization` (cascade) |
 | `EmailLog` | Email send-log metadata (no body). Lifecycle: queued → sent → delivered/bounced/complained/opened/clicked. Nullable `campaignId` tags one-time owner email campaigns (the `announcement:open-beta-end` command) so each recipient is sent at most once | Unique on `(campaignId, toAddress)`; indexed on `(provider, providerMessageId)`, `sentAt`, `status`, `(campaignId, status)` |
 | `MigrationLedger` | Internal migration bookkeeping | Unique on `key` |
 | `InngestFunctionRun` | Latest run timing/status per Inngest cron function for `/health` | Unique on `functionId` |

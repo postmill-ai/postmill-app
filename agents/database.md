@@ -169,6 +169,11 @@ cycles preserve that intent; an already-unpaused Resume retries it, and completi
 both the pending timestamp and `resumeDispatchClaimedAt` claimant still match. A conditional claim
 serializes retries, with a five-minute stale-claim recovery window.
 
+`AuditLog.organizationId` is nullable so the `organization.delete` tombstone can be written after
+the organization row is gone; the deleted id stays in `entityId`/`details`. `DeletionService`
+still erases ordinary org-scoped audit rows and writes the tombstone inside the deletion
+transaction, so a successful erasure can never be missing its audit event.
+
 ## Checklist
 
 - [ ] Schema edit accompanied by a committed migration from `pnpm run prisma-migrate-dev` (same commit).
