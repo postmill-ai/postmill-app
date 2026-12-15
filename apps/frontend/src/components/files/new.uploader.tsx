@@ -454,7 +454,11 @@ export function useUppyUploader(props: {
               name: item.url.split('/').pop(),
               originalName: item.name || '',
               path: item.url,
-              order: +item.user_meta.addedOrder,
+              // Transloadit documents `user_meta` as optional: a derived
+              // result may omit it or send an empty object. Read it
+              // defensively so one unannotated result cannot reject the whole
+              // completion before the other rows are saved.
+              order: +(item.user_meta?.addedOrder ?? 0),
             }));
           }),
           (item) => item.name
