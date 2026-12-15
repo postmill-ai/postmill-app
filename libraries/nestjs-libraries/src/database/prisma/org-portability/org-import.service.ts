@@ -52,6 +52,7 @@ import {
   ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS,
   ORG_PORTABILITY_SECRET_FIELDS,
   orgPortabilityMaxArchiveBytes,
+  type OrgPortabilityManifest,
 } from './org-portability.types';
 import {
   lowerFirst,
@@ -91,6 +92,32 @@ const safeError = (error: unknown): string =>
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
     .slice(0, 300);
+
+/**
+ * File and font bytes an import will write into destination storage. Missing
+ * assets contribute nothing; duplicate content is counted per archive entry so
+ * duplicate File rows consume quota the same way they do in the storage meter.
+ */
+export const orgArchiveAssetBytes = (
+  manifest: Pick<OrgPortabilityManifest, 'assets'>,
+): number =>
+  Object.values(manifest.assets).reduce((total, asset) => {
+    if (asset.missing) return total;
+    const size = Number(asset.size);
+    return total + (Number.isSafeInteger(size) && size > 0 ? size : 0);
+  }, 0);
+
+/** Human-readable byte count for the import-specific quota message. */
+const formatStorageBytes = (bytes: number): string => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+};
 
 const stripAssetUrlQuery = (value: string): string => {
   if (!/^https?:\/\//i.test(value)) return value;
@@ -392,6 +419,10 @@ export class OrgImportService {
       suppliedKey?.fill(0);
       storedKey?.fill(0);
     }
+    // Reject before the job is queued so the setup UI gets an immediate 402 and
+    // nothing is staged. `processImport` checks again before writing assets in
+    // case usage changed between this request and the background run.
+    await this._assertArchiveWithinQuota(orgId, readOrgArchiveManifest(job.spoolPath));
     const claimed = await this._repository.prepareCommit(jobId, job.progress || {});
     if (claimed.count !== 1) return this._publicJob(await this._repository.getJob(jobId));
     try {
@@ -613,6 +644,35 @@ export class OrgImportService {
     }
   }
 
+  /**
+   * Enforce the hosted storage cap before any asset bytes are written. The
+   * check runs through the quota lock so concurrent writes cannot race it.
+   * Self-host / unmetered deployments return immediately inside the storage
+   * service, so billing-off installations are unaffected.
+   *
+   * The storage service's generic 402 ("Hosted storage limit reached") is
+   * replaced with an import-specific message so the setup screen can explain
+   * that the archive itself is too large for the current limit.
+   */
+  private async _assertArchiveWithinQuota(
+    orgId: string,
+    manifest: OrgPortabilityManifest,
+  ): Promise<void> {
+    const incomingBytes = orgArchiveAssetBytes(manifest);
+    if (incomingBytes <= 0) return;
+    try {
+      await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() === 402) {
+        throw new HttpException(
+          `This organization import needs ${formatStorageBytes(incomingBytes)} of storage, which exceeds the hosted storage limit. Buy a storage add-on or upgrade your plan, then start the import again.`,
+          402,
+        );
+      }
+      throw error;
+    }
+  }
+
   private async _stageAssets(
     jobId: string,
     extraction: OrgArchiveExtraction,
@@ -620,6 +680,7 @@ export class OrgImportService {
     stagedPaths: string[],
     progress: Prisma.JsonValue,
   ): Promise<Record<string, AssetStage>> {
+    await this._assertArchiveWithinQuota(orgId, extraction.manifest);
     const adapter = await this._storage.getLocalAdapterForOrg(orgId, false);
     const stages: Record<string, AssetStage> = {};
     const byHash = new Map<string, AssetStage>();
