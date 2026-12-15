@@ -81,7 +81,7 @@ const startUrl = 'https://mastodon.social/oauth/authorize?state=abc123';
 
 const openExternalStart = async () => {
   renderComponent(false, [externalProvider]);
-  fireEvent.click(screen.getByText('Mastodon Instance'));
+  fireEvent.click(screen.getByRole('button', { name: 'Mastodon Instance' }));
   await waitFor(() => expect(mock.openModal).toHaveBeenCalled());
   return (mock.openModal.mock.calls[0][0] as any).children.props.gotoUrl as (
     externalUrl?: string
@@ -122,7 +122,7 @@ describe('AddProviderComponent OAuth start', () => {
     });
 
     renderComponent(true);
-    fireEvent.click(screen.getByText('Mastodon'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mastodon' }));
 
     await waitFor(() => expect(mock.copy).toHaveBeenCalledWith(startUrl));
     expect(mock.closeAll).toHaveBeenCalled();
@@ -140,7 +140,7 @@ describe('AddProviderComponent OAuth start', () => {
     });
 
     renderComponent(true);
-    fireEvent.click(screen.getByText('Mastodon'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mastodon' }));
 
     await waitFor(() =>
       expect(mock.toasterShow).toHaveBeenCalledWith(
@@ -171,7 +171,7 @@ describe('AddProviderComponent OAuth start', () => {
       });
 
       renderComponent(true);
-      fireEvent.click(screen.getByText('Mastodon'));
+      fireEvent.click(screen.getByRole('button', { name: 'Mastodon' }));
 
       await waitFor(() => expect(mock.toasterShow).toHaveBeenCalled());
       expect(mock.toasterShow).toHaveBeenCalledWith(expect.any(String), 'warning');
@@ -205,7 +205,7 @@ describe('AddProviderComponent OAuth start', () => {
     });
 
     renderComponent(false, [socialProvider], true);
-    fireEvent.click(screen.getByText('Mastodon'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mastodon' }));
 
     await waitFor(() => expect(mock.toasterShow).toHaveBeenCalled());
     expect(window.open).not.toHaveBeenCalled();
@@ -220,7 +220,7 @@ describe('AddProviderComponent OAuth start', () => {
     });
 
     renderComponent(false);
-    fireEvent.click(screen.getByText('Mastodon'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mastodon' }));
 
     await waitFor(() => expect(window.location.href).toBe(startUrl));
   });
