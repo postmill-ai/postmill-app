@@ -14,11 +14,33 @@ export class ApiKeysService {
     return { plaintext, hashedKey, prefix };
   }
 
-  async createKey(userId: string, orgId: string, name: string, expiresAt?: string) {
-    const expiresAtDate = expiresAt ? new Date(expiresAt) : null;
-    if (expiresAtDate && expiresAtDate.getTime() <= Date.now()) {
+  private parseFutureExpiresAt(expiresAt?: string): Date | null {
+    if (!expiresAt) return null;
+    const expiresAtDate = new Date(expiresAt);
+    if (
+      Number.isNaN(expiresAtDate.getTime()) ||
+      expiresAtDate.getTime() <= Date.now()
+    ) {
       throw new BadRequestException('Choose a future expiry for the API key');
     }
+    return expiresAtDate;
+  }
+
+  async createKey(userId: string, orgId: string, name: string, expiresAt?: string) {
+    return this.createKeyWithExpiresAt(
+      userId,
+      orgId,
+      name,
+      this.parseFutureExpiresAt(expiresAt),
+    );
+  }
+
+  private async createKeyWithExpiresAt(
+    userId: string,
+    orgId: string,
+    name: string,
+    expiresAtDate: Date | null,
+  ) {
     const { plaintext, hashedKey, prefix } = this.generateKey();
     await this.repo.create({ organizationId: orgId, userId, name, hashedKey, prefix, expiresAt: expiresAtDate });
     return { plaintext, prefix, name };
@@ -37,8 +59,9 @@ export class ApiKeysService {
   }
 
   async rotateKey(id: string, userId: string, orgId: string, name: string, expiresAt?: string) {
+    const expiresAtDate = this.parseFutureExpiresAt(expiresAt);
     await this.repo.revoke(id, userId, orgId);
-    return this.createKey(userId, orgId, name, expiresAt);
+    return this.createKeyWithExpiresAt(userId, orgId, name, expiresAtDate);
   }
 
   async touchLastUsed(id: string, orgId: string) {

@@ -84,7 +84,9 @@ Content-Type: application/json
 }
 ```
 
-Rotation revokes the old key and returns a new plaintext key with the same ownership.
+Rotation revokes the old key and returns a new plaintext key with the same ownership. When
+`expiresAt` is provided, it must be in the future like key creation; an `expiresAt` at or before the
+current time returns `400 Bad Request` before the old key is revoked or any replacement is created.
 
 ### Revoke a key
 

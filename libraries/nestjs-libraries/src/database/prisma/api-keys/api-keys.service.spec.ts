@@ -107,6 +107,36 @@ describe('ApiKeysService', () => {
       ).rejects.toThrow();
       expect(repo.create).not.toHaveBeenCalled();
     });
+
+    it('rejects a past expiresAt before revoking the old key or creating a replacement', async () => {
+      await expect(
+        service.rotateKey(
+          'old-key-id',
+          'user-1',
+          'org-1',
+          'rotated',
+          '2020-01-01T00:00:00.000Z',
+        ),
+      ).rejects.toThrow('Choose a future expiry for the API key');
+
+      expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+    });
+
+    it('passes a future expiresAt through to the replacement key', async () => {
+      await service.rotateKey(
+        'old-key-id',
+        'user-1',
+        'org-1',
+        'rotated',
+        '2030-01-01T00:00:00.000Z',
+      );
+
+      expect(repo.revoke).toHaveBeenCalledWith('old-key-id', 'user-1', 'org-1');
+      expect(repo.create.mock.calls[0][0].expiresAt).toEqual(
+        new Date('2030-01-01T00:00:00.000Z'),
+      );
+    });
   });
 
   describe('revokeKey', () => {
