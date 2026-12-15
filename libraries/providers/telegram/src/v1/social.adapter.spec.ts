@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { TelegramProvider } from './social.adapter';
 
 describe('TelegramProvider.analytics', () => {
@@ -653,5 +654,69 @@ describe('TelegramProvider.fetchComments', () => {
     expect(result.comments).toHaveLength(2);
     expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
     expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+  });
+});
+
+describe('TelegramProvider.post — media groups', () => {
+  class NonRetriableBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+    }
+  }
+
+  const installPorts = () => {
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: vi.fn() as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: vi.fn(async () => {}),
+      sharp: undefined as any,
+      readOrFetch: vi.fn(async () => Buffer.from('')),
+      safeFetch: vi.fn() as any,
+    } as any);
+  };
+
+  it('does not republish the first media group when the second fails', async () => {
+    installPorts();
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValueOnce([{ message_id: 11 }])
+      .mockRejectedValueOnce(new Error('Telegram timed out'));
+
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const error = await provider
+      .post(
+        'chan',
+        '-1001',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            media: Array.from({ length: 11 }, (_, i) => ({
+              id: `m${i}`,
+              path: `https://cdn.example.com/${i}.jpg`,
+            })),
+          } as any,
+        ],
+        {} as any,
+        { client_id: 'bot-token' } as any
+      )
+      .catch((err) => err);
+
+    // Two groups: the first is sent once, the second is never retried.
+    expect(sendMediaGroup).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
   });
 });

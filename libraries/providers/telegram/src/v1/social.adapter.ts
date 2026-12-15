@@ -415,15 +415,16 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           parse_mode: 'HTML',
         }));
 
-        const response = await bot.sendMediaGroup(
-          accessToken,
-          mediaGroup as any[],
-          {
+        const sendGroup = () =>
+          bot.sendMediaGroup(accessToken, mediaGroup as any[], {
             ...(replyToMessageId && i === 0
               ? { reply_to_message_id: replyToMessageId }
               : {}),
-          }
-        );
+          });
+        // Only the first group may surface a retriable failure: once a group is
+        // live, retrying the step would send every earlier group again.
+        const response =
+          i === 0 ? await sendGroup() : await this.fetchAfterWrite(sendGroup);
         // Telegram returns one Message per album item. Record every id — the
         // publish row stores them as a comma-separated releaseId so "Delete
         // everywhere" can remove the whole album, not just its first message.
