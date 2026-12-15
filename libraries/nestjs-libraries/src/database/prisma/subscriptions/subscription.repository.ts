@@ -181,9 +181,11 @@ export class SubscriptionRepository {
             cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
             deletedAt: null,
             provider,
-            // Manual grants clear stale dunning markers; vendor events retain
-            // the grace handling in PaymentsService.applyEvent.
-            ...(provider === MANUAL_PROVIDER_ID ? { gracePeriodEnd: null } : {}),
+            // Manual grants clear stale dunning and deferred-downgrade markers;
+            // vendor events retain their own handling in PaymentsService.applyEvent.
+            ...(provider === MANUAL_PROVIDER_ID
+              ? { gracePeriodEnd: null, pendingTier: null }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
