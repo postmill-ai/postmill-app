@@ -106,21 +106,37 @@ Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget
 that MUST change together:
 
 1. **DTO** — `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts`:
-   `NotificationCategory` union (:14-24), `NOTIFICATION_CATEGORIES` array (:26-37), and
+   `NotificationCategory` union (:15-25), `NOTIFICATION_CATEGORIES` array (:27-38), and
    an `@IsOptional @ValidateNested` field per category in
-   `NotificationPreferenceCategoriesDto` (:62-112) — the global whitelist pipe rejects
+   `NotificationPreferenceCategoriesDto` (:86-136) — the global whitelist pipe rejects
    undeclared category keys.
 2. **Defaults** — `DEFAULT_CATEGORY_TOGGLES` in
-   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:19-30`
-   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :32-36).
+   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:23-34`
+   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :36-40).
 3. **Frontend panel** — `apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx`:
-   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:40-51),
-   `CATEGORY_LABEL_KEYS` (:53-64). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
+   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:49-60),
+   `CATEGORY_LABEL_KEYS` (:62-73). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
    crashing on an unknown category.)
 
 Changing the set is **code-only** — preferences are stored as JSON
 (`notificationPreference.masters` / `.categories` / `.digestFrequency`), so no Prisma
-migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:52-64`).
+migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:60-72`).
+
+## Preference writes (patching + serialization)
+
+`POST /notifications/preferences` is a **patch**, not a snapshot: clients send only the
+field the user changed (one master channel, one category channel, or the digest). The DTO's
+channel toggles are optional for this reason, and the service merges the patch over the
+latest persisted row. The frontend panel queues its saves so at most one request is in
+flight; the last queued response is authoritative, and failed saves roll the optimistic UI
+back to the persisted state.
+
+Server-side, `NotificationPreferenceService.updatePreferences` runs the read-merge-write in
+one transaction under a per-user `pg_advisory_xact_lock`. A transaction alone is not enough
+under READ COMMITTED — concurrent requests could both read the pre-lock JSON and the later
+write would restore fields the earlier one changed. Any new writer to
+`NotificationPreference` must take the same lock (and merge only its own patch) or it can
+reintroduce the lost-update race.
 
 ## Channel routing & digest
 
@@ -190,7 +206,7 @@ step retries are deduplicated by providers that support idempotency (Resend).
   gated on `FCM_PROJECT_ID` + `FCM_CLIENT_EMAIL` + `FCM_PRIVATE_KEY` (`hasProvider`,
   :20-26; silently skips when unset, :137-140). Device tokens live in the `pushToken`
   Prisma model, registered via `RegisterPushTokenDto`
-  (`notification-preference.dto.ts:130-140`); a token registered to another user is
+  (`notification-preference.dto.ts:154-164`); a token registered to another user is
   never reassigned (:64-69). FCM failures with
   `messaging/invalid-registration-token` / `messaging/registration-token-not-registered`,
   plus `messaging/invalid-argument` whose message names the registration token,
