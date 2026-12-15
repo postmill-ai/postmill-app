@@ -436,6 +436,21 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Any row referencing this storage path, live or trashed. Cleanup of an
+   * untracked object must not delete bytes another row still points at, and
+   * trashed rows count: restoring one must still find its object.
+   */
+  findAnyByPath(org: string, filePath: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        path: filePath,
+      },
+      select: { id: true },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {
