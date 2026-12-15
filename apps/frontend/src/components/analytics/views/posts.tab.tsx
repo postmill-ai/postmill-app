@@ -16,6 +16,7 @@ import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboar
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
 import i18next from 'i18next';
 import { zonedDayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
+import { Button } from '@postmill-ai/react/form/button';
 
 dayjs.extend(localizedFormat);
 
@@ -66,7 +67,12 @@ export const PostsTab: FC<PostsTabProps> = ({
     error: postDetailError,
   } = usePostDetail(selectedPostId || '');
 
-  const totalPages = Math.ceil(total / limit);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  // The API returns `posts: []` with a positive `total` when the requested
+  // page is past the end. Keep that distinct from a genuinely empty period so
+  // the table can offer a way back instead of a dead-end empty state.
+  const outOfRange =
+    !loading && !error && !!posts && posts.length === 0 && total > 0 && page > totalPages;
 
   const handleSort = useCallback(
     (key: string) => {
@@ -186,7 +192,14 @@ export const PostsTab: FC<PostsTabProps> = ({
     return <TabSkeleton variant="list" />;
   }
 
-  if (!loading && !error && posts && posts.length === 0 && !(overviewHasActivity && !filtered)) {
+  if (
+    !loading &&
+    !error &&
+    posts &&
+    posts.length === 0 &&
+    !outOfRange &&
+    !(overviewHasActivity && !filtered)
+  ) {
     return (
       <OnboardingEmptyState
         panel
@@ -314,18 +327,40 @@ export const PostsTab: FC<PostsTabProps> = ({
         onPageChange={onPageChange}
         onRowClick={(post: Post) => setSelectedPostId(post.postId)}
         emptyState={
-          overviewHasActivity
+          outOfRange
             ? {
                 title: t(
-                  'no_postmill_posts_period',
-                  'No posts published from Postmill in this period'
+                  'analytics_posts_page_out_of_range_title',
+                  'This page has no posts'
                 ),
                 description: t(
-                  'overview_counts_elsewhere',
-                  'Overview also counts activity on posts made elsewhere.'
+                  'analytics_posts_page_out_of_range_description',
+                  'The posts list changed while you were browsing. Go to the last page to see the remaining posts.'
+                ),
+                action: (
+                  <Button
+                    secondary
+                    size="compact"
+                    onClick={() => onPageChange(totalPages)}
+                  >
+                    {t('analytics_posts_go_to_page', 'Go to page {{page}}', {
+                      page: String(totalPages),
+                    })}
+                  </Button>
                 ),
               }
-            : { title: t('no_posts_found_period', 'No posts found in this period') }
+            : overviewHasActivity
+              ? {
+                  title: t(
+                    'no_postmill_posts_period',
+                    'No posts published from Postmill in this period'
+                  ),
+                  description: t(
+                    'overview_counts_elsewhere',
+                    'Overview also counts activity on posts made elsewhere.'
+                  ),
+                }
+              : { title: t('no_posts_found_period', 'No posts found in this period') }
         }
       />
 
