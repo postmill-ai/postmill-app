@@ -343,11 +343,23 @@ export const CommentThread: FC<CommentThreadProps> = ({
     if (!allComments.length) return { topLevel: [] as SocialComment[], childrenMap: {} as Record<string, SocialComment[]> };
     const topLevel: SocialComment[] = [];
     const childrenMap: Record<string, SocialComment[]> = {};
+    // Comments are paged newest-first, so a reply can be loaded before its
+    // parent (or outlive a pruned/deleted parent). A reply is only reachable
+    // through a rendered parent, so promote replies whose parent is not in the
+    // loaded set to top-level; when a later page brings the parent in, they
+    // nest under it again on the next render.
+    const loadedPlatformCommentIds = new Set(
+      allComments.map((c) => c.platformCommentId)
+    );
     for (const c of allComments) {
       // Replies synced before KAN-805 store the post's own platform id as their
       // parent. No comment row owns that id, so treating it as a real parent
       // would hide them — render those direct replies at top level.
-      if (!c.parentPlatformCommentId || c.parentPlatformCommentId === releaseId) {
+      if (
+        !c.parentPlatformCommentId ||
+        c.parentPlatformCommentId === releaseId ||
+        !loadedPlatformCommentIds.has(c.parentPlatformCommentId)
+      ) {
         topLevel.push(c);
       } else {
         if (!childrenMap[c.parentPlatformCommentId]) {
