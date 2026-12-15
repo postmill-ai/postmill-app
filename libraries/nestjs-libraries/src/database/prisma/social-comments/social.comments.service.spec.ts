@@ -224,7 +224,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
   });
 
   describe('likeComment', () => {
-    it('refuses legacy LinkedIn reply ids before resolving or calling the provider', async () => {
+    it('refuses a legacy LinkedIn reply when the channel cannot like comments', async () => {
       repository.getCommentById.mockResolvedValue({
         id: 'comment-1',
         postId: 'post-1',
@@ -269,7 +269,177 @@ describe('SocialCommentsService — controller-moved logic', () => {
       });
       expect(
         localIntegrationManager.getSocialIntegrationUnchecked
-      ).not.toHaveBeenCalled();
+      ).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('likeComment', () => {
+    const legacyComment = {
+      id: 'comment-1',
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'urn:li:share:parent',
+      authorId: 'person-1',
+      authorName: 'Postmill',
+      content: 'Legacy reply',
+      likeCount: 0,
+      isOwn: true,
+      platformCreatedAt: new Date('2024-01-01T00:00:00.000Z'),
+    };
+    const linkedinPost = {
+      id: 'post-1',
+      releaseId: 'urn:li:share:parent',
+      integration: {
+        providerIdentifier: 'linkedin',
+        providerVersion: 'v1',
+        organizationId: 'org-1',
+        providerConfigId: null,
+        internalId: 'person-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+
+    const buildLikeService = (provider: any) => {
+      const localIntegrationManager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      const localService = new SocialCommentsService(
+        repository,
+        { getPostById: vi.fn().mockResolvedValue(linkedinPost) } as any,
+        localIntegrationManager as any,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined
+      );
+      return { localService, localIntegrationManager };
+    };
+
+    it('resolves a legacy own reply by author and text before liking it', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn().mockResolvedValue({});
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: '456',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+          ],
+        }),
+        likeComment: vi.fn().mockResolvedValue({ liked: true }),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).resolves.toEqual({ liked: true });
+      expect(provider.likeComment).toHaveBeenCalledWith(
+        'person-1',
+        'token',
+        'urn:li:share:parent',
+        '456',
+        true,
+        linkedinPost.integration,
+        undefined
+      );
+    });
+
+    it('does not resolve another author\'s identical reply', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: 'comment-someone-else',
+              author: { id: 'urn:li:person:someone-else', username: 'someone-else' },
+              content: 'Legacy reply',
+            },
+          ],
+        }),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
+    it('keeps refusing a legacy reply without a unique author-and-text match', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: 'comment-someone-else',
+              author: { id: 'urn:li:person:someone-else', username: 'someone-else' },
+              content: 'Legacy reply',
+            },
+            {
+              platformCommentId: 'comment-duplicate-1',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+            {
+              platformCommentId: 'comment-duplicate-2',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+          ],
+        }),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
+    it('refuses a legacy reply that is not our own without fetching remote comments', async () => {
+      repository.getCommentById.mockResolvedValue({ ...legacyComment, isOwn: false });
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn(),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.fetchComments).not.toHaveBeenCalled();
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
     });
   });
 
