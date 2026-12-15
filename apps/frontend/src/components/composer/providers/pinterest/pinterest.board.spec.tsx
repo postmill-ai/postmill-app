@@ -108,6 +108,30 @@ describe('PinterestBoard', () => {
     }
   });
 
+  it('renders nothing while the initial board list is loading', async () => {
+    let resolveBoards: (value: unknown[]) => void = () => {};
+    get.mockReturnValue(
+      new Promise((resolve) => {
+        resolveBoards = resolve;
+      }),
+    );
+    translation.instance = instances.en;
+
+    render(<TestBoard />);
+
+    expect(
+      screen.queryByText('No boards found, you have to create a board first'),
+    ).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+
+    resolveBoards([]);
+    await waitFor(() =>
+      expect(
+        screen.getByText(catalogs.en.no_boards_found_create_first),
+      ).toBeTruthy(),
+    );
+  });
+
   it('shows the localized message instead of the English fallback', async () => {
     get.mockResolvedValue([]);
     translation.instance = instances.fr;

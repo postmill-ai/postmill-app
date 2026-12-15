@@ -1,7 +1,8 @@
 'use client';
 
-import { FC, useCallback, useEffect, useState } from 'react';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
+import { FC, useCallback, useState } from 'react';
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 import { useSettings } from '@postmill-ai/frontend/components/launches/helpers/use.values';
 import { ReactTags } from 'react-tag-autocomplete';
 
@@ -16,11 +17,15 @@ export const HashnodeTags: FC<{
   }) => void;
 }> = (props) => {
   const { onChange, name, label } = props;
-  const customFunc = useCustomProviderFunction();
-  const [tags, setTags] = useState<any[]>([]);
+  const {
+    items: tags,
+    error,
+    loading,
+    reload,
+  } = useProviderFunctionList('tags');
   const { getValues, formState: form } = useSettings();
   const [tagValue, setTagValue] = useState<any[]>(
-    () => getValues()[props.name] || []
+    () => getValues()[props.name] || [],
   );
   const onDelete = useCallback(
     (tagIndex: number) => {
@@ -33,7 +38,7 @@ export const HashnodeTags: FC<{
         },
       });
     },
-    [tagValue, name, onChange]
+    [tagValue, name, onChange],
   );
   const onAddition = useCallback(
     (newTag: any) => {
@@ -49,15 +54,21 @@ export const HashnodeTags: FC<{
         },
       });
     },
-    [tagValue, name, onChange]
+    [tagValue, name, onChange],
   );
-  useEffect(() => {
-    customFunc.get('tags').then((data) => setTags(data));
-  }, [customFunc]);
   const err =
     form && form.errors[props?.name!]
       ? (form?.errors?.[props?.name!]?.message as string)
       : undefined;
+  if (error) {
+    return (
+      <ProviderFunctionError
+        error={error}
+        onRetry={reload}
+        retrying={loading}
+      />
+    );
+  }
   if (!tags.length) {
     return null;
   }
