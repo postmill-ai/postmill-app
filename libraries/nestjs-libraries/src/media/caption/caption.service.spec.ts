@@ -197,4 +197,26 @@ describe('CaptionService', () => {
       .filter((l) => l.startsWith('Dialogue:'));
     expect(dialogueLines).toHaveLength(1);
   });
+
+  it('redacts signed source URLs from download failures and stored job errors', async () => {
+    const { service, mocks } = makeService(1);
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    });
+
+    const error = await service
+      .captionVideo({
+        orgId: 'org-1',
+        videoUrl:
+          'https://user:pass@cdn.example.com/video.mp4?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+      })
+      .catch((err: Error) => err);
+
+    expect(error.message).toBe('Video download failed (403) from https://cdn.example.com');
+    expect(mocks.lifecycle.failJob).toHaveBeenCalledWith(expect.anything(), error.message);
+    expect(String(mocks.lifecycle.failJob.mock.calls[0][1])).not.toContain('secret');
+    expect(String(mocks.lifecycle.failJob.mock.calls[0][1])).not.toContain('user:pass');
+  });
 });
