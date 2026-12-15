@@ -45,7 +45,7 @@ import {
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import { canSplitClipAt, splitClipAnimation } from './timeline-split';
+import { canSplitClipAt, splitClipAnimation, splitClipTransitions } from './timeline-split';
 import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -3148,7 +3148,8 @@ export const createDesignerStore = (
             );
             // Clip-relative animation and timed text must be divided at the cut.
             // Destructure the originals out so the spread cannot copy them back
-            // onto each half.
+            // onto each half. Transitions are partitioned separately so their
+            // durations clamp to the shortened external edges.
             const {
               fadeInMs: _fadeInMs,
               fadeOutMs: _fadeOutMs,
@@ -3161,6 +3162,7 @@ export const createDesignerStore = (
               ...baseClip
             } = original;
             const animationSplit = splitClipAnimation(original, cutOffsetMs);
+            const transitions = splitClipTransitions(original, splitPoint);
             const first: VideoClip = {
               ...baseClip,
               ...animationSplit.first,
@@ -3174,6 +3176,7 @@ export const createDesignerStore = (
               motionPath: motionSplit.first,
               trimInMs: sourceSplit.first.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
+              ...transitions.first,
             };
             const second: VideoClip = {
               ...baseClip,
@@ -3183,6 +3186,7 @@ export const createDesignerStore = (
               motionPath: motionSplit.second,
               trimInMs: sourceSplit.second.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
+              ...transitions.second,
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
