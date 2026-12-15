@@ -154,6 +154,20 @@ describe('useLaunchStore', () => {
     });
   });
 
+  describe('reset', () => {
+    // Regression (KAN-748): `repeater` was absent from initialState, so
+    // `reset()` preserved the previous post's repeat interval and a new post
+    // could be created as repeating without the user choosing it.
+    it('clears the previous post repeat interval', () => {
+      useLaunchStore.getState().setRepeater(7);
+      expect(useLaunchStore.getState().repeater).toBe(7);
+
+      useLaunchStore.getState().reset();
+
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    });
+  });
+
   describe('thread item identity (client key, ids stay pinned to slots)', () => {
     const seed = () =>
       useLaunchStore.getState().setGlobalValue([
