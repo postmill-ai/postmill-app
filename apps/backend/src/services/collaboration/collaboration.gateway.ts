@@ -95,6 +95,15 @@ export class CollaborationGateway {
     }
 
     wss.on('connection', (socket, req) => {
+      // Attach the error listener before any branch can close the socket.
+      // `ws` re-emits receiver errors (such as WS_ERR_EXPECTED_MASK from an
+      // unmasked client frame) on the WebSocket, and an EventEmitter 'error'
+      // with no listener is rethrown as an uncaught exception. A rejected
+      // socket can still receive a frame while its close handshake is in
+      // flight, so this must cover the origin, token, auth, and design-access
+      // rejection paths too.
+      socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+
       if (!this._isAllowedOrigin(req.headers.origin, allowedOrigins)) {
         socket.close(4003, 'Invalid origin');
         return;
@@ -428,7 +437,6 @@ export class CollaborationGateway {
         }
       });
 
-      socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
   }
 
   private _evictEmptyRoom(orgId: string): boolean {
