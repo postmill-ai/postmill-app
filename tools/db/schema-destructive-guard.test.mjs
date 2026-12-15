@@ -226,6 +226,19 @@ ALTER COLUMN "b" SET NOT NULL;`;
   assert.equal(findings.length, 2, result.stderr);
 });
 
+test('allows DROP NOT NULL and DROP DEFAULT after unquoted non-ASCII column names', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER école DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER école DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER x DROP NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('allows ALTER COLUMN DROP NOT NULL', () => {
   const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" DROP NOT NULL;');
 

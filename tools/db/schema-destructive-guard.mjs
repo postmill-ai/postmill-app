@@ -1067,8 +1067,10 @@ function findRenameFindings(sql) {
 function wordBeforeText(text, index) {
   let end = index;
   while (end > 0 && /\s/.test(text[end - 1])) end--;
-  let start = end;
-  while (start > 0 && /[A-Za-z0-9_$]/.test(text[start - 1])) start--;
+  // PostgreSQL identifiers may contain non-ASCII letters, so use the same
+  // Unicode-aware continuation class as `tokenAt` rather than ASCII only.
+  const word = /[\p{L}\p{N}_$]+$/u.exec(text.slice(0, end));
+  const start = word ? end - word[0].length : end;
   return { word: text.slice(start, end).toUpperCase(), start };
 }
 
