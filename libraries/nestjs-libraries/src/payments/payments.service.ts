@@ -590,7 +590,7 @@ export class PaymentsService {
         return { success: false };
       }
       const nextPackage: BillingTier = 'AGENCY';
-      await this._subscriptionService.createOrUpdateSubscription(
+      const granted = await this._subscriptionService.createOrUpdateSubscription(
         false,
         makeId(10),
         organizationId,
@@ -602,7 +602,9 @@ export class PaymentsService {
         organizationId,
         MANUAL_PROVIDER
       );
-      return { success: true };
+      // `false` means a concurrent request reserved the code first; the
+      // repository transaction rolled back this org's grant.
+      return { success: granted !== false };
     } catch (err) {
       this._logger.warn((err as Error)?.message ?? String(err));
       return { success: false };
