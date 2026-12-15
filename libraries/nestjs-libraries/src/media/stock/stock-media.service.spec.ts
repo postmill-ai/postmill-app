@@ -94,7 +94,7 @@ describe('StockMediaService', () => {
       const { service, contentPacks } = makeService();
       const resolveDownload = vi
         .fn()
-        .mockResolvedValue('https://licensed.example/asset.png');
+        .mockResolvedValue({ url: 'https://licensed.example/asset.png' });
       contentPacks.getActiveForCapability.mockResolvedValue({
         capability: { resolveDownload },
         active: { identifier: 'vecteezy', version: 'v1' },
