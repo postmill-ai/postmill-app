@@ -4880,6 +4880,7 @@
   "remove_from_post": "投稿から削除",
   "failed_to_load_templates": "テンプレートの読み込みに失敗しました",
   "upload_in_progress": "アップロード中です。しばらくしてからもう一度お試しください。",
+  "media_upload_not_available": "このフィールドにはメディアを追加できません。代わりに投稿に追加してください。",
   "invalid_value": "無効な値",
   "failed_to_update_plug": "プラグの更新に失敗しました",
   "plug_updated": "プラグを更新しました",

@@ -4880,6 +4880,7 @@
   "remove_from_post": "Aus Beitrag entfernen",
   "failed_to_load_templates": "Vorlagen konnten nicht geladen werden",
   "upload_in_progress": "Upload läuft gerade. Bitte warten und erneut versuchen.",
+  "media_upload_not_available": "Medien können diesem Feld nicht hinzugefügt werden. Füge sie stattdessen deinem Beitrag hinzu.",
   "invalid_value": "Ungültiger Wert",
   "failed_to_update_plug": "Plug konnte nicht aktualisiert werden",
   "plug_updated": "Plug aktualisiert",
