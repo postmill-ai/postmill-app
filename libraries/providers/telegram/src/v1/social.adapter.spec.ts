@@ -121,12 +121,40 @@ describe('TelegramProvider.getBotId', () => {
 
     const result = await provider.getBotId(
       { word: 'ab12' },
-      { organizationId: 'org-1' } as any
+      { organizationId: 'org-1' } as any,
+      { client_id: 'channel-bot', commsWebhookToken: 'tok' } as any
     );
 
     expect(deleteWebHook).toHaveBeenCalledTimes(1);
     expect(getUpdates).toHaveBeenCalledTimes(2);
     expect(result).toEqual({ chatId: -1001234567890 });
+  });
+
+  it("never detaches another org's comms webhook on a shared bot", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = makeProvider({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/org-b-token',
+      })),
+    });
+    (provider as any).resolveBotToken = vi.fn(() => 'shared-bot');
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.getBotId(
+        { word: 'ab12' },
+        { organizationId: 'org-a' } as any,
+        { client_id: 'shared-bot', commsWebhookToken: 'org-a-token' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -168,13 +196,43 @@ describe('TelegramProvider.fetchComments', () => {
       '7',
       undefined,
       {} as any,
-      { client_id: 'channel-bot' } as any
+      { client_id: 'channel-bot', commsWebhookToken: 'tok' } as any
     );
 
     expect(deleteWebHook).toHaveBeenCalledTimes(1);
     expect(result.comments).toHaveLength(1);
     expect(result.comments[0].platformCommentId).toBe('10');
     expect(result.nextCursor).toBe('21');
+  });
+
+  it("never detaches another org's comms webhook on a shared bot", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/org-b-token',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'shared-bot', commsWebhookToken: 'org-a-token' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
   });
 
   it("leaves a BYO bot's own webhook alone and surfaces the getUpdates conflict", async () => {
@@ -201,6 +259,36 @@ describe('TelegramProvider.fetchComments', () => {
         undefined,
         {} as any,
         { client_id: 'byo-bot' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a Postmill comms webhook alone when the org has no comms config', async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/some-token',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'channel-bot' } as any
       )
     ).rejects.toThrow(/webhook is active/);
     expect(deleteWebHook).not.toHaveBeenCalled();
