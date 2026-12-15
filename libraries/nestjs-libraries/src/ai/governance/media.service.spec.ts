@@ -1184,6 +1184,25 @@ describe('AiMediaService', () => {
 
       expect(saveFile.mock.calls[0][6]).toEqual({ internal: 'design-asset' });
     });
+
+    it('passes Bulk Create source and job id provenance to the saved file', async () => {
+      const service = bareService();
+      const { saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1' },
+      );
+
+      expect(saveFile.mock.calls[0][6]).toEqual({
+        internal: undefined,
+        source: 'design-bulk-create',
+        jobId: 'job-1',
+      });
+    });
   });
 
   describe('saveUrlToFile storage accounting', () => {

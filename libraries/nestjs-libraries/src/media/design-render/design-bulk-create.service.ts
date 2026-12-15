@@ -464,13 +464,17 @@ export class DesignBulkCreateService extends DesignBulkService {
 
   private async _persistRemoteImages(
     orgId: string,
+    jobId: string,
     doc: DesignerDoc,
     cache: Map<string, PersistedBulkImage>,
     templateSources: Set<string>
   ): Promise<void> {
     const importUrl = async (url: string) => {
       if (!cache.has(url)) {
-        const file = await this._aiMediaService.saveUrlToFile(orgId, url, 'bulk-create');
+        const file = await this._aiMediaService.saveUrlToFile(orgId, url, 'bulk-create', {
+          source: DESIGN_BULK_CREATE_OPERATION,
+          jobId,
+        });
         cache.set(url, { ...file });
         const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
         const metadata = await sharp(await adapter.readFile(file.path)).metadata();
@@ -520,7 +524,7 @@ export class DesignBulkCreateService extends DesignBulkService {
               path,
               type: 'image',
               fileSize: bytes.length,
-              metadata: { source: DESIGN_BULK_CREATE_OPERATION },
+              metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId },
             })
           );
           persisted = {
@@ -624,6 +628,48 @@ export class DesignBulkCreateService extends DesignBulkService {
     return created;
   }
 
+  private async _deleteBulkCreateArtifacts(
+    orgId: string,
+    artifacts: {
+      designIds: string[];
+      previewFileIds: string[];
+      fileIds: Iterable<string>;
+      folderId?: string;
+      folderOwned?: boolean;
+      batchId?: string;
+    }
+  ): Promise<void> {
+    for (const id of artifacts.designIds) {
+      try {
+        await this._designService.deleteDesign(orgId, id);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete design ${id}: ${(error as Error)?.message}`);
+      }
+    }
+    const fileIds = new Set([...artifacts.fileIds, ...artifacts.previewFileIds]);
+    for (const id of fileIds) {
+      try {
+        await this._fileService.deleteFile(orgId, id);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete file ${id}: ${(error as Error)?.message}`);
+      }
+    }
+    if (artifacts.folderOwned && artifacts.folderId) {
+      try {
+        await this._fileService.deleteFolder(orgId, artifacts.folderId);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete batch folder: ${(error as Error)?.message}`);
+      }
+    }
+    if (artifacts.batchId) {
+      try {
+        await this._designService.deleteBatch(orgId, artifacts.batchId);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete batch metadata: ${(error as Error)?.message}`);
+      }
+    }
+  }
+
   private async _rollbackBulkCreate(
     orgId: string,
     payload: DesignBulkCreatePayload | undefined,
@@ -633,39 +679,117 @@ export class DesignBulkCreateService extends DesignBulkService {
     remoteImageCache: Map<string, PersistedBulkImage>,
   ): Promise<void> {
     if (!payload) return;
-    for (const id of designIds) {
-      try {
-        await this._designService.deleteDesign(orgId, id);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete design ${id}: ${(error as Error)?.message}`);
-      }
+    await this._deleteBulkCreateArtifacts(orgId, {
+      designIds,
+      previewFileIds,
+      fileIds: [
+        ...generatedFileIds,
+        ...[...remoteImageCache.values()]
+          .filter((file) => file.owned !== false)
+          .map((file) => file.id),
+      ],
+      folderId: payload.folderId,
+      folderOwned: payload.folderOwned,
+      batchId: payload.batchId,
+    });
+  }
+
+  /**
+   * Recovery for a Bulk Create runner that died before its own catch could
+   * roll back. The media-jobs sweep calls this after the export budget: claim
+   * processing → failed atomically, remove every persisted batch artifact
+   * (designs, previews, generated/imported files, owned folder, batch row),
+   * and send the initiator a persistent failure notice. A lost claim leaves
+   * the row untouched and sends no notice.
+   */
+  async failStuckBulkCreate(
+    job: {
+      id: string;
+      organizationId: string;
+      userId?: string | null;
+      folderId?: string | null;
+    },
+    error: string,
+  ): Promise<boolean> {
+    const orgId = job.organizationId;
+    let payload: DesignBulkCreatePayload | undefined;
+    try {
+      const raw = await ioRedis.get(payloadKey(job.id));
+      if (raw) payload = JSON.parse(raw) as DesignBulkCreatePayload;
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not read the batch payload: ${(err as Error)?.message}`
+      );
     }
-    const fileIds = new Set([
-      ...generatedFileIds,
-      ...previewFileIds,
-      ...[...remoteImageCache.values()].filter((file) => file.owned !== false).map((file) => file.id),
-    ]);
-    for (const id of fileIds) {
-      try {
-        await this._fileService.deleteFile(orgId, id);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete file ${id}: ${(error as Error)?.message}`);
+
+    const claimed = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      job.id,
+      ['processing'],
+      'failed',
+    );
+    if (!claimed) return false;
+    await this._aiSettings.updateMediaJob(orgId, job.id, { status: 'failed', error });
+
+    const designIds: string[] = [];
+    const previewFileIds: string[] = [];
+    const jobFileIds = new Set<string>();
+    let batchId = payload?.batchId;
+    try {
+      const batch = await this._designService.getBatchByJobId(orgId, job.id);
+      batchId ||= batch?.id;
+      if (batchId) {
+        const full = await this._designService.getBatch(orgId, batchId);
+        for (const summary of full?.designs ?? []) {
+          designIds.push(summary.id);
+          try {
+            const design = await this._designService.getDesign(orgId, summary.id);
+            if (design?.previewFileId) previewFileIds.push(design.previewFileId);
+          } catch (err) {
+            this._logger.warn(
+              `Bulk Create ${job.id}: could not read design ${summary.id} for rollback: ${(err as Error)?.message}`
+            );
+          }
+        }
       }
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not load the batch for rollback: ${(err as Error)?.message}`
+      );
     }
-    if (payload.folderOwned) {
-      try {
-        await this._fileService.deleteFolder(orgId, payload.folderId);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete batch folder: ${(error as Error)?.message}`);
+
+    try {
+      if (typeof this._fileService.getFilesByJobId === 'function') {
+        const files = await this._fileService.getFilesByJobId(orgId, job.id);
+        for (const file of files) jobFileIds.add(file.id);
       }
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not load generated files for rollback: ${(err as Error)?.message}`
+      );
     }
-    if (payload.batchId) {
-      try {
-        await this._designService.deleteBatch(orgId, payload.batchId);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete batch metadata: ${(error as Error)?.message}`);
-      }
+
+    await this._deleteBulkCreateArtifacts(orgId, {
+      designIds,
+      previewFileIds,
+      fileIds: jobFileIds,
+      folderId: payload?.folderId ?? job.folderId ?? undefined,
+      folderOwned: payload?.folderOwned,
+      batchId,
+    });
+    await this.notifyBulkCreateFailed(job, error, payload?.userId);
+    try {
+      await Promise.all([
+        ioRedis.del(payloadKey(job.id)),
+        ioRedis.del(claimKey(job.id)),
+        ioRedis.del(progressKey(job.id)),
+      ]);
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not clear batch Redis state: ${(err as Error)?.message}`
+      );
     }
+    return true;
   }
 
   async processBulkCreate(jobId: string): Promise<void> {
@@ -718,7 +842,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         const result: DesignBulkCreateRowResult = { row: index + 1, fileIds: [] };
         try {
           const doc = applyBulkRow(payload.doc, rows[index]);
-          await this._persistRemoteImages(orgId, doc, remoteImageCache, templateSources);
+          await this._persistRemoteImages(orgId, jobId, doc, remoteImageCache, templateSources);
           const name = `${payload.nameBase} ${index + 1}`;
           const design = await this._designService.createDesign(orgId, payload.userId, {
             name,

@@ -91,6 +91,10 @@ const makeService = () => {
       status = update.status ?? status;
       Object.assign(job, update);
     }),
+    claimMediaJobStatus: vi.fn(async (_org: string, _id: string, _from: string[], to: string) => {
+      status = to;
+      return 1;
+    }),
   };
   const designService = {
     createDesign: vi.fn(async (_org: string, _user: string, data: any) => {
@@ -102,6 +106,7 @@ const makeService = () => {
     getTemplate: vi.fn(async () => null),
     createBatch: vi.fn(async (_org: string, _user: string, data: any) => ({ id: 'batch-1', ...data })),
     getBatchByJobId: vi.fn(async () => ({ id: 'batch-1', name: 'Launch' })),
+    getBatch: vi.fn(async () => ({ id: 'batch-1', name: 'Launch', designs: [] as any[] })),
     deleteBatch: vi.fn(async () => undefined),
   };
   const designerDocService = new DesignerDocService();
@@ -122,6 +127,7 @@ const makeService = () => {
     getFileByPath: vi.fn(async () => null),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: `file-${++fileNumber}`, ...data })),
     saveMediaInformation: vi.fn(async () => ({})),
+    getFilesByJobId: vi.fn(async () => [] as Array<{ id: string }>),
   };
   const writes: { bytes: Buffer; mime: string }[] = [];
   const storedObjects = new Map<string, Buffer>();
@@ -1104,6 +1110,99 @@ describe('DesignBulkCreateService processing', () => {
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
       })
     );
+  });
+});
+
+describe('DesignBulkCreateService stuck-job recovery (KAN-2172)', () => {
+  it('claims, rolls back partial artifacts, and notifies the initiator after the runner dies', async () => {
+    const { service, aiSettings, designService, fileService, notificationService } = makeService();
+    seedPayload();
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }, { id: 'design-2' }] as any[],
+    });
+    designService.getDesign
+      .mockResolvedValueOnce({ id: 'design-1', previewFileId: 'preview-1' } as any)
+      .mockResolvedValueOnce({ id: 'design-2', previewFileId: 'preview-2' } as any);
+    fileService.getFilesByJobId.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
+
+    const won = await service.failStuckBulkCreate({
+      id: 'job-1', organizationId: 'org-1', userId: 'user-1',
+      operation: DESIGN_BULK_CREATE_OPERATION, status: 'processing',
+    } as any, 'Export exceeded its wall-clock budget with no live runner');
+
+    expect(won).toBe(true);
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+    );
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+      status: 'failed', error: 'Export exceeded its wall-clock budget with no live runner',
+    });
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-2');
+    for (const id of ['preview-1', 'preview-2', 'file-1', 'file-2']) {
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', id);
+    }
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Bulk Create failed',
+      message: expect.stringContaining('Export exceeded its wall-clock budget with no live runner'),
+      targetUserIds: ['user-1'],
+      metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+    }));
+  });
+
+  it('does not touch a job or notify when the processing claim is lost', async () => {
+    const { service, aiSettings, designService, fileService, notificationService } = makeService();
+    seedPayload();
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    const won = await service.failStuckBulkCreate({
+      id: 'job-1', organizationId: 'org-1', userId: 'user-1',
+      operation: DESIGN_BULK_CREATE_OPERATION, status: 'processing',
+    } as any, 'swept');
+
+    expect(won).toBe(false);
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(designService.getBatchByJobId).not.toHaveBeenCalled();
+    expect(designService.deleteDesign).not.toHaveBeenCalled();
+    expect(fileService.deleteFile).not.toHaveBeenCalled();
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+    expect(designService.deleteBatch).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the persisted batch and job files when the Redis payload is gone', async () => {
+    const { service, aiSettings, designService, fileService, notificationService } = makeService();
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }] as any[],
+    });
+    designService.getDesign.mockResolvedValueOnce({
+      id: 'design-1', previewFileId: 'preview-1',
+    } as any);
+    fileService.getFilesByJobId.mockResolvedValue([{ id: 'file-1' }]);
+
+    const won = await service.failStuckBulkCreate({
+      id: 'job-1', organizationId: 'org-1', userId: 'user-1',
+      operation: DESIGN_BULK_CREATE_OPERATION, status: 'processing',
+    } as any, 'swept with a lost payload');
+
+    expect(won).toBe(true);
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+    );
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'preview-1');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Bulk Create failed',
+      message: expect.stringContaining('swept with a lost payload'),
+      targetUserIds: ['user-1'],
+    }));
   });
 });
 

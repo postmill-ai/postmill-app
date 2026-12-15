@@ -54,6 +54,9 @@ function makeActivity(opts: {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
   };
+  const designBulkCreate = {
+    failStuckBulkCreate: vi.fn(async () => true),
+  };
   const activity = new MediaJobsActivity(
     lifecycle as any,
     aiSettings as any,
@@ -61,9 +64,10 @@ function makeActivity(opts: {
     subscriptionService as any,
     organizationService as any,
     designExport as any,
+    designBulkCreate as any,
     { generateForFile: vi.fn() } as any,
   );
-  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExport };
+  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExport, designBulkCreate };
 }
 
 describe('MediaJobsActivity', () => {
@@ -248,6 +252,51 @@ describe('MediaJobsActivity', () => {
       error: 'Export exceeded its wall-clock budget with no live runner',
     });
     expect(result.failed).toBe(1);
+  });
+
+  it('routes a stuck Bulk Create job through its rollback/notice recovery path', async () => {
+    const job = {
+      id: 'b1',
+      provider: 'design-export',
+      model: null,
+      status: 'processing',
+      operation: 'design-bulk-create',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+    };
+    const { activity, aiSettings, designBulkCreate } = makeActivity({ pending: [job] });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(designBulkCreate.failStuckBulkCreate).toHaveBeenCalledWith(
+      job,
+      'Export exceeded its wall-clock budget with no live runner',
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.processed).toBe(1);
+    expect(result.failed).toBe(1);
+  });
+
+  it('does not count a lost Bulk Create sweep claim as failed', async () => {
+    const job = {
+      id: 'b1',
+      provider: 'design-export',
+      model: null,
+      status: 'processing',
+      operation: 'design-bulk-create',
+      organizationId: 'org-1',
+      updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+    };
+    const { activity, aiSettings, designBulkCreate } = makeActivity({ pending: [job] });
+    designBulkCreate.failStuckBulkCreate.mockResolvedValueOnce(false);
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(designBulkCreate.failStuckBulkCreate).toHaveBeenCalledTimes(1);
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.processed).toBe(1);
+    expect(result.failed).toBe(0);
   });
 
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});

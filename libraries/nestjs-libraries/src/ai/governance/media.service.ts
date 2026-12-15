@@ -750,7 +750,7 @@ export class AiMediaService {
     orgId: string,
     url: string,
     namePrefix: string,
-    options: { internal?: 'design-asset' } = {},
+    options: { internal?: 'design-asset'; source?: string; jobId?: string } = {},
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
@@ -771,7 +771,11 @@ export class AiMediaService {
         fileName,
         undefined,
         bytes.length,
-        { internal: options.internal },
+        {
+          internal: options.internal,
+          ...(options.source ? { source: options.source } : {}),
+          ...(options.jobId ? { jobId: options.jobId } : {}),
+        },
       );
       return { id: saved.id, path: saved.path, name: saved.name };
     } catch (err) {

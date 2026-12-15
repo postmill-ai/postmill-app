@@ -14,6 +14,10 @@ import {
   designExportEventId,
   DesignExportService,
 } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
+import {
+  DESIGN_BULK_CREATE_OPERATION,
+  DesignBulkCreateService,
+} from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
@@ -35,6 +39,7 @@ export class MediaJobsActivity {
     private _subscriptionService: SubscriptionService,
     private _organizationService: OrganizationService,
     private _designExportService: DesignExportService,
+    private _designBulkCreateService: DesignBulkCreateService,
     private _videoThumbnailService: VideoThumbnailService,
     @Optional() private _templateStoreSubmissions?: TemplateStoreSubmissionService,
   ) {}
@@ -248,13 +253,24 @@ export class MediaJobsActivity {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
-          });
+          const error = 'Export exceeded its wall-clock budget with no live runner';
+          let failed = true;
+          if (job.operation === DESIGN_BULK_CREATE_OPERATION) {
+            // A Bulk Create runner that died never reaches its own catch, so
+            // roll back its partial batch and notify the initiator here. A lost
+            // claim means it completed/was failed meanwhile — keep that outcome.
+            failed = await this._designBulkCreateService.failStuckBulkCreate(job, error);
+          } else {
+            await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
+              status: 'failed',
+              error,
+            });
+          }
           result.processed++;
-          result.failed++;
-          this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          if (failed) {
+            result.failed++;
+            this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          }
         } catch (err) {
           this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
         }
