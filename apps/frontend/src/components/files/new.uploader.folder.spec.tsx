@@ -63,6 +63,8 @@ vi.mock('@uppy/core', () => {
 
     clear() {}
 
+    cancelAll() {}
+
     log() {}
 
     info() {}
@@ -212,6 +214,7 @@ beforeEach(() => {
       String((h.fetch as any).mock.calls.at(-1)?.[1]?.body ?? '{}')
     );
     return {
+      ok: true,
       json: async () =>
         savedMedia('media-1', 'a.png', body.folderId ?? null),
     };
