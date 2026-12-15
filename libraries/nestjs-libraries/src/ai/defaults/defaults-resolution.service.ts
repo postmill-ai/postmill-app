@@ -16,6 +16,7 @@ import {
   AI_MEDIA_CATEGORIES,
   AiMediaCategory,
   AiModelCategory,
+  filterModelsByCategory,
 } from './default-categories';
 import { getOrCacheModelListWithSource } from './defaults-cache';
 
@@ -269,27 +270,34 @@ export class DefaultsResolutionService {
     if (!model) {
       return false;
     }
-    const { models, source } = await this._listModels(candidate, category, orgId);
-    if (!models || models.length === 0) {
+    const { models, catalogModels, source } = await this._listModels(candidate, category, orgId);
+    const catalog = catalogModels ?? models;
+    if (!catalog || catalog.length === 0) {
       // Cannot verify against the current catalog; conservatively keep the stored default
       // rather than discarding a user choice due to a transient listModels failure.
       return true;
     }
-    if (source === 'fallback') {
+    if (models?.some((m: { id: string }) => m.id === model)) {
+      return true;
+    }
+    const presentInCatalog = catalog.some((m: { id: string }) => m.id === model);
+    if (source === 'fallback' && !presentInCatalog) {
       // The live catalog could not be fetched, so this is the adapter's static
       // fallback — not evidence the stored model was retired. Never reject a
       // stored default because it is missing from a partial catalog; that is
       // exactly the silent-swap bug this guard prevents (KAN-1514).
-      if (!models.some((m: { id: string }) => m.id === model)) {
-        this._logger.warn(
-          `Stored default model "${model}" for ${candidate.providerId}@${candidate.version} ` +
-            `(org ${orgId}, category ${category}) is absent from the static fallback catalog; ` +
-            `keeping it because the live catalog could not be fetched.`,
-        );
-      }
+      this._logger.warn(
+        `Stored default model "${model}" for ${candidate.providerId}@${candidate.version} ` +
+          `(org ${orgId}, category ${category}) is absent from the static fallback catalog; ` +
+          `keeping it because the live catalog could not be fetched.`,
+      );
       return true;
     }
-    return models.some((m: { id: string }) => m.id === model);
+    // In the AI catalog but not in the requested category (e.g. Whisper is
+    // speech-only) is an explicit rejection even when the list came from the
+    // static fallback: it is present there with text disabled, so keeping it
+    // would dispatch a non-chat model as a text default.
+    return false;
   }
 
   private _staticMediaModels(
@@ -305,7 +313,11 @@ export class DefaultsResolutionService {
     candidate: CandidateProvider,
     category: string,
     orgId: string,
-  ): Promise<{ models: Array<{ id: string }> | undefined; source: ModelListSource }> {
+  ): Promise<{
+    models: Array<{ id: string }> | undefined;
+    catalogModels: Array<{ id: string }> | undefined;
+    source: ModelListSource;
+  }> {
     // Resolve the capability to call listModels. AI providers expose listModels on the AI adapter;
     // media providers expose it on the media adapter. Use the org's actual credentials where
     // available so dynamic provider catalogs can be fetched authentically.
@@ -328,7 +340,8 @@ export class DefaultsResolutionService {
         if (!media?.listModels) {
           // Provider exposes no live catalog: the committed static list IS its
           // catalog, so it is authoritative (not a failed-fetch fallback).
-          return { models: this._staticMediaModels(candidate, category), source: 'live' };
+          const staticModels = this._staticMediaModels(candidate, category);
+          return { models: staticModels, catalogModels: staticModels, source: 'live' };
         }
         const operation = this._categoryToOperation(category);
         const { models: live, source } = await getOrCacheModelListWithSource(
@@ -341,30 +354,40 @@ export class DefaultsResolutionService {
         );
         // A transient empty live catalog should not hide a static fallback.
         if (!live || live.length === 0) {
-          return {
-            models: this._staticMediaModels(candidate, category) || live,
-            source: 'fallback',
-          };
+          const models = this._staticMediaModels(candidate, category) || live;
+          return { models, catalogModels: models, source: 'fallback' };
         }
-        return { models: live, source };
+        return { models: live, catalogModels: live, source };
       }
 
       const ai = capability as Pick<AiCapability, 'listModels'> | undefined;
       if (!ai?.listModels) {
-        return { models: undefined, source: 'fallback' };
+        return { models: undefined, catalogModels: undefined, source: 'fallback' };
       }
-      return getOrCacheModelListWithSource(
+      const { models, source } = await getOrCacheModelListWithSource(
         'ai',
         candidate.providerId,
         candidate.version,
         credentials,
         () => ai.listModels!(credentials),
       );
+      // Category membership is part of existence for AI defaults. Without this,
+      // a stored Whisper (speech-only, kind: 'text') row still "exists" in the
+      // provider catalog and is returned as a text/chat default, which then fails
+      // at the chat-completions endpoint. Keep the raw catalog too so fallback
+      // validation can tell "absent from a partial list" (keep, KAN-1514) apart
+      // from "present but not a text model" (reject).
+      return {
+        models: models ? filterModelsByCategory(models, category) : undefined,
+        catalogModels: models,
+        source,
+      };
     } catch (err) {
       this._logger.warn(
         `listModels failed for ${candidate.providerId}@${candidate.version} category ${category}: ${(err as Error).message}`,
       );
-      return { models: this._staticMediaModels(candidate, category), source: 'fallback' };
+      const models = this._staticMediaModels(candidate, category);
+      return { models, catalogModels: models, source: 'fallback' };
     }
   }
 
