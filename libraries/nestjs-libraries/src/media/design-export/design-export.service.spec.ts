@@ -133,6 +133,7 @@ const makeService = (over: {
       extension: 'jpg',
     })),
   };
+  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
 
   const service = new DesignExportService(
     lifecycle as any,
@@ -143,10 +144,11 @@ const makeService = (over: {
     storageService as any,
     brandsService as any,
     designRenderService as any,
-    designPreviewService as any
+    designPreviewService as any,
+    notificationService as any
   );
 
-  return { service, lifecycle, aiSettings, designService, fileService, assetAdapter, localAdapter, brandsService, storageService, designRenderService, designPreviewService };
+  return { service, lifecycle, aiSettings, designService, fileService, assetAdapter, localAdapter, brandsService, storageService, designRenderService, designPreviewService, notificationService };
 };
 
 const pendingExportJob = {
@@ -318,8 +320,10 @@ describe('DesignExportService.processExport', () => {
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
   });
 
-  it('fails cleanly when the payload TTL expired', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
+  it('fails cleanly when the payload TTL expired and notifies the initiator', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
     redisMock.get.mockResolvedValue(null);
 
     await service.processExport('job-1');
@@ -328,11 +332,25 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: 'Export payload expired — please re-export the design',
     });
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design export failed',
+        message: expect.stringContaining('payload expired'),
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+      })
+    );
   });
 
   it('no-ops when another runner holds the claim', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
-    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1', userId: 'user-1' });
     // Claim SET NX loses (returns null).
     redisMock.set.mockImplementation(async (key: string) =>
       key === 'design-export:claim:job-1' ? null : 'OK'
@@ -341,6 +359,110 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('notifies the initiating member with a personal Files link when the export completes', async () => {
+    const { service, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1', userId: 'user-1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design export ready',
+        message: expect.stringContaining('Hero'),
+        link: '/files',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({
+          mediaJobId: 'job-1',
+          exportOutcome: 'completed',
+          kind: 'design',
+          sourceId: 'd1',
+          fileId: 'artifact-file-1',
+        }),
+      })
+    );
+  });
+
+  it('never fails a completed export when the notification throws', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    notificationService.notify.mockRejectedValueOnce(new Error('notifications offline'));
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1', userId: 'user-1' });
+
+    await expect(service.processExport('job-1')).resolves.toBeUndefined();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' })
+    );
+  });
+
+  it('notifies the initiating member when the export fails after the claim', async () => {
+    const { service, aiSettings, notificationService, fileService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    fileService.saveGeneratedMedia.mockRejectedValue(
+      new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.')
+    );
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1', userId: 'user-1' });
+
+    await service.processExport('job-1');
+
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'failed' })
+    );
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design export failed',
+        message: expect.stringContaining('storage limit'),
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({
+          mediaJobId: 'job-1',
+          exportOutcome: 'failed',
+          kind: 'design',
+          sourceId: 'd1',
+        }),
+      })
+    );
+  });
+
+  it('skips the personal notice rather than broadcasting when no initiator id exists', async () => {
+    const { service, notificationService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
   it('bundles assets + fonts and completes with the artifact path', async () => {

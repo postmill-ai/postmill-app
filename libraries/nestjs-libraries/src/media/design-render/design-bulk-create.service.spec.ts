@@ -169,6 +169,7 @@ const makeService = () => {
       return { id: file.id, path: file.path };
     }),
   };
+  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
   const designExport = new DesignExportService(
     lifecycle as any,
     aiSettings as any,
@@ -179,8 +180,8 @@ const makeService = () => {
     { getCustomFonts: vi.fn(async () => []) } as any,
     renderService as any,
     { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) } as any,
+    notificationService as any,
   );
-  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
   const service = new DesignBulkCreateService(
     renderService as any, lifecycle as any, aiSettings as any, designService as any,
     designerDocService as any, fileService as any, storageService as any, aiMediaService as any,

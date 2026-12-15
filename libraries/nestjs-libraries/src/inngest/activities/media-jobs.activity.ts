@@ -18,6 +18,7 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
+import { DESIGN_BULK_CREATE_OPERATION } from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -248,13 +249,25 @@ export class MediaJobsActivity {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
         try {
+          const error = 'Export exceeded its wall-clock budget with no live runner';
           await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
             status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
+            error,
           });
           result.processed++;
           result.failed++;
           this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          if (job.operation !== DESIGN_BULK_CREATE_OPERATION) {
+            await this._designExportService.notifyExportFailed?.(
+              {
+                id: job.id,
+                organizationId: job.organizationId,
+                userId: job.userId,
+                operation: job.operation,
+              },
+              error
+            );
+          }
         } catch (err) {
           this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
         }
