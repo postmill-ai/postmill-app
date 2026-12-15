@@ -85,6 +85,31 @@ beforeEach(() => {
 });
 
 describe('MainBillingComponent cancellation actions', () => {
+  it('hides cancel, reactivate and portal for a manual (admin-granted) subscription', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(new Date('2031-01-01'), { provider: 'manual' })}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reactivate subscription' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('keeps cancel and portal for a Stripe subscription', () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeTruthy();
+    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+  });
+
   it('cancels through the explicit endpoint with optional feedback', async () => {
     mockOpenFeedback.mockResolvedValue({ reason: 'not_using', feedback: 'short' });
     mockFetch.mockResolvedValue(capabilitiesResponse('2031-01-01T00:00:00Z'));
@@ -241,9 +266,9 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(screen.queryByText('Managed by your administrator')).toBeNull();
   });
 
-  it('shows only the store note for a manual grant on a store-billed deployment', () => {
+  it('shows the admin note instead of the store note and link for a manual grant on a native deployment', () => {
     mockBillingConfig.mockReturnValue({
-      data: { org: { checkoutMode: 'native', capabilities: {
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: {
         periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
       } } },
     });
@@ -253,10 +278,26 @@ describe('MainBillingComponent cancellation actions', () => {
       />
     );
 
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
     expect(
-      screen.getByText('Your subscription is managed through the app store on your phone.')
-    ).toBeTruthy();
-    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a lifetime row on a native deployment', () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: {
+        periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+      } } },
+    });
+    render(<MainBillingComponent sub={subscription(undefined, { isLifetime: true })} />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
   });
 });
 
