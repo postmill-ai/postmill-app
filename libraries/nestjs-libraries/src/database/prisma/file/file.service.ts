@@ -55,7 +55,7 @@ const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
  * failure (outage, auth, unknown 404 such as a missing bucket) is NOT absence
  * and must stay retryable.
  */
-function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+export function isStorageObjectAlreadyAbsent(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as {
     code?: unknown;

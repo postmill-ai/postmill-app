@@ -33,6 +33,8 @@ export interface StorageCapability extends StorageUploadProvider {
 
 Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully.
 
+Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully. Artifact cleanup that hard-deletes `File` rows (Template Store render/archive cleanup) uses the same predicate — a missing bucket, route 404, outage, or unknown error is not absence, so the row stays and cleanup is retried.
+
 ## Fast path: `makeS3StorageModule`
 
 `libraries/providers/kernel/src/domains/storage-helpers.ts` exports `S3StorageBase` (full `StorageCapability` over `@aws-sdk/client-s3`: mime-sniffed uploads, `HeadBucket` test, paginated list/usage) and the module factory:

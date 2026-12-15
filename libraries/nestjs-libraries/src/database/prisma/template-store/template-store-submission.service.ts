@@ -15,7 +15,7 @@ import { TemplateStoreRepository } from './template-store.repository';
 import { TemplateStoreService } from './template-store.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { FileService, isStorageObjectAlreadyAbsent } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { DesignExportService } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
 import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
@@ -145,10 +145,6 @@ const metadataOf = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
-const storageMissing = (error: any) =>
-  ['ENOENT', 'NoSuchKey', 'NotFound'].includes(error?.code) ||
-  error?.statusCode === 404 || error?.status === 404 ||
-  /not found|does not exist|no such key|ENOENT/i.test(String(error?.message || ''));
 const pairingRepairRequired = (error: unknown) => {
   if (!(error instanceof BadRequestException)) return false;
   const response = error.getResponse();
@@ -857,7 +853,7 @@ export class TemplateStoreSubmissionService {
         return { ...candidate, bytes, file };
       } catch (error) {
         if (error instanceof BadRequestException) throw error;
-        if (!(error instanceof NotFoundException) && !storageMissing(error)) throw error;
+        if (!(error instanceof NotFoundException) && !isStorageObjectAlreadyAbsent(error)) throw error;
       }
     }
     throw new NotFoundException('Submission render bytes are unavailable in current and recorded storage');
@@ -887,7 +883,7 @@ export class TemplateStoreSubmissionService {
       try {
         await candidate.adapter.removeFile(candidate.path);
       } catch (error) {
-        if (!storageMissing(error)) throw error;
+        if (!isStorageObjectAlreadyAbsent(error)) throw error;
       }
     }
   }
@@ -1059,7 +1055,7 @@ export class TemplateStoreSubmissionService {
         try {
           await adapter.removeFile(submission.archivePath);
         } catch (error) {
-          if (!storageMissing(error)) throw error;
+          if (!isStorageObjectAlreadyAbsent(error)) throw error;
         }
       }
       const retained = submission.renders as unknown as RenderArtifact[];
