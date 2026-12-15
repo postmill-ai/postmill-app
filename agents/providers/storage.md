@@ -31,6 +31,8 @@ export interface StorageCapability extends StorageUploadProvider {
 
 `uploadSimple` accepts a data URL or a remote URL. Every adapter must read a remote body through `readRemoteUploadBody` (`kernel/src/domains/storage-helpers.ts`), not `response.arrayBuffer()`: it enforces a running 20 MB cap (`DEFAULT_REMOTE_UPLOAD_MAX_BYTES`), aborting before the whole oversized body is allocated. Exceeding the cap throws `UploadValidationError`, the same error an unsupported type raises.
 
+Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully.
+
 ## Fast path: `makeS3StorageModule`
 
 `libraries/providers/kernel/src/domains/storage-helpers.ts` exports `S3StorageBase` (full `StorageCapability` over `@aws-sdk/client-s3`: mime-sniffed uploads, `HeadBucket` test, paginated list/usage) and the module factory:
