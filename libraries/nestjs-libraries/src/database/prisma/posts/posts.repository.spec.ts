@@ -1364,7 +1364,7 @@ describe('getRecurringPublishedPosts', () => {
       where: {
         organizationId: 'org-1',
         state: 'PUBLISHED',
-        intervalInDays: { not: null },
+        intervalInDays: { gt: 0 },
         deletedAt: null,
         parentPostId: null,
       },
