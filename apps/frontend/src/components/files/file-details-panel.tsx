@@ -178,7 +178,12 @@ export const FileDetailsPanel: FC<{
         body: JSON.stringify({ name: name.trim() }),
       });
       if (!res.ok) {
-        await reportMutationError(res, t('failed_to_rename_file', 'Failed to rename file'));
+        // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429)
+        // with the raw Response instead of throwing. A 429 already gets the
+        // shared localized rate-limit notice.
+        if (res.status !== 429) {
+          await reportMutationError(res, t('failed_to_rename_file', 'Failed to rename file'));
+        }
         return;
       }
     } catch {
