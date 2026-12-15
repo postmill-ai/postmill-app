@@ -221,6 +221,12 @@ super-admin branch to the billing path.
   row with `provider = 'manual'` (admin grants, lifetime codes) as a first purchase and starts a
   fresh vendor checkout; only a row billed by the resolved provider takes the in-place `changePlan`
   path, and that path requires an existing customer ref (it never mints one).
+- **A scheduled cancellation freezes add-ons.** While `Subscription.cancelAt` is set the UI hides
+  the add-on section and `POST /billing/addons` refuses with **409** — changing an add-on resumes
+  the vendor item (Stripe `upsertAddon` sends `cancel_at_period_end: false`) and would bill past the
+  date the customer asked to stop. Resuming the subscription restores add-on changes. Stripe
+  `upsertAddon` also refuses when the vendor base is cancelling (`cancel_at_period_end`/`cancel_at`),
+  because `cancelAt` can lag a portal cancel.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
