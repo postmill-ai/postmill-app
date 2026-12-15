@@ -29,6 +29,7 @@ export const FileUploader: FC<{
     folderId,
     folderName,
     folderHref,
+    cancelOnUnmount: false,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async () => {
       onUploadComplete();

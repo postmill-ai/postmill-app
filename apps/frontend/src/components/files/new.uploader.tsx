@@ -209,6 +209,13 @@ export function useUppyUploader(props: {
    * dialog is gone. Defaults to true.
    */
   active?: boolean;
+  /**
+   * Cancel an in-flight upload when the host unmounts. Composer uploads are
+   * bound to a thread item and must not settle after it is gone (default);
+   * Files/picker uploads stay alive so a late completion can record where the
+   * saved rows landed.
+   */
+  cancelOnUnmount?: boolean;
   preserveFilesOnError?: boolean;
   validateBeforeAdd?: boolean;
 }) {
@@ -221,6 +228,7 @@ export function useUppyUploader(props: {
     folderName,
     folderHref,
     active = true,
+    cancelOnUnmount = true,
     onStart,
     onEnd,
     preserveFilesOnError = false,
@@ -248,6 +256,7 @@ export function useUppyUploader(props: {
   // needs its own durable notice.
   const hostMountedRef = useRef(true);
   const activeRef = useRef(active);
+  const cancelOnUnmountRef = useRef(cancelOnUnmount);
   // Destination snapshot per queued file: the folder is add-time metadata, so
   // it must not drift when the user navigates while the upload is in flight.
   const fileDestinationsRef = useRef(
@@ -275,6 +284,7 @@ export function useUppyUploader(props: {
   folderNameRef.current = folderName ?? null;
   folderHrefRef.current = folderHref ?? null;
   activeRef.current = active;
+  cancelOnUnmountRef.current = cancelOnUnmount;
   callbacksRef.current = {
     onUploadSuccess,
     onFileUploadSuccess,
@@ -304,7 +314,9 @@ export function useUppyUploader(props: {
     disposedRef.current = false;
     return () => {
       disposedRef.current = true;
-      uppyRef.current?.cancelAll();
+      if (cancelOnUnmountRef.current) {
+        uppyRef.current?.cancelAll();
+      }
       setLockedRef.current(false);
     };
   }, []);

@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   folderName: null as string | null,
   folderHref: null as string | null,
   toasts: [] as any[][],
+  cancelCalls: 0,
 }));
 
 vi.mock('@uppy/core', () => {
@@ -74,6 +75,7 @@ vi.mock('@uppy/core', () => {
     }
 
     cancelAll() {
+      h.cancelCalls += 1;
       this.files = {};
     }
   }
@@ -136,7 +138,7 @@ const response = (body: unknown) => ({
   json: async () => body,
 });
 
-const rendered = (active = true) => {
+const rendered = (active = true, cancelOnUnmount?: boolean) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const hook = renderHook(
@@ -151,6 +153,7 @@ const rendered = (active = true) => {
         folderName: h.folderName,
         folderHref: h.folderHref,
         active: isActive,
+        ...(cancelOnUnmount === undefined ? {} : { cancelOnUnmount }),
       }),
     { initialProps: { active } }
   );
@@ -233,6 +236,7 @@ beforeEach(() => {
   h.folderName = null;
   h.folderHref = null;
   h.toasts = [];
+  h.cancelCalls = 0;
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') return Promise.resolve(response(limits));
     if (url === '/files/save-media') {
@@ -330,12 +334,15 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets / Logos';
     h.folderHref = '/files/Brand%20assets/Logos';
-    const { uppy, onUploadSuccess, unmount } = rendered();
+    const { uppy, onUploadSuccess, unmount } = rendered(true, false);
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
     unmount();
 
+    // Files-page uploads keep running so their completion can record where
+    // the rows landed instead of aborting the request.
+    expect(h.cancelCalls).toBe(0);
     await act(async () => {
       await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
     });
@@ -353,7 +360,7 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
   });
 
   it('names All Files when the saved row landed at the root', async () => {
-    const { uppy, unmount } = rendered();
+    const { uppy, unmount } = rendered(true, false);
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
@@ -379,7 +386,7 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets';
     h.folderHref = '/files/Brand%20assets';
-    const { uppy, onUploadSuccess, onFileUploadSuccess, unmount } = rendered();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, unmount } = rendered(true, false);
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
@@ -403,8 +410,83 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     ]);
   });
 
+  it('reports refused save-media rows in the late destination notice', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return Promise.resolve(response(limits));
+      if (url === '/files/save-media') {
+        const body = JSON.parse(init?.body ?? '{}');
+        if (body.name === 'bad.png') {
+          return Promise.resolve({ ok: false, json: async () => ({ message: 'Quota exceeded' }) });
+        }
+        return Promise.resolve(
+          response({
+            id: `media-${body.name}`,
+            name: body.name,
+            path: `/uploads/${body.name}`,
+            folderId: h.folderId,
+          })
+        );
+      }
+      return Promise.resolve(response({}));
+    });
+    const { uppy, unmount } = rendered(true, false);
+    await act(async () => {});
+
+    const goodId = queue(uppy, 'good.png');
+    const badId = queue(uppy, 'bad.png');
+    unmount();
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [
+          {
+            id: goodId,
+            meta: { addedOrder: '0' },
+            response: { body: { Location: 'https://cdn.test/good.png' } },
+          },
+          {
+            id: badId,
+            meta: { addedOrder: '1' },
+            response: { body: { Location: 'https://cdn.test/bad.png' } },
+          },
+        ],
+        failed: [],
+        transloadit: [
+          {
+            results: {
+              optimized: [
+                {
+                  url: 'https://cdn.test/good.png',
+                  name: 'good.png',
+                  user_meta: { addedOrder: '0' },
+                },
+                {
+                  url: 'https://cdn.test/bad.png',
+                  name: 'bad.png',
+                  user_meta: { addedOrder: '1' },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+
+    expect(h.toasts).toContainEqual([
+      'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”. Unsaved files: 1 (bad.png).',
+      'warning',
+      '/files/Brand%20assets/Logos',
+      'Open folder',
+      true,
+    ]);
+  });
+
   it('stays quiet when every save was refused (no saved row id)', async () => {
-    const { uppy, onUploadSuccess, unmount } = rendered();
+    const { uppy, onUploadSuccess, unmount } = rendered(true, false);
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
