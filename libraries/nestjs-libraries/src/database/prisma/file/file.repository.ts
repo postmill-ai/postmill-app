@@ -437,15 +437,26 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, live or trashed. Cleanup of an
-   * untracked object must not delete bytes another row still points at, and
-   * trashed rows count: restoring one must still find its object.
+   * Any row referencing this storage path via either its primary object path or
+   * its thumbnail, live or trashed. Cleanup of an untracked save-media export
+   * must treat a trashed row as still owning the bytes: restoring it later must
+   * not point at an object we just removed. Unlike getFileByPath this
+   * intentionally has no deletedAt filter.
    */
-  findAnyByPath(org: string, filePath: string) {
+  findAnyByPath(org: string, filePath: string | string[]) {
+    const filePaths = (Array.isArray(filePath) ? filePath : [filePath]).filter(
+      Boolean,
+    );
+    if (!filePaths.length) {
+      return Promise.resolve(null);
+    }
     return this._file.model.file.findFirst({
       where: {
         organizationId: org,
-        path: filePath,
+        OR: [
+          { path: { in: filePaths } },
+          { thumbnail: { in: filePaths } },
+        ],
       },
       select: { id: true },
     });

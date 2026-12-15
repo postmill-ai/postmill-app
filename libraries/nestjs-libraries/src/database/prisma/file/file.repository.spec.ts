@@ -100,19 +100,54 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   });
 });
 
-describe('FileRepository — findAnyByPath', () => {
-  it('scopes by org and includes trashed rows when checking path ownership', async () => {
+describe('FileRepository — untracked export lookup', () => {
+  it('finds a row for a path even when it is trashed', async () => {
     const { repo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValue({ id: 'file-trashed' });
+    model.file.findFirst.mockResolvedValue({ id: 'trashed-1' });
 
-    await expect(
-      repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
-    ).resolves.toEqual({ id: 'file-trashed' });
-
+    await expect(repo.findAnyByPath('org-1', '/uploads/clip.mp4')).resolves.toEqual({
+      id: 'trashed-1',
+    });
+    // No deletedAt filter: a trashed row still owns the bytes a restore needs.
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
-        path: 'https://cdn.example.com/uploads/x.png',
+        OR: [
+          { path: { in: ['/uploads/clip.mp4'] } },
+          { thumbnail: { in: ['/uploads/clip.mp4'] } },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('checks every candidate against both path and thumbnail references', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'thumb-1' });
+
+    await expect(
+      repo.findAnyByPath('org-1', [
+        '/uploads/thumb.png?download=1',
+        '/uploads/thumb.png',
+      ]),
+    ).resolves.toEqual({ id: 'thumb-1' });
+    // File.thumbnail can own the same storage object as File.path (for example
+    // a video/design preview), and trashed rows keep their thumbnail reference.
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        OR: [
+          {
+            path: {
+              in: ['/uploads/thumb.png?download=1', '/uploads/thumb.png'],
+            },
+          },
+          {
+            thumbnail: {
+              in: ['/uploads/thumb.png?download=1', '/uploads/thumb.png'],
+            },
+          },
+        ],
       },
       select: { id: true },
     });

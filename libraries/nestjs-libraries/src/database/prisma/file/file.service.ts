@@ -21,6 +21,98 @@ export interface ImportFromPathResult {
   fileSize: number;
 }
 
+const UNSAFE_STORAGE_PATH_SEGMENT = /[\u0000-\u001f\u007f\\?#]/;
+
+function normalizeStoragePathSegments(
+  pathname: string,
+  allowTrailingSlash = false,
+): string | null {
+  const segments = pathname.split('/');
+  const normalized: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segments[i]);
+    } catch {
+      return null;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      UNSAFE_STORAGE_PATH_SEGMENT.test(decoded)
+    ) {
+      return null;
+    }
+    if (
+      decoded === '' &&
+      i > 0 &&
+      !(allowTrailingSlash && i === segments.length - 1)
+    ) {
+      return null;
+    }
+    normalized.push(decoded);
+  }
+  return normalized.join('/');
+}
+
+interface NormalizedStoragePath {
+  canonical: string;
+  deletePath: string;
+  lookupPaths: string[];
+}
+
+/**
+ * Canonicalize a storage object reference so the lookup guard and the deletion
+ * target describe the same object the local/S3 adapters resolve. Adapters strip
+ * query/fragment and decode path segments, so a raw string comparison can miss
+ * a live File row (or its thumbnail) and delete referenced media.
+ *
+ * Returns null for ambiguous/malformed references instead of guessing. Keep
+ * the raw, query-stripped, decoded and re-encoded forms as lookup candidates so
+ * legacy File rows stored in any of those shapes remain protected.
+ */
+function normalizeStoragePath(
+  value: string,
+  allowTrailingSlash = false,
+): NormalizedStoragePath | null {
+  if (!value) return null;
+  const isUrl = /^https?:\/\//i.test(value);
+  let origin = '';
+  let pathname: string;
+  if (isUrl) {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return null;
+    }
+    origin = url.origin;
+    pathname = url.pathname;
+  } else {
+    if (!value.startsWith('/')) return null;
+    pathname = value.split(/[?#]/, 1)[0];
+  }
+
+  const decodedPath = normalizeStoragePathSegments(pathname, allowTrailingSlash);
+  if (decodedPath === null || decodedPath === '' || decodedPath === '/') {
+    return null;
+  }
+
+  const canonical = isUrl ? `${origin}${decodedPath}` : decodedPath;
+  const deletePath = value.split(/[?#]/, 1)[0];
+  const encodedPath = decodedPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  const encodedCanonical = isUrl ? `${origin}${encodedPath}` : encodedPath;
+  const lookupPaths = Array.from(
+    new Set([value, value.trim(), deletePath, canonical, encodedCanonical]),
+  ).filter(Boolean);
+
+  return { canonical, deletePath, lookupPaths };
+}
+
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
 // as raw SVG, and SVG is an active document (it can carry <script>/onload/xlink
 // payloads) served from our own origin — importing it verbatim would be stored
@@ -984,43 +1076,55 @@ export class FileService {
   }
 
   /**
-   * Remove an exported object whose save was refused, so a definitive refusal
-   * never leaves untracked bytes consuming org or provider quota. Only paths
-   * that belong to the org's storage are eligible, and an object any File row
-   * still references (live or trashed) is kept.
+   * Best-effort cleanup for a storage object left behind by a refused
+   * /files/save-media save. Transloadit has already written the export before
+   * the route runs, so a refusal (quota, ownership, DB) would otherwise leave
+   * paid bytes consuming quota with no File row and no way to remove them.
    *
-   * Never throws: the caller must surface the original refusal, so a cleanup
-   * failure is a logged warning only.
+   * Only org-owned public paths are considered, and nothing is removed when any
+   * File row — live or trashed — still references the path or its thumbnail.
+   * Query/fragment and canonical path variants are normalized for both the
+   * lookup and the deletion; ambiguous variants are rejected. Returns true when
+   * an object was removed. The caller keeps the original refusal authoritative;
+   * storage errors propagate so the caller can log them.
    */
   async discardUntrackedStorageObject(
-    orgId: string,
+    org: string,
     filePath: string,
     folderId?: string | null,
   ): Promise<boolean> {
-    try {
-      const prefixes =
-        await this._storageService.getOrgStoragePublicPrefixes(orgId);
-      if (!prefixes.some((prefix) => filePath.startsWith(prefix))) {
-        return false;
-      }
-
-      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
-      if (tracked) {
-        return false;
-      }
-
-      const adapter = await this._storageService.resolveAdapterForFolder(
-        folderId,
-        orgId
-      );
-      await adapter.removeFile(filePath);
-      return true;
-    } catch (err) {
-      this._logger.warn(
-        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
-      );
+    const normalized = normalizeStoragePath(filePath);
+    if (!normalized) {
       return false;
     }
+
+    const prefixes = await this._storageService.getOrgStoragePublicPrefixes(org);
+    const isOrgOwned = prefixes.some((prefix) => {
+      const normalizedPrefix = normalizeStoragePath(prefix, true);
+      return (
+        normalizedPrefix !== null &&
+        normalized.canonical.startsWith(normalizedPrefix.canonical) &&
+        normalized.canonical.length > normalizedPrefix.canonical.length
+      );
+    });
+    if (!isOrgOwned) {
+      return false;
+    }
+
+    const tracked = await this._fileRepository.findAnyByPath(
+      org,
+      normalized.lookupPaths,
+    );
+    if (tracked) {
+      return false;
+    }
+
+    const adapter = await this._storageService.resolveAdapterForFolder(
+      folderId,
+      org,
+    );
+    await adapter.removeFile(normalized.deletePath);
+    return true;
   }
 
   // ── Import from URL ──────────────────────────────────────────

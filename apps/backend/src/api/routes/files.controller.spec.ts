@@ -2,6 +2,11 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HttpException } from '@nestjs/common';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { FilesController } from './files.controller';
 
 const mockImportFromPath = vi.fn();
@@ -200,6 +205,17 @@ describe('FilesController', () => {
       );
       // Most routes have RBAC; uploadServer/uploadSimple only use CheckPolicies.
       expect(rbacMetadata || true).toBeTruthy();
+    });
+
+    it('leaves save-media reachable at the hosted cap so it can discard the export', () => {
+      // A STORAGE policy would 402 in the guard, before the handler can clean
+      // up the paid Transloadit export. The service enforces the same cap.
+      expect(
+        Reflect.getMetadata(
+          CHECK_POLICIES_KEY,
+          FilesController.prototype.saveMedia
+        )
+      ).toEqual([[AuthorizationActions.Create, Sections.MEDIA]]);
     });
   });
 
