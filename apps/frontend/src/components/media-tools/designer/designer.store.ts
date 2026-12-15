@@ -56,6 +56,7 @@ import {
 import {
   hasFrozenOutputMutation,
   isOutputFrozen,
+  structurallyEqual,
   withOutputFrozen,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import {
@@ -2415,6 +2416,28 @@ export const createDesignerStore = (
         const { doc, history, historyLabels, historyIndex, savedHistoryIndex, isDirty } = get();
         // Documents are immutable snapshots: every store edit replaces the
         // affected doc/output/element objects, so unchanged branches are shared.
+        //
+        // A continuous control can end a gesture back at the value the cursor
+        // already holds — a stop dragged away and released at its original
+        // offset, or the already-active gradient type clicked again. The write
+        // itself is accepted (it is a real document object with identical
+        // values), but the snapshot matches `history[historyIndex]`, so pushing
+        // it would leave an Undo that changes nothing. Shared branches keep this
+        // comparison proportional to what the gesture replaced, not to the
+        // document, and it never serializes (history stays reference-based).
+        //
+        // Adopt the live doc as the cursor snapshot in place instead of
+        // returning silently: `doc === history[historyIndex]` is the invariant
+        // `markSaved` and the remove-format Undo rely on, and the values are
+        // already identical. This keeps the history ARRAY identity (paid async
+        // result guards depend on it) and adds no entry.
+        if (structurallyEqual(history[historyIndex], doc)) {
+          if (history[historyIndex] !== doc) {
+            history[historyIndex] = doc;
+            set({ history });
+          }
+          return;
+        }
         const newHistory = history.slice(0, historyIndex + 1);
         const newLabels = historyLabels.slice(0, historyIndex + 1);
         newHistory.push(doc);
