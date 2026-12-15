@@ -37,9 +37,12 @@ const customFields = [
 
 const submitCredentials = async (integrationId?: string) => {
   const gotoUrl = vi.fn();
-  mockFetch.mockResolvedValue({
-    ok: true,
-    json: () => Promise.resolve({ url: 'state-token' }),
+  mockFetch.mockImplementation(async (url: string) => {
+    if (url.endsWith('/credentials')) {
+      return { ok: true, json: () => Promise.resolve({ ok: true }) };
+    }
+
+    return { ok: true, json: () => Promise.resolve({ url: 'state-token' }) };
   });
 
   render(
@@ -59,31 +62,72 @@ const submitCredentials = async (integrationId?: string) => {
   return gotoUrl;
 };
 
+const expectCredentialsInBody = () => {
+  expect(mockFetch).toHaveBeenLastCalledWith(
+    '/integrations/social/bluesky/credentials',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        state: 'state-token',
+        credentials: { service: 'https://bsky.social' },
+      }),
+    })
+  );
+};
+
 describe('CustomVariables', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('threads the integration ID through both reconnect requests', async () => {
+  it('keeps credentials out of the callback URL and threads the integration ID through a reconnect', async () => {
     const gotoUrl = await submitCredentials('channel 1');
-    const code = btoa(JSON.stringify({ service: 'https://bsky.social' }));
 
     expect(mockFetch).toHaveBeenCalledWith(
       '/integrations/social/bluesky?refresh=channel%201'
     );
+    expectCredentialsInBody();
     expect(gotoUrl).toHaveBeenCalledWith(
-      `/integrations/social/bluesky?state=state-token&code=${code}&refresh=channel%201`
+      '/integrations/social/bluesky?state=state-token&code=state-token&refresh=channel%201'
     );
     expect(mockCloseAll).toHaveBeenCalled();
   });
 
-  it('keeps the ordinary custom-credential connect URLs unchanged', async () => {
+  it('keeps the ordinary custom-credential connect URL unchanged', async () => {
     const gotoUrl = await submitCredentials();
-    const code = btoa(JSON.stringify({ service: 'https://bsky.social' }));
 
     expect(mockFetch).toHaveBeenCalledWith('/integrations/social/bluesky');
+    expectCredentialsInBody();
     expect(gotoUrl).toHaveBeenCalledWith(
-      `/integrations/social/bluesky?state=state-token&code=${code}`
+      '/integrations/social/bluesky?state=state-token&code=state-token'
     );
+    expect(mockCloseAll).toHaveBeenCalled();
+  });
+
+  it('does not navigate when the credential payload is rejected', async () => {
+    const gotoUrl = vi.fn();
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/credentials')) {
+        return { ok: false, json: () => Promise.resolve({}) };
+      }
+
+      return { ok: true, json: () => Promise.resolve({ url: 'state-token' }) };
+    });
+
+    render(
+      <CustomVariables
+        identifier="bluesky"
+        variables={customFields}
+        gotoUrl={gotoUrl}
+      />
+    );
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'https://bsky.social' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => expect(mockShow).toHaveBeenCalled());
+    expect(gotoUrl).not.toHaveBeenCalled();
+    expect(mockCloseAll).not.toHaveBeenCalled();
   });
 });
