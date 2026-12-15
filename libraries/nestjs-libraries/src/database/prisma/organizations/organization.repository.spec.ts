@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 
 const mockExecuteRaw = vi.fn();
+const mockTxQueryRaw = vi.fn();
 const mockOrganization = {
   organization: {
     update: vi.fn(),
@@ -9,11 +10,13 @@ const mockOrganization = {
     findFirst: vi.fn(),
     findUnique: vi.fn(),
     create: vi.fn(),
+    count: vi.fn(),
     $transaction: vi.fn((callback) => callback({
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
       $executeRaw: mockExecuteRaw,
+      $queryRaw: mockTxQueryRaw,
     })),
   },
 };
@@ -54,6 +57,8 @@ describe('OrganizationRepository', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     userModel.findFirst.mockReset();
+    orgModel.count.mockReset();
+    mockTxQueryRaw.mockReset();
     repository = new OrganizationRepository(
       mockPrismaRepository(mockOrganization) as any,
       mockPrismaRepository(mockUserOrg) as any,
@@ -218,6 +223,56 @@ describe('OrganizationRepository', () => {
       const query = userOrgModel.findFirst.mock.calls[0][0];
       expect(query.where).toEqual({ organizationId: 'org-1', userId: 'user-2', disabled: false });
       expect(query.select.user.select).not.toHaveProperty('email');
+    });
+  });
+
+  describe('createOrgAndUser bootstrap guard', () => {
+    const body = {
+      company: 'Acme',
+      email: 'new@example.com',
+      password: 'secret123',
+      provider: 'LOCAL' as const,
+    };
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-owner', key: 'owner' });
+      orgModel.create.mockResolvedValue({ id: 'org-1', users: [] });
+    });
+
+    it('creates directly without opening the guarded transaction when not enforcing', async () => {
+      await repository.createOrgAndUser(body, false, 'ip', 'ua');
+
+      expect(orgModel.$transaction).not.toHaveBeenCalled();
+      expect(mockTxQueryRaw).not.toHaveBeenCalled();
+      expect(orgModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ name: 'Acme' }),
+        })
+      );
+    });
+
+    it('locks and creates when no organization exists yet', async () => {
+      orgModel.count.mockResolvedValue(0);
+
+      await repository.createOrgAndUser(body, false, 'ip', 'ua', {
+        enforceBootstrapLimit: true,
+      });
+
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(orgModel.count).toHaveBeenCalledTimes(1);
+      expect(orgModel.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses when a concurrent bootstrap already created a tenant', async () => {
+      orgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.createOrgAndUser(body, false, 'ip', 'ua', {
+          enforceBootstrapLimit: true,
+        })
+      ).rejects.toThrow('Registration is disabled');
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(orgModel.create).not.toHaveBeenCalled();
     });
   });
 
