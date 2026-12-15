@@ -4,6 +4,8 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 import { getVpnDispatcher, runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { IntegrationTriggerTool } from '../integration.trigger.tool';
 import { executeTool, makeOrganization, makeUser } from './tool-test.harness';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 // Neutralize the 10s refresh-wait sleep so the bounded-retry test is instant.
 vi.mock('@postmill-ai/helpers/utils/timer', () => ({
@@ -428,4 +430,96 @@ describe('IntegrationTriggerTool (9.3)', () => {
     );
     expect(result.output).toEqual([]);
   });
+});
+
+describe('IntegrationTriggerTool channel egress', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-test-1',
+    providerConfigId: 'cfg-1',
+    providerIdentifier: 'x',
+    internalId: 'internal-1',
+    token: 'token-1',
+  } as any;
+  const dispatcher = { id: 'vpn-dispatcher-1' };
+
+  const build = (vpn: boolean) => {
+    const providerSeen: unknown[] = [];
+    const refreshSeen: unknown[] = [];
+    let shouldRefresh = true;
+    const provider = {
+      identifier: 'x',
+      refreshWait: false,
+      search: vi.fn(async () => {
+        providerSeen.push(getVpnDispatcher());
+        if (shouldRefresh) {
+          shouldRefresh = false;
+          throw new RefreshToken();
+        }
+        return { ok: true };
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({
+        x: [{ methodName: 'search', dataSchema: [] }],
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    };
+    const refresh = vi.fn(async () => {
+      refreshSeen.push(getVpnDispatcher());
+      return { accessToken: 'fresh-token' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue(
+          vpn
+            ? {
+                identifier: 'custom-proxy',
+                regionId: 'region-1',
+                vpnVersion: 'v1',
+              }
+            : null
+        ),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(dispatcher) } as any
+    );
+    const tool = new IntegrationTriggerTool(
+      integrationManager as any,
+      integrationService as any,
+      { refresh } as any,
+      egress
+    );
+
+    return { tool, providerSeen, refreshSeen };
+  };
+
+  it.each([true, false])(
+    'runs the agent provider tool and token refresh with VPN=%s',
+    async (vpn) => {
+      const { tool, providerSeen, refreshSeen } = build(vpn);
+
+      const result = await executeTool(tool, {
+        inputData: baseInput,
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      });
+
+      expect(result).toEqual({ output: { ok: true } });
+      const expected = vpn ? dispatcher : undefined;
+      expect(providerSeen).toEqual([expected, expected]);
+      expect(refreshSeen).toEqual([expected]);
+      expect(getVpnDispatcher()).toBeUndefined();
+    }
+  );
 });

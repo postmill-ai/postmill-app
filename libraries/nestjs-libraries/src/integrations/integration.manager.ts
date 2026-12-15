@@ -864,8 +864,8 @@ export class IntegrationManager {
       );
     } catch (err) {
       if (err instanceof RefreshTokenError) {
-        const refreshed = await this._refreshIntegrationService.refresh(
-          getIntegration
+        const refreshed = await runWithVpnDispatcher(vpnDispatcher, () =>
+          this._refreshIntegrationService.refresh(getIntegration)
         );
         if (!refreshed || !refreshed.accessToken) {
           // The credential is dead and could not be refreshed — callers need an
