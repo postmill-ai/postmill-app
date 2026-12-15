@@ -9,6 +9,7 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 
 // Segment transforms are the expensive part of video-to-video; cap the span so
 // a "regenerate this bit" request cannot turn into a full-length render.
@@ -166,7 +167,11 @@ export class VideoSegmentTransformService {
     }
 
     const res = await safeFetch(videoUrl);
-    if (!res.ok) throw new Error(`Video download failed (${res.status}): ${videoUrl}`);
+    if (!res.ok) {
+      throw new Error(
+        `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
+      );
+    }
     const contentLength = Number(res.headers.get('content-length') || 0);
     if (contentLength > MAX_SOURCE_BYTES) throw new Error('Source video exceeds the size limit');
     const buffer = await readResponseCapped(res, MAX_SOURCE_BYTES, 'Source video exceeds the size limit');
