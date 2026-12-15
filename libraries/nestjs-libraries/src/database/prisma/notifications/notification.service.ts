@@ -560,16 +560,22 @@ export class NotificationService {
       .map((member) => member.user.id);
     if (ownerIds.length === 0) return;
 
-    await this.notify({
-      orgId,
-      category: 'media',
-      title: 'Media provider quota reached',
-      message: `${provider} reported that its quota or billing limit was reached. Review the provider plan or credentials in AI media settings before retrying.`,
-      link: '/settings/content/ai-media',
-      metadata: { provider, reason: 'quota' },
-      targetUserIds: ownerIds,
-      channels: { email: true, push: false, inApp: true, comms: false },
-    });
+    const message = `${provider} reported that its quota or billing limit was reached. Review the provider plan or credentials in AI media settings before retrying.`;
+    // Each owner gets their own row so the notice stays owner-only and each
+    // owner's read/delete state is independent.
+    for (const ownerId of ownerIds) {
+      await this.notify({
+        orgId,
+        category: 'media',
+        title: 'Media provider quota reached',
+        message,
+        link: '/settings/content/ai-media',
+        metadata: { provider, reason: 'quota' },
+        targetUserIds: [ownerId],
+        inAppTargetUserId: ownerId,
+        channels: { email: true, push: false, inApp: true, comms: false },
+      });
+    }
   }
 
   /**
