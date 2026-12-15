@@ -689,7 +689,7 @@ describe('CommsConfigService', () => {
     });
 
     it('refuses the platform bot token when any org uses it for a channel', async () => {
-      process.env.TELEGRAM_TOKEN = 'tg-1';
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
       telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
 
       const error = await service

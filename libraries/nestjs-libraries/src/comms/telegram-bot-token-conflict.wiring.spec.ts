@@ -126,6 +126,7 @@ describe('Telegram bot-token conflict wiring (KAN-911)', () => {
     vi.clearAllMocks();
     process.env.NEXT_PUBLIC_BACKEND_URL = 'https://backend.example';
     delete process.env.TELEGRAM_TOKEN;
+    delete process.env.TELEGRAM_COMMS_TOKEN;
     channelRows.splice(0, channelRows.length, {
       clientId: `enc:${CHANNEL_BOT}`,
     });
@@ -136,6 +137,7 @@ describe('Telegram bot-token conflict wiring (KAN-911)', () => {
 
   afterEach(() => {
     delete process.env.TELEGRAM_TOKEN;
+    delete process.env.TELEGRAM_COMMS_TOKEN;
   });
 
   it('A. refuses a comms save of a token another org uses as a channel bot', async () => {
@@ -193,7 +195,7 @@ describe('Telegram bot-token conflict wiring (KAN-911)', () => {
   });
 
   it('E. the platform chat bot can connect a second org when no channel uses it', async () => {
-    process.env.TELEGRAM_TOKEN = COMMS_BOT;
+    process.env.TELEGRAM_COMMS_TOKEN = COMMS_BOT;
     const { commsService } = buildWiring();
 
     await expect(

@@ -1261,6 +1261,7 @@ describe('IntegrationManager', () => {
         fakeResolutionService(fakeKernel),
         {} as any,
         {} as any,
+        {} as any,
         commsConfigs as any,
       );
 
@@ -1277,6 +1278,7 @@ describe('IntegrationManager', () => {
         mockOrgPcm as any,
         fakeKernel,
         fakeResolutionService(fakeKernel),
+        {} as any,
         {} as any,
         {} as any,
         commsConfigs as any,
@@ -1297,6 +1299,7 @@ describe('IntegrationManager', () => {
         mockOrgPcm as any,
         fakeKernel,
         fakeResolutionService(fakeKernel),
+        {} as any,
         {} as any,
         {} as any,
         commsConfigs as any,
