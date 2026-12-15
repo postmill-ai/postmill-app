@@ -49,6 +49,7 @@ function makeService() {
   const storage = {
     resolveAdapterForFolder: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
+    assertStorageHeadroom: vi.fn().mockResolvedValue(undefined),
   };
 
   const fileService = {
@@ -589,6 +590,32 @@ describe('MediaStudioService', () => {
       expect(models).toEqual([]);
       expect(orgSettings.getConfigForProvider).not.toHaveBeenCalled();
       expect(resolution.resolveMedia).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('generate storage admission', () => {
+    it('refuses before the billable provider call when the org has no hosted storage headroom', async () => {
+      const { service, storage, adapter, lifecycle } = makeService();
+      const refusal = new Error(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      );
+      storage.assertStorageHeadroom.mockRejectedValueOnce(refusal);
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(refusal);
+
+      // The admission check runs before the job ledger row and the provider
+      // call: a full org is refused without spending a paid generation.
+      expect(storage.assertStorageHeadroom).toHaveBeenCalledWith('org-1');
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(adapter.generateImage).not.toHaveBeenCalled();
     });
   });
 
