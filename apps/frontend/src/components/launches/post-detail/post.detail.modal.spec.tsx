@@ -1376,20 +1376,27 @@ describe('PostDetailModal', () => {
     });
 
     it('shows the stored draft date in the schedule rail when opened from a recurring occurrence', async () => {
-      stubData({ postData: draftPostData() });
+      const storedDate = dayjs().add(1, 'day').utc();
+      const occurrence = storedDate.add(1, 'month');
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: storedDate.toISOString(),
+            },
+          ],
+        }),
+      });
       render(
         <PostDetailModal
           postId="post-1"
-          occurrenceDate="2024-02-15T12:00:00.000Z"
+          occurrenceDate={occurrence.toISOString()}
         />
       );
 
-      const rootDate = dayjs
-        .utc('2024-01-15T12:00:00.000Z')
-        .format('MMM D, YYYY HH:mm');
-      const occurrenceDate = dayjs
-        .utc('2024-02-15T12:00:00.000Z')
-        .format('MMM D, YYYY HH:mm');
+      const rootDate = storedDate.format('MMM D, YYYY HH:mm');
+      const occurrenceDate = occurrence.format('MMM D, YYYY HH:mm');
 
       const rail = screen.getByTestId('draft-task-rail');
       expect(rail.textContent).toContain(rootDate);
