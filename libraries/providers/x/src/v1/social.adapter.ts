@@ -1047,7 +1047,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       const result = await client.v2.search(
         `conversation_id:${postId}`,
         {
-          'tweet.fields': ['author_id', 'created_at', 'public_metrics', 'conversation_id'],
+          'tweet.fields': [
+            'author_id',
+            'created_at',
+            'public_metrics',
+            'conversation_id',
+            'referenced_tweets',
+          ],
           'user.fields': ['username', 'name', 'profile_image_url'],
           expansions: ['author_id'],
           max_results: 100,
