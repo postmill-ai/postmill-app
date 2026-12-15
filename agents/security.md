@@ -436,6 +436,10 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   require `channels:create`, reconnects require `channels:update`, and the reconnect row ID or
   provider `internalId` must resolve in the current org before Redis state is minted. This guard
   applies to both dashboard and public-credential callers.
+- API-key lookup, OAuth access-token authentication, and OAuth refresh-token redemption require
+  an activated granting user with an enabled membership in the credential's own organization.
+  Disabled/removed memberships and activation changes therefore take effect without credential
+  reissue; an enabled membership in another org does not count.
 
 ## Brand Kits and Knowledge isolation
 
