@@ -834,7 +834,10 @@ export class SocialCommentsService {
       dayjs(post.integration.tokenExpiration).isBefore(dayjs())
     ) {
       try {
-        const refreshed = await this._refreshIntegrationService.refresh(post.integration);
+        const refreshed = await this._runWithChannelEgress(
+          post.integration,
+          () => this._refreshIntegrationService.refresh(post.integration)
+        );
         if (!refreshed || !refreshed.accessToken) {
           await this._integrationService.disconnectChannel(orgId, post.integration);
           return newCommentIds;
@@ -885,13 +888,17 @@ export class SocialCommentsService {
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
-        const result = await provider.fetchComments(
-          this._commentTargetId(post),
-          token,
-          post.releaseId,
-          cursor,
+        const result = await this._runWithChannelEgress(
           post.integration,
-          clientInformation,
+          () =>
+            provider.fetchComments(
+              this._commentTargetId(post),
+              token,
+              post.releaseId,
+              cursor,
+              post.integration,
+              clientInformation,
+            )
         );
 
         // A provider may return the comments it could fetch while reporting

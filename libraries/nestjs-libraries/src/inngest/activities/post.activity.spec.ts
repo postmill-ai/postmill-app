@@ -35,7 +35,10 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     _refreshIntegrationService: {},
     _webhookService: {},
     _subscriptionService: {},
-    _channelEgressService: { resolve: vi.fn().mockResolvedValue(undefined) },
+    _channelEgressService: {
+      resolve: vi.fn().mockResolvedValue(undefined),
+      run: vi.fn(async (_integration: any, operation: () => any) => operation()),
+    },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
     ...over,

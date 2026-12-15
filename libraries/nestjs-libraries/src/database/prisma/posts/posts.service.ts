@@ -233,8 +233,8 @@ export class PostsService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return [];
@@ -255,9 +255,11 @@ export class PostsService {
     }
 
     try {
-      return await integrationProvider.missing(
-        getIntegration.internalId,
-        getIntegration.token
+      return await this._runWithChannelEgress(getIntegration, () =>
+        integrationProvider.missing(
+          getIntegration.internalId,
+          getIntegration.token
+        )
       );
     } catch (e) {
       Logger.warn(`getMissingContent error: ${(e as Error)?.message}`);
