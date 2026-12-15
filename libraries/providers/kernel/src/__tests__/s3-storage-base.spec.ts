@@ -181,6 +181,23 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('audio/x-wav');
       expect(cmd.config.Key).toMatch(/\.wav$/);
     });
+
+    it('returns an endpoint-derived URL when publicUrl is blank', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+
+      const url = await adapter.writeBuffer(Buffer.from('hello world transcript'), 'text/plain');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(url).toBe(
+        `https://nyc3.digitaloceanspaces.com/my-bucket/${cmd.config.Key}`,
+      );
+      expect(url).not.toContain('amazonaws.com');
+    });
   });
 
   describe('writeFileStream', () => {
@@ -243,6 +260,47 @@ describe('S3StorageBase', () => {
       expect(result.ok).toBe(false);
       expect(result.error).toContain('Access Denied');
     });
+
+    it('rejects a Storj config without a Public URL before making a request', async () => {
+      const adapter = new S3StorageBase(
+        logger,
+        fetchStub,
+        'STORJ',
+        'us-1',
+        creds,
+        'bucket',
+        'https://gateway.storjshare.io',
+        undefined,
+      );
+
+      const result = await adapter.testConnection();
+
+      expect(result).toEqual({
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      });
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts a Storj config with a Public URL', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = new S3StorageBase(
+        logger,
+        fetchStub,
+        'STORJ',
+        'us-1',
+        creds,
+        'bucket',
+        'https://gateway.storjshare.io',
+        'https://link.storjshare.io/s/public-bucket',
+      );
+
+      const result = await adapter.testConnection();
+
+      expect(result.ok).toBe(true);
+      expect(s3ClientMock.send.mock.calls[0][0].config.Bucket).toBe('bucket');
+    });
   });
 
   describe('getFileUrl', () => {
@@ -253,11 +311,36 @@ describe('S3StorageBase', () => {
       );
     });
 
-    it('constructs AWS S3 URL when publicUrl is not set', () => {
+    it('constructs AWS S3 URL for native AWS when publicUrl is not set', () => {
       const adapter = make('us-west-2', 'my-bucket');
       expect(adapter.getFileUrl('file.png')).toBe(
         'https://my-bucket.s3.us-west-2.amazonaws.com/file.png',
       );
+    });
+
+    it('uses the custom endpoint with path-style addressing when publicUrl is not set', () => {
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+      expect(adapter.getFileUrl('path/to/file.png')).toBe(
+        'https://nyc3.digitaloceanspaces.com/my-bucket/path/to/file.png',
+      );
+    });
+
+    it('does not fabricate an amazonaws.com URL for a non-AWS provider without a derivable base', () => {
+      expect(
+        () =>
+          new S3StorageBase(
+            logger,
+            fetchStub,
+            'WASABI',
+            'us-east-1',
+            creds,
+            'bucket',
+          ),
+      ).toThrow(/requires a Public URL or a custom Endpoint/);
     });
   });
 
@@ -369,6 +452,23 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('image/png');
       expect(cmd.config.Body).toBe(PNG);
       expect(result.path).toContain('.png');
+    });
+
+    it('returns an endpoint-derived path when publicUrl is blank', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+
+      const result = await adapter.uploadFile({ buffer: PNG, size: PNG.length });
+
+      expect(result.path).toBe(
+        `https://nyc3.digitaloceanspaces.com/my-bucket/${result.filename}`,
+      );
+      expect(result.destination).toBe(result.path);
+      expect(result.path).not.toContain('amazonaws.com');
     });
 
     it('uploads an application/pdf export', async () => {
@@ -542,6 +642,65 @@ describe('S3StorageBase', () => {
       );
     });
 
+    it('uses the custom endpoint when no platform public URL is configured', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      expect(adapter.getFileUrl('org-1/2026/11/07/image.png')).toBe(
+        'https://fsn1.your-objectstorage.com/postmill/org-1/2026/11/07/image.png',
+      );
+    });
+
+    it('round-trips the endpoint-derived URL it returns', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      const url = adapter.getFileUrl('org-1/2026/12/12/x.png');
+
+      expect(url).toBe(
+        'https://fsn1.your-objectstorage.com/postmill/org-1/2026/12/12/x.png',
+      );
+      expect((adapter as any).objectKey(url)).toBe('org-1/2026/12/12/x.png');
+    });
+
+    it('still resolves a persisted virtual-hosted Amazon URL with a custom endpoint', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      expect(
+        (adapter as any).objectKey(
+          'https://postmill.s3.fsn1.amazonaws.com/org-1/a.png',
+        ),
+      ).toBe('org-1/a.png');
+    });
+
     it('reads migrated objects through their legacy app URL', async () => {
       s3ClientMock.send.mockResolvedValue({
         Body: { transformToByteArray: async () => Buffer.from('image') },
@@ -598,7 +757,11 @@ describe('makeS3StorageModule credential mapping', () => {
   const runtime = (credentials: Record<string, string>) =>
     ({
       credentials,
-      extras: { bucket: 'bucket', region: 'us-west-004' },
+      extras: {
+        bucket: 'bucket',
+        region: 'us-west-004',
+        endpoint: 'https://s3.us-west-004.backblazeb2.com',
+      },
       fetch: fetchStub,
       logger,
     }) as any;
