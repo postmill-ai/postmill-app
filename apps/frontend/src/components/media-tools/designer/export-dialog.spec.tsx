@@ -1187,6 +1187,60 @@ describe('ExportDialog video render recovery', () => {
   });
 });
 
+describe('ExportDialog video render retry timing', () => {
+  it('retries a failed sibling when Retry is clicked as soon as Render Failed renders', async () => {
+    let completeFirst = false;
+    const renderedOutputIds: string[] = [];
+    mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const composition = JSON.parse(options!.body!).composition;
+        renderedOutputIds.push(composition.id);
+        return { ok: true, json: async () => ({ id: composition.id === 'video-a' ? 'job-a' : renderedOutputIds.length === 2 ? 'job-b' : 'job-b-retry' }) };
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return {
+          ok: true,
+          json: async () => completeFirst
+            ? {
+                status: 'completed', progress: 100, fileId: 'file-a',
+                artifactUrl: '/files/a.mp4', thumbnailUrl: '/files/a.jpg',
+              }
+            : { status: 'processing', progress: 40 },
+        };
+      }
+      if (url === '/media/designs/render-video/job-b' || url === '/media/designs/render-video/job-b-retry') {
+        return { ok: true, json: async () => ({ status: 'failed', errorMessage: 'encoder failed' }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        observer.disconnect();
+        reject(new Error('Render Failed never rendered'));
+      }, 4000);
+      const observer = new MutationObserver(() => {
+        if (!screen.queryByText('Render Failed')) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+
+    await waitFor(() => expect(renderedOutputIds).toEqual(['video-a', 'video-b', 'video-b']));
+    completeFirst = true;
+    expect(await screen.findByText('1 of 2 renders completed', undefined, { timeout: 3000 })).toBeTruthy();
+  });
+});
+
 describe('ExportDialog video render billing', () => {
   const capMessage = 'Your plan has reached its video export limit.';
 
