@@ -468,13 +468,13 @@ const CampaignReportViewContent: FC<{
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-newTableHeader">
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('title', 'Title')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('state', 'State')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('date', 'Date')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('title', 'Title')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('state', 'State')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('date', 'Date')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -490,9 +490,9 @@ const CampaignReportViewContent: FC<{
                       </span>
                     </td>
                     <td className="py-[12px] px-[16px] text-[13px] text-newTableText">{formatDate(post.publishDate, t('campaign_report_date_format', 'MMM D, YYYY'))}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastViews)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastLikes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastComments)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastViews)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastLikes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastComments)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -510,21 +510,21 @@ const CampaignReportViewContent: FC<{
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-newTableHeader">
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('posts', 'Posts')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('posts', 'Posts')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
                 </tr>
               </thead>
               <tbody>
                 {sortedChannels.map((channel, index) => (
                   <tr key={`${channel.integrationId ?? channel.name ?? 'channel'}-${index}`} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
                     <td className="py-[12px] px-[16px] text-[13px] text-textColor">{channel.name}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.views)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.views)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
                   </tr>
                 ))}
               </tbody>

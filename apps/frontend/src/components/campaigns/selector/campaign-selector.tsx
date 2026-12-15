@@ -299,7 +299,7 @@ export const CampaignSelector: FC<{
                       onFocus={() => setActiveIndex(index)}
                       onBlur={handleBlur}
                       onKeyDown={handleOptionKeyDown}
-                      className={`flex items-center gap-[8px] w-full text-left px-[12px] py-[7px] text-[13px] text-textColor transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60 ${
+                      className={`flex items-center gap-[8px] w-full text-start px-[12px] py-[7px] text-[13px] text-textColor transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-btnPrimary/60 ${
                         index === activeIndex ? 'bg-boxHover' : 'hover:bg-boxHover'
                       }`}
                     >
