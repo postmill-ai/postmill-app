@@ -4892,6 +4892,7 @@
   "remove_from_post": "Eliminar de la publicación",
   "failed_to_load_templates": "Error al cargar plantillas",
   "upload_in_progress": "La subida está en curso, espera e inténtalo de nuevo.",
+  "media_upload_not_available": "No se pueden añadir medios a este campo. Añádelos a tu publicación en su lugar.",
   "invalid_value": "Valor no válido",
   "failed_to_update_plug": "Error al actualizar el plug",
   "plug_updated": "Plug actualizado",

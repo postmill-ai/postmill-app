@@ -4892,6 +4892,7 @@
   "remove_from_post": "Remover da publicação",
   "failed_to_load_templates": "Falha ao carregar modelos",
   "upload_in_progress": "O upload está em andamento, aguarde e tente novamente.",
+  "media_upload_not_available": "Não é possível adicionar mídia a este campo. Adicione-a à sua publicação.",
   "invalid_value": "Valor inválido",
   "failed_to_update_plug": "Falha ao atualizar plug",
   "plug_updated": "Plug atualizado",

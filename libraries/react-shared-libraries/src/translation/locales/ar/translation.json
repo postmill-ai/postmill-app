@@ -4919,6 +4919,7 @@
   "remove_from_post": "إزالة من المنشور",
   "failed_to_load_templates": "فشل تحميل القوالب",
   "upload_in_progress": "الرفع قيد التقدم، يرجى الانتظار ثم المحاولة مرة أخرى.",
+  "media_upload_not_available": "لا يمكن إضافة الوسائط إلى هذا الحقل. أضفها إلى منشورك بدلاً من ذلك.",
   "invalid_value": "قيمة غير صالحة",
   "failed_to_update_plug": "فشل تحديث المكون",
   "plug_updated": "تم تحديث المكون",
