@@ -7,40 +7,13 @@ import {
   sanitizeFailureForLog,
   sanitizeUrlForLog,
 } from '@postmill-ai/nestjs-libraries/short-linking/url-log-sanitizer';
+import {
+  extractLinks,
+  replaceLinks,
+} from '@postmill-ai/helpers/utils/strip.links';
 import { uniq } from 'lodash';
 import striptags from 'striptags';
 import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
-
-const URL_REGEX = /https?:\/\/[^\s<>"']+/g;
-const TRAILING_URL_PUNCTUATION = /[)\].,!?'"<]$/;
-
-const count = (text: string, char: string) => text.split(char).length - 1;
-
-// Trim punctuation that ends the sentence, not the URL. A closing bracket stays
-// when the URL opened it, e.g. https://en.wikipedia.org/wiki/Mercury_(planet).
-const trimTrailingPunctuation = (url: string) => {
-  const opened: Record<string, number> = { ')': count(url, '('), ']': count(url, '[') };
-  const closed: Record<string, number> = { ')': count(url, ')'), ']': count(url, ']') };
-  let end = url.length;
-  while (end > 0 && TRAILING_URL_PUNCTUATION.test(url[end - 1])) {
-    const char = url[end - 1];
-    if (char in opened) {
-      if (opened[char] >= closed[char]) break;
-      closed[char]--;
-    }
-    end--;
-  }
-  return url.slice(0, end);
-};
-
-const extractUrls = (text: string) =>
-  (text.match(URL_REGEX) ?? []).map(trimTrailingPunctuation);
-
-const replaceUrls = (text: string, replacementMap: Record<string, string>) =>
-  text.replace(URL_REGEX, (matchedUrl) => {
-    const url = trimTrailingPunctuation(matchedUrl);
-    return `${replacementMap[url] ?? url}${matchedUrl.slice(url.length)}`;
-  });
 
 @Injectable()
 export class ShortLinkService {
@@ -140,7 +113,7 @@ export class ShortLinkService {
     if (!domain || domain === 'empty') return { ask: false };
 
     const mergeMessages = messages.join(' ');
-    const urls = extractUrls(mergeMessages);
+    const urls = extractLinks(mergeMessages);
     const ask = urls.some((url) => !isShortLinkUrl(url, domain));
 
     return {
@@ -175,7 +148,7 @@ export class ShortLinkService {
 
     return Promise.all(
       messages.map(async (text) => {
-        const urls = uniq(extractUrls(text));
+        const urls = uniq(extractLinks(text));
         if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
@@ -210,7 +183,7 @@ export class ShortLinkService {
           })
         );
 
-        return replaceUrls(text, replacementMap);
+        return replaceLinks(text, (url) => replacementMap[url] ?? url);
       })
     );
   }
@@ -225,7 +198,7 @@ export class ShortLinkService {
 
     return Promise.all(
       messages.map(async (text) => {
-        const urls = extractUrls(text);
+        const urls = extractLinks(text);
         if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
@@ -243,7 +216,7 @@ export class ShortLinkService {
           })
         );
 
-        return replaceUrls(text, replacementMap);
+        return replaceLinks(text, (url) => replacementMap[url] ?? url);
       })
     );
   }
@@ -259,7 +232,7 @@ export class ShortLinkService {
     const mergeMessages = messages.join(' ');
     const domainRegex = new RegExp(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
     const textWithSpaces = mergeMessages.replace(/<[^>]*>/g, ' ');
-    const urls = extractUrls(striptags(textWithSpaces)).filter((url) => domainRegex.test(url));
+    const urls = extractLinks(striptags(textWithSpaces)).filter((url) => domainRegex.test(url));
     if (!urls.length) return [];
 
     let statistics;
