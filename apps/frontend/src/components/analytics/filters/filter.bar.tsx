@@ -241,9 +241,12 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
         !open && 'pointer-events-none'
       )}
     >
-      <div
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         className={clsx(
-          'absolute inset-0 bg-black/50 transition-opacity duration-200',
+          'absolute inset-0 cursor-default bg-black/50 transition-opacity duration-200',
           open ? 'opacity-100' : 'opacity-0'
         )}
         onClick={() => setOpen(false)}
