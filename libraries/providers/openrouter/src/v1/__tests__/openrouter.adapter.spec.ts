@@ -39,7 +39,6 @@ describe('OpenRouterAdapter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     adapter = new OpenRouterAdapter();
-    adapter.setSafeFetch(vi.fn());
   });
 
   describe('metadata', () => {
