@@ -685,10 +685,6 @@ export class SocialCommentsService {
     );
     if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return [];
 
-    const knownCommentIds = new Set(
-      (await this._socialCommentsRepository.getKnownCommentIds(post.id, orgId))
-        .map((comment) => comment.platformCommentId)
-    );
     const newCommentIds: string[] = [];
     let token = post.integration.token;
     if (
@@ -743,6 +739,22 @@ export class SocialCommentsService {
           hasMore = false;
           continue;
         }
+
+        // Novelty is keyed by the row's unique (integrationId, platformCommentId),
+        // not by postId: a thread reply can be fetched by several posts of the
+        // same channel and the row belongs to whichever post synced first. Query
+        // per page so a later page sees ids upserted by an earlier one. The query
+        // intentionally has no deletedAt filter: a soft-deleted row that comes
+        // back is not a new comment either.
+        const knownCommentIds = new Set(
+          (
+            await this._socialCommentsRepository.getKnownCommentIds(
+              post.integrationId,
+              comments.map((comment) => comment.platformCommentId),
+              orgId,
+            )
+          ).map((comment) => comment.platformCommentId)
+        );
 
         for (const comment of comments) {
           syncedIds.add(comment.platformCommentId);
