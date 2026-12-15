@@ -142,6 +142,33 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
     expect(mockShow).toHaveBeenCalledTimes(2);
   });
 
+  it('does not show a throttling toast for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/media',
+      {},
+      makeResponse(429, {}, {
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      })
+    );
+
+    // The panel that made the call renders the budget message itself; a
+    // "too many requests" toast would misdescribe an org-state refusal.
+    expect(mockShow).not.toHaveBeenCalled();
+    expect(result).toBe(true);
+  });
+
+  it('does not show a throttling toast for a budget reason code without the type tag', async () => {
+    await capturedAfterRequest(
+      '/ai/media',
+      {},
+      makeResponse(429, {}, { message: 'provider_budget_exceeded' })
+    );
+
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+
   it('leaves non-429 responses alone', async () => {
     const result = await capturedAfterRequest('/user/self', {}, makeResponse(200));
 
