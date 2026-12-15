@@ -395,7 +395,10 @@ function isColumnTarget(sql, index, verb) {
     if (token !== 'EXISTS') return false;
     ({ token } = tokenAt(sql, end));
   }
-  return token === '"' || (/^[A-Z_]/.test(token) && !NON_COLUMN_ACTION[verb].has(token));
+  // Use the Unicode-aware identifier test rather than an ASCII first-letter
+  // check: an unquoted column may start with any letter PostgreSQL accepts
+  // (`DROP école`), and `tokenAt` upper-cases the word first.
+  return isIdentifierToken(token) && !NON_COLUMN_ACTION[verb].has(token);
 }
 
 // True when the DROP at `index` of the masked text starts an ALTER TABLE action:
