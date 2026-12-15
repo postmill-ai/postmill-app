@@ -1578,7 +1578,9 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
       replyRepository,
       postsService,
       integrationManager,
-      { refresh: vi.fn() } as any,
+      {
+        refresh: vi.fn().mockResolvedValue({ accessToken: 'refreshed-token' }),
+      } as any,
       { disconnectChannel: vi.fn() } as any,
       { dispatchEvent: vi.fn().mockResolvedValue(undefined) } as any,
       {} as any,
