@@ -21,9 +21,13 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import useSWR from 'swr';
 import dynamic from 'next/dynamic';
 import { WalletUiProvider } from '@postmill-ai/frontend/components/auth/providers/placeholder/wallet.ui.provider';
-import { SsoStatusContext, SsoStatus } from '@postmill-ai/frontend/components/auth/sso-popup';
+import {
+  SsoStatusContext,
+  SsoStatus,
+} from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
 import { nativeAuthErrorMessage } from '@postmill-ai/frontend/components/auth/native-auth-error';
+import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -71,6 +75,7 @@ export function Login({ initialError }: { initialError?: string } = {}) {
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
   const nativeError = nativeAuthErrorMessage(initialError);
+  const [loginInviteError, setLoginInviteError] = useState<string | null>(null);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -92,6 +97,7 @@ export function Login({ initialError }: { initialError?: string } = {}) {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
+    setLoginInviteError(null);
     let signedIn = false;
     try {
       const login = await fetchData('/auth/login', {
@@ -120,7 +126,14 @@ export function Login({ initialError }: { initialError?: string } = {}) {
         return;
       }
       storageSet('local', 'lastLogin', new Date().toISOString());
-      signedIn = true;
+      // Login still succeeded (the auth cookie is set), but a skipped invite
+      // join carries the reason so we can explain why the user is not in the
+      // invited workspace. The backend suppresses `reload` in that case.
+      if (result?.inviteError) {
+        setLoginInviteError(result.inviteError);
+      } else {
+        signedIn = true;
+      }
     } catch {
       form.setError('email', {
         message: t('error_occurred', 'An error occurred. Please try again.'),
@@ -131,6 +144,10 @@ export function Login({ initialError }: { initialError?: string } = {}) {
       }
     }
   };
+
+  // A skipped invite is reported either by this page's own login response or,
+  // for social sign-in, by the popup completion signal (ssoStatus).
+  const inviteError = loginInviteError ?? ssoStatus.inviteError ?? null;
 
   const renderProviders = () => {
     if (visibleProviders.length > 0) {
@@ -217,6 +234,7 @@ export function Login({ initialError }: { initialError?: string } = {}) {
                   placeholder={t('label_password', 'Password')}
                 />
               </div>
+              <InviteNotice inviteError={inviteError} />
               {notActivated && (
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4">
                   <p className="text-amber-400 text-sm mb-2">
