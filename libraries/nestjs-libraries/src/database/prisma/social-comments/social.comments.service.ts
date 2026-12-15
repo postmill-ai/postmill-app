@@ -357,7 +357,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false, canReply: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -371,7 +371,7 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration) };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration), canReply: this.canReplyToComments(post.integration) };
   }
 
   // Capability check shared by the agent tool (before it drafts) and the two
@@ -1030,6 +1030,7 @@ Return valid JSON matching the requested schema.`,
       comments: inbox.comments.map((comment) => ({
         ...comment,
         canLike: this.canLikeComments(comment.post?.integration),
+        canReply: this.canReplyToComments(comment.post?.integration),
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -1158,6 +1159,18 @@ Return valid JSON matching the requested schema.`,
       integration.providerVersion ?? undefined,
     );
     return provider?.commentsCapabilities?.like !== false;
+  }
+
+  private canReplyToComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.reply !== false;
   }
 
   private async _assertBrandInOrg(orgId: string, brandId: string) {
