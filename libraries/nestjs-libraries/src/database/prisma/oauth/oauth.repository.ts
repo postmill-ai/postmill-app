@@ -182,13 +182,19 @@ export class OAuthRepository {
     });
   }
 
-  findByCode(encryptedCode: string) {
-    return this._oauthAuth.model.oAuthAuthorization.findFirst({
+  async findByCode(encryptedCode: string) {
+    const authorization = await this._oauthAuth.model.oAuthAuthorization.findFirst({
       where: {
         authorizationCode: encryptedCode,
         revokedAt: null,
+        user: { is: { activated: true } },
       },
       include: {
+        user: {
+          include: {
+            organizations: true,
+          },
+        },
         organization: {
           select: {
             paymentId: true,
@@ -196,6 +202,8 @@ export class OAuthRepository {
         },
       },
     });
+
+    return this.hasEnabledMembership(authorization) ? authorization : null;
   }
 
   exchangeCodeForToken(

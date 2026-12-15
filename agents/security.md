@@ -310,13 +310,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   granting org). It is never in the omitted-`scope` default (identity scopes only),
   is persisted on the grant at consent time, and is re-checked from the stored grant
   on every call — a revoked grant or expired token fails closed
-  (`FederationRepository.findByAccessToken`). Federation access-token lookup requires an
-  activated granting user with an enabled membership in the grant's own organization, so
-  disabled/removed memberships and user deactivation invalidate existing `posf_` tokens
-  immediately. Consent and install also resolve the granting member's **current**
-  `media:create`/`media:manage` through `RolesService` (the `OrgRbacGuard` path), so a
-  read-only member cannot grant it and a later role downgrade or removed/disabled
-  membership closes existing tokens (`403 access_denied`).
+  (`FederationRepository.findByAccessToken`). Federation access-token lookup **and
+  authorization-code exchange** require an activated granting user with an enabled membership in the
+  grant's own organization, so disabled/removed memberships and user deactivation invalidate existing
+  `posf_` tokens immediately, and a code issued before the change cannot be exchanged
+  (`FederationService.exchangeCode` returns `invalid_grant` and signs nothing). An enabled membership
+  in another org does not count. Consent and install also resolve the granting member's **current**
+  `media:create`/`media:manage` through `RolesService` (the `OrgRbacGuard` path), so a read-only member
+  cannot grant it and a later role downgrade or removed/disabled membership closes existing tokens
+  (`403 access_denied`).
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
@@ -655,10 +657,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   require `channels:create`, reconnects require `channels:update`, and the reconnect row ID or
   provider `internalId` must resolve in the current org before Redis state is minted. This guard
   applies to both dashboard and public-credential callers.
-- API-key lookup, OAuth access-token authentication, and OAuth refresh-token redemption require
-  an activated granting user with an enabled membership in the credential's own organization.
-  Disabled/removed memberships and activation changes therefore take effect without credential
-  reissue; an enabled membership in another org does not count.
+- API-key lookup, OAuth access-token authentication, OAuth refresh-token redemption, **and OAuth
+  authorization-code exchange** require an activated granting user with an enabled membership in the
+  credential's own organization. Disabled/removed memberships and activation changes therefore take
+  effect without credential reissue, and a code issued before the change cannot be exchanged
+  (`OAuthService.exchangeCodeForToken` returns `invalid_grant`); an enabled membership in another org
+  does not count.
 - Public API keys and OAuth access tokens use the granting user's current effective
   organization permissions on every route with `@RequirePermission`; they do not bypass
   RBAC. Role demotion applies without credential reissue. Their entitlement policies
