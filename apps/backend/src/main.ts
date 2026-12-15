@@ -30,7 +30,7 @@ import { CollaborationGateway } from './services/collaboration/collaboration.gat
 import { AiDesignerGateway } from './api/gateways/ai-designer.gateway';
 import { createGracefulShutdown } from './services/graceful-shutdown';
 import { startParentProcessGuard } from './services/parent-process-guard';
-import { CORS_EXPOSED_HEADERS } from './cors.config';
+import { CORS_EXPOSED_HEADERS, getCorsOrigins } from './cors.config';
 
 // v3.6.0 added BigInt columns (e.g. Organization.localStorageQuotaBytes,
 // StorageProviderConfig.quotaBytes). Express serializes responses with
@@ -72,11 +72,7 @@ async function start() {
         ...CORS_EXPOSED_HEADERS,
         ...(process.env.NODE_ENV === 'development' && process.env.NOT_SECURED ? ['auth', 'showorg', 'impersonate'] : []),
       ],
-      origin: [
-        process.env.FRONTEND_URL,
-        'http://localhost:6274',
-        ...(process.env.MAIN_URL ? [process.env.MAIN_URL] : []),
-      ],
+      origin: getCorsOrigins(),
     },
   });
 
