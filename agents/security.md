@@ -167,7 +167,7 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
   Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94). Browser session
+- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'` by default). Browser session
   JWTs also carry `sid`; `AuthContextResolver` and `getValidSession` reject a missing,
   revoked, expired, or wrong-user `Session` on every HTTP and collaboration resolution.
   Sliding renewal preserves `sid` and extends the session for 30 days when either the
@@ -178,6 +178,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   including the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less
   session tokens are rejected. Non-session flows (invite/reset/activation/webhook/extension)
   verify only tokens they minted via `signJWT`, which always embeds `exp`.
+- Activation links are signed with `purpose: 'activation'` and a 7-day `exp`. `activate`
+  accepts that purpose or a legacy purpose-free pending-activation link (`activated: false`);
+  reset, session and malformed tokens return the invalid-link result before any user lookup.
+  `UsersRepository.getUserByEmail` returns `null` for an empty email without querying Prisma.
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
   strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
   purpose claim; any `purpose` other than `invite` is rejected.

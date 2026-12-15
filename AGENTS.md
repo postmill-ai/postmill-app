@@ -232,7 +232,8 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   extends active sessions. Legacy unbound tokens expire at their existing `exp`
   without renewal; legacy exp-less session tokens are rejected. Invite cookies
   require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
-  rejected.
+  rejected. Activation links carry `purpose: 'activation'` and a 7-day `exp`; activation rejects
+  reset/session tokens before any user lookup.
   `POST /enterprise/create-user`, `/enterprise/url`, and `/enterprise/delete-channel` use only
   a separate `ENTERPRISE_PROVISIONING_SECRET`, require
   `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fail closed when unconfigured.

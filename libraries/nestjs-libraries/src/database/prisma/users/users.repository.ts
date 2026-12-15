@@ -144,6 +144,10 @@ export class UsersRepository {
   }
 
   async getUserByEmail(email: string) {
+    if (!email) {
+      return null;
+    }
+
     const include = {
       profile: {
         select: {
