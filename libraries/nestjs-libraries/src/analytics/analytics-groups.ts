@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import {
   AnalyticsMetricGroup,
   AnalyticsMetricGroupChannel,
@@ -6,6 +7,8 @@ import {
   SnapshotLike,
 } from './analytics.types';
 import { computePercentageChange } from './analytics-aggregation';
+
+dayjs.extend(utc);
 
 export interface PublishedPostActivity {
   integrationId: string;
@@ -126,11 +129,12 @@ export const isMetricGroup = (metric: unknown): metric is string =>
   GROUPS.some((g) => g.id === metric.slice(6));
 
 const dateKey = (date: Date) => dayjs(date).format('YYYY-MM-DD');
+const utcDateKey = (date: Date) => dayjs.utc(date).format('YYYY-MM-DD');
 
-function dateKeys(from: Date, to: Date) {
+function dateKeys(from: Date, to: Date, useUtcDays = false) {
   const keys: string[] = [];
-  let cursor = dayjs(from);
-  const end = dayjs(to);
+  let cursor = useUtcDays ? dayjs.utc(from) : dayjs(from);
+  const end = useUtcDays ? dayjs.utc(to) : dayjs(to);
   while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
     keys.push(cursor.format('YYYY-MM-DD'));
     cursor = cursor.add(1, 'day');
@@ -157,13 +161,15 @@ function followerDeltaSeries(
   integrationId: string,
   baseline: number | undefined,
   keys: string[],
+  useUtcDays = false,
 ) {
   const values = Object.fromEntries(keys.map((key) => [key, 0]));
   if (baseline === undefined) return values;
+  const keyOf = useUtcDays ? utcDateKey : dateKey;
   const stock = new Map(
     rows
       .filter((row) => row.integrationId === integrationId && row.metric === 'followers')
-      .map((row) => [dateKey(row.date), row.value])
+      .map((row) => [keyOf(row.date), row.value])
   );
   let previous = baseline;
   for (const key of keys) {
@@ -193,13 +199,20 @@ interface BuildGroupsInput {
   previousFollowerBaselines: Record<string, number>;
   publishedPosts: PublishedPostActivity[];
   previousPublishedPosts: PublishedPostActivity[];
+  useUtcDays?: boolean;
   totalOf: (rows: SnapshotLike[], metric: string, previous: boolean) => number;
   seriesOf: (rows: SnapshotLike[], metric: string, previous: boolean) => MetricSeries[];
 }
 
 export function buildMetricGroups(input: BuildGroupsInput): AnalyticsMetricGroup[] {
-  const keys = dateKeys(input.fromDate, input.toDate);
-  const previousKeys = dateKeys(input.previousFromDate, input.previousToDate);
+  const useUtcDays = input.useUtcDays ?? false;
+  const activityKey = useUtcDays ? utcDateKey : dateKey;
+  const keys = dateKeys(input.fromDate, input.toDate, useUtcDays);
+  const previousKeys = dateKeys(
+    input.previousFromDate,
+    input.previousToDate,
+    useUtcDays
+  );
 
   return GROUPS.filter(
     (group) =>
@@ -221,14 +234,14 @@ export function buildMetricGroups(input: BuildGroupsInput): AnalyticsMetricGroup
         reported = true;
         for (const post of input.publishedPosts.filter((p) => p.integrationId === integration.id)) {
           value += 1;
-          const key = dateKey(post.publishDate);
+          const key = activityKey(post.publishDate);
           if (key in currentDay) currentDay[key] += 1;
         }
         for (const post of input.previousPublishedPosts.filter(
           (p) => p.integrationId === integration.id
         )) {
           previousValue += 1;
-          const previousIndex = previousKeys.indexOf(dateKey(post.publishDate));
+          const previousIndex = previousKeys.indexOf(activityKey(post.publishDate));
           if (previousIndex >= 0 && keys[previousIndex]) previousDay[keys[previousIndex]] += 1;
         }
       } else {
@@ -265,12 +278,19 @@ export function buildMetricGroups(input: BuildGroupsInput): AnalyticsMetricGroup
           if (previousBaseline !== undefined && previousLatest !== undefined) {
             previousValue += previousLatest - previousBaseline;
           }
-          const stockCurrent = followerDeltaSeries(rows, integration.id, baseline, keys);
+          const stockCurrent = followerDeltaSeries(
+            rows,
+            integration.id,
+            baseline,
+            keys,
+            useUtcDays
+          );
           const stockPrevious = followerDeltaSeries(
             previousRows,
             integration.id,
             previousBaseline,
-            previousKeys
+            previousKeys,
+            useUtcDays
           );
           keys.forEach((key) => { currentDay[key] += stockCurrent[key]; });
           previousKeys.forEach((key, index) => {

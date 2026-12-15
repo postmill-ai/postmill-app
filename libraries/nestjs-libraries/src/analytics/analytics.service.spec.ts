@@ -1546,6 +1546,139 @@ describe('AnalyticsService', () => {
         { date: '2026-06-02', value: 200 },
       ]);
     });
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns overview live-fallback series, sparkline and groups on the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+        (integrationService.checkAnalytics as any).mockResolvedValue([
+          {
+            label: 'Impressions',
+            data: [
+              { date: '2026-06-01', total: 100 },
+              { date: '2026-06-02', total: 200 },
+            ],
+          },
+        ]);
+
+        const r = await service.getOverview(
+          mockOrg as any,
+          '2026-06-01',
+          '2026-06-02',
+          ['i1'],
+          false
+        );
+
+        expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 300 });
+        expect(r.kpis[0].sparkline).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+        expect(r.series.impressions).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+        const impressionsGroup = r.groups?.find(
+          (group) => group.metric === 'group:impressions'
+        );
+        expect(impressionsGroup?.total).toBe(300);
+        expect(
+          impressionsGroup?.series.map(({ date, value }) => ({ date, value }))
+        ).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'aligns overview previous live-fallback values to the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+        (integrationService.checkAnalytics as any)
+          .mockResolvedValueOnce([
+            {
+              label: 'Impressions',
+              data: [
+                { date: '2026-06-01', total: 100 },
+                { date: '2026-06-02', total: 200 },
+              ],
+            },
+          ])
+          .mockResolvedValueOnce([
+            {
+              label: 'Impressions',
+              data: [
+                { date: '2026-05-30', total: 50 },
+                { date: '2026-05-31', total: 60 },
+              ],
+            },
+          ]);
+
+        const r = await service.getOverview(
+          mockOrg as any,
+          '2026-06-01',
+          '2026-06-02',
+          ['i1'],
+          true
+        );
+
+        expect(r.kpis[0]).toMatchObject({
+          metric: 'impressions',
+          total: 300,
+          previousTotal: 110,
+        });
+        expect(r.series.impressions).toEqual([
+          { date: '2026-06-01', value: 100, previousValue: 50 },
+          { date: '2026-06-02', value: 200, previousValue: 60 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'formats post-detail live-fallback days as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        const today = new Date().toISOString().slice(0, 10);
+        (analyticsRepository.findPost as any).mockResolvedValue({
+          id: 'post1',
+          content: 'Hello world',
+          publishDate: d(2024, 1, 2),
+          integrationId: 'i1',
+          organizationId: 'org1',
+          deletedAt: null,
+          integration: {
+            id: 'i1',
+            name: 'Test Channel',
+            providerIdentifier: 'instagram',
+            picture: null,
+          },
+        });
+        (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue(
+          []
+        );
+        (postsService.checkPostAnalytics as any).mockResolvedValue([
+          {
+            label: 'Impressions',
+            data: [{ date: today, total: 100 }],
+          },
+        ]);
+
+        const r = await service.getPostDetail(mockOrg as any, 'post1', '30');
+
+        expect(r.metrics.impressions).toEqual([{ date: today, value: 100 }]);
+      }
+    );
   });
 
   describe('getOverview (campaign scope, 1.3)', () => {

@@ -203,10 +203,19 @@ export function buildSparkline(
   }[],
   metric: string,
   from: Date,
-  to: Date
+  to: Date,
+  useUtcDays = false
 ) {
   const def = getMetricDef(metric);
-  const dayMap = buildFilledDayMap(snapshots, metric, from, to, def.kind, 0);
+  const dayMap = buildFilledDayMap(
+    snapshots,
+    metric,
+    from,
+    to,
+    def.kind,
+    0,
+    useUtcDays
+  );
   return Object.entries(dayMap).map(([date, value]) => ({ date, value }));
 }
 
@@ -218,7 +227,8 @@ export function buildSeries(
     integrationId: string;
   }[],
   from: Date,
-  to: Date
+  to: Date,
+  useUtcDays = false
 ): Record<string, MetricSeries[]> {
   const metrics = [...new Set(snapshots.map((s) => s.metric))].filter(
     isKnownMetric
@@ -227,7 +237,15 @@ export function buildSeries(
   const result: Record<string, MetricSeries[]> = {};
   for (const metric of metrics) {
     const def = getMetricDef(metric);
-    const dayMap = buildFilledDayMap(snapshots, metric, from, to, def.kind, 0);
+    const dayMap = buildFilledDayMap(
+      snapshots,
+      metric,
+      from,
+      to,
+      def.kind,
+      0,
+      useUtcDays
+    );
     result[metric] = Object.entries(dayMap).map(([date, value]) => ({
       date,
       value,
@@ -597,7 +615,8 @@ export function buildPrevMap(
   }[],
   prevFrom: Date,
   prevTo: Date,
-  dateOffset: number
+  dateOffset: number,
+  useUtcDays = false
 ): Record<string, Record<string, number>> {
   const metrics = [...new Set(snapshots.map((s) => s.metric))].filter(
     isKnownMetric
@@ -612,7 +631,8 @@ export function buildPrevMap(
       prevFrom,
       prevTo,
       def.kind,
-      dateOffset
+      dateOffset,
+      useUtcDays
     );
   }
   return result;

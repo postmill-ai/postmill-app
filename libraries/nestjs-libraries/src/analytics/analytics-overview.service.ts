@@ -136,21 +136,6 @@ export class AnalyticsOverviewService {
     return { windowSize, prevFromDate, prevToDate };
   }
 
-  // Previous comparison window for an inclusive local [fromDate, toDate] range
-  // (real instants / calendar labels used to fill series points).
-  private getPreviousDisplayWindow(fromDate: Date, toDate: Date) {
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
-    const prevToDate = dayjs(fromDate)
-      .subtract(1, 'day')
-      .endOf('day')
-      .toDate();
-    const prevFromDate = dayjs(prevToDate)
-      .subtract(windowSize, 'day')
-      .startOf('day')
-      .toDate();
-    return { windowSize, prevFromDate, prevToDate };
-  }
-
   async getOverview(
     org: Organization,
     from: string,
@@ -168,14 +153,12 @@ export class AnalyticsOverviewService {
     return tracer.startActiveSpan('analytics.getOverview', async (span) => {
       span.setAttribute('orgId', org.id);
       try {
-        // Display/fill bounds: the requested calendar days as local instants, so
-        // series points are labelled from..to on any host (KAN-802: snapshot
-        // rows key on the UTC day, fill cursors on the calendar day).
-        const fromDate = dayjs(from).startOf('day').toDate();
-        const toDate = dayjs(to).endOf('day').toDate();
-        // Snapshot reads use UTC day bounds because those columns are @db.Date.
+        // Snapshot rows and provider-derived rows are UTC calendar days, so both
+        // query/fill bounds and response day keys use UTC days on every host.
         const { fromDate: snapshotFromDate, toDate: snapshotToDate } =
           this.getSnapshotWindow(from, to);
+        const fromDate = snapshotFromDate;
+        const toDate = snapshotToDate;
 
         // 60s Redis cache. Today-ending windows (the dashboard default) are cached
         // too: snapshots only change via the daily sweep, and recomputing the
@@ -282,14 +265,12 @@ export class AnalyticsOverviewService {
               }
 
               const {
-                prevFromDate: prevDisplayFromDate,
-                prevToDate: prevDisplayToDate,
-              } = this.getPreviousDisplayWindow(fromDate, toDate);
-              const { prevFromDate: prevSnapshotFromDate } =
-                this.getPreviousSnapshotWindow(
-                  snapshotFromDate,
-                  snapshotToDate
-                );
+                prevFromDate: prevSnapshotFromDate,
+                prevToDate: prevSnapshotToDate,
+              } = this.getPreviousSnapshotWindow(
+                snapshotFromDate,
+                snapshotToDate
+              );
               const [
                 publishedPosts,
                 followerBaselineRows,
@@ -304,7 +285,7 @@ export class AnalyticsOverviewService {
                 ),
                 compare
                   ? this.analyticsRepository.getPublishedPostActivity(
-                      org.id, integrationIds, prevDisplayFromDate, prevDisplayToDate
+                      org.id, integrationIds, prevSnapshotFromDate, prevSnapshotToDate
                     )
                   : Promise.resolve([]),
                 compare
@@ -420,14 +401,15 @@ export class AnalyticsOverviewService {
     };
 
     const sparkOf = (rows: SnapshotLike[], metric: string) => {
-      if (!useLevel) return buildSparkline(rows, metric, fromDate, toDate);
+      if (!useLevel) return buildSparkline(rows, metric, fromDate, toDate, true);
       const dayMap = buildPostSnapshotSeries(
         asPost(rows),
         curBaselines.get(metric) ?? EMPTY_BASE,
         metric,
         fromDate,
         toDate,
-        0
+        0,
+        true
       );
       return Object.entries(dayMap).map(([date, value]) => ({ date, value }));
     };
@@ -437,7 +419,7 @@ export class AnalyticsOverviewService {
     );
 
     const { windowSize, prevFromDate, prevToDate } =
-      this.getPreviousDisplayWindow(fromDate, toDate);
+      this.getPreviousSnapshotWindow(fromDate, toDate);
 
     const kpis: KpiItem[] = metrics.map((metric) => {
       const def = getMetricDef(metric);
@@ -534,7 +516,8 @@ export class AnalyticsOverviewService {
               m,
               fromDate,
               toDate,
-              0
+              0,
+              true
             );
             out[m] = Object.entries(dayMap).map(([date, value]) => ({
               date,
@@ -558,7 +541,8 @@ export class AnalyticsOverviewService {
               m,
               prevFrom,
               prevTo,
-              offset
+              offset,
+              true
             );
           }
           return out;
@@ -566,7 +550,7 @@ export class AnalyticsOverviewService {
 
         const s = useLevel
           ? buildCampaignSeries()
-          : buildSeries(snapshots, fromDate, toDate);
+          : buildSeries(snapshots, fromDate, toDate, true);
         if (compare && previousSnapshots.length > 0) {
           const dateOffset = windowSize + 1;
           const prevMap = useLevel
@@ -575,7 +559,8 @@ export class AnalyticsOverviewService {
                 previousSnapshots,
                 prevFromDate,
                 prevToDate,
-                dateOffset
+                dateOffset,
+                true
               );
           for (const [metric, points] of Object.entries(s)) {
             const prevMetric = prevMap[metric];
@@ -620,6 +605,7 @@ export class AnalyticsOverviewService {
       toDate,
       previousFromDate: prevFromDate,
       previousToDate: prevToDate,
+      useUtcDays: true,
       ...groupActivity,
       totalOf: (rows, metric, previous) =>
         totalOf(rows, metric, previous ? prevBase : curBaselines),
@@ -631,12 +617,26 @@ export class AnalyticsOverviewService {
           const base = previous ? prevBase : curBaselines;
           return Object.entries(
             buildPostSnapshotSeries(
-              asPost(rows), base.get(metric) ?? EMPTY_BASE, metric, start, end, offset
+              asPost(rows),
+              base.get(metric) ?? EMPTY_BASE,
+              metric,
+              start,
+              end,
+              offset,
+              true
             )
           ).map(([date, value]) => ({ date, value }));
         }
         return Object.entries(
-          buildFilledDayMap(rows, metric, start, end, getMetricDef(metric).kind, offset)
+          buildFilledDayMap(
+            rows,
+            metric,
+            start,
+            end,
+            getMetricDef(metric).kind,
+            offset,
+            true
+          )
         ).map(([date, value]) => ({ date, value }));
       },
     });
@@ -687,10 +687,6 @@ export class AnalyticsOverviewService {
       prevFromDate: prevSnapshotFromDate,
       prevToDate: prevSnapshotToDate,
     } = this.getPreviousSnapshotWindow(snapshotFromDate, snapshotToDate);
-    const {
-      prevFromDate: prevDisplayFromDate,
-      prevToDate: prevDisplayToDate,
-    } = this.getPreviousDisplayWindow(fromDate, toDate);
     if (compare) {
       previousSnapshots =
         await this.analyticsRepository.getPostSnapshotsByCampaigns(
@@ -714,7 +710,7 @@ export class AnalyticsOverviewService {
       ),
       compare
         ? this.analyticsRepository.getPublishedPostActivity(
-            org.id, filterIds || [], prevDisplayFromDate, prevDisplayToDate, campaignIds
+            org.id, filterIds || [], prevSnapshotFromDate, prevSnapshotToDate, campaignIds
           )
         : Promise.resolve([]),
     ]);
@@ -1017,7 +1013,8 @@ export class AnalyticsOverviewService {
     for (const snap of snapshots) {
       if (!metrics[snap.metric]) metrics[snap.metric] = [];
       metrics[snap.metric].push({
-        date: dayjs(snap.date).format('YYYY-MM-DD'),
+        // Snapshot rows (persisted or live-fallback) are UTC calendar days.
+        date: dayjs.utc(snap.date).format('YYYY-MM-DD'),
         value: snap.value,
       });
     }
