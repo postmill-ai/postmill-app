@@ -124,6 +124,15 @@ describe('PostsRepository pending approval queries (integration)', () => {
             approvalStatus: null,
             createdAt: new Date('2026-01-04T00:00:00.000Z'),
           },
+          // Excluded: a detached draft can carry a historical pending status.
+          {
+            ...base,
+            id: 'stale-pending-detached-draft',
+            campaignId: null,
+            integrationId: liveIntegrationId,
+            approvalStatus: 'pending',
+            createdAt: new Date('2026-01-09T00:00:00.000Z'),
+          },
           // Excluded: already decided.
           {
             ...base,
