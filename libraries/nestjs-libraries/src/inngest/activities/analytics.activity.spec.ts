@@ -603,16 +603,16 @@ describe('AnalyticsActivity', () => {
       expect(timer).not.toHaveBeenCalled();
     });
 
-    it('normalizes metrics and upserts into AnalyticsSnapshot', async () => {
+    it('normalizes metrics and upserts provider dates as UTC days', async () => {
       const integrations = [buildIntegration()];
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
-      const date2 = dayjs().subtract(2, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
+      const date2 = new Date('2024-01-14T00:00:00.000Z');
 
       provider.analytics.mockResolvedValue([
         buildAnalyticsEntry('Page Impressions', [
-          { date: dayjs(date1).toISOString(), total: 500 },
-          { date: dayjs(date2).toISOString(), total: 300 },
+          { date: '2024-01-15', total: 500 },
+          { date: '2024-01-14', total: 300 },
         ]),
         buildAnalyticsEntry('Page followers', [
           { date: dayjs(date1).toISOString(), total: 1200 },
@@ -1074,17 +1074,17 @@ describe('AnalyticsActivity', () => {
       expect(provider.postAnalytics).not.toHaveBeenCalled();
     });
 
-    it('normalizes metrics and upserts into PostAnalyticsSnapshot', async () => {
+    it('normalizes metrics and upserts provider dates as UTC days', async () => {
       const posts = [buildPost()];
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
 
       provider.postAnalytics.mockResolvedValue([
         buildAnalyticsEntry('Likes', [
-          { date: dayjs(date1).toISOString(), total: 42 },
+          { date: '2024-01-15', total: 42 },
         ]),
         buildAnalyticsEntry('Comments', [
-          { date: dayjs(date1).toISOString(), total: 7 },
+          { date: '2024-01-15', total: 7 },
         ]),
       ]);
 
@@ -1377,14 +1377,14 @@ describe('AnalyticsActivity', () => {
       expect(timer).toHaveBeenCalledWith(10000);
     });
 
-    it('normalizes metrics and upserts into AnalyticsSnapshot', async () => {
+    it('normalizes metrics and backfills provider dates as UTC days', async () => {
       const integration = buildIntegration();
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
 
       provider.analytics.mockResolvedValue([
         buildAnalyticsEntry('Page Impressions', [
-          { date: dayjs(date1).toISOString(), total: 999 },
+          { date: '2024-01-15', total: 999 },
         ]),
       ]);
 
@@ -1740,6 +1740,23 @@ describe('AnalyticsActivity', () => {
       expect(data).toHaveLength(3);
     });
 
+    it('buckets snapshot rows into UTC ISO weeks (a Monday row keeps its own week)', async () => {
+      // Snapshot dates are `@db.Date`/UTC days. A Monday row must not fall into
+      // the previous local week on servers west of UTC.
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+        old('2023-01-02', 'impressions', 10), // Monday 00:00Z
+        old('2023-01-04', 'impressions', 20), // same week
+      ]);
+
+      await activity.pruneAndRollupSnapshots('org-1');
+
+      const weeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any).mock
+        .calls[0][2];
+      expect(weeklyRows).toHaveLength(1);
+      expect(dayjs.utc(weeklyRows[0].date).format('YYYY-MM-DD')).toBe('2023-01-02');
+      expect(weeklyRows[0].value).toBe(30);
+    });
+
     it('rolls up old post snapshots into one weekly row per (postId, metric): LATEST level for every metric (R1.7)', async () => {
       // ~100-day-old daily rows for one post in a single ISO week
       // (Mon 2023-01-02 .. Sun 2023-01-08).
@@ -2023,13 +2040,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'impressions',
         value: 500,
-        date: dayjs().subtract(28 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(28 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 40,
-        date: dayjs().startOf('day').toDate(), // today — partial
+        date: dayjs.utc().startOf('day').toDate(), // today — partial
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
 
@@ -2044,13 +2061,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'impressions',
         value: 100,
-        date: dayjs().subtract(29 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(29 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 900,
-        date: dayjs().subtract(1, 'day').startOf('day').toDate(), // yesterday — complete
+        date: dayjs.utc().subtract(1, 'day').startOf('day').toDate(), // yesterday — complete
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
 
@@ -2540,9 +2557,7 @@ describe('AnalyticsActivity', () => {
 
     it('compares only complete days, excluding the partial current day', async () => {
       // Monday 02:00 — the local moment the weekly sweep fires. Today's rows
-      // are only ~2 hours old, so both windows must end yesterday. Construct
-      // the dates in local time: the activity builds local-day bounds, so UTC
-      // literals would fail west of UTC.
+      // are only ~2 hours old, so both windows must end yesterday on UTC days.
       vi.useFakeTimers();
       vi.setSystemTime(new Date(2026, 5, 15, 2, 0, 0, 0));
       try {
@@ -2555,10 +2570,10 @@ describe('AnalyticsActivity', () => {
         const [thisCall, lastCall] =
           analyticsRepository.getSnapshots.mock.calls;
         // Two adjacent, equal 7-day windows, both of complete days.
-        expect(thisCall[2]).toEqual(new Date(2026, 5, 8));
-        expect(thisCall[3]).toEqual(new Date(2026, 5, 14, 23, 59, 59, 999));
-        expect(lastCall[2]).toEqual(new Date(2026, 5, 1));
-        expect(lastCall[3]).toEqual(new Date(2026, 5, 7, 23, 59, 59, 999));
+        expect(thisCall[2]).toEqual(new Date('2026-06-08T00:00:00.000Z'));
+        expect(thisCall[3]).toEqual(new Date('2026-06-14T23:59:59.999Z'));
+        expect(lastCall[2]).toEqual(new Date('2026-06-01T00:00:00.000Z'));
+        expect(lastCall[3]).toEqual(new Date('2026-06-07T23:59:59.999Z'));
         // The current day (00:00 Monday onward) is never included.
         expect(thisCall[3].getTime()).toBeLessThan(
           new Date(2026, 5, 15).getTime()

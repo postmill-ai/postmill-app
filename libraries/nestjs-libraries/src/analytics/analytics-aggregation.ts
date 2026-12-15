@@ -127,7 +127,9 @@ export function buildFilledDayMap(
     const perInt: Record<string, Record<string, number>> = {};
     for (const row of snapshots) {
       if (row.metric !== metric) continue;
-      const key = dayjs(row.date).format('YYYY-MM-DD');
+      // Snapshot dates are `@db.Date`/UTC days; the fill cursor below is a local
+      // calendar day, so key on the UTC day to line the two up.
+      const key = dayjs.utc(row.date).format('YYYY-MM-DD');
       if (!perInt[row.integrationId]) perInt[row.integrationId] = {};
       perInt[row.integrationId][key] = row.value;
     }
@@ -162,7 +164,7 @@ export function buildFilledDayMap(
   const dayMap: Record<string, { total: number; count: number }> = {};
   for (const row of snapshots) {
     if (row.metric !== metric) continue;
-    const key = dayjs(row.date).format('YYYY-MM-DD');
+    const key = dayjs.utc(row.date).format('YYYY-MM-DD');
     if (!dayMap[key]) dayMap[key] = { total: 0, count: 0 };
     dayMap[key].total += row.value;
     dayMap[key].count += 1;
@@ -582,7 +584,7 @@ export function buildPostSnapshotSeries(
   const perPost: Record<string, Record<string, number>> = {};
   for (const row of rows) {
     if (row.metric !== metric) continue;
-    const key = dayjs(row.date).format('YYYY-MM-DD');
+    const key = dayjs.utc(row.date).format('YYYY-MM-DD');
     if (!perPost[row.postId]) perPost[row.postId] = {};
     perPost[row.postId][key] = row.value;
   }

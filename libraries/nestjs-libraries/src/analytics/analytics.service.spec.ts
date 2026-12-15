@@ -122,6 +122,9 @@ import { AnalyticsExportService } from './analytics-export.service';
 
 // Helper: create local-midnight dates to avoid timezone offset in dayjs formatting
 const d = (y: number, m: number, day: number) => new Date(y, m - 1, day);
+// Helper: snapshot rows are `@db.Date` — Prisma returns UTC midnight — so DB
+// fixtures for snapshot rows use UTC days while window boundaries stay local.
+const du = (y: number, m: number, day: number) => new Date(Date.UTC(y, m - 1, day));
 
 // Vitest's thread pool inherits the host timezone when the worker is created, so
 // assigning process.env.TZ inside a spec cannot reproduce a west-of-UTC host.
@@ -553,9 +556,9 @@ describe('AnalyticsService', () => {
 
   describe('buildFilledDayMap', () => {
     const snapshots = [
-      { date: d(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
-      { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
-      { date: d(2024, 1, 1), metric: 'impressions', value: 50, integrationId: 'i2' },
+      { date: du(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
+      { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+      { date: du(2024, 1, 1), metric: 'impressions', value: 50, integrationId: 'i2' },
     ];
     const from = d(2024, 1, 1);
     const to = d(2024, 1, 3);
@@ -567,9 +570,9 @@ describe('AnalyticsService', () => {
 
     it('carries forward last value per integration for stock metrics', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'followers', value: 1000, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'followers', value: 1100, integrationId: 'i1' },
-        { date: d(2024, 1, 1), metric: 'followers', value: 500, integrationId: 'i2' },
+        { date: du(2024, 1, 1), metric: 'followers', value: 1000, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'followers', value: 1100, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'followers', value: 500, integrationId: 'i2' },
       ];
       expect((service as any).buildFilledDayMap(ss, 'followers', from, to, 'stock', 0))
         .toEqual({ '2024-01-01': 1500, '2024-01-02': 1600, '2024-01-03': 1600 });
@@ -591,15 +594,15 @@ describe('AnalyticsService', () => {
     });
 
     it('carries forward from first appearance for stock', () => {
-      const ss = [{ date: d(2024, 1, 2), metric: 'followers', value: 500, integrationId: 'i1' }];
+      const ss = [{ date: du(2024, 1, 2), metric: 'followers', value: 500, integrationId: 'i1' }];
       expect((service as any).buildFilledDayMap(ss, 'followers', from, to, 'stock', 0))
         .toEqual({ '2024-01-01': 0, '2024-01-02': 500, '2024-01-03': 500 });
     });
 
     it('filters by metric and skips unmatched rows', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'likes', value: 999, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'likes', value: 999, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
       ];
       expect((service as any).buildFilledDayMap(ss, 'impressions', from, to, 'flow', 0))
         .toEqual({ '2024-01-01': 0, '2024-01-02': 200, '2024-01-03': 0 });
@@ -609,8 +612,8 @@ describe('AnalyticsService', () => {
   describe('buildSparkline', () => {
     it('returns {date,value} for each day in range', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
       ];
       expect((service as any).buildSparkline(ss, 'impressions', d(2024, 1, 1), d(2024, 1, 3)))
         .toEqual([{ date: '2024-01-01', value: 100 }, { date: '2024-01-02', value: 200 }, { date: '2024-01-03', value: 0 }]);
@@ -625,9 +628,9 @@ describe('AnalyticsService', () => {
   describe('buildSeries', () => {
     it('builds series for each known metric', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
-        { date: d(2024, 1, 1), metric: 'likes', value: 10, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'likes', value: 10, integrationId: 'i1' },
       ];
       const result = (service as any).buildSeries(ss, d(2024, 1, 1), d(2024, 1, 2));
       expect(result).toHaveProperty('impressions');
@@ -649,8 +652,8 @@ describe('AnalyticsService', () => {
   describe('buildPrevMap', () => {
     it('returns date-offset map for known metrics', () => {
       const ss = [
-        { date: d(2023, 12, 25), metric: 'impressions', value: 100, integrationId: 'i1' },
-        { date: d(2023, 12, 26), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2023, 12, 25), metric: 'impressions', value: 100, integrationId: 'i1' },
+        { date: du(2023, 12, 26), metric: 'impressions', value: 200, integrationId: 'i1' },
       ];
       const result = (service as any).buildPrevMap(ss, d(2023, 12, 25), d(2023, 12, 26), 7);
       expect(result.impressions['2024-01-01']).toBe(100);
@@ -735,13 +738,13 @@ describe('AnalyticsService', () => {
           integrationId: 'i1',
           metric: 'impressions',
           value: 40,
-          date: d(2024, 1, 2),
+          date: new Date('2024-01-02T00:00:00.000Z'),
         },
         {
           integrationId: 'i2',
           metric: 'impressions',
           value: 200,
-          date: d(2024, 1, 2),
+          date: new Date('2024-01-02T00:00:00.000Z'),
         },
       ]);
       (integrationService.checkAnalytics as any).mockImplementation(
@@ -1210,9 +1213,9 @@ describe('AnalyticsService', () => {
       // the WINDOW DELTA 220−90 = 130 (the old bug summed the in-window rows =
       // 470), and the trend the per-day deltas [10, 50, 70].
       (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
-        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
-        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: d(2024, 1, 2), createdAt: new Date() },
-        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: d(2024, 1, 3), createdAt: new Date() },
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: du(2024, 1, 3), createdAt: new Date() },
       ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
         { postId: 'p1', metric: 'impressions', value: 90 },
@@ -1831,9 +1834,9 @@ describe('AnalyticsService', () => {
       // Same fixture as the overview R1.4 test: cumulative levels 100→150→220
       // with a prior baseline of 90 ⇒ total 130, series [10,50,70].
       (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
-        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
-        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: d(2024, 1, 2), createdAt: new Date() },
-        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: d(2024, 1, 3), createdAt: new Date() },
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: du(2024, 1, 3), createdAt: new Date() },
       ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
         { postId: 'p1', metric: 'impressions', value: 90 },
@@ -2512,8 +2515,8 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }, { date: d(2024, 1, 2) }]);
       (analyticsRepository.getChannelAnalyticsSnapshots as any).mockResolvedValueOnce([
-          { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
-          { id: 's2', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 200, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+          { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+          { id: 's2', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 200, date: du(2024, 1, 2), createdAt: new Date(), integration: {} as any },
         ]);
       (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue([]);
       const r = await service.getChannelMetric(mockOrg as any, 'i1', 'impressions', from, to, false);

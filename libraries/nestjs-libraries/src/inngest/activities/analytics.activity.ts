@@ -253,7 +253,7 @@ export class AnalyticsActivity {
             integrationId: integration.id,
             metric: canonical,
             value: val,
-            date: dayjs(point.date).startOf('day').toDate(),
+            date: dayjs.utc(point.date).startOf('day').toDate(),
           });
         }
       }
@@ -366,7 +366,7 @@ export class AnalyticsActivity {
               integrationId: post.integrationId,
               metric: canonical,
               value: val,
-              date: dayjs(point.date).startOf('day').toDate(),
+              date: dayjs.utc(point.date).startOf('day').toDate(),
             });
           }
         }
@@ -488,10 +488,11 @@ export class AnalyticsActivity {
       // window at `endOf('day')` today would compare that partial day against a
       // full prior weekday and can fabricate a week-over-week decline even when
       // completed-day activity is flat. Yesterday is the newest complete day.
-      const thisFrom = dayjs().subtract(7, 'day').startOf('day').toDate();
-      const thisTo = dayjs().subtract(1, 'day').endOf('day').toDate();
-      const lastFrom = dayjs().subtract(14, 'day').startOf('day').toDate();
-      const lastTo = dayjs().subtract(8, 'day').endOf('day').toDate();
+      // Snapshot rows are UTC days, so bound the windows on UTC days too.
+      const thisFrom = dayjs.utc().subtract(7, 'day').startOf('day').toDate();
+      const thisTo = dayjs.utc().subtract(1, 'day').endOf('day').toDate();
+      const lastFrom = dayjs.utc().subtract(14, 'day').startOf('day').toDate();
+      const lastTo = dayjs.utc().subtract(8, 'day').endOf('day').toDate();
 
       const [thisWeekRows, lastWeekRows] = await Promise.all([
         this._analyticsService.getSnapshots(
@@ -752,7 +753,7 @@ export class AnalyticsActivity {
             integrationId: integration.id,
             metric: canonical,
             value: val,
-            date: dayjs(point.date).startOf('day').toDate(),
+            date: dayjs.utc(point.date).startOf('day').toDate(),
           });
         }
       }
