@@ -374,10 +374,24 @@ export class DiscourseProvider extends SocialAbstract implements SocialProvider 
       }, this.identifier)
     ).json();
 
+    // Discourse returns 200 with `action: 'enqueued'` when it accepts the reply
+    // but holds it for moderator approval. The write has already happened, so
+    // retrying would queue a duplicate; fail non-retriably with an explanation
+    // instead of storing a completed reply with an empty id and URL.
+    if (created?.action === 'enqueued' || !created?.id) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(created ?? {}),
+        '{}',
+        'Discourse did not publish the reply because it is held for moderator approval.',
+        200
+      );
+    }
+
     return [
       {
         id: c.id,
-        postId: String(created?.id || ''),
+        postId: String(created.id),
         releaseURL: created?.topic_id
           ? `${creds.base}/t/${created.topic_slug}/${created.topic_id}/${created.post_number || ''}`
           : '',
