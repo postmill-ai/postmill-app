@@ -419,11 +419,20 @@ export class CampaignsRepository {
         campaignId: { in: campaignIds },
         deletedAt: null,
         parentPostId: null,
+        // Mirror the dashboard/report post query: keep posts whose channel is
+        // still connected (or that have no channel, e.g. drafts) so a
+        // disconnected channel's retained analytics snapshots cannot
+        // contribute to the summary follower goal.
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId } },
+        ],
       },
       select: {
         id: true,
         campaignId: true,
         integrationId: true,
+        integration: { select: { deletedAt: true } },
         state: true,
         lastViews: true,
         lastLikes: true,

@@ -724,7 +724,7 @@ describe('CampaignsService', () => {
     ]);
   });
 
-  it('ignores channelless posts when collecting summary follower channels', async () => {
+  it('excludes posts on disconnected channels from summary follower goals', async () => {
     const { service, analyticsService } = makeService({
       campaignsRepository: {
         findActiveCampaigns: vi.fn().mockResolvedValue([
@@ -740,8 +740,9 @@ describe('CampaignsService', () => {
           {
             id: 'p1',
             campaignId: 'c1',
-            integrationId: null,
-            state: 'DRAFT',
+            integrationId: 'i1',
+            integration: { deletedAt: null },
+            state: 'PUBLISHED',
             lastViews: 0,
             lastLikes: 0,
             lastComments: 0,
@@ -749,8 +750,19 @@ describe('CampaignsService', () => {
           {
             id: 'p2',
             campaignId: 'c1',
-            integrationId: 'i1',
+            integrationId: 'disconnected',
+            integration: { deletedAt: new Date('2026-01-15') },
             state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+          {
+            id: 'p3',
+            campaignId: 'c1',
+            integrationId: null,
+            integration: null,
+            state: 'DRAFT',
             lastViews: 0,
             lastLikes: 0,
             lastComments: 0,
@@ -767,6 +779,7 @@ describe('CampaignsService', () => {
           new Map([['i2', { id: 'i2', name: 'LI', icon: 'linkedin', subtitle: 'linkedin' }]])
         ),
       },
+      analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(5) },
     });
 
     await service.getSummaries('org1', 6);

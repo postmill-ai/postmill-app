@@ -366,11 +366,16 @@ export class CampaignsService {
             taggedIntegrationIds,
           )
         : new Map<string, unknown>();
+      // A disconnected channel keeps its historical posts and analytics
+      // snapshots. The summary goal must only follow channels that are still
+      // connected, matching the dashboard/report channel set.
+      const livePostChannelIds = campaignPosts
+        .filter((post) => post.integration?.deletedAt == null)
+        .map((post) => post.integrationId)
+        .filter((id): id is string => typeof id === 'string');
       const integrationIds = [
         ...new Set([
-          ...campaignPosts
-            .map((post) => post.integrationId)
-            .filter((id): id is string => typeof id === 'string'),
+          ...livePostChannelIds,
           ...resolvedTaggedIntegrationIds.keys(),
         ]),
       ];
