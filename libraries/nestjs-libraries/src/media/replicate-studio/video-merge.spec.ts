@@ -119,7 +119,7 @@ describe('mergeClips', () => {
       [],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -145,7 +145,7 @@ describe('mergeClips', () => {
       [{ type: 'fade' }, { type: 'fade' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -365,7 +365,7 @@ describe('mergeClips', () => {
       [{ type: 'xfade-wipe', duration: 1 }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -391,7 +391,7 @@ describe('mergeClips', () => {
       [{ type: 'unknown-effect' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -410,13 +410,13 @@ describe('mergeClips', () => {
       [],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
     );
 
     expect(mockSafeFetch).toHaveBeenCalledWith('https://cdn.example.com/video.mp4');
   });
 
-  it('reads fileId clips through the storage adapter', async () => {
+  it('reads fileId clips through the storage adapter of the file folder', async () => {
     setExecFileMock();
     const storage = mockStorageWithBuffer(Buffer.alloc(1024));
 
@@ -425,10 +425,58 @@ describe('mergeClips', () => {
       [],
       'org1',
       storage,
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: 'folder-abc' }),
+    );
+
+    expect(storage.resolveAdapterForFolder).toHaveBeenCalledWith('folder-abc', 'org1');
+    const adapter = await storage.resolveAdapterForFolder.mock.results[0].value;
+    expect(adapter.readFile).toHaveBeenCalledWith('/storage/file-123');
+  });
+
+  it('falls back to base storage only for fileId clips with no folder', async () => {
+    setExecFileMock();
+    const storage = mockStorageWithBuffer(Buffer.alloc(1024));
+
+    await mergeClips(
+      [{ fileId: 'file-123' }],
+      [],
+      'org1',
+      storage,
+      async () => ({ path: '/storage/file-123', folderId: null }),
     );
 
     expect(storage.resolveAdapterForFolder).toHaveBeenCalledWith(null, 'org1');
+  });
+
+  it('reads clips in differently mounted folders through their own adapters', async () => {
+    setExecFileMock();
+    const mountedAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.alloc(1024)),
+    };
+    const baseAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.alloc(1024)),
+    };
+    const storage = {
+      resolveAdapterForFolder: vi.fn(async (folderId: string | null) =>
+        folderId === 'folder-mounted' ? mountedAdapter : baseAdapter,
+      ),
+    } as any;
+
+    await mergeClips(
+      [{ fileId: 'mounted-file' }, { fileId: 'base-file' }],
+      [{ type: 'fade' }],
+      'org1',
+      storage,
+      async (fileId) =>
+        fileId === 'mounted-file'
+          ? { path: 'org-mount/clip.mp4', folderId: 'folder-mounted' }
+          : { path: 'uploads/clip.mp4', folderId: null },
+    );
+
+    expect(storage.resolveAdapterForFolder).toHaveBeenNthCalledWith(1, 'folder-mounted', 'org1');
+    expect(storage.resolveAdapterForFolder).toHaveBeenNthCalledWith(2, null, 'org1');
+    expect(mountedAdapter.readFile).toHaveBeenCalledWith('org-mount/clip.mp4');
+    expect(baseAdapter.readFile).toHaveBeenCalledWith('uploads/clip.mp4');
   });
 
   it('enforces the 6-clip limit', async () => {
@@ -438,7 +486,7 @@ describe('mergeClips', () => {
         [],
         'org1',
         mockStorageWithBuffer(Buffer.alloc(1024)),
-        async (fileId) => `/storage/${fileId}`,
+        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
       ),
     ).rejects.toThrow('Maximum 6 clips allowed');
   });
@@ -452,7 +500,7 @@ describe('mergeClips', () => {
         [],
         'org1',
         mockStorageWithBuffer(Buffer.alloc(1024)),
-        async (fileId) => `/storage/${fileId}`,
+        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
       ),
     ).rejects.toThrow('Clip 1 exceeds 500 MB limit');
   });
@@ -470,7 +518,7 @@ describe('mergeClips', () => {
         [],
         'org1',
         mockStorageWithBuffer(Buffer.alloc(1024)),
-        async (fileId) => `/storage/${fileId}`,
+        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
       ),
     ).rejects.toThrow('Total clip size exceeds 1 GB limit');
   });
@@ -494,7 +542,7 @@ describe('mergeClips', () => {
         [{ type: 'fade' }],
         'org1',
         mockStorageWithBuffer(Buffer.alloc(1024)),
-        async (fileId) => `/storage/${fileId}`,
+        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
       ),
     ).rejects.toThrow('ffmpeg failed');
 
@@ -528,7 +576,7 @@ describe('mergeClips', () => {
         [{ type: 'fade' }],
         'org1',
         mockStorageWithBuffer(Buffer.alloc(1024)),
-        async (fileId) => `/storage/${fileId}`,
+        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
       ),
     ).rejects.toThrow('Could not determine duration');
   });

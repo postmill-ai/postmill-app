@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { renderWorkDir } from '../design-render/render-job-spec';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -765,6 +767,47 @@ describe('ReplicateRunnerService', () => {
           mime: 'video/mp4',
         },
       });
+    });
+  });
+
+  describe('runMerge', () => {
+    beforeEach(() => {
+      mockResolveClipsToFiles.mockReset();
+      mockResolveClipsToFiles.mockResolvedValue([]);
+    });
+
+    afterEach(() => {
+      fs.rmSync(renderWorkDir('job-1'), { recursive: true, force: true });
+    });
+
+    it('passes the File folder through so the clip reads from its own storage provider', async () => {
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-1' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-1')).resolves.toEqual({
+        path: 'uploads/file.png',
+        folderId: 'folder-1',
+      });
+    });
+
+    it('keeps org ownership checks when resolving a File', async () => {
+      mockFileService.getFileById.mockResolvedValue({
+        id: 'file-2',
+        path: 'uploads/other.png',
+        folderId: 'folder-2',
+        organizationId: 'org-other',
+      });
+
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-2' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-2')).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 });
