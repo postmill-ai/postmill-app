@@ -11,8 +11,15 @@ import { EditorWrapper, replacePostContents } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
-const { deleteDialogMock } = vi.hoisted(() => ({
+const { deleteDialogMock, uploaderMock } = vi.hoisted(() => ({
   deleteDialogMock: vi.fn(),
+  uploaderMock: {
+    options: null as null | {
+      onUploadSuccess: (result: any[]) => void;
+    },
+    clear: vi.fn(),
+    addFile: vi.fn(),
+  },
 }));
 
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
@@ -64,7 +71,10 @@ vi.mock(
   () => ({ useExistingData: () => ({}) })
 );
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
-  useUppyUploader: () => ({ clear: vi.fn(), addFile: vi.fn() }),
+  useUppyUploader: (options: any) => {
+    uploaderMock.options = options;
+    return uploaderMock;
+  },
 }));
 vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
 vi.mock('react-dropzone', () => ({
@@ -111,6 +121,9 @@ describe('EditorWrapper inherited channel content', () => {
     ]);
     useLaunchStore.getState().setCurrent(dribbble.id);
     useLaunchStore.getState().setEditor('normal');
+    uploaderMock.options = null;
+    uploaderMock.clear.mockClear();
+    uploaderMock.addFile.mockClear();
   });
 
   afterEach(() => {
@@ -156,6 +169,20 @@ describe('EditorWrapper inherited channel content', () => {
         document.querySelector('.ProseMirror')?.getAttribute('contenteditable')
       ).toBe('true')
     );
+  });
+
+  it('does not clear the upload queue when a batch completes', () => {
+    render(<EditorWrapper totalPosts={1} value="" />);
+    expect(uploaderMock.options).not.toBeNull();
+    uploaderMock.clear.mockClear();
+
+    uploaderMock.options!.onUploadSuccess([
+      { id: 'media-a', name: 'a.png' },
+    ]);
+
+    // The uploader prunes its own completed batch; a queue-wide clear here
+    // would delete a second batch that is still queued or uploading.
+    expect(uploaderMock.clear).not.toHaveBeenCalled();
   });
 
   it('retains the separate create-set lock', async () => {
