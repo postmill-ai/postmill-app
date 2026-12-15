@@ -187,7 +187,7 @@ Params: `from?`, `to?` (default to the last 90 days, clamped to snapshot retenti
 
 Campaign scoping runs only over `PostAnalyticsSnapshot` rows for posts belonging to the campaign. The live provider fallback is skipped, so a campaign view never fans out to live platform queries. Channel-level metrics (e.g. `followers`) are omitted.
 
-Because `PostAnalyticsSnapshot.value` is a **cumulative lifetime level**, campaign totals are computed as `lastLevelInWindow − baseline(post)` per post, summed across posts. Series are per-day deltas. This makes a campaign KPI equal to the window delta, not the running total.
+Because `PostAnalyticsSnapshot.value` is a **cumulative lifetime level**, a campaign KPI is the signed `lastLevelInWindow − baseline(post)` counter change per post, floored at zero per post, and summed across posts. Series are signed per-day level changes: a dip after an unlike, score correction, or provider counter revision is a negative point that nets against a later recovery, so the daily points sum to the KPI for a post that ends the window at or above its baseline. The per-post zero floor is the only case where they differ (a post whose window ends below its baseline). This makes a campaign KPI the net window delta, not the running total or the gross positive activity.
 
 ## Collection and anomaly pipeline
 
