@@ -32,6 +32,22 @@ function makeActivity(opts: {
     getMediaJobById: vi.fn(async (_orgId: string, id: string) => opts.jobsById?.[id]),
     getMediaJobByIdUnscoped: vi.fn(async (id: string) => opts.jobsById?.[id]),
     updateMediaJob: vi.fn(async () => undefined),
+    // Mirrors the repository's conditional update: only an eligible row flips.
+    claimMediaJobStatus: vi.fn(
+      async (
+        _orgId: string,
+        id: string,
+        from: string[],
+        to: string,
+        patch?: Record<string, unknown>
+      ) => {
+        const job = opts.jobsById?.[id] ?? (opts.pending ?? []).find((p) => p.id === id);
+        if (!job || !from.includes(job.status)) return 0;
+        job.status = to;
+        Object.assign(job, patch ?? {});
+        return 1;
+      }
+    ),
   };
   const videoRender = {
     // A successful render transitions the job pending→completed (so the after-read passes).
@@ -243,11 +259,50 @@ describe('MediaJobsActivity', () => {
 
     const result = await activity.processPendingMediaJobs();
 
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'x1', {
-      status: 'failed',
-      error: 'Export exceeded its wall-clock budget with no live runner',
-    });
+    // Atomic confirm-and-fail: only a row that is STILL processing is failed.
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'x1',
+      ['processing'],
+      'failed',
+      { error: 'Export exceeded its wall-clock budget with no live runner' },
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.processed).toBe(1);
     expect(result.failed).toBe(1);
+  });
+
+  it('leaves a design-export job that completed after the sweep sampled it alone', async () => {
+    // The pending read saw `processing`; by the time the stuck loop runs the
+    // runner has finished. The conditional claim loses and nothing is rewritten.
+    const { activity, aiSettings } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+      jobsById: {
+        x1: { id: 'x1', organizationId: 'org-1', provider: 'design-export', status: 'completed' },
+      },
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'x1',
+      ['processing'],
+      'failed',
+      { error: 'Export exceeded its wall-clock budget with no live runner' },
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.processed).toBe(0);
+    expect(result.failed).toBe(0);
   });
 
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});

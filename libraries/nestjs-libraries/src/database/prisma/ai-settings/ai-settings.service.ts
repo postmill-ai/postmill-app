@@ -672,8 +672,14 @@ export class AiSettingsService {
   }
 
   // §3.1: atomic status-transition claim — see AiSettingsRepository.claimMediaJobStatus.
-  claimMediaJobStatus(organizationId: string, id: string, from: string[], to: string) {
-    return this._repository.claimMediaJobStatus(organizationId, id, from, to);
+  claimMediaJobStatus(
+    organizationId: string,
+    id: string,
+    from: string[],
+    to: string,
+    patch?: { artifactUrl?: string | null; error?: string | null },
+  ) {
+    return this._repository.claimMediaJobStatus(organizationId, id, from, to, patch);
   }
 
   getPendingMediaJobs(limit = 100) {
