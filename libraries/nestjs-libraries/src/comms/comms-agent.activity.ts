@@ -223,15 +223,17 @@ export class CommsAgentActivity {
   }
 
   /**
-   * Record a turn that was answered in code (the YES/NO gate) in the thread's
-   * memory, so the model's next turn sees what actually happened instead of
-   * still believing an action is pending. Best-effort: a memory hiccup must
-   * not fail the already-completed action.
+   * Record a turn that was answered in code (the YES/NO gate) — or a delivery
+   * note for a turn the model already answered — in the thread's memory, so
+   * the model's next turn sees what actually happened instead of still
+   * believing an action is pending. Omit `userText` when the user's message
+   * already reached the model in this turn. Best-effort: a memory hiccup must
+   * not fail the already-completed work.
    */
   async recordExchange(params: {
     orgId: string;
     threadId: string;
-    userText: string;
+    userText?: string;
     assistantText: string;
   }): Promise<void> {
     const { orgId, threadId, userText, assistantText } = params;
@@ -248,9 +250,11 @@ export class CommsAgentActivity {
         resourceId: orgId,
         content: { format: 2 as const, parts: [{ type: 'text' as const, text }], content: text },
       });
-      await memory.saveMessages({
-        messages: [message('user', userText, now), message('assistant', assistantText, now + 1)],
-      });
+      const messages = [
+        ...(userText === undefined ? [] : [message('user', userText, now)]),
+        message('assistant', assistantText, now + 1),
+      ];
+      await memory.saveMessages({ messages });
     } catch (err) {
       this._logger.warn(
         `Comms exchange not recorded (thread=${threadId}): ${(err as Error).message}`,

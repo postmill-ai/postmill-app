@@ -42,6 +42,12 @@ const YES_PATTERN = /^(yes|y|yep|yeah|confirm|approve|ok|okay|go|do it)\b/i;
 const NO_PATTERN = /^(no|n|nope|cancel|stop|abort)\b/i;
 const CONFIRM_PROMPT = 'Reply YES to confirm or NO to cancel.';
 
+// Sent when an approval could not be delivered in full. Short on purpose: it
+// must fit in a single provider message even when a long chunk was the thing
+// that was rejected.
+const APPROVAL_UNDELIVERED_REPLY =
+  "I couldn't deliver that approval here, so I dropped it — nothing was executed and nothing is pending. Ask me again, or make the change in the Postmill web app instead.";
+
 /**
  * Conservative per-message ceiling for chat apps. Discord's 2,000-character
  * limit is the smallest supported one; leave room for the approval prefix and
@@ -236,8 +242,24 @@ export class CommsInboundService {
     if (reply.pendingConfirmation && !delivered) {
       // A partly delivered approval must not stay parked: the user may never
       // have seen the chunk carrying the YES prompt, so a later "ok" would
-      // publish text they were never shown. Drop it and tell the user.
+      // publish text they were never shown. Drop it and tell the user — a
+      // silent drop would leave them waiting to confirm an action that is
+      // gone. The notice is a single short message, so it can still land when
+      // the chunk that failed was the long one.
       await this._gate.clearPending(threadId);
+      const noticeDelivered = await this._reply(event, APPROVAL_UNDELIVERED_REPLY);
+      // The model's own reply is already in the thread memory; add what the
+      // user actually received so the next turn does not still believe a
+      // confirmation is pending. If even the short notice failed, say so —
+      // otherwise the next turn would assume the user already knows.
+      const noticeOutcome = noticeDelivered
+        ? 'The user was told to ask again or make the change in the Postmill web app.'
+        : 'The user was not notified: the notice could not be sent either. Tell them in your next reply that the approval was dropped and nothing is pending, and that they can ask again or make the change in the Postmill web app.';
+      await this._agentActivity.recordExchange({
+        orgId: organizationId,
+        threadId,
+        assistantText: `[Approval not delivered: ${reply.pendingConfirmation.toolId}] Nothing was executed and nothing is pending. ${noticeOutcome}`,
+      });
       return { handled: 'agent_reply_undelivered' };
     }
     return { handled: 'agent_reply' };
