@@ -65,6 +65,23 @@ describe('AnalyticsFilterBar', () => {
     expect(document.body.querySelector('table')).toBeTruthy();
   });
 
+  it('dismisses the drawer from a non-interactive backdrop button', () => {
+    const view = render(<AnalyticsFilterBar {...props} />);
+    fireEvent.click(view.getByRole('button', { name: 'Filter' }));
+    const drawer = document.body.querySelector('.z-300') as HTMLElement;
+    expect(drawer.getAttribute('aria-hidden')).toBe('false');
+
+    const backdrop = drawer.querySelector(
+      'button[aria-hidden="true"]'
+    ) as HTMLButtonElement;
+    expect(backdrop).toBeTruthy();
+    expect(backdrop.type).toBe('button');
+    expect(backdrop.tabIndex).toBe(-1);
+
+    fireEvent.click(backdrop);
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('always shows the current range and the previous range when comparing', () => {
     const view = render(
       <AnalyticsFilterBar
