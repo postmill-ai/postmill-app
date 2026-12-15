@@ -15,21 +15,11 @@ import {
   parseOrg,
   requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { POSTABLE_MEDIA_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 
 // Mirror FileService's MAX_IMPORT_SIZE (not exported) — cap remote reads at 512 MB.
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_UPLOAD_ERROR = 'File exceeds the 512 MB upload limit';
-
-const ALLOWED_MIME = new Set<string>([
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'image/avif',
-  'image/bmp',
-  'image/tiff',
-  'video/mp4',
-]);
 
 @Injectable()
 export class UploadFromUrlTool implements AgentToolInterface {
@@ -172,7 +162,14 @@ the licensed download is minted server-side; never attach the preview URL.`,
           throw e;
         }
         const detected = await fromBuffer(buffer);
-        if (!detected || !ALLOWED_MIME.has(detected.mime)) {
+        // Post attachment formats, plus TIFF which is converted to PNG below.
+        // AVIF/BMP/WebM/MOV, audio and documents stay upload-only through the
+        // regular upload.
+        if (
+          !detected ||
+          (!POSTABLE_MEDIA_MIME_TYPES.has(detected.mime) &&
+            detected.mime !== 'image/tiff')
+        ) {
           throw new Error('Unsupported file type.');
         }
 
