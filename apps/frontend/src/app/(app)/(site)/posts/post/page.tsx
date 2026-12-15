@@ -120,6 +120,40 @@ export default function CreatePostPage() {
     }
   );
 
+  const setParam = searchParams.get('set');
+  const loadSets = useCallback(async (path: string) => {
+    return (await fetch(path)).json();
+  }, [fetch]);
+
+  // Refetch on every mount: the calendar picks from a fresh list, so a Set
+  // created or edited since an earlier `?set=` visit must not come from cache.
+  const { data: sets, isValidating: setsValidating } = useSWR(
+    setParam ? '/sets' : null,
+    loadSets,
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+      revalidateOnMount: true,
+      refreshWhenHidden: false,
+      refreshWhenOffline: false,
+    }
+  );
+
+  // Memoise on the stored string so a revalidation never hands the composer a
+  // new object (its init effect resets the store when `set` changes).
+  const setContent: string | undefined = Array.isArray(sets)
+    ? sets.find((s: { id: string }) => s.id === setParam)?.content
+    : undefined;
+  const set = useMemo(() => {
+    if (!setContent) return undefined;
+    try {
+      return JSON.parse(setContent);
+    } catch {
+      return undefined;
+    }
+  }, [setContent]);
+
   const date = dateParam ? newDayjs(dateParam, timezone) : undefined;
   const selectedChannels = channelParam ? [channelParam] : undefined;
   const onlyValues = contentParam
@@ -150,7 +184,7 @@ export default function CreatePostPage() {
     );
   }
 
-  if (isLoading || isMediaLoading) {
+  if (isLoading || isMediaLoading || (setParam && setsValidating)) {
     return <LoadingComponent />;
   }
 
@@ -165,6 +199,7 @@ export default function CreatePostPage() {
         brandId={brandId}
         selectedChannels={selectedChannels}
         onlyValues={onlyValues}
+        set={set}
         onLoadDraft={handleLoadDraft}
       />
     </>

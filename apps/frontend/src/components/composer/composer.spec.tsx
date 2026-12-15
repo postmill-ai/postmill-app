@@ -382,4 +382,34 @@ describe('Composer existing-data initialization', () => {
     );
     expect(useLaunchStore.getState().repeater).toBeUndefined();
   });
+
+  it('restores a set’s channels and repeat interval', async () => {
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          set={{
+            inter: 7,
+            posts: [
+              {
+                integration: { id: channel.id },
+                settings: {},
+                value: [{ content: 'Weekly launch', delay: 0 }],
+              },
+            ],
+          }}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      const state = useLaunchStore.getState();
+      expect(state.selectedIntegrations.map((item) => item.integration.id)).toEqual([
+        channel.id,
+      ]);
+      expect(state.repeater).toBe(7);
+      expect(state.global[0]?.content).toBe('<p>Weekly launch</p>');
+    });
+  });
 });
