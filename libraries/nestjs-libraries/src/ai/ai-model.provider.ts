@@ -1247,9 +1247,8 @@ export class AIModelProvider {
             const result = await (model as any).doGenerate({ prompt: messages, abortSignal: options?.signal });
 
             const outputText = this._extractText(result);
-            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
-            this._health.recordSuccess(config.providerId);
-
+            // The provider has already charged for this call, so record spend
+            // before the output check — a guardrail block must not erase usage.
             await this._recordUsage({
               usage: result.usage,
               span,
@@ -1259,6 +1258,9 @@ export class AIModelProvider {
               modelId: config.modelId,
               scope,
             });
+
+            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
+            this._health.recordSuccess(config.providerId);
 
             return checkedOutput;
           },
@@ -1337,9 +1339,8 @@ export class AIModelProvider {
             });
 
             const outputText = this._extractText(result);
-            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
-            this._health.recordSuccess(config.providerId);
-
+            // The provider has already charged for this call, so record spend
+            // before the output check — a guardrail block must not erase usage.
             await this._recordUsage({
               usage: result.usage,
               span,
@@ -1349,6 +1350,9 @@ export class AIModelProvider {
               modelId: config.modelId,
               scope,
             });
+
+            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
+            this._health.recordSuccess(config.providerId);
 
             if (checkedOutput) {
               try {
@@ -1448,9 +1452,8 @@ export class AIModelProvider {
           throw toProviderError(err, providerId, adapter, version);
         }
         const outputText = this._extractText(result);
-        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
-
-        this._health.recordSuccess(providerId);
+        // The provider has already charged for this call, so record spend
+        // before the output check — a guardrail block must not erase usage.
         await this._recordUsage({
           usage: result.usage,
           span,
@@ -1459,6 +1462,9 @@ export class AIModelProvider {
           modelId: effectiveModel,
           scope: 'utility',
         });
+
+        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
+        this._health.recordSuccess(providerId);
 
         return checkedOutput;
       },
@@ -1561,9 +1567,8 @@ export class AIModelProvider {
           throw toProviderError(err, providerId, adapter, version);
         }
         const outputText = this._extractText(result);
-        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
-
-        this._health.recordSuccess(providerId);
+        // The provider has already charged for this call, so record spend
+        // before the output check — a guardrail block must not erase usage.
         await this._recordUsage({
           usage: result.usage,
           span,
@@ -1572,6 +1577,9 @@ export class AIModelProvider {
           modelId: effectiveModel,
           scope: 'utility',
         });
+
+        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
+        this._health.recordSuccess(providerId);
 
         if (!checkedOutput) {
           throw new Error('AI returned empty response for structured output');
