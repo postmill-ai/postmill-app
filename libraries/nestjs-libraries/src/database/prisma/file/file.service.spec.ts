@@ -8,6 +8,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 }));
 
 import { FileService } from './file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -1528,6 +1529,7 @@ describe('FileService — saved-media notice', () => {
         title: 'Media saved to Files',
         link: '/files',
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({
           reason: 'no-media-destination',
@@ -1537,6 +1539,54 @@ describe('FileService — saved-media notice', () => {
     );
     expect(notifications.notify.mock.calls[0][0].message).toContain(
       'holiday.png, clip.mp4'
+    );
+  });
+
+  it('addresses the created in-app row to the uploader only', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([rows[0]]) };
+    const createNotification = vi.fn().mockResolvedValue({ id: 'notif-1' });
+    const prefs = {
+      masters: { email: true, push: true, inApp: true },
+      categories: {},
+    };
+    const realNotifications = new NotificationService(
+      { createNotification } as any,
+      { sendEmail: vi.fn() } as any,
+      {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { user: { id: 'user-1', email: 'uploader@example.com' } },
+            { user: { id: 'user-2', email: 'teammate@example.com' } },
+          ],
+        }),
+      } as any,
+      {
+        ensureDefaultsForUsers: vi.fn().mockImplementation((ids: string[]) =>
+          Object.fromEntries(ids.map((id) => [id, prefs]))
+        ),
+      } as any,
+      { sendPushNotification: vi.fn() } as any,
+      { enqueueMany: vi.fn() } as any,
+      { sendToUsers: vi.fn() } as any
+    );
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      realNotifications
+    );
+
+    await expect(
+      service.notifySavedWithoutDestination('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: true });
+
+    expect(createNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        targetUserId: 'user-1',
+        type: 'media',
+        link: '/files',
+      })
     );
   });
 

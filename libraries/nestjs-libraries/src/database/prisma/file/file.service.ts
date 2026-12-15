@@ -208,8 +208,11 @@ export class FileService {
         },
         // Only the member who performed the upload, in-app only: this is a
         // recovery notice for a just-completed action, not an email/push/comms
-        // alert. `comms` defaults to on inside `notify`, so opt out explicitly.
+        // alert. `targetUserIds` filters fan-out, while `inAppTargetUserId`
+        // addresses the shared in-app row so other org members never see it.
+        // `comms` defaults to on inside `notify`, so opt out explicitly.
         targetUserIds: [userId],
+        inAppTargetUserId: userId,
         channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
