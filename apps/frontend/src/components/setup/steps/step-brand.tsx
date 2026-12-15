@@ -117,7 +117,7 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
     setSaving(true);
     const failureMessage = brandId
       ? t('save_failed', 'Failed to save')
-      : t('create_failed', 'Failed to create brand');
+      : t('brand_create_failed', 'Failed to create brand');
     try {
       const body = {
         name: trimmedName,
