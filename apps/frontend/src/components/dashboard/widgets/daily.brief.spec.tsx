@@ -148,8 +148,8 @@ describe('DailyBrief', () => {
     expect(mockMutate).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the budget toast when generate fails with 429', async () => {
-    const err: any = new Error('Over budget');
+  it('shows the budget toast when generate fails with a budget 429', async () => {
+    const err: any = new Error('org_budget_exceeded');
     err.status = 429;
     mockGenerate.mockRejectedValueOnce(err);
     mockBriefHook.mockReturnValue({
@@ -170,6 +170,25 @@ describe('DailyBrief', () => {
     });
   });
 
+  it('shows the generic error when generate is throttled with 429', async () => {
+    const err: any = new Error('ThrottlerException: Too Many Requests');
+    err.status = 429;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { cached: false },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief />);
+    fireEvent.click(screen.getByText('Daily Brief'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith('Could not generate brief', 'warning');
+    });
+  });
+
   it('redirects to AI setup on 503 error', async () => {
     const err: any = new Error('AI not configured');
     err.status = 503;
@@ -185,6 +204,73 @@ describe('DailyBrief', () => {
     fireEvent.click(screen.getByText('Daily Brief'));
 
     await waitFor(() => {
+      expect(push).toHaveBeenCalledWith('/settings/ai/llm-providers');
+    });
+  });
+
+  it.each(['org_budget_exceeded', 'provider_budget_exceeded'])(
+    'shows the translated budget message when Regenerate fails with %s',
+    async (reason) => {
+      const err: any = new Error(reason);
+      err.status = 429;
+      mockGenerate.mockRejectedValueOnce(err);
+      mockBriefHook.mockReturnValue({
+        data: { brief: 'Cached brief', generatedAt: '2026-01-01T00:00:00Z' },
+        error: undefined,
+        isLoading: false,
+        generate: mockGenerate,
+      });
+
+      render(<DailyBrief open />);
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        expect(mockShow).toHaveBeenCalledWith(
+          'AI budget exceeded. Upgrade or wait for reset.',
+          'warning'
+        );
+      });
+    }
+  );
+
+  it('shows the generic error when Regenerate is throttled with 429', async () => {
+    const err: any = new Error('ThrottlerException: Too Many Requests');
+    err.status = 429;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { brief: 'Cached brief', generatedAt: '2026-01-01T00:00:00Z' },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief open />);
+    fireEvent.click(screen.getByText('Regenerate'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith('Could not regenerate brief', 'warning');
+    });
+  });
+
+  it('shows the translated settings message and redirects when Regenerate fails with 503', async () => {
+    const err: any = new Error('AI not configured');
+    err.status = 503;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { brief: 'Cached brief', generatedAt: '2026-01-01T00:00:00Z' },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief open />);
+    fireEvent.click(screen.getByText('Regenerate'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith(
+        'AI is not configured. Redirecting to AI settings...',
+        'warning'
+      );
       expect(push).toHaveBeenCalledWith('/settings/ai/llm-providers');
     });
   });

@@ -70,6 +70,44 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
   const empty = data && 'cached' in data ? data : undefined;
   const statusError = error as any;
 
+  const handleGenerateError = (err: any, fallbackKey: string, fallback: string) => {
+    if (err?.status === 503) {
+      toaster.show(
+        t(
+          'ai_not_configured_redirect',
+          'AI is not configured. Redirecting to AI settings...'
+        ),
+        'warning'
+      );
+      router.push(AI_SETUP_HREF);
+      return;
+    }
+
+    if (err?.status === 429) {
+      const budgetExceeded =
+        err.message === 'org_budget_exceeded' ||
+        err.message === 'provider_budget_exceeded';
+      toaster.show(
+        budgetExceeded
+          ? t('ai_budget_exceeded_upgrade', 'AI budget exceeded. Upgrade or wait for reset.')
+          : t(fallbackKey, fallback),
+        'warning'
+      );
+      return;
+    }
+
+    if (err?.providerError) {
+      // The org's own AI provider said no — name it, don't imply Postmill broke.
+      toaster.show(providerErrorToastText(t, err.providerError), 'warning');
+      return;
+    }
+
+    toaster.show(
+      err?.messageKey ? t(err.messageKey, err.message) : err?.message || t(fallbackKey, fallback),
+      'warning'
+    );
+  };
+
   const handleExpand = async () => {
     // Collapse when already open — this used to only ever set true, so the card
     // could be opened but never closed.
@@ -83,29 +121,7 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
     try {
       await generate();
     } catch (err: any) {
-      if (err?.status === 503) {
-        toaster.show(
-          t(
-            'ai_not_configured_redirect',
-            'AI is not configured. Redirecting to AI settings...'
-          ),
-          'warning'
-        );
-        router.push(AI_SETUP_HREF);
-      } else if (err?.status === 429) {
-        toaster.show(
-          t('ai_budget_exceeded_upgrade', 'AI budget exceeded. Upgrade or wait for reset.'),
-          'warning'
-        );
-      } else if (err?.providerError) {
-        // The org's own AI provider said no — name it, don't imply Postmill broke.
-        toaster.show(providerErrorToastText(t, err.providerError), 'warning');
-      } else {
-        toaster.show(
-          err?.messageKey ? t(err.messageKey, err.message) : err?.message || t('could_not_generate_brief', 'Could not generate brief'),
-          'warning'
-        );
-      }
+      handleGenerateError(err, 'could_not_generate_brief', 'Could not generate brief');
     } finally {
       setGenerating(false);
     }
@@ -175,14 +191,10 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
                     try {
                       await generate();
                     } catch (err: any) {
-                      toaster.show(
-                        err?.providerError
-                          ? providerErrorToastText(t, err.providerError)
-                          : err?.messageKey
-                            ? t(err.messageKey, err.message)
-                            : err?.message ||
-                              t('could_not_regenerate_brief', 'Could not regenerate brief'),
-                        'warning'
+                      handleGenerateError(
+                        err,
+                        'could_not_regenerate_brief',
+                        'Could not regenerate brief'
                       );
                     } finally {
                       setGenerating(false);
