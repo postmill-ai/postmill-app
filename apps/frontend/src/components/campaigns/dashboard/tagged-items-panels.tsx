@@ -67,7 +67,7 @@ export const PanelItem: FC<{
           {(item.name || '?').charAt(0).toUpperCase()}
         </div>
       )}
-      <div className="flex flex-col min-w-0 text-left">
+      <div className="flex flex-col min-w-0 text-start">
         <span className="text-[13px] text-textColor truncate">{item.name}</span>
         {item.subtitle && (
           <span className="text-[11px] text-newTableText truncate">{item.subtitle}</span>
@@ -215,7 +215,7 @@ export const AddItemsModal: FC<{
               type="button"
               disabled={alreadyTagged || taggingId === entity.id}
               onClick={() => tag(entity)}
-              className="flex items-center gap-[8px] w-full text-left px-[12px] py-[8px] rounded-[8px] bg-newBgColorInner border border-newTableBorder hover:border-newTableText/30 transition-colors disabled:opacity-50"
+              className="flex items-center gap-[8px] w-full text-start px-[12px] py-[8px] rounded-[8px] bg-newBgColorInner border border-newTableBorder hover:border-newTableText/30 transition-colors disabled:opacity-50"
             >
               {entity.icon ? (
                 // eslint-disable-next-line @next/next/no-img-element
