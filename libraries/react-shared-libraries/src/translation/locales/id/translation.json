@@ -8557,5 +8557,7 @@
   "youtube": "YouTube",
   "remote_delete_partial_explanation": "Penghapusan yang berhasil di platform tidak dapat dibatalkan. Postingan tetap ada di Postmill agar Anda dapat mencoba lagi kanal yang gagal.",
   "remote_delete_confirmation_one": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
-  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan."
+  "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
+  "transcript_label": "Transkrip",
+  "transcript_empty": "Tidak ada ucapan yang terdeteksi"
 }
