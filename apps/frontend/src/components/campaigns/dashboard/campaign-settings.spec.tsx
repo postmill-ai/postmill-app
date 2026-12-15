@@ -72,6 +72,34 @@ describe('campaign Settings sections', () => {
     expect(addChannelMock).toHaveBeenCalled();
   });
 
+  it('caps the Channels panel at 10 and reveals the rest via +N more', () => {
+    const channels = Array.from({ length: 11 }, (_, index) => ({
+      id: `i${index}`,
+      name: `Channel ${index}`,
+      picture: null,
+      providerIdentifier: 'x',
+      postCount: 0,
+    }));
+    render(
+      <CampaignChannelsSection campaignId="c1" channels={channels} onMutate={vi.fn()} />
+    );
+
+    expect(screen.getByText('Channel 9')).toBeTruthy();
+    expect(screen.queryByText('Channel 10')).toBeNull();
+
+    const moreButton = screen.getByRole('button', { name: '+1 more' });
+    // RTL-safe label alignment: logical text-start, never physical text-left.
+    expect(moreButton.className).toContain('text-start');
+    expect(moreButton.className).not.toContain('text-left');
+
+    fireEvent.click(moreButton);
+
+    expect(screen.getByText('Channel 10')).toBeTruthy();
+    const lessButton = screen.getByRole('button', { name: '- Show less' });
+    expect(lessButton.className).toContain('text-start');
+    expect(lessButton.className).not.toContain('text-left');
+  });
+
   it('hides technical tagged-item types from non-admin tabs and the Add modal', () => {
     render(<TaggedItemsPanels campaignId="c1" items={items} onMutate={vi.fn()} />);
     expect(screen.getByRole('tab', { name: /Brands/ })).toBeTruthy();
