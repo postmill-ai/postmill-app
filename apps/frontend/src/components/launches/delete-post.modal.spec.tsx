@@ -101,6 +101,28 @@ describe('DeletePostModal', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  it('explains legacy LinkedIn comments that cannot be deleted from here', async () => {
+    mockFetch.mockResolvedValue(response(preview({
+      canDelete: false,
+      channels: [channel({
+        providerIdentifier: 'linkedin',
+        supported: false,
+        reasonCode: 'legacy_comment_id',
+        reason: "This LinkedIn comment was saved before v1.7.0 and can't be deleted on LinkedIn. Remove it directly on LinkedIn instead.",
+      })],
+    })));
+    const props = renderModal();
+
+    expect(
+      await screen.findByText(
+        "This LinkedIn comment was saved before v1.7.0 and can't be deleted on LinkedIn. Remove it directly on LinkedIn instead."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Delete everywhere' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from Postmill only' }));
+    expect(props.onRemoveLocal).toHaveBeenCalled();
+  });
+
   it('keeps partial failures visible and retries them', async () => {
     const failedResult = {
       outcome: 'partial',

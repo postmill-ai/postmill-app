@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FC, useCallback, useMemo, useState } from 'react';
 import { DelayIcon } from '@postmill-ai/frontend/components/ui/icons';
 import clsx from 'clsx';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -11,6 +11,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import { Input } from '@postmill-ai/react/form/input';
 import { Select } from '@postmill-ai/react/form/select';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { usePopoverEscape } from '@postmill-ai/frontend/components/ui/use-popover-escape';
 
 const MAX_DELAY_MINUTES = 1440;
 const delayOptions = [0, 5, 15, 30, 60, 120];
@@ -99,19 +100,8 @@ export const DelayComponent: FC<{
   }, [isCustomDelay, currentDelay]);
 
   const ref = useClickOutside(() => setIsOpen(false));
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [isOpen]);
+  const close = useCallback(() => setIsOpen(false), []);
+  usePopoverEscape(isOpen, close);
 
   const setDelay = useCallback(
     (index: number) => (minutes: number) => {
