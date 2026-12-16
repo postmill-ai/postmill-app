@@ -124,3 +124,74 @@ describe('GradientEditor add/remove commits', () => {
     );
   });
 });
+
+describe('GradientEditor frozen-format writes', () => {
+  const renderRejected = () => {
+    const onChange = vi.fn(() => false);
+    const onCommit = vi.fn();
+    render(
+      <GradientEditor
+        value={{
+          type: 'linear',
+          angle: 0,
+          stops: [
+            { offset: 0, color: '#112233' },
+            { offset: 1, color: '#FFFFFF' },
+          ],
+        }}
+        onChange={onChange}
+        onCommit={onCommit}
+      />
+    );
+    return { onChange, onCommit };
+  };
+
+  it('does not commit an added stop whose write was rejected', () => {
+    const { onChange, onCommit } = renderRejected();
+
+    act(() => {
+      fireEvent.click(screen.getByText('Add stop'));
+    });
+
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a type switch whose write was rejected', () => {
+    const { onChange, onCommit } = renderRejected();
+
+    act(() => {
+      fireEvent.click(screen.getByRole('radio', { name: 'Radial' }));
+    });
+
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a drag whose ticks were all rejected', () => {
+    const { onChange, onCommit } = renderRejected();
+
+    act(() => {
+      fireEvent.pointerDown(stopEl(0), { pointerId: 1, clientX: 10 });
+      fireEvent.pointerMove(stopEl(0), { pointerId: 1, clientX: 30 });
+      fireEvent.pointerUp(stopEl(0), { pointerId: 1 });
+    });
+
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a slider whose ticks were all rejected', () => {
+    const { onChange, onCommit } = renderRejected();
+
+    act(() => {
+      fireEvent.change(screen.getByRole('slider', { name: 'Angle' }), {
+        target: { value: '45' },
+      });
+      fireEvent.pointerUp(screen.getByRole('slider', { name: 'Angle' }));
+    });
+
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});

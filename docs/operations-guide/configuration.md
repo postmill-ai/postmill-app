@@ -44,7 +44,7 @@ Setup import requires `USE_INNGEST=true`; validation and commit return `503` whe
 
 ## Email
 
-Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, Amazon SES, and SMTP. The active provider is selected globally via `EMAIL_PROVIDER`; unset/unknown → email is off (users activate automatically).
+Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, Amazon SES, and SMTP. The active provider is selected globally via `EMAIL_PROVIDER`; unset/unknown → email is off (new LOCAL signups activate immediately and pending LOCAL accounts activate on their next successful login). Email is also treated as off unless `EMAIL_FROM_ADDRESS` and `EMAIL_FROM_NAME` are set and `USE_INNGEST=true` — the complete enqueue-and-send path required for activation mail.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -52,7 +52,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_API_KEY` | — | API key for Resend, SendGrid, Mailgun, or Postmark |
 | `EMAIL_FROM_ADDRESS` | — | Sender email address |
 | `EMAIL_FROM_NAME` | — | Sender display name |
-| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. Mailgun: the account's HTTP webhook signing key (not `EMAIL_API_KEY`); Mailgun webhooks fail closed when unset |
+| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. Mailgun: the account's HTTP webhook signing key (not `EMAIL_API_KEY`); Mailgun webhooks fail closed when unset. For SES, the SNS TopicArn (required — webhooks fail closed when unset) |
 | `EMAIL_MAILGUN_DOMAIN` | — | Mailgun sending domain (required for `mailgun`) |
 | `EMAIL_REGION` | `us` | API region for Mailgun (`us`/`eu`) and SES region |
 | `EMAIL_SES_ACCESS_KEY_ID` | — | SES IAM access key (falls back to `AWS_*` env vars) |
@@ -67,7 +67,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, `GENERIC` OIDC sign-ins still provision, and a valid unused invite still admits the invitee to the inviting org |
 | `DISALLOW_PLUS` | `false` | Set to `true` to reject email/password (`LOCAL`) registrations whose address contains a `+` |
 
-The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn. Mailgun events use the documented JSON-body signature (`timestamp + token`, HMAC-SHA256 with the HTTP webhook signing key), a 12-hour timestamp freshness window (Mailgun retries for about 8 hours), and one-time token claims in Redis (24-hour TTL) so a captured signed body cannot be replayed with different `event-data`. Claims are released when event processing fails so Mailgun's retry is accepted.
+The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification and requires `EMAIL_WEBHOOK_SECRET` to hold the expected SNS TopicArn; SES webhooks fail closed (reject every request) when it is unset. Mailgun events use the documented JSON-body signature (`timestamp + token`, HMAC-SHA256 with the HTTP webhook signing key), a 12-hour timestamp freshness window (Mailgun retries for about 8 hours), and one-time token claims in Redis (24-hour TTL) so a captured signed body cannot be replayed with different `event-data`. Claims are released when event processing fails so Mailgun's retry is accepted.
 
 ### Provider credential setup
 
@@ -77,7 +77,7 @@ The webhook endpoint is at `POST /webhooks/email`, signature-verified, and regis
 | **SendGrid** | Create a "Full Access" API key at sendgrid.com/settings/api_keys | Enable Event Webhook and copy the Verification Key |
 | **Mailgun** | Use SMTP credentials or create a Mailgun API key | HTTP webhook signing key under Settings → API Security. This is not `EMAIL_API_KEY`. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
 | **Postmark** | Create a server API token at postmarkapp.com | Generated when creating a webhook in the server settings |
-| **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` can pin the TopicArn |
+| **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` must be set to the topic's TopicArn (required — webhooks fail closed when unset) |
 | **SMTP** | No API key — set host/port/secure/user/pass | Webhooks are not supported |
 
 ## Newsletter signups
@@ -134,11 +134,13 @@ Browser and mobile push notifications are sent via Firebase Cloud Messaging (FCM
 
 ## AI Budget Enforcement
 
-AI budgets are configured per-organization in **Settings → AI**: an organization-wide ceiling (monthly/daily caps + alert threshold, from the card at the top of **Settings → AI → LLM Providers** or `PUT /settings/ai/budget`) and per-provider caps. Once a cap is reached, AI calls are refused with HTTP 429 (`org_budget_exceeded` for the organization-wide ceiling). The deployment-level kill switch below controls whether the caps are actually enforced.
+AI budgets are configured per-organization in **Settings → AI**: an organization-wide ceiling (monthly/daily caps + alert threshold, from the card at the top of **Settings → AI → LLM Providers** or `PUT /settings/ai/budget`) and per-provider caps. Once a cap is reached, AI calls are refused with HTTP 429 (`org_budget_exceeded` for the organization-wide ceiling). The deployment-level kill switch below controls whether the caps are actually enforced. Monthly and daily windows are UTC (day start 00:00 UTC; month start 00:00 UTC on day 1) for both enforcement and the Usage tab, so a non-UTC server host does not reset caps early.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `AI_PROVIDER_BUDGET_ENFORCE` | `true` (unset = on) | When `true`, `BudgetService.checkBudget` enforces the organization-wide ceiling (`Organization.aiBudget*`) and the per-provider monthly/daily caps from `AIOrgProviderConfig`. When `false`, budget checks always allow the call (alerts and spend logging continue). Set to `false` to roll back enforcement during an incident without losing cap configuration or alerts. |
+| `AI_BUDGET_RESERVATION_USD` | `1` | Conservative USD headroom leased per in-flight AI call while its real spend is unknown; the lease is clamped to the remaining headroom, so a cap smaller than this still admits a call. Concurrent calls, on any instance, cannot allocate the same remaining headroom. Raise it if calls routinely cost more than the default; lower it to admit more parallel calls. |
+| `AI_BUDGET_RESERVATION_TTL_MS` | `1800000` (30 min) | How long an abandoned in-flight lease (crashed caller or provider hang) keeps counting against the cap before it is reclaimed. |
 
 ## API
 
@@ -155,10 +157,11 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ENCRYPTION_KEY` | (derived from `JWT_SECRET`) | 32-byte base64 or hex key for AES-256-GCM encryption at rest. Falls back to SHA-256 of `JWT_SECRET` if unset. See [Security](./security.md). **Warning:** introducing `ENCRYPTION_KEY` on a deployment that previously derived the key from `JWT_SECRET` makes all existing `v2:`-prefixed secrets undecryptable (single-key model) — set it from the first deploy, or plan a re-encryption of stored secrets |
+| `ENTERPRISE_PROVISIONING_SECRET` | — | Separate 32+ character HS256 secret for the optional external provisioning flows (`POST /enterprise/create-user`, `/enterprise/url`, `/enterprise/delete-channel`, and `POST /public/modify-subscription`). Unset, shorter than 32 characters, or identical to `JWT_SECRET` = provisioning disabled. Tokens must carry `purpose: 'enterprise-provision'`, `iat`, and `exp`, with a positive lifetime of at most five minutes. The `create-user` payload requires a non-empty `id`, a valid `email`, and a 1–64 character `saasName` containing only letters, digits, `_`, and `-`, starting and ending with a letter or digit; the literal `undefined` is rejected. The `modify-subscription` payload requires a non-empty `orgId` and a valid `billing` tier |
 | `INTEGRATION_RETURN_URL_ALLOWLIST` | — | Comma-separated allowed partner origins for integration/enterprise return URLs |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Comma-separated private CIDRs to allow for self-hosted provider instances (opt-in SSRF exception) |
-| `RESTRICT_UPLOAD_DOMAINS` | — | When set, media attached to a post must contain this domain in its path; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
-| `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies; it also suppresses the production fail-fast config exit. Never set in production |
+| `RESTRICT_UPLOAD_DOMAINS` | — | Comma-separated hostnames (optional `host:port`) allowed as the origin of media attached to a post. When set, the URL host must match an entry exactly; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
+| `NOT_SECURED` | — | Dev-only toggle; set it to `true` or `1` to enable (`false`, `0`, or any other value leaves it off). With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies. It never suppresses the production fail-fast config exit. Never set in production |
 
 ## Payments
 
@@ -260,7 +263,7 @@ Settings → Template Store pairs one organization with a Postmill Templates org
 | `TEMPLATE_STORE_MAX_PART_BYTES` | `209715200` | Expected store part limit used to reject known source/projected/actual overages before credits or upload |
 | `TEMPLATE_STORE_MAX_SUBMISSION_BYTES` | `629145600` | Expected whole-submission limit and per-organization temporary-artifact cap |
 | `TEMPLATE_STORE_UPLOAD_TIMEOUT_MS` | `1800000` | Caller-owned event-driven upload deadline (30 minutes). Selling requires Inngest (`USE_INNGEST=true`); preflight and creation reject submissions when background jobs are unavailable |
-| `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` | `1800000` | Fail a submission whose Inngest handler does not claim it in time (30 minutes), whether the handler is missing or the queue is busy, with `handler_unavailable`; stops the redispatch loop until an operator re-syncs Inngest and resumes it |
+| `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` | `1800000` | Fail a submission whose Inngest handler makes no progress after this long (30 minutes) with `handler_unavailable`: an unconsumed `queued` intent (whether the handler is missing or the queue is busy), or a video intent still `rendering` after all its renders finished; a video intent with a render still running stays active. This stops the redispatch loop until an operator re-syncs Inngest and resumes it |
 
 The exact `<TEMPLATE_STORE_URL>/auth/callback/postmill` must also appear in `FEDERATION_TRUSTED_REDIRECT_URIS`, or store sign-in cannot return to the store. The store must be able to reach `<FRONTEND_URL>/.well-known/postmill-identity`: a private or localhost install cannot pair with the public hosted store. Two local deployments may pair over loopback when their explicit loopback/SSRF settings permit it. The settings readiness screen reports both configuration requirements before opening consent.
 
@@ -299,7 +302,7 @@ These env vars are used only when no enabled DB config exists for the provider.
 | `GITHUB_CLIENT_SECRET` | — | GitHub OAuth app client secret |
 | `YOUTUBE_CLIENT_ID` | — | Google OAuth login client ID. Also the platform channel app for YouTube posting (see below); Settings → Channels remains the per-org BYO override |
 | `YOUTUBE_CLIENT_SECRET` | — | Google OAuth login client secret (dual-use, same as above) |
-| `NEYNAR_SECRET_KEY` | — | Farcaster (Neynar) login only |
+| `NEYNAR_SECRET_KEY` | — | Farcaster (Neynar) login. Login is offered only when `NEYNAR_CLIENT_ID` (the Wrapcast channel client id, below) is also set |
 
 ## Channel OAuth apps (platform click-connect)
 
@@ -332,6 +335,7 @@ Apart from the operator-level payment providers above, these channel and comms v
 | `VK_ID` | VK (id only, no secret) |
 | `WHOP_CLIENT_ID` | Whop (id only, PKCE) |
 | `TELEGRAM_TOKEN` | Telegram bot token (token-only) |
+| `TELEGRAM_COMMS_TOKEN` | Telegram comms platform app — dedicated chat bot token, separate from `TELEGRAM_TOKEN` (comms only; see [Platform Comms Apps](./platform-comms-apps.md#telegram)) |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API channel access token (token-only) |
 | `SLACK_SIGNING_SECRET` | Slack comms platform app — webhook signing secret (comms only; see [Platform Comms Apps](./platform-comms-apps.md#slack)) |
 | `DISCORD_PUBLIC_KEY` | Discord comms platform app — interaction webhook verification (comms only; see [Platform Comms Apps](./platform-comms-apps.md#discord)) |
@@ -361,13 +365,14 @@ Three opt-in flags add the platform channel apps as **login providers** (the log
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `EXTENSION_ID` | — | Chrome extension ID for cookie-based platform integrations (Skool) |
+| `EXTENSION_ID` | — | Chrome extension ID for cookie-based platform integrations (Skool). Its `chrome-extension://` origin is also added to the backend CORS allowlist so the extension can refresh cookies |
 
 ## Monitoring
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `NEXT_PUBLIC_SENTRY_DSN` | — | Sentry DSN for error tracking (frontend browser/server **and** backend — one variable). Unset = Sentry off. The frontend value is baked in at build time |
+| `SENTRY_RELEASE` | — | Sentry release tag, normally the deployed git SHA (or a tag such as `v2.0.0`). It must change on every deploy. Sentry attaches it to every event so fixes and regressions can be tied to a deploy. Read at backend startup; restart after changing it. For a source build it also names the frontend's Sentry release: the frontend is built with the shared `.env`, and `@sentry/nextjs` falls back to this value when CI does not supply a commit SHA |
 | `EPURE_DSN` | — | Optional Epure DSN for the NestJS error-event mirror (exceptions and `captureMessage`). Read at runtime. It is a mirror, so it also needs `NEXT_PUBLIC_SENTRY_DSN`: with no Sentry DSN, nothing is sent. Unset or invalid = Sentry only |
 | `NEXT_PUBLIC_EPURE_DSN` | — | Optional Epure DSN for Next.js client/server/edge error-event mirroring. Also needs `NEXT_PUBLIC_SENTRY_DSN`. It is baked in at build time, along with the Epure origin in the CSP `connect-src`. Rebuild after changing it. The published image is built without it (`build-containers.yml` passes only `NEXT_PUBLIC_VERSION`), so the frontend mirror needs a [self-built image](./upgrading.md#building-from-source). With this set, client source maps remain in the build and are publicly served under `/_next/static` (expected for the open-source frontend); run `pnpm run sourcemaps:upload-epure -- <release-sha>` after the build to upload eligible maps to Epure under `~/_next/...` |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0.2` (production) | Backend trace sample rate, `0`–`1`. Development always samples at `1.0`; an unset, non-numeric or out-of-range value falls back to the default |
@@ -440,7 +445,8 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 | `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Wall-clock deadline for a `runContentPipeline` run |
 | `CONTENT_PIPELINE_AGENT_TIMEOUT_MS` | `120000` | Per-agent LLM dispatch deadline inside a `runContentPipeline` run |
 | `BACKEND_URL` | Server-side backend URL used by the MCP surface. Falls back to `NEXT_PUBLIC_BACKEND_URL` |
-| `MEDIA_MCP_AUDIT_LOG_PATH` | `/tmp/media-mcp-audit.log` | File path for the media-MCP audit logger |
+| `MEDIA_MCP_ARTIFACTS_PATH` | `./artifacts` | Relative path the pinned media MCP server uses for local artifact storage |
+| `MEDIA_MCP_MAX_BODY_BYTES` | `52428800` | Maximum `/media-mcp` request body size; larger requests get `413` before the pinned server buffers them |
 | `SENTRY_PROFILING` | Set to `1` to enable backend Node profiling in dev (production always profiles) |
 | `SENTRY_TRACES_SAMPLE_RATE` / `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE` | Production trace sample rates (see [Monitoring](#monitoring)); ignored in development, which always samples at `1.0` |
 | `FRONTEND_PROFILING` | Set to `1` to enable `Document-Policy: js-profiling` in dev |
@@ -453,7 +459,7 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `CONFIG_CHECK_STRICT` | — | Fail fast on fatal-missing secrets even in dev |
+| `CONFIG_CHECK_STRICT` | — | Set to `true` or `1` to fail fast on fatal-missing secrets even in dev; `false` or `0` leaves it off |
 | `BACKEND_LISTEN_HOST` | (Node default) | Explicit bind host for the backend HTTP server (e.g. `0.0.0.0` to force IPv4 in CI/containers). Unset = Node's default bind address |
 | `COLLAB_SINGLE_INSTANCE` | `true` | Collaboration websocket keeps Yjs state in memory; must be `true` unless `COLLAB_REDIS_ADAPTER` is set |
 | `COLLAB_REDIS_ADAPTER` | — | Reserved for the future Yjs-over-Redis adapter |

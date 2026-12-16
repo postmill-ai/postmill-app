@@ -10,11 +10,11 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
 import { useClickAway } from '@uidotdev/usehooks';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
-import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
+import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
 
 dayjs.extend(relativeTime);
 dayjs.extend(localizedFormat);
@@ -28,15 +28,6 @@ export interface NotificationItem {
   metadata?: Record<string, any> | null;
   createdAt: string;
   readAt?: string | null;
-}
-
-function replaceLinks(text: string) {
-  const urlRegex =
-    /(\bhttps?:\/\/[-A-Z0-9+&@#/%?=~_|!:,.;]*[-A-Z0-9+&@#/%=~_|])/gi;
-  return text.replace(
-    urlRegex,
-    '<a class="cursor-pointer underline font-bold" target="_blank" href="$1">$1</a>'
-  );
 }
 
 export const NotificationRow: FC<{
@@ -73,10 +64,9 @@ export const NotificationRow: FC<{
               {notification.title}
             </div>
           )}
-          <SafeContent
-            className="text-[13px] text-textColor/90 wrap-break-word"
-            content={replaceLinks(notification.content)}
-          />
+          <div className="text-[13px] text-textColor/90 wrap-break-word">
+            {decodeEntities(notification.content)}
+          </div>
           {notification.link && (
             <a
               href={notification.link}
@@ -113,7 +103,7 @@ export const NotificationRow: FC<{
         className="text-[11px] mt-[4px] opacity-60 font-normal"
         title={isWithin24h ? fullDate : undefined}
       >
-        {isWithin24h ? createdAt.fromNow() : fullDate}
+        {isWithin24h ? dayjsForLanguage(createdAt, language).fromNow() : fullDate}
       </div>
     </div>
   );

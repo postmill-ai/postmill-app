@@ -95,6 +95,9 @@ export const BLEND_LABELS: Record<string, string> = {
   'darker-color': 'Darker Color', 'lighter-color': 'Lighter Color',
 };
 
+/** i18n key for a blend mode option label (e.g. `designer_blend_color_dodge`). */
+export const blendLabelKey = (mode: string) => `designer_blend_${mode.replace(/-/g, '_')}`;
+
 /**
  * Photoshop-style layers panel.
  *
@@ -191,8 +194,13 @@ export const LayersPanel: FC<LayersPanelProps> = ({ store, onClose }) => {
       stopRename();
       return;
     }
-    store.getState().updateElement(editingId, { name: trimmed || undefined });
-    store.getState().pushHistory();
+    const nextName = trimmed || undefined;
+    if ((editingElement?.name ?? undefined) === nextName) {
+      stopRename();
+      return;
+    }
+    const updated = store.getState().updateElement(editingId, { name: nextName });
+    if (updated) store.getState().pushHistory();
     stopRename();
   }, [editingId, elements, output?.frozen, store, stopRename]);
 

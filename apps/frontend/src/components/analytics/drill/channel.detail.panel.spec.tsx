@@ -20,7 +20,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('../charts/area.chart', () => ({
-  AreaChart: () => <div data-testid="area-chart" />,
+  AreaChart: ({ dataTable = true }: { dataTable?: boolean }) => (
+    <div data-testid="area-chart">
+      {dataTable && <button type="button">View data table</button>}
+    </div>
+  ),
 }));
 
 vi.mock('../kit/channel-avatar', () => ({
@@ -155,6 +159,12 @@ describe('ChannelDetailPanel', () => {
     expect(screen.getByTestId('area-chart')).toBeTruthy();
   });
 
+  it('renders the KPI sparkline without a nested data-table toggle', () => {
+    render(<ChannelDetailPanel {...baseProps} data={data} />);
+    const tile = screen.getByLabelText('View Impressions details');
+    expect(tile.querySelector('button')).toBeNull();
+  });
+
   it('hides the change badge when percentageChange is zero', () => {
     render(<ChannelDetailPanel {...baseProps} data={data} />);
     // Engagement kpi has percentageChange 0 → no "0.0%" badge
@@ -282,5 +292,33 @@ describe('ChannelDetailPanel', () => {
     const dialog = screen.getByRole('dialog');
     // A second animate-pulse block appears for the loading drill.
     expect(dialog.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0);
+  });
+
+  it('shows channel detail failure with retry instead of a permanent skeleton', () => {
+    const onRetry = vi.fn();
+    render(
+      <ChannelDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch channel detail')).toBeTruthy();
+    expect(screen.getByRole('dialog').querySelector('.animate-pulse')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed metric drill open and offers retry', () => {
+    const retry = vi.fn();
+    stubMetric({ error: new Error('boom'), mutate: retry });
+    render(<ChannelDetailPanel {...baseProps} data={data} />);
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+
+    expect(screen.getByText('Failed to fetch channel metric')).toBeTruthy();
+    expect(screen.queryByText('12,345')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

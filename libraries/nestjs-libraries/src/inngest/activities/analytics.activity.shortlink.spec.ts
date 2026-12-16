@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -176,7 +179,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
     it('collects a historical link through its recorded provider, not the active one', async () => {
       const bitly = stubAdapter({ identifier: 'bitly' });
       const rebrandly = stubAdapter({ identifier: 'rebrandly' });
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([
         storedConfig('bitly', {
@@ -407,7 +410,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('fetches link stats and upserts snapshots', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([
         storedConfig('bitly', {
@@ -422,7 +425,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       mockResolveShortLink.mockReturnValue(adapter);
       adapter.linkStatistics.mockResolvedValue([
         { short: 'https://bit.ly/abc', original: 'https://example.com/a', clicks: '150' },
-        { short: 'https://bit.ly/def', original: 'https://example.com/b', clicks: '75' },
+        { short: 'https://bit.ly/def', original: 'https://example.com/b', clicks: '0' },
       ]);
       mockUpsertSnapshotsBatch.mockResolvedValue(undefined);
 
@@ -440,7 +443,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       expect(mockUpsertSnapshotsBatch).toHaveBeenCalledTimes(1);
       expect(mockUpsertSnapshotsBatch).toHaveBeenCalledWith([
         { shortLinkId: 'link-1', organizationId: orgId, date: today, clicks: 150 },
-        { shortLinkId: 'link-2', organizationId: orgId, date: today, clicks: 75 },
+        { shortLinkId: 'link-2', organizationId: orgId, date: today, clicks: 0 },
       ]);
     });
 
@@ -494,7 +497,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('parses clicks as integer and defaults to 0 for NaN', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockResolvedValue([
@@ -531,6 +534,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       expect(Logger.prototype.warn).toHaveBeenCalledWith(
         expect.stringContaining('short-link snapshot batch failed'),
       );
+      expect(mockUpsertSnapshotsBatch).not.toHaveBeenCalled();
     });
 
     it('propagates errors from getCollectionConfigs (outside the batch try/catch)', async () => {

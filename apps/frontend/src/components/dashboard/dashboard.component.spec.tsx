@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
@@ -139,8 +139,14 @@ vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
 }));
 
 let mockOverview: any = { data: undefined, isLoading: false };
+const overviewCalls = vi.hoisted(() => [] as any[]);
+let mockOverviewParams: any = undefined;
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useOverview', () => ({
-  useOverview: () => mockOverview,
+  useOverview: (params: any) => {
+    overviewCalls.push(params);
+    mockOverviewParams = params;
+    return mockOverview;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/analytics/hooks/useRecommendations', () => ({
@@ -228,6 +234,7 @@ describe('DashboardComponent shell', () => {
     mockPermissions.isAdmin = false;
     mockPermissions.hasPermission.mockReturnValue(true);
     mockOverview = { data: undefined, isLoading: false };
+    overviewCalls.length = 0;
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -240,6 +247,22 @@ describe('DashboardComponent shell', () => {
         removeEventListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('requests an inclusive seven-day engagement window ending today', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 31, 12));
+
+    render(<DashboardComponent />);
+
+    expect(overviewCalls[0]).toMatchObject({
+      from: '2026-01-25',
+      to: '2026-01-31',
     });
   });
 
@@ -282,6 +305,22 @@ describe('DashboardComponent shell', () => {
     expect(screen.queryByText('Usage & budget')).toBeNull();
     expect(screen.queryByText('Media queue')).toBeNull();
     expect(screen.queryByText('Your channels')).toBeNull();
+  });
+
+  it('shows a retryable error instead of no trend data after an initial failure', () => {
+    const mutate = vi.fn();
+    mockOverview = {
+      data: undefined,
+      error: new Error('Failed to fetch overview'),
+      isLoading: false,
+      mutate,
+    };
+    render(<DashboardComponent />);
+
+    expect(screen.queryByText('No trend data yet')).toBeNull();
+    const trend = document.querySelector('[data-section-id="trend"]') as HTMLElement;
+    fireEvent.click(within(trend).getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('keeps wide English ticks short and includes the year in the real tooltip callback', () => {
@@ -351,5 +390,31 @@ describe('DashboardComponent shell', () => {
     render(<DashboardComponent />);
 
     expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  describe('when the configured timezone differs from the browser', () => {
+    const originalTz = process.env.TZ;
+
+    beforeEach(() => {
+      process.env.TZ = 'America/Los_Angeles';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 16:00 in Los Angeles is already the next calendar day in Auckland.
+      vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+      localStorage.setItem('timezone', 'Pacific/Auckland');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      process.env.TZ = originalTz;
+    });
+
+    it('ends the 7-day tile on the configured-zone today', () => {
+      mockOverviewParams = undefined;
+
+      render(<DashboardComponent />);
+
+      expect(mockOverviewParams?.to).toBe('2026-12-11');
+      expect(mockOverviewParams?.from).toBe('2026-12-05');
+    });
   });
 });

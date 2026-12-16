@@ -15,8 +15,8 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
@@ -43,6 +43,10 @@ function isThreadAlreadyExistsError(error: unknown): boolean {
 
 export class DiscordProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(DiscordProvider.name);
+  // Bot user ids keyed by the client-information object, which is reused for
+  // every page of one sync sweep. This avoids one extra `/users/@me` request
+  // per page without retaining the bot token as a long-lived map key.
+  private readonly botUserIds = new WeakMap<object, string>();
   override maxConcurrentJob = 5; // Discord has generous rate limits for webhook posting
   identifier = 'discord';
   name = 'Discord';
@@ -203,10 +207,17 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
   }
 
   @Tool({ description: 'Channels', dataSchema: [] })
-  async channels(accessToken: string, params: any, id: string, integration?: Integration) {
-    const botToken = integration
-      ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
-      : '';
+  async channels(
+    accessToken: string,
+    params: any,
+    id: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    // Resolve the bot token from the channel's bound config, exactly like
+    // posting does. Orgs can have several named Discord apps; the primary one
+    // is not necessarily the bot installed in this guild.
+    const botToken = clientInformation?.token || '';
     const list = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/channels`, {
         headers: {
@@ -276,7 +287,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         attachments: firstPost.media?.map((p, index) => ({
           id: index,
           description: `Picture ${index}`,
-          filename: p.path.split('/').pop(),
+          filename: stripUrlQuery(p.path).split('/').pop(),
         })),
       })
     );
@@ -288,7 +299,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       form.append(
         `files[${index}]`,
         await loadMedia.blob(),
-        media.path.split('/').pop()
+        stripUrlQuery(media.path).split('/').pop()
       );
       index++;
     }
@@ -373,7 +384,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         attachments: firstPost.media?.map((p, index) => ({
           id: index,
           description: `Picture ${index}`,
-          filename: p.path.split('/').pop(),
+          filename: stripUrlQuery(p.path).split('/').pop(),
         })),
       })
     );
@@ -385,7 +396,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       form.append(
         `files[${index}]`,
         await loadMedia.blob(),
-        media.path.split('/').pop()
+        stripUrlQuery(media.path).split('/').pop()
       );
       index++;
     }
@@ -413,10 +424,15 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
-  async changeNickname(id: string, accessToken: string, name: string, integration?: Integration) {
-    const botToken = integration
-      ? getOrgCredential(integration.organizationId, 'discord', 'token') || ''
-      : '';
+  async changeNickname(
+    id: string,
+    accessToken: string,
+    name: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    // Rename the bot bound to this channel, not the org's primary Discord app.
+    const botToken = clientInformation?.token || '';
     const response = await this.fetch(
       `https://discord.com/api/guilds/${id}/members/@me`,
       {
@@ -447,9 +463,12 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     token: string,
     data: { query: string },
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
-    const botToken = getOrgCredential(integration.organizationId, 'discord', 'token') || '';
+    // Role/member search must run as the bot bound to this channel, matching
+    // posting; the org's primary app may not even be in the guild.
+    const botToken = clientInformation?.token || '';
     const allRoles = await (
       await this.fetch(`https://discord.com/api/guilds/${id}/roles`, {
         headers: {
@@ -616,6 +635,29 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  // Discord stores the guild id as `Integration.internalId`, but messages the
+  // bot posts carry the bot's *user* id as author. Ask `/users/@me` with the bot
+  // token so sync can tell our own messages apart from customers' (and from
+  // other bots in the thread). A failed lookup throws: returning the page
+  // unflagged would import the bot's own replies as incoming comments, fire
+  // `comment.new` and AI-classify them before a later sweep could correct it.
+  private async getBotUserId(
+    botToken: string,
+    clientInformation?: ClientInformation
+  ): Promise<string> {
+    const cached = clientInformation && this.botUserIds.get(clientInformation);
+    if (cached) return cached;
+    const me = (await (
+      await this.fetch('https://discord.com/api/users/@me', {
+        headers: { Authorization: `Bot ${botToken}` },
+      })
+    ).json()) as any;
+    const id = me?.id ? String(me.id) : '';
+    if (!id) throw new Error('Discord returned no bot user id');
+    if (clientInformation) this.botUserIds.set(clientInformation, id);
+    return id;
+  }
+
   async fetchComments(
     id: string,
     accessToken: string,
@@ -753,6 +795,23 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         }
       }
 
+      // Discord addresses the guild by `internalId` while our messages carry
+      // the bot's user id, so the author-id matcher in comment sync can never
+      // match them. Look the bot identity up only when a page actually holds a
+      // bot-authored message, then flag exactly our own messages. Another
+      // bot's message stays incoming.
+      if (comments.some((comment) => comment.raw?.author?.bot === true)) {
+        const botUserId = await this.getBotUserId(botToken, clientInformation);
+        for (const comment of comments) {
+          if (
+            comment.raw?.author?.bot === true &&
+            String(comment.raw?.author?.id) === botUserId
+          ) {
+            comment.isOwn = true;
+          }
+        }
+      }
+
       const threadDone = !threadId || threadExhausted;
       const nextCursor =
         channelExhausted && threadDone
@@ -812,6 +871,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       },
       content: message,
       createdAt: new Date().toISOString(),
+      raw: data,
     };
   }
 
@@ -821,25 +881,30 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     commentId: string,
     like: boolean,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ): Promise<{ liked: boolean; likeCount?: number }> {
     try {
       const channel = id;
+      const botToken = clientInformation?.token || '';
       const emoji = '👍';
+      const url = `https://discord.com/api/channels/${channel}/messages/${commentId}/reactions/${encodeURIComponent(emoji)}/@me`;
+      const headers = { Authorization: `Bot ${botToken}` };
       if (like) {
-        await this.fetch(
-          `https://discord.com/api/channels/${channel}/messages/${commentId}/reactions/${encodeURIComponent(emoji)}/@me`,
-          { method: 'PUT' }
-        );
+        await this.fetch(url, { method: 'PUT', headers });
       } else {
-        await this.fetch(
-          `https://discord.com/api/channels/${channel}/messages/${commentId}/reactions/${encodeURIComponent(emoji)}/@me`,
-          { method: 'DELETE' }
-        );
+        await this.fetch(url, { method: 'DELETE', headers });
       }
       return { liked: like };
     } catch (err) {
-      return { liked: like };
+      // Surface the failure so the comments service keeps the stored state and
+      // the UI can revert its optimistic toggle. Other providers (Mastodon,
+      // Facebook, Instagram, LinkedIn) rethrow too; swallowing it here used to
+      // report a like/unlike that Discord rejected (e.g. missing Add Reactions).
+      this.logger.error(
+        `Discord likeComment error: ${(err as Error)?.message || String(err)}`
+      );
+      throw err;
     }
   }
 

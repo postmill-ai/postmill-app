@@ -29,6 +29,7 @@ import { useModalFocusTrap } from '@postmill-ai/frontend/components/layout/modal
 interface OpenModalInterface {
   title?: any;
   ariaLabel?: string;
+  /** Default `true`; `false` keeps a backdrop click from closing the modal. */
   closeOnClickOutside?: boolean;
   removeLayout?: boolean;
   /** Strip the container padding/gap (and clip to its rounded corners) so the
@@ -39,10 +40,18 @@ interface OpenModalInterface {
   top?: string | number;
   /** Vertically center the modal (content-sized; no fixed height required). */
   center?: boolean;
+  /** Default `true`; `false` keeps Escape from closing the modal. */
   closeOnEscape?: boolean;
   withCloseButton?: boolean;
   askClose?: boolean | (() => boolean);
   onClose?: () => void;
+  /** Called when the store drops this modal without its own close path
+   * running: a store-wide `closeAll`, a `closeById` from elsewhere, or the
+   * modal host unmounting. It can fire more than once for one dialog (a store
+   * close followed by the unmount), so handlers must be idempotent. Decision
+   * dialogs use it to settle as declined so a caller awaiting the answer is
+   * never parked forever. */
+  onDismiss?: () => void;
   children: ReactNode | ((close: () => void) => ReactNode);
   classNames?: {
     modal?: string;
@@ -63,7 +72,7 @@ interface State extends ModalManagerStoreInterface {
   modalManager: Array<{ id: string } & OpenModalInterface>;
 }
 
-const useModalStore = create<State>((set) => ({
+const useModalStore = create<State>((set, get) => ({
   modalManager: [],
   openModal: (params) => {
     const newId = params.id || makeId(20);
@@ -76,11 +85,20 @@ const useModalStore = create<State>((set) => ({
       ],
     }));
   },
-  closeById: (id) =>
+  closeById: (id) => {
+    const dismissed = get().modalManager.find((modal) => modal.id === id);
     set((state) => ({
       modalManager: state.modalManager.filter((modal) => modal.id !== id),
-    })),
-  closeAll: () => set({ modalManager: [] }),
+    }));
+    // The store removed the entry, so the caller-owned onClose path may not
+    // run; let an awaiting dialog settle instead of hanging on its promise.
+    dismissed?.onDismiss?.();
+  },
+  closeAll: () => {
+    const dismissed = get().modalManager;
+    set({ modalManager: [] });
+    dismissed.forEach((modal) => modal.onDismiss?.());
+  },
 }));
 
 // True while any modal is open — used e.g. to hide the mobile bottom nav so a
@@ -127,6 +145,18 @@ export const Component: FC<{
   const focusRef = useModalFocusTrap(true);
   const decision = useDecisionModal();
   const t = useT();
+  // A host teardown unmounts the dialog while the store still holds it, so the
+  // store-level dismissal in closeById/closeAll never runs. Mirror it here.
+  const onDismissRef = useRef(modal.onDismiss);
+  useEffect(() => {
+    onDismissRef.current = modal.onDismiss;
+  }, [modal.onDismiss]);
+  useEffect(
+    () => () => {
+      onDismissRef.current?.();
+    },
+    []
+  );
   const closeModalFunction = useCallback(async () => {
     const askClose = typeof modal.askClose === 'function'
       ? modal.askClose()
@@ -160,44 +190,49 @@ export const Component: FC<{
   );
 
   if (modal.removeLayout) {
+    // Provide this modal's id even without the standard layout chrome, so
+    // `closeCurrent()` inside a full-screen/removeLayout modal (e.g. the modal
+    // composer) closes itself rather than a modal underneath it.
     return (
-      <div
-        ref={focusRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={modal.title ? titleId : undefined}
-        aria-label={modal.ariaLabel}
-        tabIndex={-1}
-        style={{ zIndex }}
-        className={clsx(
-          !modal.fullScreen
-            ? 'pb-[50px] min-w-full min-h-full'
-            : 'w-full h-full',
-          'fixed flex left-0 top-0 bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
-          !isLast && 'overflow-hidden!'
-        )}
-      >
-        <div className={clsx(modal.fullScreen && 'flex', 'relative flex-1')}>
-          <div
-            className={clsx(
-              modal.fullScreen
-                ? 'flex flex-1'
-                : 'absolute top-0 left-0 min-w-full min-h-full'
-            )}
-          >
+      <CurrentModalContext.Provider value={{ id: modal.id }}>
+        <div
+          ref={focusRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={modal.title ? titleId : undefined}
+          aria-label={modal.ariaLabel}
+          tabIndex={-1}
+          style={{ zIndex }}
+          className={clsx(
+            !modal.fullScreen
+              ? 'pb-[50px] min-w-full min-h-full'
+              : 'w-full h-full',
+            'fixed flex left-0 top-0 bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
+            !isLast && 'overflow-hidden!'
+          )}
+        >
+          <div className={clsx(modal.fullScreen && 'flex', 'relative flex-1')}>
             <div
               className={clsx(
-                modal.fullScreen ? 'w-full h-full flex-1' : 'mx-auto py-[48px]'
+                modal.fullScreen
+                  ? 'flex flex-1'
+                  : 'absolute top-0 left-0 min-w-full min-h-full'
               )}
-              {...(modal.size && { style: { width: modal.size } })}
             >
-              {typeof modal.children === 'function'
-                ? modal.children(closeModalFunction)
-                : modal.children}
+              <div
+                className={clsx(
+                  modal.fullScreen ? 'w-full h-full flex-1' : 'mx-auto py-[48px]'
+                )}
+                {...(modal.size && { style: { width: modal.size } })}
+              >
+                {typeof modal.children === 'function'
+                  ? modal.children(closeModalFunction)
+                  : modal.children}
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </CurrentModalContext.Provider>
     );
   }
 
@@ -210,7 +245,11 @@ export const Component: FC<{
         aria-labelledby={modal.title ? titleId : undefined}
         aria-label={modal.ariaLabel}
         tabIndex={-1}
-        onClick={closeModalFunction}
+        onClick={() => {
+          if (modal.closeOnClickOutside !== false) {
+            closeModalFunction();
+          }
+        }}
         style={{ zIndex }}
         className={clsx(
           'fixed flex left-0 top-0 min-w-full min-h-full bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
@@ -483,8 +522,9 @@ export const useDecisionModal = () => {
         // settle both: Escape, the header close button, and a backdrop click
         // only run `onClose`, so resolving the inner promise alone left the
         // awaited decision (the 402/406 dialog in the fetch wrapper) pending
-        // forever. Settle once, so an explicit choice that also closes the
-        // modal cannot overwrite it.
+        // forever. A store-wide close or host teardown reaches us as
+        // onDismiss; both count as declining. Settle once, so an explicit
+        // choice that also closes the modal cannot overwrite it.
         let settled = false;
         const settle = (value: boolean) => {
           if (settled) return;
@@ -496,6 +536,7 @@ export const useDecisionModal = () => {
           title,
           askClose: false,
           onClose: () => settle(false),
+          onDismiss: () => settle(false),
           children: (
             <DecisionModal
               onlyApprove={onlyApprove}

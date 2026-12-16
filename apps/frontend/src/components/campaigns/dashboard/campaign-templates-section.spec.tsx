@@ -32,6 +32,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => h.fetchMock,
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => true,
+  }),
+}));
+
 vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
   Composer: (props: any) => {
     h.composerProps = props;

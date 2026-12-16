@@ -9,8 +9,8 @@ import { descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-librarie
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
 import { ContextMenu } from '@postmill-ai/frontend/components/ui/context-menu';
 import { layerActions } from '../layer-actions';
-import type { DesignerAction } from '../actions';
-import { BLEND_LABELS } from './layers-panel';
+import { actionLabel, actionLabelKey, type DesignerAction } from '../actions';
+import { BLEND_LABELS, blendLabelKey } from './layers-panel';
 import {
   LinkLayersIcon,
   LayerStyleIcon,
@@ -40,6 +40,7 @@ const MenuButton: FC<{
   actions: DesignerAction[];
   disabledReason?: string;
 }> = ({ label, description, icon: Icon, actions, disabledReason }) => {
+  const t = useT();
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const ref = useRef<HTMLButtonElement>(null);
   const enabled = actions.filter((action) => action.enabled ? action.enabled() : true);
@@ -78,7 +79,7 @@ const MenuButton: FC<{
           width={220}
           onClose={() => setPos(null)}
           items={enabled.map((action) => ({
-            label: typeof action.label === 'function' ? action.label() : action.label,
+            label: t(actionLabelKey(action), actionLabel(action)),
             onClick: action.run,
           }))}
         />
@@ -119,6 +120,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   const isVideo = store((state) => state.doc.mode === 'video');
   const currentPage = store((state) => state.currentPage);
   const opacityInputRef = useRef<HTMLInputElement>(null);
+  const opacityEdited = useRef(false);
   const elements: DesignerElement[] = output ? pageChildren(output, currentPage) : [];
   const selectedEls = elements.filter((element) => selectedIds.includes(element.id));
   const hasSelection = selectedEls.length > 0;
@@ -178,8 +180,10 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   };
 
   const commitOpacity = () => {
+    const edited = opacityEdited.current;
+    opacityEdited.current = false;
     const raw = (opacityInputRef.current?.value ?? '').trim();
-    if (!raw || selectionReason) return;
+    if (!edited || !raw || selectionReason) return;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return;
     const value = Math.max(0, Math.min(100, parsed)) / 100;
@@ -187,8 +191,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
     const current = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
     const children = current ? pageChildren(current, state.currentPage) : [];
     const selected = children.filter((element) => state.selectedIds.includes(element.id));
-    const first = selected[0];
-    if (!first || Math.abs((first.opacity ?? 1) - value) < 0.005) return;
+    if (!selected.length || selected.every((element) => Math.abs((element.opacity ?? 1) - value) < 0.005)) return;
     state.updateElementsSilent(state.selectedIds, { opacity: value });
     state.pushHistory();
   };
@@ -205,7 +208,9 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
           className="h-[30px] min-w-0 flex-1 rounded-md border border-studioBorder bg-newBgColor px-2 text-[11px] text-textColor outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-40"
         >
           {SELECTABLE_BLEND_MODES.map((mode) => (
-            <option key={mode} value={mode}>{BLEND_LABELS[mode] || mode}</option>
+            <option key={mode} value={mode}>
+              {t(blendLabelKey(mode), BLEND_LABELS[mode] || mode)}
+            </option>
           ))}
         </select>
         <label className="flex shrink-0 items-center gap-1.5">
@@ -219,6 +224,9 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
             ref={opacityInputRef}
             defaultValue={selectedOpacity}
             disabled={!!selectionReason}
+            onChange={() => {
+              opacityEdited.current = true;
+            }}
             onBlur={commitOpacity}
             onKeyDown={(event) => {
               if (event.key === 'Enter') commitOpacity();

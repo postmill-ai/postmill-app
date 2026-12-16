@@ -7,6 +7,7 @@ import useSWR from 'swr';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -22,6 +23,7 @@ import {
 import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { groupCommentsByPost } from './comment.grouping';
 import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
+import { ReconnectButton } from '@postmill-ai/frontend/components/analytics/kit/reconnect-button';
 
 interface InboxResponse {
   comments: InboxComment[];
@@ -148,7 +150,13 @@ export const CommentInbox: FC = () => {
     async (key: string) => {
       const res = await fetch(key);
       setStatusCode(res.status);
-      if (!res.ok) throw new Error(res.status === 402 ? 'UPGRADE_REQUIRED' : 'Failed to fetch inbox');
+      if (!res.ok) {
+        // The 402 already opened the payment dialog (LayoutContext.afterRequest);
+        // marking it keeps SWR from retrying into the same prompt.
+        throw res.status === 402
+          ? new PaymentRequiredError('UPGRADE_REQUIRED')
+          : new Error('Failed to fetch inbox');
+      }
       return res.json();
     },
     { revalidateOnFocus: false }
@@ -170,17 +178,22 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
+  const channelsPausedForComments = useMemo(
+    () => integrations.filter((integration) => integration.commentsRefreshNeeded),
+    [integrations]
+  );
   const { data: campaignData } = useSWR('/campaigns', () =>
-    loadCampaignCatalog(fetch, (r) => r.json())
+    // A failed campaign list must not take down the inbox: the filter bar
+    // simply shows no campaign options. Never decode an error body as a list.
+    loadCampaignCatalog(fetch, () => {
+      throw new Error('Failed to load campaigns');
+    })
   );
-  const campaigns = useMemo(
-    () =>
-      ((campaignData as Array<{ id: string; name: string }>) || []).map((c) => ({
-        id: c.id,
-        name: c.name,
-      })),
-    [campaignData]
-  );
+  const campaigns = useMemo(() => {
+    // Shared SWR key: a malformed non-array payload must not crash on `.map`.
+    const list = Array.isArray(campaignData) ? campaignData : [];
+    return list.map((c) => ({ id: c.id, name: c.name }));
+  }, [campaignData]);
   const { data: teamData } = useTeamMembers();
   const teamMembers = useMemo(() => (teamData || []) as TeamMemberItem[], [teamData]);
   const { data: brandData } = useBrands();
@@ -451,6 +464,39 @@ export const CommentInbox: FC = () => {
         )}
         action={syncAction}
       />
+
+      {channelsPausedForComments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-[12px] rounded-[8px] border border-priorityMedium/40 bg-priorityMedium/10 px-[14px] py-[12px]">
+          <div className="min-w-[220px] flex-1">
+            <p className="text-[13px] font-medium text-textColor">
+              {t(
+                'comment_inbox.reconnect_required_title',
+                'Comment sync and replies are paused for {{channels}}',
+                {
+                  channels: channelsPausedForComments
+                    .map((integration) => integration.name)
+                    .join(', '),
+                }
+              )}
+            </p>
+            <p className="mt-[2px] text-[12px] text-newTableText">
+              {t(
+                'comment_inbox.reconnect_required_description',
+                'Reconnect to grant the permissions comment sync needs. Scheduled publishing keeps working meanwhile.'
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {channelsPausedForComments.map((integration) => (
+              <ReconnectButton
+                key={integration.id}
+                integrationId={integration.id}
+                identifier={integration.identifier}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {filterBar}
 

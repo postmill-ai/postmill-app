@@ -13,6 +13,7 @@ import {
 import { layerActions } from './layer-actions';
 import { deselectAllLayers, selectAllLayers } from './selection-actions';
 import { buildShapeElement } from './tool-draw';
+import { applySelectionTargetGeometry, selectionGeometryTargets, type SelectionGeometryTarget } from './group-selection';
 import { addShapeClipToTimeline } from './add-media-to-timeline';
 import {
   alignmentFrame,
@@ -354,19 +355,21 @@ export const useDesignerActions = (
      * Align against a frame: the selection's own bounding box when more than
      * one element is selected (Figma-style), the canvas when exactly one is.
      */
-    const alignSelected = (fn: (el: DesignerElement, frame: { x: number; y: number; width: number; height: number }) => Partial<DesignerElement>) => {
+    const alignSelected = (fn: (el: SelectionGeometryTarget, frame: { x: number; y: number; width: number; height: number }) => Partial<DesignerElement>) => {
       const st = store.getState();
       const out = st.doc.outputs[st.currentOutput] as DesignerOutput;
       const pageEls = pageChildren(out, st.currentPage);
-      const selected = st.selectedIds
-        .map((id) => pageEls.find((c) => c.id === id))
-        .filter((e): e is DesignerElement => !!e);
-      const frame = alignmentFrame(selected, out);
+      const targets = selectionGeometryTargets(pageEls, st.selectedIds);
+      const frame = alignmentFrame(targets, out);
       let updated = false;
-      st.selectedIds.forEach((id) => {
-        const el = pageEls.find((c) => c.id === id);
-        if (el) updated = st.updateElement(id, fn(el, frame)) || updated;
-      });
+      for (const target of targets) {
+        updated = applySelectionTargetGeometry(
+          pageEls,
+          target,
+          fn(target, frame),
+          (id, updates) => st.updateElement(id, updates),
+        ) || updated;
+      }
       if (updated) st.pushHistory('align_layers');
     };
 
@@ -378,13 +381,20 @@ export const useDesignerActions = (
       const st = store.getState();
       const out = st.doc.outputs[st.currentOutput] as DesignerOutput;
       const pageEls = pageChildren(out, st.currentPage);
-      const boxes = st.selectedIds
-        .map((id) => pageEls.find((c) => c.id === id))
-        .filter((e): e is DesignerElement => !!e)
-        .map((e) => ({ id: e.id, x: e.x, y: e.y, width: e.width, height: e.height }));
-      const moves = distribute(boxes, mode);
-      for (const [id, patch] of Object.entries(moves)) st.updateElement(id, patch);
-      st.pushHistory('distribute');
+      const targets = selectionGeometryTargets(pageEls, st.selectedIds);
+      const moves = distribute(targets, mode);
+      let updated = false;
+      for (const target of targets) {
+        const update = moves[target.id];
+        if (!update) continue;
+        updated = applySelectionTargetGeometry(
+          pageEls,
+          target,
+          update,
+          (id, patch) => st.updateElement(id, patch),
+        ) || updated;
+      }
+      if (updated) st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [

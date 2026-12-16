@@ -1305,6 +1305,47 @@ test('Inspector weight styles the whole layer after Escape discards a highlight'
   expect(state.doc.outputs[0].children[0].richText).toBeUndefined();
 });
 
+test('Enter mid-line commits the new line after the break, not at the end', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await editText(page);
+
+  const editor = page.locator('[data-text-editor-id="body-copy"]');
+  await editor.click();
+  // Put the caret after 'Hel'; Chrome wraps the rest of the line in a div.
+  await editor.evaluate((node) => {
+    const range = document.createRange();
+    range.setStart(node.firstChild!, 3);
+    range.collapse(true);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.press('Enter');
+  await expect(editor.locator('div')).toHaveCount(1);
+
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  // The break separates the two lines, so it is committed before 'lo world'
+  // instead of being appended after the whole edit.
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hel\nlo world');
+});
+
+test('Enter at the end of a line commits the empty line it shows', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await editText(page);
+
+  const editor = page.locator('[data-text-editor-id="body-copy"]');
+  await editor.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  // Chrome keeps the empty line open with a placeholder <br> inside a block;
+  // that placeholder is the one line the user sees, not an extra blank line.
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hello world\n');
+});
+
 test('Edit as Video preserves the source and opens a timed editable design through resize and reload', async ({ page }) => {
   const originalSource = structuredClone(editAsVideoSourceDoc);
   const state = await installMocks(page, editAsVideoSourceDoc);

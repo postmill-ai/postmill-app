@@ -1,4 +1,5 @@
 import React from 'react';
+import i18next from 'i18next';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PostsTab } from './posts.tab';
@@ -9,6 +10,13 @@ const mockUsePostDetail = vi.fn().mockReturnValue({
   isLoading: false,
   error: undefined,
 });
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
 
 vi.mock('../hooks/usePostDetail', () => ({
   usePostDetail: (...args: any[]) => mockUsePostDetail(...args),
@@ -65,6 +73,7 @@ const baseProps = {
 
 describe('PostsTab', () => {
   beforeEach(() => {
+    localStorage.removeItem('timezone');
     mockUsePostDetail.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -117,6 +126,47 @@ describe('PostsTab', () => {
     ).toBeTruthy();
   });
 
+  it('offers a way back when the requested page is past the last page', () => {
+    const onPageChange = vi.fn();
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={26}
+        page={3}
+        limit={25}
+        overviewHasActivity={true}
+        onPageChange={onPageChange}
+      />
+    );
+
+    expect(
+      screen.queryByText('No posts published from Postmill in this period')
+    ).toBeNull();
+    expect(screen.getByText('This page has no posts')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to page 2' }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
+  });
+
+  it('shows the out-of-range page state ahead of a filtered empty state', () => {
+    render(
+      <PostsTab
+        {...baseProps}
+        loading={false}
+        posts={[]}
+        total={26}
+        page={3}
+        limit={25}
+        filtered={true}
+        onClearFilters={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText('Nothing matches these filters')).toBeNull();
+    expect(screen.getByText('This page has no posts')).toBeTruthy();
+  });
+
   it('marks only posts flagged as published earlier', () => {
     render(
       <PostsTab
@@ -127,6 +177,40 @@ describe('PostsTab', () => {
     );
 
     expect(screen.getAllByText('Published earlier')).toHaveLength(1);
+  });
+
+  it('renders post dates in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+        total={1}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026')).toBeTruthy();
+    expect(screen.queryByText('01/02/2026')).toBeNull();
+  });
+
+  it('renders post dates in the UI language and configured timezone', () => {
+    const previousLanguage = i18next.resolvedLanguage;
+    i18next.resolvedLanguage = 'de';
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+
+    try {
+      render(
+        <PostsTab
+          {...baseProps}
+          posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+          total={1}
+        />
+      );
+
+      expect(screen.getByText('01.01.2026')).toBeTruthy();
+    } finally {
+      i18next.resolvedLanguage = previousLanguage;
+    }
   });
 
   it('renders post table with content and metrics', () => {

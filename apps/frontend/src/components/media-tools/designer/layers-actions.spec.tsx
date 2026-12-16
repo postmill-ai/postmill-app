@@ -4,12 +4,21 @@ import React from 'react';
 import { LayersActions } from './panels/layers-actions';
 import { createDesignerStore, type DesignerElement } from './designer.store';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
+  const translations: Record<string, string> = {
+    designer_action_layer_adj_invert_invert: 'Invertieren',
+    designer_action_layer_style_bevel_emboss_bevel_and_emboss: 'Abgeflachte Kante',
+    designer_blend_screen: 'Bildschirm',
+  };
+  return {
+    useT:
+      () =>
+      (key: string, fallback: string, vars?: Record<string, unknown>) =>
+        vars
+          ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(vars[name]))
+          : translations[key] ?? fallback,
+  };
+});
 
 const shape = (id: string): DesignerElement =>
   ({
@@ -49,6 +58,8 @@ describe('LayersActions', () => {
     }
     expect(screen.getByRole('toolbar', { name: 'Layer actions' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Blend mode' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Bildschirm' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Screen' })).toBeNull();
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toBeTruthy();
   });
 
@@ -136,10 +147,26 @@ describe('LayersActions', () => {
     render(<LayersActions store={store} />);
 
     fireEvent.click(button('Adjust'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Invert' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invertieren' }));
 
     const adjustment = store.getState().doc.outputs[0].children.find((child) => child.type === 'adjustment');
     expect(adjustment?.adjustment?.type).toBe('invert');
+  });
+
+  it('translates Effects and Adjust menu items through their action-label keys', () => {
+    const store = withLayers(1);
+    const [element] = store.getState().doc.outputs[0].children;
+    store.getState().setSelectedIds([element.id]);
+    render(<LayersActions store={store} />);
+
+    fireEvent.click(button('Effects'));
+    expect(screen.getByRole('menuitem', { name: 'Abgeflachte Kante' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Bevel and Emboss' })).toBeNull();
+    fireEvent.click(button('Effects'));
+
+    fireEvent.click(button('Adjust'));
+    expect(screen.getByRole('menuitem', { name: 'Invertieren' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Invert' })).toBeNull();
   });
 
   it('toggles the cross-format link on the selection', () => {
@@ -198,6 +225,42 @@ describe('LayersActions', () => {
 
     expect(screen.queryByRole('button', { name: 'Link' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull();
+  });
+
+  it('normalizes a mixed-opacity selection even when the primary already matches', () => {
+    const store = withLayers(2);
+    const [first, second] = store.getState().doc.outputs[0].children;
+    store.getState().updateElement(first.id, { opacity: 0.5 });
+    store.getState().setSelectedIds([first.id, second.id]);
+    const historyLength = store.getState().history.length;
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' });
+
+    fireEvent.change(opacity, { target: { value: '5' } });
+    fireEvent.change(opacity, { target: { value: '50' } });
+    fireEvent.blur(opacity);
+
+    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 0.5]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    fireEvent.blur(opacity);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('leaves a mixed-opacity selection unchanged when the field is focused and blurred without an edit', () => {
+    const store = withLayers(2);
+    const [first, second] = store.getState().doc.outputs[0].children;
+    store.getState().updateElement(first.id, { opacity: 0.5 });
+    store.getState().setSelectedIds([first.id, second.id]);
+    const historyLength = store.getState().history.length;
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' });
+
+    fireEvent.focus(opacity);
+    fireEvent.blur(opacity);
+    fireEvent.keyDown(opacity, { key: 'Enter' });
+
+    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 1]);
+    expect(store.getState().history).toHaveLength(historyLength);
   });
 
   it('commits opacity on blur without stacking no-op history', () => {

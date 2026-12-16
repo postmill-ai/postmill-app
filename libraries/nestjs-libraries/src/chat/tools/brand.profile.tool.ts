@@ -4,7 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
-import { parseOrg, requireRead } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class BrandProfileTool implements AgentToolInterface {
@@ -44,7 +44,7 @@ export class BrandProfileTool implements AgentToolInterface {
       },
       execute: async (_inputData, context) => {
         checkAuth(_inputData, context);
-        requireRead(context);
+        requireToolPermission(context, 'brandProfile', _inputData);
         const org = parseOrg(context);
         const [defaultBrand, allBrands] = await Promise.all([
           this._brandsService.getDefaultBrand(org.id),

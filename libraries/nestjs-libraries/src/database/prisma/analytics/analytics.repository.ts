@@ -1,5 +1,6 @@
 import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { Prisma } from '@prisma/client';
 
 @Injectable()
@@ -212,8 +213,35 @@ export class AnalyticsRepository {
     };
   }
 
+  // Channel-scoped equivalent of the campaign baseline above: latest level
+  // strictly before `before`, one row per post, for ONE metric. Used by the
+  // weekly digest to difference post levels into that week's contribution.
+  async getLatestPostSnapshotsBeforeByIntegrations(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ postId: string; metric: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ postId: string; metric: string; value: number }>
+    >`
+      SELECT DISTINCT ON (pas."postId")
+        pas."postId", pas."metric", pas."value"
+      FROM "PostAnalyticsSnapshot" pas
+      WHERE
+        pas."organizationId" = ${orgId}
+        AND pas."date" < ${before}
+        AND pas."metric" = ${metric}
+        AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+      ORDER BY pas."postId", pas."date" DESC
+    `;
+  }
+
   // Campaign-scoped post list (1.1) — mirrors findPosts but scopes by
-  // Post.campaignId instead of channel.
+  // Post.campaignId instead of channel. An explicit integration filter narrows
+  // the intersection to the selected channels; an empty array means the caller
+  // selected channels but none resolved, so no posts match.
   getPostsByCampaigns(
     orgId: string,
     campaignIds: string[],
@@ -224,11 +252,13 @@ export class AnalyticsRepository {
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
     publishDateDirection: Prisma.SortOrder = 'desc',
+    integrationIds?: string[],
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
@@ -246,11 +276,13 @@ export class AnalyticsRepository {
     to: Date,
     snapshotFrom: Date = from,
     snapshotTo: Date = to,
+    integrationIds?: string[],
   ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
@@ -455,6 +487,7 @@ export class AnalyticsRepository {
     metric: string,
     from: Date,
     to: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -465,7 +498,13 @@ export class AnalyticsRepository {
         // Drill-down rows are clickable, and the post detail read filters
         // deletedAt — keep soft-deleted posts out of the list instead of
         // rendering links that 404. Also keeps the weekly digest top post clean.
-        post: { deletedAt: null },
+        // Campaign metric drill-downs share channels across campaigns, so a
+        // channel/window/metric read alone leaks sibling-campaign posts. Scope
+        // the rows through Post.campaignId when campaign-scoped.
+        post: {
+          deletedAt: null,
+          ...(campaignIds ? { campaignId: { in: campaignIds } } : {}),
+        },
       },
       include: {
         post: { select: { content: true, publishDate: true } },
@@ -500,6 +539,7 @@ export class AnalyticsRepository {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -508,8 +548,13 @@ export class AnalyticsRepository {
         metric,
         date: { gte: dateStart, lte: dateEnd },
         // Same rule as the metric drill-down: never surface a soft-deleted
-        // post in the day panel (its detail read returns 404).
-        post: { deletedAt: null },
+        // post in the day panel (its detail read returns 404). Campaign day
+        // drill-downs share channels across campaigns, so scope the rows
+        // through Post.campaignId when campaign-scoped to avoid leaking
+        // sibling-campaign posts.
+        post: campaignIds
+          ? { campaignId: { in: campaignIds }, deletedAt: null }
+          : { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });
@@ -586,6 +631,9 @@ export class AnalyticsRepository {
         integrationId,
         metric,
         date: { gte: from, lte: to },
+        // Channel drill-down rows are clickable; the post detail read filters
+        // deletedAt, so a soft-deleted post would render a 404 link.
+        post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
       orderBy: { value: 'desc' },
@@ -703,13 +751,28 @@ export class AnalyticsRepository {
         organizationId: orgId,
         releaseId: { not: null },
         publishDate: { gte: since },
+        OR: [
+          { parentPostId: null },
+          {
+            integration: {
+              is: {
+                providerIdentifier: {
+                  notIn: PARENT_COMMENT_ANALYTICS_PROVIDER_IDS,
+                },
+              },
+            },
+          },
+        ],
         // Soft-deleted posts must not keep being polled for provider metrics.
         deletedAt: null,
+        // Keyset, not Prisma `cursor` + `skip: 1`: the cursor row can leave the
+        // filter between pages (soft-deleted after page one), and Prisma then
+        // positions relative to it and `skip: 1` drops the next live post.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       include: { integration: true },
       orderBy: { id: 'asc' },
       take,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
   }
 
@@ -1050,7 +1113,18 @@ export class AnalyticsRepository {
 
   getEnabledAlertRules(orgId: string) {
     return this._prisma.analyticsAlertRule.findMany({
-      where: { organizationId: orgId, enabled: true },
+      where: {
+        organizationId: orgId,
+        enabled: true,
+        // Soft-deleted channels keep their retained analytics snapshots, so a
+        // rule pinned to one would otherwise keep evaluating (and firing) after
+        // the channel is gone. The schema's onDelete: Cascade only applies to a
+        // hard delete, which the normal channel-delete route never performs.
+        OR: [
+          { integrationId: null },
+          { integration: { is: { deletedAt: null } } },
+        ],
+      },
     });
   }
 
@@ -1170,7 +1244,12 @@ export class AnalyticsRepository {
   }
 
   getShareByToken(token: string) {
-    return this._prisma.analyticsShare.findUnique({ where: { token } });
+    // Load the owning organization in the same read: a token whose organization
+    // no longer exists must resolve as unknown rather than generate a report.
+    return this._prisma.analyticsShare.findUnique({
+      where: { token },
+      include: { organization: { select: { id: true } } },
+    });
   }
 
   upsertShare(

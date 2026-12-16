@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import { MEDIA_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { useReplicateStore, type CategoryDefinition } from './replicate.store';
@@ -16,6 +17,11 @@ import { missingRequiredFields } from './use-generate';
 import { sanitizeModelInput } from './sanitize-input';
 import { hasVeoReferenceImages, validateModelInput } from './model-policy';
 import { replicateCharacterReferences, type CharacterReference } from '../designer/character-references';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededBody,
+} from '../budget-error';
 import type { CompactOperation, CompactStudioResult } from '../studio-kit/compact-registry';
 import type { GeneratedMediaMetadata } from '../studio-kit/types';
 
@@ -23,6 +29,14 @@ import type { GeneratedMediaMetadata } from '../studio-kit/types';
 // generate dialogs: category (filtered to the dialog's medium), ModelPicker,
 // DynamicForm and inline progress. The dialog's prompt box drives the schema's
 // prompt field; the finished asset is handed back through onGenerated.
+
+// The run's API operation comes from the selected CATEGORY, not the hosting
+// dialog's medium. The audio dialog's Speech to Text category is a sync `stt`
+// run; posting the dialog medium (`audio`) to /run/sync is rejected with 400
+// (KAN-1716). Every other category runs as its medium (image/video/audio).
+function operationForCategory(category: CategoryDefinition): 'image' | 'stt' | 'video' | 'audio' {
+  return category.key === 'stt' ? 'stt' : category.medium;
+}
 
 function useReplicateStatus() {
   const fetch = useFetch();
@@ -110,13 +124,27 @@ export const CompactReplicate: FC<{
   const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Synchronous STT runs resolve to a transcript, not a media URL — show it
+  // inline (the hosting dialog only knows how to land audio/video artifacts).
+  const [transcript, setTranscript] = useState<string | null>(null);
+  // Identifies the current run so a late response from a superseded run can
+  // never write its result over a newer selection (KAN-1716 review).
+  const runTokenRef = useRef(0);
+  const [budgetExceeded, setBudgetExceeded] = useState(false);
   const fail = useCallback(
-    (message: string) => {
+    (message: string, budget = false) => {
+      setBudgetExceeded(budget);
       setError(message);
       onError?.(message);
     },
     [onError]
   );
+
+  // A transcript belongs to one model/category run — clear it when either
+  // changes so a stale result can't be mistaken for the current selection.
+  useEffect(() => {
+    setTranscript(null);
+  }, [selectedCategory, selectedModel?.id]);
 
   const schema = selectedModel?.inputSchema as InputSchema | null | undefined;
   const sharedReferences = useMemo(
@@ -249,26 +277,54 @@ export const CompactReplicate: FC<{
     // Unset optional controls are never sent (a present-but-empty optional
     // counts as SET server-side — kling's `end_image requires mode 'pro'`).
     const input = sanitizeModelInput(raw, schema);
+    const endpoint = categoryDef.execution === 'sync' ? '/run/sync' : '/run/async';
+    const runToken = ++runTokenRef.current;
+    const startedCategory = categoryDef.key;
+    const startedModelId = selectedModel.id;
     setStarting(true);
     setError(null);
+    setTranscript(null);
+    setBudgetExceeded(false);
     try {
-      const endpoint = categoryDef.execution === 'sync' ? '/run/sync' : '/run/async';
       const res = await fetch(`/media/replicate${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelId: selectedModel.id,
-          versionId: selectedModel.versionId || undefined,
           input,
-          operation,
+          operation: operationForCategory(categoryDef),
           folderId: null,
         }),
       });
+      if (runTokenRef.current !== runToken) return;
       if (!res.ok) {
+        // Budget refusals reuse the 429 status: show the translated budget copy
+        // and a Settings → AI link instead of the raw error code.
+        const body = await res.clone().json().catch(() => null);
+        if (res.status === 429 && isBudgetExceededBody(body)) {
+          fail(t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK), true);
+          return;
+        }
         throw new Error(await readErrorMessage(res, t('generation_failed', 'Generation failed')));
       }
       const data = await res.json();
       if (data.status === 'succeeded') {
+        // STT returns `kind: 'text'` with no artifact URL. Render the transcript
+        // inline instead of trying to persist it or hand it to the host dialog.
+        if (data.kind === 'text' || typeof data.text === 'string') {
+          // The panel clears the transcript when the selection changes, so a
+          // response that lands after that change belongs to the previous
+          // category/model — never paint it under the new selection.
+          const current = useReplicateStore.getState();
+          if (
+            runTokenRef.current === runToken &&
+            current.selectedCategory === startedCategory &&
+            current.selectedModel?.id === startedModelId
+          ) {
+            setTranscript(typeof data.text === 'string' ? data.text : '');
+          }
+          return;
+        }
         const url = (data.urls || [])[0] as string | undefined;
         if (!url) throw new Error(t('generation_failed', 'Generation failed'));
         // Sync runs resolve to a transient provider URL — persist it to Files
@@ -278,6 +334,7 @@ export const CompactReplicate: FC<{
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url, name: `replicate-${Date.now()}` }),
         });
+        if (runTokenRef.current !== runToken) return;
         if (!save.ok) {
           throw new Error(await readErrorMessage(save, t('failed_to_save_to_files', 'Failed to save to Files')));
         }
@@ -301,9 +358,11 @@ export const CompactReplicate: FC<{
         throw new Error(presentJobError(t, data.error).message);
       }
     } catch (err) {
+      // A superseded run must not surface its error under the new selection.
+      if (runTokenRef.current !== runToken) return;
       fail((err as Error)?.message || t('generation_failed', 'Generation failed'));
     } finally {
-      setStarting(false);
+      if (runTokenRef.current === runToken) setStarting(false);
     }
   }, [submitDisabled, selectedModel, categoryDef, effectiveFormInput, primaryPromptField, prompt, schema, fetch, operation, onGenerated, fail, t]);
 
@@ -345,7 +404,8 @@ export const CompactReplicate: FC<{
           id="compact-replicate-category"
           value={categoryDef?.key ?? ''}
           onChange={(e) => setCategory(e.target.value || null)}
-          className="w-full px-3 py-2.5 rounded-lg border border-studioBorder bg-newBgColorInner text-textColor text-sm focus:outline-hidden focus:border-designerAccent"
+          disabled={busy}
+          className="w-full px-3 py-2.5 rounded-lg border border-studioBorder bg-newBgColorInner text-textColor text-sm focus:outline-hidden focus:border-designerAccent disabled:opacity-60"
         >
           <option value="">{t('select_a_tool', 'Select a tool…')}</option>
           {eligible.map((c) => (
@@ -356,7 +416,7 @@ export const CompactReplicate: FC<{
         </select>
       </div>
 
-      {categoryDef && <ModelPicker categoryKey={categoryDef.key} />}
+      {categoryDef && <ModelPicker categoryKey={categoryDef.key} disabled={busy} />}
       {selectedModel && !!characterReferences?.length && !sharedReferences && (
         <p className="text-[11px] text-newTextColor/60" role="note">
           {t('designer_character_references_model_not_used', 'This provider or model does not use saved character references. Use MiniMax Subject Reference, Replicate Veo 3.1, or ElevenLabs Veo 3.1 to use them.')}
@@ -395,9 +455,31 @@ export const CompactReplicate: FC<{
         )}
       </div>
 
+      {transcript !== null && (
+        <div
+          className="rounded-lg border border-studioBorder bg-newBgColorInner p-3"
+          aria-live="polite"
+        >
+          <div className="text-xs uppercase tracking-wider text-newTextColor/70 mb-1.5">
+            {t('transcript_label', 'Transcript')}
+          </div>
+          <p className="text-sm text-textColor whitespace-pre-wrap max-h-[30vh] overflow-y-auto">
+            {transcript || t('transcript_empty', 'No speech was detected.')}
+          </p>
+        </div>
+      )}
+
       {error && (
         <div role="alert" className="text-[12px] text-dangerText">
           {error}
+          {budgetExceeded && (
+            <>
+              {' '}
+              <a href={AI_SETUP_HREF} className="underline">
+                {t('provider_error_open_settings', 'Open settings')}
+              </a>
+            </>
+          )}
         </div>
       )}
     </div>

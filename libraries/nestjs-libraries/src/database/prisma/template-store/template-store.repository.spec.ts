@@ -44,7 +44,24 @@ describe('TemplateStoreRepository active submission dedupe', () => {
     expect(statuses).not.toContain('failed');
   });
 
-  it('selects only queued submissions older than the handler-progress cutoff', async () => {
+  it('retries the oldest cleanup-pending submissions first', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new TemplateStoreRepository(
+      {} as any,
+      {} as any,
+      { model: { templateStoreSubmission: { findMany } } } as any
+    );
+
+    await repository.cleanupPendingSubmissions();
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: { errorCode: 'cleanup_pending' },
+      orderBy: { updatedAt: 'asc' },
+      take: 50,
+    });
+  });
+
+  it('selects queued and rendering submissions older than the handler-progress cutoff', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new TemplateStoreRepository(
       {} as any,
@@ -53,12 +70,31 @@ describe('TemplateStoreRepository active submission dedupe', () => {
     );
     const cutoff = new Date(Date.now() - 30 * 60_000);
 
-    await repository.stalledQueuedSubmissions(cutoff);
+    await repository.stalledSubmissions(cutoff);
 
     expect(findMany).toHaveBeenCalledWith({
-      where: { status: 'queued', updatedAt: { lte: cutoff } },
+      where: { status: { in: ['queued', 'rendering'] }, updatedAt: { lte: cutoff } },
       orderBy: { updatedAt: 'asc' },
       take: 50,
+    });
+  });
+
+  it('reads reservations and the stored document for active artifact accounting', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new TemplateStoreRepository(
+      {} as any,
+      {} as any,
+      { model: { templateStoreSubmission: { findMany } } } as any
+    );
+
+    await repository.activeArtifactSubmissions('org-1');
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        storeTemplateId: null,
+        status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
+      },
+      select: { archiveBytes: true, renders: true, reservedBytes: true, sourceDoc: true, mode: true },
     });
   });
 });

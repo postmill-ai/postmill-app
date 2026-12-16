@@ -5,18 +5,29 @@ import { MetricDetailResponse, MetricMover } from '../utils';
 import { AreaChart } from '../charts/area.chart';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
+import { ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface MetricDetailPanelProps {
   data?: MetricDetailResponse;
+  error?: Error;
   open: boolean;
   onClose: () => void;
+  onRetry?: () => void;
 }
 
-export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onClose }) => {
+export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, error, open, onClose, onRetry }) => {
   const t = useT();
-  if (!data) return null;
+  if (!data) {
+    if (!error) return null;
+    const title = t('metric_drill_fetch_failed', 'Failed to fetch metric drill');
+    return (
+      <Drawer open={open} onClose={onClose} ariaLabel={title}>
+        <ErrorState title={title} onRetry={onRetry} />
+      </Drawer>
+    );
+  }
 
   const isPositive = (data.percentageChange ?? 0) >= 0;
 

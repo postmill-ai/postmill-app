@@ -66,7 +66,7 @@ describe('magnific content pack adapter', () => {
   it('resolveDownload mints the licensed URL from the per-capability download endpoint', async () => {
     const { recs, adapter } = pack(() => res({ data: { url: 'https://cdn.magnific/full.jpg' } }));
 
-    const url = await adapter.resolveDownload('42', 'photos');
+    const { url } = await adapter.resolveDownload('42', 'photos');
 
     expect(recs[0].url).toBe('https://api.magnific.com/v1/resources/42/download');
     expect(recs[0].headers['x-magnific-api-key']).toBe('magnific-key');

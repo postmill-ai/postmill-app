@@ -1,7 +1,15 @@
 import { getEnforcedSafeZones } from '@postmill-ai/nestjs-libraries/media/designer-doc/safe-zones';
 import { pageBackground, pageChildren, pageName } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import { fitRichTextToBox, fitTextToBox, measureLineWidth } from '@postmill-ai/nestjs-libraries/media/designer-doc/fit-text';
-import { layoutVideoText } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
+import {
+  captionPreset,
+  captionWordStates,
+  WORD_POP_SCALE,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
+import {
+  layoutCaptionWords,
+  layoutVideoText,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/video-text-layout';
 import { projectTextOrientation, textForOrientation } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-orientation';
 import {
   consistencyBoxOutsideCanvas,
@@ -121,14 +129,7 @@ export const analyzeDesignerPreflight = (
     groupId?: string;
     originId?: string;
     text?: string;
-    startMs?: number;
-    endMs?: number;
-  };
-
-  const sharesFrame = (a: TextTarget, b: TextTarget) => {
-    if (a.startMs === undefined || a.endMs === undefined ||
-        b.startMs === undefined || b.endMs === undefined) return true;
-    return a.startMs < b.endMs && b.startMs < a.endMs;
+    activeRanges?: Array<[number, number]>;
   };
 
   const addTextOverlaps = (
@@ -137,6 +138,14 @@ export const analyzeDesignerPreflight = (
     outputIndex: number,
     pageNumber: number,
   ) => {
+    const timeIntersects = (a: TextTarget, b: TextTarget) => {
+      const aRanges = a.activeRanges;
+      const bRanges = b.activeRanges;
+      if (!aRanges || !bRanges) return true;
+      return aRanges.some(([aStart, aEnd]) =>
+        bRanges.some(([bStart, bEnd]) => aStart < bEnd && bStart < aEnd)
+      );
+    };
     const measured = targets.map((target) => ({
       ...target,
       box: target.rotation ? rotatedBox(target.box, target.rotation) : target.box,
@@ -148,8 +157,7 @@ export const analyzeDesignerPreflight = (
         if ((a.groupId && a.groupId === b.groupId) ||
             (a.originId && a.originId === b.originId) ||
             (a.text !== undefined && a.text === b.text) ||
-            !sharesFrame(a, b) ||
-            !intersects(a.box, b.box)) continue;
+            !timeIntersects(a, b) || !intersects(a.box, b.box)) continue;
         add('text-overlap', 'designer_preflight_text_overlap', {
           target: targetName(output, pageNumber),
         }, outputIndex, pageNumber, b.elementId, b.clip);
@@ -323,6 +331,103 @@ export const analyzeDesignerPreflight = (
     };
   };
 
+  const captionTextLayout = (clip: VideoClip): TextLayout | null => {
+    const words = clip.words;
+    // A caption paints its `words`; without them the renderer draws nothing.
+    // Never fall back to generic long-token wrapping, which can split a word
+    // the caption renderers leave intact.
+    if (!words?.length) return null;
+    const baseWeight = clip.fontWeight || 700;
+    const element = {
+      ...clip,
+      fontWeight: baseWeight,
+      fontFamily: clip.fontFamily || 'Arial',
+    } as unknown as DesignerElement;
+    const measure = measureForElement(element);
+    if (!measure) return null;
+    const fontSize = clip.fontSize || 28;
+    const width = clip.width || 1;
+    const height = clip.height || 1;
+    const measures = new Map<number, ReturnType<typeof measureForElement>>([[baseWeight, measure]]);
+    const measureAt = (weight?: number) => {
+      const resolved = weight || baseWeight;
+      if (!measures.has(resolved)) {
+        measures.set(resolved, measureForElement({ ...element, fontWeight: resolved } as DesignerElement));
+      }
+      return measures.get(resolved);
+    };
+
+    let overflowX = false;
+    let overflowY = false;
+    let paintedLeft = 0;
+    let paintedRight = 0;
+    let paintedTop = 0;
+    let paintedBottom = 0;
+    const strokeWidth = clip.textStroke?.width || 0;
+    const assess = (styled: { word: string; scale?: number; weight?: number; background?: boolean }[]) => {
+      let available = true;
+      const layout = layoutCaptionWords(styled, width, height, fontSize, (text, size, weight) => {
+        const wordMeasure = measureAt(weight);
+        if (!wordMeasure) {
+          available = false;
+          return 0;
+        }
+        return wordMeasure(text, size);
+      }, { strokeWidth });
+      if (!available) return false;
+      overflowX ||= layout.overflowX;
+      overflowY ||= layout.overflowY;
+      paintedLeft = Math.min(paintedLeft, layout.paintedLeft);
+      paintedRight = Math.max(paintedRight, layout.paintedRight);
+      paintedTop = Math.min(paintedTop, layout.paintedTop);
+      paintedBottom = Math.max(paintedBottom, layout.paintedBottom);
+      return true;
+    };
+
+    // Captions only change size/weight for the word being spoken, so assess
+    // every frame where the active word can change (each start and end, plus a
+    // frame with no active word — overlapping timings activate a later word
+    // only once the earlier one ends). Very long word lists take the
+    // conservative maximum instead of an O(n²) sweep.
+    if (words.length <= 64) {
+      const frames = [-1, ...words.flatMap((word) => [word.startMs, word.endMs])];
+      for (const relativeMs of frames) {
+        const states = captionWordStates(words, relativeMs, clip.captionStyle, clip.fill || '#ffffff');
+        if (!assess(words.map((word, index) => ({
+          word: word.word,
+          scale: states[index]?.scale ?? 1,
+          weight: states[index]?.weight || undefined,
+          background: Boolean(states[index]?.background),
+        })))) return null;
+      }
+    } else {
+      const preset = captionPreset(clip.captionStyle?.preset);
+      if (!assess(words.map((word) => ({
+        word: word.word,
+        scale: preset.id === 'word-pop' ? WORD_POP_SCALE : 1,
+        weight: preset.id === 'bold-highlight' ? 900 : undefined,
+        background: preset.id === 'box-highlight',
+      })))) return null;
+    }
+
+    // A word-pop word rises above its line and a background box or stroke adds
+    // ink around the glyph, so extend the measured box to every painted edge;
+    // box/canvas checks and overlap then see what the renderers actually draw.
+    const left = Math.min(0, paintedLeft);
+    const top = Math.min(0, paintedTop);
+    return {
+      box: {
+        x: (clip.x || 0) + left,
+        y: (clip.y || 0) + top,
+        width: paintedRight - left,
+        height: paintedBottom - top,
+        pivotX: clip.x,
+        pivotY: clip.y,
+      },
+      overflow: overflowX || overflowY,
+    };
+  };
+
   const missingLinkedElements = findMissingLinkedElements(doc).findings;
 
   doc.outputs.forEach((output, outputIndex) => {
@@ -407,6 +512,16 @@ export const analyzeDesignerPreflight = (
     const textTargets: TextTarget[] = [];
     output.tracks.forEach((track) => {
       if (track.hidden) return;
+      const transitionLeadIns = new Map<string, [number, number]>();
+      const sorted = [...track.clips].sort((a, b) => a.startMs - b.startMs);
+      for (let index = 0; index < sorted.length - 1; index++) {
+        const from = sorted[index];
+        const to = sorted[index + 1];
+        const duration = Math.min(from.transitionOut?.durationMs ?? 0, to.transitionIn?.durationMs ?? 0);
+        if (duration > 0 && from.endMs <= to.startMs) {
+          transitionLeadIns.set(to.id, [from.endMs - duration, from.endMs]);
+        }
+      }
       track.clips.forEach((clip) => {
         if ((clip.opacity ?? 1) <= 0) return;
         if (['video', 'image', 'sticker', 'raster'].includes(track.type) && !clip.src && !clip.fileId && !clip.frames?.length) {
@@ -414,13 +529,16 @@ export const analyzeDesignerPreflight = (
             trackId: track.id, clipId: clip.id,
           });
         }
-        if (!['text', 'caption'].includes(track.type) || !clip.text?.trim()) return;
-        const layout = videoTextLayout(clip);
+        if (!['text', 'caption'].includes(track.type)) return;
+        // Nothing paints: an empty text clip, or a caption with neither text nor words.
+        if (!clip.text?.trim() && !clip.words?.length) return;
+        const layout = track.type === 'caption' ? captionTextLayout(clip) : videoTextLayout(clip);
         const outsideCanvas = layout && consistencyBoxOutsideCanvas(
           clip.rotation ? rotatedBox(layout.box, clip.rotation) : layout.box,
           output
         );
         const clipTarget = { trackId: track.id, clipId: clip.id };
+        const leadIn = transitionLeadIns.get(clip.id);
         if (layout) textTargets.push({
           box: layout.box,
           rotation: clip.rotation,
@@ -428,8 +546,12 @@ export const analyzeDesignerPreflight = (
           groupId: clip.groupId,
           originId: clip.originId,
           text: clip.text,
-          startMs: clip.startMs,
-          endMs: clip.endMs,
+          activeRanges: Number.isFinite(clip.startMs) && Number.isFinite(clip.endMs)
+            ? [
+                [clip.startMs, clip.endMs + (clip.freezeAtMs || 0)],
+                ...(leadIn ? [leadIn] : []),
+              ]
+            : undefined,
         });
         safeZone(output, layout?.box || null, clip.rotation, outputIndex, 0, undefined, clipTarget);
         if (visualMedia) unassess('contrast', 'designer_preflight_unassessed_contrast_image', output, outputIndex, 0, undefined, clipTarget);

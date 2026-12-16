@@ -1,17 +1,33 @@
 import { inject } from 'vitest';
+import { PrismaClient } from '@prisma/client';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
-import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuditRepository } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.repository';
+import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { DeletionService } from './deletion.service';
 
 describe('DeletionService.deleteUser (integration)', () => {
   it('deletes a member whose DesignBatch/DesignVersion/FederationGrant rows sit in a shared org', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
-    const service = new DeletionService(prisma as unknown as PrismaService, {
-      create: async () => ({}),
-    } as any);
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
     let orgId: string | undefined;
     let spoolDir: string | undefined;
     try {
@@ -107,6 +123,335 @@ describe('DeletionService.deleteUser (integration)', () => {
       await prisma.user.deleteMany({ where: { email: { in: emails } } });
       if (spoolDir) rmSync(spoolDir, { recursive: true, force: true });
       await prisma.$disconnect();
+    }
+  });
+
+  it('deleteOrganization removes analytics shares and org-wide alert rules', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+        // #1519 writes the erasure tombstone via createInTransaction.
+        createInTransaction: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({ data: { name: 'Analytics teardown' } });
+      orgId = org.id;
+      const share = await prisma.analyticsShare.create({
+        data: {
+          organizationId: org.id,
+          token: `${org.id.replace(/-/g, '')}${'0'.repeat(32)}`.slice(0, 64),
+          enabled: true,
+          config: { rangePreset: '7d' },
+        },
+      });
+      const rule = await prisma.analyticsAlertRule.create({
+        data: {
+          organizationId: org.id,
+          integrationId: null,
+          metric: 'views',
+          comparator: 'gte',
+          threshold: 100,
+        },
+      });
+
+      await expect(service.deleteOrganization(org.id)).resolves.toEqual({ id: org.id });
+
+      expect(await prisma.organization.findUnique({ where: { id: org.id } })).toBeNull();
+      expect(await prisma.analyticsShare.findUnique({ where: { id: share.id } })).toBeNull();
+      expect(await prisma.analyticsAlertRule.findUnique({ where: { id: rule.id } })).toBeNull();
+    } finally {
+      if (orgId) {
+        await prisma.analyticsShare.deleteMany({ where: { organizationId: orgId } });
+        await prisma.analyticsAlertRule.deleteMany({ where: { organizationId: orgId } });
+        await prisma.organization.deleteMany({ where: { id: orgId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  it('rejects deleting the sole enabled owner of a shared org', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const emails = ['sole-owner@deletion.int', 'teammate@deletion.int'];
+    let organizationId: string | undefined;
+    const roleIds: string[] = [];
+    try {
+      const ownerRole = await prisma.appRole.create({
+        data: { key: 'owner', name: 'Owner', isSystem: true },
+      });
+      const adminRole = await prisma.appRole.create({
+        data: { key: 'admin', name: 'Admin', isSystem: true },
+      });
+      roleIds.push(ownerRole.id, adminRole.id);
+      const owner = await prisma.user.create({
+        data: { email: emails[0], providerName: 'LOCAL' },
+      });
+      const teammate = await prisma.user.create({
+        data: { email: emails[1], providerName: 'LOCAL' },
+      });
+      const org = await prisma.organization.create({ data: { name: 'Stranded' } });
+      organizationId = org.id;
+      await prisma.userOrganization.createMany({
+        data: [
+          { userId: owner.id, organizationId: org.id, roleId: ownerRole.id },
+          { userId: teammate.id, organizationId: org.id, roleId: adminRole.id },
+        ],
+      });
+
+      await expect(service.deleteUser(owner.id)).rejects.toThrow(/last owner/i);
+
+      expect(await prisma.user.findUnique({ where: { id: owner.id } })).not.toBeNull();
+      expect(
+        await prisma.userOrganization.findUnique({
+          where: {
+            userId_organizationId: {
+              userId: owner.id,
+              organizationId: org.id,
+            },
+          },
+        })
+      ).not.toBeNull();
+      expect(
+        await prisma.userOrganization.count({
+          where: {
+            organizationId: org.id,
+            roleId: ownerRole.id,
+            disabled: false,
+          },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.userOrganization.deleteMany({
+        where: { organization: { id: organizationId ?? '__none__' } },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: organizationId ?? '__none__' },
+      });
+      await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      await prisma.appRole.deleteMany({ where: { id: { in: roleIds } } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('DeletionService.deleteOrganization (integration)', () => {
+  it('persists a durable organization.delete tombstone without an FK violation', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const prismaService = prisma as unknown as PrismaService;
+    const service = new DeletionService(
+      prismaService,
+      new AuditService(
+        new AuditRepository(new PrismaRepository<'auditLog'>(prismaService))
+      ),
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({
+        data: { name: 'Organization to erase' },
+      });
+      orgId = org.id;
+      // An ordinary, org-scoped audit row that the teardown must still erase.
+      await prisma.auditLog.create({
+        data: {
+          organizationId: org.id,
+          action: 'storage.update',
+          entity: 'storage_provider',
+          entityId: 'cfg-1',
+        },
+      });
+
+      await expect(
+        service.deleteOrganization(org.id, { userId: 'actor-1' })
+      ).resolves.toEqual({ id: org.id });
+
+      expect(
+        await prisma.organization.findUnique({ where: { id: org.id } })
+      ).toBeNull();
+      // Ordinary child audit rows are erased with the org.
+      expect(
+        await prisma.auditLog.count({ where: { organizationId: org.id } })
+      ).toBe(0);
+
+      // The erasure tombstone survives with a null organizationId (written after
+      // the org row is gone); the deleted id stays in entityId/details.
+      const tombstone = await prisma.auditLog.findFirst({
+        where: { action: 'organization.delete', entityId: org.id },
+      });
+      expect(tombstone).not.toBeNull();
+      expect(tombstone!.organizationId).toBeNull();
+      expect(tombstone!.userId).toBe('actor-1');
+      expect(JSON.parse(tombstone!.details!)).toMatchObject({
+        actorUserId: 'actor-1',
+        deletedOrganizationId: org.id,
+      });
+    } finally {
+      if (orgId) {
+        await prisma.auditLog.deleteMany({
+          where: { action: 'organization.delete', entityId: orgId },
+        });
+        await prisma.organization.deleteMany({ where: { id: orgId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+});
+
+async function waitForAdvisoryWaiter(db: PrismaClient): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const [row] = await db.$queryRaw<Array<{ waiting: bigint }>>`
+      SELECT count(*)::bigint AS waiting
+      FROM pg_locks
+      WHERE locktype = 'advisory'
+        AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    `;
+    if (Number(row.waiting) > 0) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('deleteUser never blocked on the organization membership lock');
+}
+
+describe('DeletionService.deleteUser membership race (integration)', () => {
+  it('keeps the organization and the joining membership when a join commits after the sole-member scan', async () => {
+    const dbUrl = inject('dbUrl');
+    const prisma = getTestPrisma(dbUrl);
+    const gate = getTestPrisma(dbUrl);
+    const observer = getTestPrisma(dbUrl);
+    const writer = getTestPrisma(dbUrl);
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      { create: async () => ({}), createInTransaction: async () => ({}) } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const emails = [
+      `sole-${suffix}@deletion-race.int`,
+      `joiner-${suffix}@deletion-race.int`,
+    ];
+    let orgId: string | undefined;
+    let deletion: Promise<{ id: string }> | undefined;
+    let designId: string | undefined;
+
+    try {
+      const sole = await prisma.user.create({
+        data: { email: emails[0], providerName: 'LOCAL' },
+      });
+      const joiner = await prisma.user.create({
+        data: { email: emails[1], providerName: 'LOCAL' },
+      });
+      const org = await prisma.organization.create({
+        data: { name: 'Sole-member race' },
+      });
+      orgId = org.id;
+      await prisma.userOrganization.create({
+        data: { userId: sole.id, organizationId: org.id },
+      });
+      const design = await prisma.design.create({
+        data: {
+          organizationId: org.id,
+          name: 'Joiner content',
+          doc: {},
+          createdById: joiner.id,
+        },
+      });
+      designId = design.id;
+
+      await gate.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${org.id}))::text`;
+        deletion = service.deleteUser(sole.id);
+        await waitForAdvisoryWaiter(observer);
+
+        await writer.userOrganization.create({
+          data: { userId: joiner.id, organizationId: org.id },
+        });
+      });
+
+      await expect(deletion!).resolves.toEqual({ id: sole.id });
+
+      expect(
+        await prisma.organization.findUnique({ where: { id: org.id } })
+      ).not.toBeNull();
+      expect(
+        await prisma.design.findUnique({ where: { id: design.id } })
+      ).not.toBeNull();
+      expect(
+        await prisma.userOrganization.findUnique({
+          where: {
+            userId_organizationId: {
+              userId: joiner.id,
+              organizationId: org.id,
+            },
+          },
+        })
+      ).not.toBeNull();
+      expect(
+        await prisma.userOrganization.findUnique({
+          where: {
+            userId_organizationId: {
+              userId: sole.id,
+              organizationId: org.id,
+            },
+          },
+        })
+      ).toBeNull();
+      expect(
+        await prisma.user.findUnique({ where: { id: sole.id } })
+      ).toBeNull();
+      expect(
+        await prisma.user.findUnique({ where: { id: joiner.id } })
+      ).not.toBeNull();
+    } finally {
+      await deletion?.catch(() => undefined);
+      await prisma.design.deleteMany({ where: { id: designId ?? '__none__' } });
+      await prisma.userOrganization.deleteMany({
+        where: { user: { email: { in: emails } } },
+      });
+      await prisma.organization.deleteMany({ where: { id: orgId ?? '__none__' } });
+      await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      await Promise.all([
+        prisma.$disconnect(),
+        gate.$disconnect(),
+        observer.$disconnect(),
+        writer.$disconnect(),
+      ]);
     }
   });
 });

@@ -13,7 +13,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
 
@@ -170,7 +170,7 @@ export const Sets: FC = () => {
           addEditSets={(data: any) => {
             modal.openModal({
               title: t('save_as_template', 'Save as Template'),
-              children: (
+              children: (close) => (
                 <SaveSetModal
                   initialValue={params?.name || ''}
                   postData={data}
@@ -197,11 +197,14 @@ export const Sets: FC = () => {
                         await readErrorMessage(res, failedMessage)
                       );
                     }
-                    modal.closeAll();
+                    // Dismiss this dialog, then the composer it belongs to —
+                    // never every modal on the stack.
+                    close();
+                    modal.closeById('add-edit-modal');
                     mutate();
                     toaster.show(t('template_saved', 'Template saved successfully'), 'success');
                   }}
-                  onCancel={() => modal.closeAll()}
+                  onCancel={close}
                 />
               ),
             });
@@ -360,7 +363,7 @@ export const Sets: FC = () => {
                       · {postCount} {postCount === 1 ? t('post', 'Post') : t('posts_lower', 'posts')}
                     </span>
                     <span className="text-[11px] text-newTableText">
-                      · {dayjs(s.createdAt).format(t('set_date_format', 'MMM D, YYYY'))}
+                      · {formatDateForLanguage(s.createdAt, t('set_date_format', 'MMM D, YYYY'))}
                     </span>
                   </div>
                 </div>

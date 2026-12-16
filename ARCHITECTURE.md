@@ -101,7 +101,8 @@ Deep tour of the libraries: `agents/libraries.md`.
 4. `BigInt.prototype.toJSON = Number` — Express `JSON.stringify` throws on BigInt columns
    (e.g. `StorageProviderConfig.quotaBytes`); serialized as JS number.
 5. `NestFactory.create(AppModule, { rawBody: true, cors: … })` — CORS allowlist:
-   `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`. Response
+   `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`, and
+   `chrome-extension://<EXTENSION_ID>` when `EXTENSION_ID` is set. Response
    headers that cross-origin browser callers may read live in `CORS_EXPOSED_HEADERS`
    (`apps/backend/src/cors.config.ts`); keep the list there, not inline in `main.ts`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
@@ -129,8 +130,8 @@ Deep tour of the libraries: `agents/libraries.md`.
     `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
-    runs **before** listen; fatal-missing secrets exit non-zero in production or under
-    `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses the exit).
+    runs **before** listen; fatal-missing secrets exit non-zero in production or when
+    `CONFIG_CHECK_STRICT` is `true`/`1` (`NOT_SECURED` never bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
     `CollaborationGateway.initialize(server)` (socket auth resolves through
     `AuthContextResolver`, the same as HTTP).
@@ -358,9 +359,13 @@ Function table and per-function detail: `agents/jobs.md`.
   `tokenHash`, never the raw token); refresh rotates `tokenHash`; presenting a rotated-out
   hash revokes the live session (reuse detection); logout sets `revokedAt`.
   Access token: JWT HS256, verification pins `algorithms: ['HS256']`
-  (`libraries/helpers/src/auth/auth.service.ts`), new tokens carry `exp` with sliding
-  renewal and session-auth verify sites require `exp` (exp-less session tokens are
-  rejected). `/user/sessions` lists active devices.
+  (`libraries/helpers/src/auth/auth.service.ts`), new browser tokens carry `exp` and
+  the backing session ID (`sid`). HTTP auth-context resolution and collaboration
+  authentication share the same revoked/expired/missing/wrong-user session check.
+  Sliding renewal preserves `sid` and extends the session when either the JWT or
+  session enters the seven-day renewal window; refresh-token rotation also extends
+  the session. Legacy unbound tokens expire at their existing `exp` without sliding
+  renewal, and exp-less session tokens are rejected. `/user/sessions` lists active devices.
 - **Platform auth providers:** `AuthProviderConfig` stores platform-wide login-provider
   configs (encrypted at rest), managed by a **separate administration app** (distinct repo).
   This repo only reads them: `AuthProviderManager`
@@ -380,7 +385,7 @@ Function table and per-function detail: `agents/jobs.md`.
 | Throttling | On by default; 600/hour (`API_LIMIT` override) **per (controller, handler, org)** — per client IP (resolved behind proxy) only for unauthenticated routes. Tighter per-route `@Throttle` on sensitive routes, raised caps on polled job-status routes. Redis-backed. | `libraries/nestjs-libraries/src/throttler/throttler.provider.ts`; `apps/backend/src/app.module.ts` |
 | Validation | Global pipe `whitelist` + `forbidNonWhitelisted` — unknown fields rejected. | `apps/backend/src/main.ts` |
 | Feature flags | `DEV_DISABLE_AI`, `DEV_DISABLE_MCP`, `DEV_DISABLE_MEDIA`, `DEV_DISABLE_SHORTLINKS`, `DEV_DISABLE_EMAIL`, `DEV_DISABLE_VIDEO`, `DEV_DISABLE_AGENT`, `DEV_DISABLE_SENTRY`, `DEV_DISABLE_OPENTELEMETRY`, `DEV_DISABLE_CRON` — all default enabled. | `libraries/nestjs-libraries/src/feature-flags/feature-flags.service.ts` |
-| Dev toggle | `NOT_SECURED` bypasses HSTS/helmet (dev only), CSRF, the CopilotKit policy gate, and config fail-fast. Dev/local only. | `apps/backend/src/main.ts` |
+| Dev toggle | `NOT_SECURED` is honoured only with `NODE_ENV=development` (helmet/HSTS, cookie and CORS-credential flags, the `/ai-designer` handshake CSRF check; detail in `agents/security.md`). It never bypasses HTTP CSRF, the CopilotKit policy gate, or the config fail-fast. Dev/local only. | `apps/backend/src/main.ts` |
 | Sentry | No secrets/PII in Sentry, error storage, or logs; scrubber is the backstop, capture disabled at source. | `libraries/nestjs-libraries/src/sentry/initialize.sentry.ts` |
 | Redis | Never run blocking commands (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client — they stall the per-request throttler. Use `ioRedis.duplicate()`. | `libraries/nestjs-libraries/src/redis/redis.service.ts` |
 | i18n | `useT()` hook (client) / `getT()` (server) over react-i18next; fallback `en`. | `libraries/react-shared-libraries/src/translation/get.transation.service.client.ts` (sic — filename has the `transation` typo), `i18n.config.ts` |

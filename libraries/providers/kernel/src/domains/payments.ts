@@ -134,7 +134,17 @@ export type NormalizedPaymentEvent =
       type: 'subscription.past_due';
       providerSubscriptionRef?: string;
     })
-  | (NormalizedEventBase & { type: 'subscription.canceled' })
+  | (NormalizedEventBase & {
+      type: 'subscription.canceled';
+      /**
+       * Vendor subscription ref the event applies to. The orchestrator ignores a
+       * cancel whose ref differs from the live row (a delayed event for a replaced
+       * subscription).
+       */
+      providerSubscriptionRef?: string;
+      /** App purchase id (`Subscription.identifier`); fallback matcher for legacy rows without a ref. */
+      identifier?: string;
+    })
   | (NormalizedEventBase & {
       type: 'payment.succeeded';
       /** Omitted when the vendor does not expose the amount (Google RTDN); the orchestrator falls back to `pricing`. */
@@ -152,6 +162,8 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.failed';
       providerSubscriptionRef?: string;
+      /** Add-on failures notify the billing contact without entering organization dunning. */
+      isAddon?: boolean;
     })
   | (NormalizedEventBase & { type: 'addons.changed' })
   | (NormalizedEventBase & {
@@ -252,11 +264,16 @@ export type PaymentsCheckoutResult =
 export interface PaymentsPlanChangeRequest {
   customerRef: string;
   currentTier: PaymentsTier;
-  /** The target plan and its prices. */
+  /** The target plan and its prices (`currentTier` again for an `undo`). */
   plan: PaymentsPlanPrice;
   /** The org's current billing period (adapters may prefer the live vendor interval). */
   period: PaymentsPeriod;
-  direction: 'upgrade' | 'downgrade';
+  /**
+   * `undo` cancels a scheduled downgrade and restores renewal at `currentTier`;
+   * adapters must remove their pending-tier marker and keep proration at none
+   * (the downgrade never refunded the period already paid for).
+   */
+  direction: 'upgrade' | 'downgrade' | 'undo';
   identifier: string;
   userId: string;
   metadata: Record<string, string>;
@@ -284,6 +301,16 @@ export interface PaymentsWebhookInput {
   rawBody: Buffer;
   headers: Record<string, string | undefined>;
   query: Record<string, string>;
+}
+
+/**
+ * Outcome of an immediate vendor teardown. `canceled: false` is the vendor
+ * confirming there was no live subscription left (already canceled, or a 404
+ * for an absent customer/subscription), not a transient failure — failures
+ * still throw so callers can keep refusing the operation.
+ */
+export interface PaymentsCancelResult {
+  canceled: boolean;
 }
 
 export interface PaymentsCapability {
@@ -329,7 +356,8 @@ export interface PaymentsCapability {
     customerRef: string,
     cancel: boolean | 'toggle',
   ): Promise<{ cancelAt: Date | null; cancelAtPeriodEnd: boolean; canceledNow: boolean }>;
-  cancelNow?(customerRef: string): Promise<void>;
+  /** Immediate teardown; reports whether the vendor still had anything to cancel. */
+  cancelNow?(customerRef: string): Promise<PaymentsCancelResult>;
   finishTrial?(customerRef: string): Promise<void>;
   checkDiscount?(customerRef: string): Promise<boolean>;
   applyDiscount?(customerRef: string): Promise<boolean>;

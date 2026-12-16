@@ -122,6 +122,37 @@ describe('MeweProvider.groups (FETCH-06)', () => {
 
     expect(result).toEqual([]);
   });
+
+  it('signs group listing with the channel-bound app credentials', async () => {
+    const provider = new MeweProvider();
+    const fetchSpy = vi
+      .spyOn(provider as any, 'fetch')
+      .mockResolvedValue(mockResponse({ groups: [], nextPage: null }));
+
+    await provider.groups(
+      'access-token',
+      {},
+      'provider-id',
+      makeIntegration(),
+      {
+        client_id: 'second-app-id',
+        client_secret: 'second-api-key',
+        instanceUrl: 'https://mewe.example',
+      }
+    );
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://mewe.example/api/dev/groups',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-App-Id': 'second-app-id',
+          'X-Api-Key': 'second-api-key',
+          Authorization: 'Bearer access-token',
+        }),
+      }),
+      'mewe-groups'
+    );
+  });
 });
 
 describe('MeweProvider authenticate / post / upload SSRF guard (B-02)', () => {
@@ -279,5 +310,27 @@ describe('MeweProvider._resolveBaseUrl (A5.1–A5.2)', () => {
 
     expect(result).toBe('https://mewe.com');
     expect(elapsed).toBeLessThan(100);
+  });
+});
+
+describe('MeweProvider.uploadPhoto', () => {
+  it('strips the query string from the upload filename', async () => {
+    const provider = new MeweProvider();
+    let form: FormData | undefined;
+    (provider as any).fetch = vi.fn(async (_url: string, init: any) => {
+      form = init.body;
+      return { ok: true, json: async () => ({ id: 'photo-1' }) } as any;
+    });
+
+    const id = await (provider as any).uploadPhoto(
+      'token',
+      'https://host/pic.png?x=1',
+      'app-id',
+      'api-key',
+      'https://mewe.example'
+    );
+
+    expect(id).toBe('photo-1');
+    expect((form!.get('file') as File).name).toBe('pic.png');
   });
 });

@@ -4,6 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 
 const showMock = vi.fn();
 const fetchMock = vi.fn();
+let canUpdate = true;
+let permissionsResolved = true;
+
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -12,6 +15,13 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: showMock }),
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionsResolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update' ? canUpdate : false,
+  }),
+}));
 vi.mock('@postmill-ai/frontend/components/analytics/charts/line.chart', () => ({
   LineChart: () => null,
 }));
@@ -49,6 +59,8 @@ const shareResponse = (body: Record<string, unknown>, ok = true) => ({
 beforeEach(() => {
   showMock.mockReset();
   fetchMock.mockReset();
+  canUpdate = true;
+  permissionsResolved = true;
   Object.defineProperty(navigator, 'clipboard', {
     value: { writeText: vi.fn() },
     configurable: true,
@@ -125,5 +137,61 @@ describe('CampaignReportView share creation', () => {
       expect(showMock).toHaveBeenCalledWith('Could not create share link', 'warning')
     );
     expect(container.querySelector('input')).toBeNull();
+  });
+
+  it('hides Share Report without posts:update while keeping exports', () => {
+    canUpdate = false;
+    render(<CampaignReportView report={report} />);
+
+    expect(screen.queryByRole('button', { name: /Share Report/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Download CSV/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Download PDF/ })).toBeTruthy();
+  });
+
+  it('retains Share Report while permissions are unresolved', () => {
+    canUpdate = false;
+    permissionsResolved = false;
+    render(<CampaignReportView report={report} />);
+
+    expect(screen.getByRole('button', { name: /Share Report/ })).toBeTruthy();
+  });
+});
+
+describe('CampaignReportView campaign dates', () => {
+  it('renders UTC campaign calendar dates without a local-day shift', () => {
+    const previousTimezone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      render(
+        <CampaignReportView
+          publicMode
+          report={{
+            campaign: {
+              id: 'campaign-1',
+              name: 'June Launch',
+              startDate: '2026-06-01T00:00:00.000Z',
+              endDate: '2026-06-02T00:00:00.000Z',
+            },
+            engagement: {
+              totalViews: 0,
+              totalLikes: 0,
+              totalComments: 0,
+              avgViews: 0,
+              avgLikes: 0,
+              avgComments: 0,
+              clickTotal: 0,
+            },
+            posts: [],
+            channelBreakdown: {},
+            itemInventory: {},
+            goals: [],
+          }}
+        />
+      );
+
+      expect(screen.getByText('Jun 1, 2026 — Jun 2, 2026')).toBeTruthy();
+    } finally {
+      process.env.TZ = previousTimezone;
+    }
   });
 });

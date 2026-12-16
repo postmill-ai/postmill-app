@@ -33,6 +33,7 @@ import {
   RefreshTokenError,
   BadBodyError,
 } from '@postmill-ai/nestjs-libraries/inngest/errors';
+import { NonRetriableError } from 'inngest';
 
 // SocialAbstract was relocated into the kernel (step 7.5.2) and dereferences its
 // security/runtime primitives from injected ports. Wire them with the mocked
@@ -63,8 +64,10 @@ class TestProvider extends SocialAbstract {
 }
 
 describe('RefreshTokenError', () => {
-  it('is a retryable Error carrying identifier/json/body', () => {
+  it('is a non-retryable Inngest error carrying identifier/json/body', () => {
     const err = new RefreshTokenError('x-id', '{"key":"val"}', 'body-content', 'Token expired');
+    expect(err).toBeInstanceOf(NonRetriableError);
+    expect(err.name).toBe('RefreshTokenError');
     expect(err.message).toBe('Token expired');
     expect(err.identifier).toBe('x-id');
     expect(err.json).toBe('{"key":"val"}');
@@ -202,8 +205,9 @@ describe('SocialAbstract', () => {
       expect(error).not.toBeInstanceOf(BadBodyError);
       expect(error.status).toBe(429);
       expect(error.retryable).toBe(true);
-      expect(error.message).toContain('rate-limiting');
+      expect(error.message).toContain('Provider is rate-limiting requests after 3 retries (HTTP 429)');
       expect(error.message).toContain('rate limit exceeded');
+      expect(error.message).not.toContain('Unknown Error');
       expect(callCount).toBe(4);
     });
 
@@ -221,8 +225,9 @@ describe('SocialAbstract', () => {
       expect(error).not.toBeInstanceOf(BadBodyError);
       expect(error.status).toBe(403);
       expect(error.retryable).toBe(true);
-      expect(error.message).toContain('rate-limiting');
+      expect(error.message).toContain('Provider is rate-limiting requests after 3 retries (HTTP 403)');
       expect(error.message).toContain('rate limit exceeded');
+      expect(error.message).not.toContain('Unknown Error');
       expect(callCount).toBe(4);
     });
 
@@ -276,7 +281,7 @@ describe('SocialAbstract', () => {
       expect(callCount).toBe(4);
     });
 
-    it('passes the correct message to SocialRateLimitError on retry exhaustion', async () => {
+    it('describes the throttling instead of the internal Unknown Error default on retry exhaustion', async () => {
       let callCount = 0;
       globalThis.fetch = vi.fn().mockImplementation(() => {
         callCount++;
@@ -285,10 +290,11 @@ describe('SocialAbstract', () => {
           text: vi.fn().mockResolvedValue('rate limited'),
         });
       });
-      const error = await provider.fetch('https://api.example.com').catch((err) => err);
+      const error = await provider.fetch('https://api.example.com', {}, 'test').catch((err) => err);
       expect(error).toBeInstanceOf(SocialRateLimitError);
+      expect(error.message).toContain('test is rate-limiting requests after 3 retries (HTTP 429)');
       expect(error.message).toContain('rate limit exceeded');
-      expect(error.message).toContain('after 3 retries');
+      expect(error.message).not.toContain('Unknown Error');
       expect(callCount).toBe(4);
     });
   });

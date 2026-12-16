@@ -41,7 +41,7 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
   const items = useMemo(() => {
     return (logs || []).map((log) => {
       const details = parseDetails(log.details);
-      const userName = log.user?.name || log.user?.email || log.userId || '';
+      const userName = log.user?.name || t('team_member_fallback', 'Team member');
       let text = '';
 
       switch (log.action) {
@@ -142,7 +142,7 @@ export const ChangelogPanel: FC<ChangelogPanelProps> = ({ logs }) => {
       return {
         id: log.id,
         text,
-        date: dayjs(log.createdAt).fromNow(),
+        date: dayjsForLanguage(log.createdAt, language).fromNow(),
         // Pin the tooltip to the selected UI language instead of Dayjs's global
         // locale, which only follows the UI after the calendar has been visited.
         fullDate: dayjsForLanguage(log.createdAt, language).format('lll'),

@@ -2,16 +2,16 @@
 
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
-import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
+import { createAutosaveSubscription, createDesignAutosave, type DesignConflictResolution } from './designer-autosave';
 import { manualSaveToastKind, runManualSave } from './manual-save';
 import { isDesignerHomeClick, saveAndResetForDesignerHome } from './designer-home';
+import { moveDesignToFolder } from './designer-move';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
-import type { TimelineAwareness, ImageAwareness } from './collaboration';
+import type { TimelineAwareness, ImageAwareness, CollaborationUnavailableReason } from './collaboration';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
-import { addImageElementFromMedia } from './insert-image';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   useDecisionModal,
@@ -75,7 +75,9 @@ import { QrCodeDialog } from './qr-code-dialog';
 import { ShareDialog } from './share-dialog';
 import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
-import { runPdesignExport } from './pdesign-export';
+import { pdesignExportBlocker } from './pdesign-export';
+import { runPdesignExport } from './pdesign-export-flow';
+import { readErrorMessage } from './read-error-message';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
 import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
@@ -97,6 +99,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { SellDesignDialog } from './sell-design/sell-design-dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { DesignerTitle } from './designer-title';
+import { SaveConflictDialog } from './save-conflict-dialog';
 
 // 4.4: hoisted so the memoized onPeerTimeline callback has no changing closure dep.
 const PEER_COLORS = ['#f43f5e', '#8b5cf6', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899'];
@@ -537,11 +540,20 @@ const DesignerContent: FC<
   );
 
   const [collabEnabled, setCollabEnabled] = useState(false);
+  // Read the live collaboration flag through a ref: putting it in the autosave
+  // `useMemo` deps would rebuild the instance on toggle, and its subscription
+  // cleanup drops a pending debounce while the new instance starts empty.
+  const collabEnabledRef = useRef(collabEnabled);
+  useEffect(() => {
+    collabEnabledRef.current = collabEnabled;
+  }, [collabEnabled]);
+  const [collabUnavailable, setCollabUnavailable] =
+    useState<CollaborationUnavailableReason | null>(null);
   const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
 
-  // 4.4: memoize the four collaboration callbacks so `useCollaboration`'s effect
+  // 4.4: memoize the collaboration callbacks so `useCollaboration`'s effect
   // deps are stable. Inline arrows here got a new identity on every doc/selection
   // render, tearing down and rebuilding the socket + Y.Doc on every keystroke/drag.
   const onRemoteDoc = useCallback((remoteDoc: any) => {
@@ -550,6 +562,12 @@ const DesignerContent: FC<
   const onConnectedChange = useCallback((count: number) => {
     setConnectedCount(count);
   }, []);
+  const onCollaborationUnavailableChange = useCallback(
+    (reason: CollaborationUnavailableReason | null) => {
+      setCollabUnavailable(reason);
+    },
+    [],
+  );
   const onPeerTimeline = useCallback((peers: TimelineAwareness[]) => {
     setPeerTimelines(
       peers.map((p, i) => ({
@@ -568,6 +586,7 @@ const DesignerContent: FC<
     enabled: collabEnabled,
     onRemoteDoc,
     onConnectedChange,
+    onUnavailableChange: onCollaborationUnavailableChange,
     onPeerTimeline,
     onPeerImage,
   });
@@ -582,12 +601,13 @@ const DesignerContent: FC<
         <ShareDialog
           designId={id}
           initialCollabEnabled={collabEnabled}
+          collaborationUnavailable={collabUnavailable}
           connectedCount={connectedCount}
           onToggleCollaboration={setCollabEnabled}
         />
       ),
     });
-  }, [collabEnabled, connectedCount, modals, store, translate]);
+  }, [collabEnabled, collabUnavailable, connectedCount, modals, store, translate]);
 
   useEffect(() => {
     if (!collabEnabled || !currentDesignId) return;
@@ -613,7 +633,7 @@ const DesignerContent: FC<
       }),
     [store, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
 
   // Warn on tab-close while there are unsaved changes. Re-subscribes when
   // `isDirty` changes — but must NOT reset the doc here (that cleanup would run
@@ -685,11 +705,54 @@ const DesignerContent: FC<
     }
   }, [fetch]);
 
+  // `useModals()` returns a new object on every render, and the translator spot
+  // in React can change with the language. Read both through refs so
+  // `resolveSaveConflict` — and therefore the autosave instance and its
+  // subscription below — stays stable across renders. A rebuilt subscription
+  // clears the trailing debounce timer, so an edit made just before any
+  // unrelated re-render would never be autosaved.
+  const modalsRef = useRef(modals);
+  useEffect(() => {
+    modalsRef.current = modals;
+  }, [modals]);
+  const translateRef = useRef(translate);
+  useEffect(() => {
+    translateRef.current = translate;
+  }, [translate]);
+
+  const resolveSaveConflict = useCallback(() => new Promise<DesignConflictResolution>((resolve) => {
+    modalsRef.current.openModal({
+      id: 'design-save-conflict',
+      title: translateRef.current('design_save_conflict_title', 'This design changed elsewhere'),
+      center: true,
+      closeOnEscape: false,
+      closeOnClickOutside: false,
+      withCloseButton: false,
+      children: (close) => (
+        <SaveConflictDialog
+          onResolve={(choice) => {
+            close();
+            resolve({
+              choice,
+              versionName: translateRef.current('design_save_conflict_version_name', 'Before conflict save'),
+            });
+          }}
+        />
+      ),
+    });
+  }), []);
+
   // Autosave pipeline (create-on-first-edit, then PUT) — hoisted so both the
   // debounced-doc effect and manual Save share the same in-flight create guard.
   const designAutosave = useMemo(
-    () => createDesignAutosave({ store, fetchFn: fetch, uploadPreview }),
-    [store, fetch, uploadPreview]
+    () => createDesignAutosave({
+      store,
+      fetchFn: fetch,
+      uploadPreview,
+      resolveConflict: resolveSaveConflict,
+      isCollabEnabled: () => collabEnabledRef.current,
+    }),
+    [store, fetch, uploadPreview, resolveSaveConflict]
   );
 
   // Autosave runs on a store subscription, not on render (see
@@ -780,20 +843,13 @@ const DesignerContent: FC<
 
   const handleMoveFolder = useCallback(async (folder: { id: string; name: string } | null) => {
     try {
-      if (!store.getState().designId) {
-        const current = store.getState();
-        if (!current.isDirty) current.setDesignName(current.designName);
-        await runManualSave(store, designAutosave);
-      }
-      const designId = store.getState().designId;
-      if (!designId) throw new Error(translate('save_failed', 'Failed to save'));
-      const response = await fetch(`/media/designs/${designId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ folderId: folder?.id || null }),
+      await moveDesignToFolder({
+        store,
+        designAutosave,
+        fetchFn: fetch,
+        folder,
+        moveFailedMessage: translate('designer_move_failed', 'Failed to move design'),
       });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(data?.message || translate('designer_move_failed', 'Failed to move design'));
-      store.getState().setDesignFolder(folder);
       toaster.show(translate('designer_moved_to_folder', 'Design moved'), 'success');
       return true;
     } catch (error) {
@@ -845,13 +901,7 @@ const DesignerContent: FC<
         doc: s.doc,
       };
       if (thumbnailFileId) payload.thumbnailFileId = thumbnailFileId;
-      if (s.templateId) {
-        const res = await fetch(`/media/design-templates/${s.templateId}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) throw new Error('Save as template failed');
-      } else {
+      const createTemplate = async () => {
         const res = await fetch('/media/design-templates', {
           method: 'POST',
           body: JSON.stringify(payload),
@@ -859,8 +909,28 @@ const DesignerContent: FC<
         if (!res.ok) throw new Error('Save as template failed');
         const data = await res.json();
         s.setTemplateId(data.id);
+      };
+      let createdAfterDelete = false;
+      if (s.templateId) {
+        const res = await fetch(`/media/design-templates/${s.templateId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        if (res.status === 404) {
+          s.setTemplateId(null);
+          await createTemplate();
+          createdAfterDelete = true;
+        } else if (!res.ok) {
+          throw new Error('Save as template failed');
+        }
+      } else {
+        await createTemplate();
       }
-      toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
+      if (createdAfterDelete) {
+        toaster.show(translate('new_template_created_original_unavailable', 'The original template is no longer available, so a new template was created.'), 'success');
+      } else {
+        toaster.show(translate('saved_as_template', 'Saved as template'), 'success');
+      }
     } catch {
       if (thumbnailFileId) {
         fetch(`/files/${thumbnailFileId}/trash`, { method: 'POST' }).catch(() => {});
@@ -1128,32 +1198,46 @@ const DesignerContent: FC<
   // previous revision, so the dirty check applies to it too.
   const handleExportPostmill = useCallback(async () => {
     if (pdesignExporting) return;
+    const state = store.getState();
+    const blocker = pdesignExportBlocker(state);
+    if (blocker) {
+      toaster.show(
+        blocker === 'no-design'
+          ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
+          : translate(
+              'designer_export_pdesign_unsaved',
+              'Save your changes first, then export the design file'
+            ),
+        'warning'
+      );
+      return;
+    }
+    const designId = state.designId;
+    if (!designId) return;
     setPdesignExporting(true);
+
     try {
-      const result = await runPdesignExport({
-        store,
-        fetchFn: fetch,
-        download: downloadPdesignArtifact,
-        failedMessage: translate('designer_export_pdesign_failed', 'Failed to export the design file'),
-        timeoutMessage: translate('designer_export_pdesign_timeout', 'Export is taking too long — try again'),
+      const outcome = await runPdesignExport({
+        designId,
+        fetchImpl: fetch,
+        download: (artifactUrl) => downloadPdesignArtifact(artifactUrl, state.designName || 'design'),
       });
-      if (result.status === 'blocked') {
+      if (outcome === 'background') {
         toaster.show(
-          result.reason === 'no-design'
-            ? translate('designer_export_pdesign_save_first', 'Save the design first, then export it as .pdesign')
-            : translate(
-                'designer_export_pdesign_unsaved',
-                'Save your changes first, then export the design file'
-              ),
+          translate(
+            'designer_export_pdesign_background',
+            "Export is still running in the background. We'll notify you when it finishes."
+          ),
           'warning'
         );
-        return;
+      } else {
+        toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
       }
-      if (result.status === 'failed') {
-        toaster.show(result.message, 'warning');
-        return;
-      }
-      toaster.show(translate('designer_export_pdesign_ready', 'Design file download started'), 'success');
+    } catch (err) {
+      toaster.show(
+        (err as Error)?.message || translate('designer_export_pdesign_failed', 'Failed to export the design file'),
+        'warning'
+      );
     } finally {
       setPdesignExporting(false);
     }
@@ -1181,10 +1265,13 @@ const DesignerContent: FC<
         const form = new FormData();
         form.append('file', file, file.name);
         const res = await fetch('/media/designs/import', { method: 'POST', body: form });
-        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
+          throw new Error(await readErrorMessage(
+            res,
+            translate('designer_import_failed', 'Failed to import the design file')
+          ));
         }
+        const data = await res.json().catch(() => null);
         const outcome = await settleDesignImport(
           store,
           importToken,
@@ -1262,24 +1349,6 @@ const DesignerContent: FC<
     );
   }, [store, fetch, toaster, translate]);
 
-  // Placement is instant even when the intrinsic size is unknown — the helper
-  // drops the element at the canvas fit and corrects the box when the (cache-
-  // shared) probe resolves.
-  const addImageFromMedia = useCallback(
-    (item: { url: string; fileId?: string; width?: number; height?: number }) => {
-      addImageElementFromMedia(store, item);
-    },
-    [store]
-  );
-
-  // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
-  // modal around an untitled one.
-  const mediaPicker = useMediaPicker({
-    title: translate('add_media', 'Add media'),
-    onSelect: (item) => addImageFromMedia(item as any),
-  });
-  const onOpenMedia = mediaPicker.open;
-
   /**
    * Insert ▸ Image / Sticker / Vector / Video / Audio.
    *
@@ -1291,6 +1360,25 @@ const DesignerContent: FC<
    * and uses an animated sticker's static thumbnail without changing the document mode.
    */
   const insertMedia = useDesignerMediaInsertion(store);
+
+  // The picker owns its own dialog; wrapping it in `openModal` stacked a titled
+  // modal around an untitled one. The canvas context menu's "Add Image" narrows
+  // the shared picker per call so its image-only restriction (and `usageAction`)
+  // never leaks into Insert ▸ Video/Audio, which reuse the same instance.
+  const mediaPicker = useMediaPicker({
+    title: translate('add_media', 'Add media'),
+  });
+  const onOpenMedia = useCallback(
+    () =>
+      mediaPicker.openWith({
+        title: translate('add_media', 'Add media'),
+        kinds: ['image'],
+        usageAction: 'none',
+        onSelect: (item) => insertMedia('image', item),
+      }),
+    [mediaPicker, translate, insertMedia]
+  );
+
   const onInsertMedia = useCallback(
     (kind: DesignerMediaKind) => {
       const TABS = {
@@ -1787,14 +1875,28 @@ const DesignerContent: FC<
           {currentDesignId && (
             <button
               className={`px-2.5 py-1 text-xs rounded border transition-colors ${
-                collabEnabled
-                  ? 'bg-green-500/20 border-green-500/30 text-green-700 dark:text-green-400'
-                  : 'border-studioBorder text-textColor/70 hover:text-textColor'
+                collabEnabled && collabUnavailable
+                  ? 'bg-dangerText/10 border-dangerText/30 text-dangerText'
+                  : collabEnabled
+                    ? 'bg-green-500/20 border-green-500/30 text-green-700 dark:text-green-400'
+                    : 'border-studioBorder text-textColor/70 hover:text-textColor'
               }`}
               onClick={handleShare}
-              title={collabEnabled ? translate('peers_connected_count', '{{count}} connected', { count: connectedCount }) : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
+              title={collabEnabled
+                ? collabUnavailable
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  : translate('peers_connected_count', '{{count}} connected', { count: connectedCount })
+                : translate('enable_realtime_collaboration', 'Enable real-time collaboration')}
             >
-              {collabEnabled ? `👥 ${connectedCount}` : translate('share', 'Share')}
+              {collabEnabled
+                ? collabUnavailable
+                  ? collabUnavailable === 'too_large'
+                    ? translate('designer_collaboration_too_large', 'Too large for live collaboration')
+                    : translate('designer_collaboration_unavailable', 'Collaboration unavailable')
+                  : `👥 ${connectedCount}`
+                : translate('share', 'Share')}
             </button>
           )}
           <div className="w-px h-6 bg-studioBorder mx-1" />

@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, NotFoundException } from '@nestjs/common';
 import { zipSync, strToU8 } from 'fflate';
+import sharp from 'sharp';
 import { Readable } from 'stream';
 import * as postmillFile from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DesignService } from './design.service';
@@ -38,6 +39,8 @@ describe('DesignService', () => {
     update: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     updateTemplate: ReturnType<typeof vi.fn>;
+    deleteTemplate: ReturnType<typeof vi.fn>;
+    linkTemplatePreview: ReturnType<typeof vi.fn>;
     setTemplateThumbnail: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     findTemplateForOrg: ReturnType<typeof vi.fn>;
@@ -84,6 +87,7 @@ describe('DesignService', () => {
   let storageService: {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     resolveAdapterForFolder: ReturnType<typeof vi.fn>;
+    resolveAdapterForFile: ReturnType<typeof vi.fn>;
   };
   let brandsService: {
     getCustomFonts: ReturnType<typeof vi.fn>;
@@ -101,6 +105,8 @@ describe('DesignService', () => {
       update: vi.fn(),
       createTemplate: vi.fn(),
       updateTemplate: vi.fn(),
+      deleteTemplate: vi.fn(),
+      linkTemplatePreview: vi.fn(),
       setTemplateThumbnail: vi.fn(),
       findById: vi.fn(),
       findTemplateForOrg: vi.fn(),
@@ -152,6 +158,7 @@ describe('DesignService', () => {
     storageService = {
       getLocalAdapterForOrg: vi.fn(),
       resolveAdapterForFolder: vi.fn(),
+      resolveAdapterForFile: vi.fn(),
     };
     brandsService = {
       getCustomFonts: vi.fn().mockResolvedValue([]),
@@ -529,6 +536,22 @@ describe('DesignService', () => {
   });
 
   describe('updateDesign', () => {
+    it('rejects a stale updatedAt revision with a conflict', async () => {
+      repository.update.mockResolvedValue(null);
+      repository.findById.mockResolvedValue({ id: 'd1', updatedAt: new Date('2026-12-10T12:01:00.000Z') });
+
+      await expect(service.updateDesign('org-1', 'd1', {
+        name: 'Stale save',
+        updatedAt: '2026-12-10T12:00:00.000Z',
+      })).rejects.toThrow(ConflictException);
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        { name: 'Stale save', isUserNamed: true },
+        new Date('2026-12-10T12:00:00.000Z'),
+      );
+    });
+
     it('derives width/height from doc when doc is provided', async () => {
       const doc = makeDoc({ output: { width: 1920, height: 1080 } });
       await service.updateDesign('org-1', 'd1', {
@@ -722,6 +745,10 @@ describe('DesignService', () => {
   });
 
   describe('updateTemplate', () => {
+    beforeEach(() => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
+    });
+
     it('validates the doc when present', async () => {
       const doc = makeDoc();
       await service.updateTemplate('org-1', 't1', { doc });
@@ -733,6 +760,69 @@ describe('DesignService', () => {
           doc: expect.objectContaining({ mode: 'image' }),
         })
       );
+    });
+
+    it('404s on a deleted or foreign template before writing', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(
+        service.updateTemplate('org-1', 't1', { name: 'Renamed' })
+      ).rejects.toThrow(NotFoundException);
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+    });
+
+    it('deleteTemplate 404s on a deleted or foreign template and never deletes', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(service.deleteTemplate('org-1', 't1')).rejects.toThrow(NotFoundException);
+      expect(repository.deleteTemplate).not.toHaveBeenCalled();
+    });
+
+    it('bumps previewRevision on a document save so older previews go stale', async () => {
+      await service.updateTemplate('org-1', 't1', { doc: makeDoc() });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.objectContaining({ previewRevision: { increment: 1 } })
+      );
+    });
+
+    it('does not bump previewRevision for metadata-only updates', async () => {
+      await service.updateTemplate('org-1', 't1', { name: 'Renamed' });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.not.objectContaining({ previewRevision: expect.anything() })
+      );
+    });
+
+    it('links an animated preview only when its revision is still current', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: true,
+        currentThumbnailFileId: 'static-jpeg',
+        previousThumbnailFileId: 'static-jpeg',
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 4, 'anim-webp');
+
+      expect(repository.linkTemplatePreview).toHaveBeenCalledWith('t1', 'org-1', 4, 'anim-webp');
+      expect(result.linked).toBe(true);
+      expect(fileService.softDelete).toHaveBeenCalledWith('static-jpeg', 'org-1');
+    });
+
+    it('leaves the current thumbnail and File untouched for a stale revision', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: false,
+        currentThumbnailFileId: 'newer-webp',
+        previousThumbnailFileId: null,
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 3, 'older-webp');
+
+      expect(result.linked).toBe(false);
+      expect(fileService.softDelete).not.toHaveBeenCalled();
     });
   });
 
@@ -1106,6 +1196,7 @@ describe('DesignService', () => {
     });
 
     it('updateTemplate rejects a foreign thumbnailFileId', async () => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
       fileService.getFileById.mockResolvedValue(null);
 
       await expect(
@@ -1822,7 +1913,7 @@ describe('DesignService', () => {
 
       await expect(service.importLibraryDesign('org-1', 'user-1', 'file-1'))
         .rejects.toBeInstanceOf(NotFoundException);
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
     });
 
     it('rejects non-pdesign and over-1GB files', async () => {
@@ -1838,13 +1929,13 @@ describe('DesignService', () => {
       });
       await expect(service.importLibraryDesign('org-1', 'user-1', 'file-1'))
         .rejects.toThrow(/max 1 GB/);
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
     });
 
     it('reads through the folder adapter and creates a new design from the snapshot', async () => {
       const bytes = snapshot();
       const readFile = vi.fn().mockResolvedValue(bytes);
-      storageService.resolveAdapterForFolder.mockResolvedValue({ readFile });
+      storageService.resolveAdapterForFile.mockResolvedValue({ adapter: { readFile }, configId: null });
       fileService.getFileById.mockResolvedValue({
         id: 'file-1',
         name: 'generated-storage-name',
@@ -1857,7 +1948,10 @@ describe('DesignService', () => {
 
       const created = await service.importLibraryDesign('org-1', 'user-1', 'file-1');
 
-      expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+      expect(storageService.resolveAdapterForFile).toHaveBeenCalledWith(
+        expect.objectContaining({ folderId: 'folder-1' }),
+        'org-1'
+      );
       expect(readFile).toHaveBeenCalledWith('org/file.zip');
       expect(created.id).toBe('new-design');
       expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -2383,6 +2477,97 @@ describe('DesignService', () => {
           'https://host.test/uploads/org-1/second.png'
         );
         expect(repository.create).not.toHaveBeenCalled();
+      });
+
+      it.each(['image/tiff', 'image/png'])(
+        'converts a bundled TIFF whose manifest mime is %s',
+        async (manifestMime) => {
+          const tiff = await sharp({
+            create: {
+              width: 37,
+              height: 21,
+              channels: 4,
+              background: { r: 7, g: 8, b: 9, alpha: 1 },
+            },
+          })
+            .tiff()
+            .toBuffer();
+          const doc = docWithMedia();
+          const manifest = buildPostmillManifest(doc, 'Bundled TIFF', {
+            'old-file-1': {
+              path: 'assets/old-file-1.tif',
+              mime: manifestMime,
+              originalName: 'scan.tif',
+              size: tiff.length,
+            },
+          });
+          const bundle = zipSync({
+            'manifest.json': strToU8(JSON.stringify(manifest)),
+            'doc.json': strToU8(JSON.stringify(doc)),
+            'assets/old-file-1.tif': new Uint8Array(tiff),
+          });
+          const adapter = mockLocalAdapter();
+          fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+          repository.create.mockImplementation((payload: any) => payload);
+
+          await service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(bundle),
+            originalname: 'bundle.pdesign',
+          });
+
+          expect(adapter.writeBuffer).toHaveBeenCalledTimes(1);
+          const [stored, mime] = adapter.writeBuffer.mock.calls[0];
+          expect(mime).toBe('image/png');
+          expect((stored as Buffer).subarray(0, 8)).toEqual(
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          );
+          expect(fileService.saveFile).toHaveBeenCalledWith(
+            'org-1',
+            'scan.png',
+            'https://host.test/uploads/org-1/newpath.png',
+            'scan.png',
+            undefined,
+            (stored as Buffer).length
+          );
+        }
+      );
+
+      it('validates the doc before re-uploading bundled assets', async () => {
+        const adapter = mockLocalAdapter();
+        const invalidDoc = { version: DESIGNER_DOC_VERSION, mode: 'image', outputs: [] };
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle({ doc: invalidDoc })),
+            originalname: 'invalid-doc.pdesign',
+          })
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        // The doc fails validation first, so nothing is stored and no media
+        // row exists to clean up.
+        expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+        expect(adapter.writeBuffer).not.toHaveBeenCalled();
+        expect(fileService.saveFile).not.toHaveBeenCalled();
+        expect(fileService.hardDeleteFileRecord).not.toHaveBeenCalled();
+        expect(repository.create).not.toHaveBeenCalled();
+      });
+
+      it('rolls back re-uploaded assets when the design save fails after the re-upload', async () => {
+        const adapter = mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockRejectedValue(new BadRequestException('Design save failed'));
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'save-fails.pdesign',
+          })
+        ).rejects.toThrow('Design save failed');
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/newpath.png'
+        );
       });
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {

@@ -377,6 +377,52 @@ describe('CalendarItem card layout (C2)', () => {
         screen.getByRole('menuitem', { name: 'Remove from Postmill only' })
       ).toBeTruthy();
     });
+
+    it('offers a keyboard-operable View Post action that opens the post detail', () => {
+      const openPostDetail = vi.fn();
+      render(<CalendarItem {...baseProps({ openPostDetail })} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      // The menu item is a native button, so Enter and Space activate it.
+      const details = screen.getByRole('menuitem', { name: 'View Post' });
+      expect(details.tagName).toBe('BUTTON');
+      expect((details as HTMLButtonElement).type).toBe('button');
+      // Opening the menu moves keyboard focus straight to the detail action.
+      expect(document.activeElement).toBe(details);
+
+      fireEvent.click(details);
+      expect(openPostDetail).toHaveBeenCalledOnce();
+    });
+
+    it('keeps nested card actions from opening the post detail', async () => {
+      const retryPost = vi.fn().mockResolvedValue(undefined);
+      const openPostDetail = vi.fn();
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'ERROR', retryPost, openPostDetail })}
+          post={basePost({ state: 'ERROR', error: 'Facebook was disconnected' })}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+      await waitFor(() => expect(retryPost).toHaveBeenCalledOnce());
+      expect(openPostDetail).not.toHaveBeenCalled();
+    });
+
+    it('keeps the published-card duplicate action from opening the post detail', () => {
+      const duplicatePost = vi.fn();
+      const openPostDetail = vi.fn();
+      render(
+        <CalendarItem {...baseProps({ duplicatePost, openPostDetail })} />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }));
+
+      expect(duplicatePost).toHaveBeenCalledOnce();
+      expect(openPostDetail).not.toHaveBeenCalled();
+    });
   });
 
   describe('draft post', () => {
@@ -544,6 +590,31 @@ describe('CalendarItem card layout (C2)', () => {
       expect(dragState.options.canDrag()).toBe(true);
     });
 
+    it.each([-3, 0])(
+      'does not mark a stored interval of %i days as recurring',
+      (intervalInDays) => {
+        render(
+          <CalendarItem
+            {...baseProps({ state: 'QUEUE' })}
+            post={basePost({ state: 'QUEUE', intervalInDays })}
+          />
+        );
+
+        expect(dragState.options.item.interval).toBe(false);
+      }
+    );
+
+    it('keeps a positive interval marked as recurring', () => {
+      render(
+        <CalendarItem
+          {...baseProps({ state: 'QUEUE' })}
+          post={basePost({ state: 'QUEUE', intervalInDays: 7 })}
+        />
+      );
+
+      expect(dragState.options.item.interval).toBe(true);
+    });
+
     it('shows the published label, fade, lock explanation, and safe platform link', () => {
       render(<CalendarItem {...baseProps()} />);
 
@@ -566,6 +637,64 @@ describe('CalendarItem card layout (C2)', () => {
         expect(screen.queryByRole('link', { name: 'View on X' })).toBeNull();
       }
     );
+
+    it('renders one valid link per destination for a comma-joined release URL', () => {
+      const releaseURL =
+        'https://www.reddit.com/r/selfhosted/comments/aaa/post/,https://www.reddit.com/r/webdev/comments/bbb/post/';
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            releaseURL,
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'reddit',
+              picture: '/reddit.jpg',
+              name: 'Reddit',
+            },
+          })}
+        />
+      );
+
+      const links = screen.getAllByRole('link', { name: /View on Reddit/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://www.reddit.com/r/selfhosted/comments/aaa/post/',
+        'https://www.reddit.com/r/webdev/comments/bbb/post/',
+      ]);
+      expect(links.map((link) => link.textContent)).toEqual([
+        'View on Reddit (r/selfhosted)',
+        'View on Reddit (r/webdev)',
+      ]);
+    });
+
+    it('numbers per-destination links for a multi-channel Farcaster post', () => {
+      const releaseURL =
+        'https://warpcast.com/alice/0xaaa,https://warpcast.com/alice/0xbbb';
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            releaseURL,
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'wrapcast',
+              picture: '/wrapcast.jpg',
+              name: 'Farcaster',
+            },
+          })}
+        />
+      );
+
+      const links = screen.getAllByRole('link', { name: /View on Wrapcast/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://warpcast.com/alice/0xaaa',
+        'https://warpcast.com/alice/0xbbb',
+      ]);
+      expect(links.map((link) => link.textContent)).toEqual([
+        'View on Wrapcast (1)',
+        'View on Wrapcast (2)',
+      ]);
+    });
 
     it('offers duplicate and Postmill-only removal instead of full editing', () => {
       render(<CalendarItem {...baseProps()} />);
@@ -685,24 +814,28 @@ describe('CalendarItem card layout (C2)', () => {
 
   describe('clear card identity and status', () => {
     it.each([
-      ['PUBLISHED', undefined, 'Published'],
-      ['QUEUE', undefined, 'Scheduled'],
-      ['PUBLISHING', undefined, 'Publishing'],
-      ['ERROR', undefined, 'Failed'],
-      ['DRAFT', undefined, 'Draft'],
-      ['DRAFT', 'pending', 'In review'],
-    ] as const)('shows the %s status without hovering', (state, approvalStatus, label) => {
-      const post = basePost({ state, approvalStatus });
-      render(
-        <CalendarItem
-          {...baseProps({ state })}
-          post={post}
-          card={createCalendarCard(post)}
-        />
-      );
+      ['PUBLISHED', undefined, null, 'Published'],
+      ['QUEUE', undefined, null, 'Scheduled'],
+      ['PUBLISHING', undefined, null, 'Publishing'],
+      ['ERROR', undefined, null, 'Failed'],
+      ['DRAFT', undefined, null, 'Draft'],
+      ['DRAFT', 'pending', 'camp-1', 'In review'],
+      ['DRAFT', 'pending', null, 'Draft'],
+    ] as const)(
+      'shows the %s status without hovering',
+      (state, approvalStatus, campaignId, label) => {
+        const post = basePost({ state, approvalStatus, campaignId });
+        render(
+          <CalendarItem
+            {...baseProps({ state })}
+            post={post}
+            card={createCalendarCard(post)}
+          />
+        );
 
-      expect(screen.getByText(label)).toBeTruthy();
-    });
+        expect(screen.getByText(label)).toBeTruthy();
+      }
+    );
 
     it('uses a dashed border for drafts', () => {
       const post = basePost({ state: 'DRAFT' });

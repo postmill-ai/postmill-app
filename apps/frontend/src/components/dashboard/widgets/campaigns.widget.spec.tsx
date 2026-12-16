@@ -2,8 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { CampaignsWidget } from './campaigns.widget';
 import { CampaignSummary } from '../hooks/useDashboardCampaigns';
+
+dayjs.extend(utc);
 
 const push = vi.fn();
 let permissionAllowed = true;
@@ -37,6 +40,12 @@ vi.mock('../hooks/useDashboardCampaigns', () => ({
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: ({ variant }: { variant?: string }) => (
     <div data-testid="tab-skeleton" data-variant={variant} />
+  ),
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
   ),
   EmptyState: ({ title, description, action }: { title?: string; description?: string; action?: React.ReactNode }) => (
     <div data-testid="empty-state">
@@ -86,6 +95,21 @@ describe('CampaignsWidget', () => {
     expect(screen.getByTestId('empty-description').textContent).toBe(
       'Create a campaign to group posts, channels, and goals.'
     );
+  });
+
+  it('shows a retryable error instead of no campaigns after an initial failure', () => {
+    const mutate = vi.fn();
+    mockHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load campaigns'),
+      isLoading: false,
+      mutate,
+    });
+    render(<CampaignsWidget />);
+
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('navigates to campaign creation when permitted and hides it from viewers', () => {
@@ -148,13 +172,11 @@ describe('CampaignsWidget', () => {
   });
 
   it('shows "Ends today" for a campaign ending today and days-left otherwise', () => {
-    const endToday = new Date();
-    endToday.setHours(23, 59, 59, 999);
-
-    const endLater = dayjs().add(5, 'day').startOf('day').toISOString();
+    const endToday = dayjs.utc().startOf('day').toISOString();
+    const endLater = dayjs.utc().add(5, 'day').startOf('day').toISOString();
 
     const campaigns = [
-      makeCampaign({ id: 'campaign-today', name: 'Ends Today', endDate: endToday.toISOString() }),
+      makeCampaign({ id: 'campaign-today', name: 'Ends Today', endDate: endToday }),
       makeCampaign({
         id: 'campaign-later',
         name: 'Ends Later',
@@ -167,6 +189,33 @@ describe('CampaignsWidget', () => {
 
     expect(screen.getByText('Ends today')).toBeTruthy();
     expect(screen.getByText(/\d+d left/)).toBeTruthy();
+  });
+
+  it('counts down to campaign end dates by UTC calendar day', () => {
+    const previousTimezone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-02T06:00:00Z'));
+    try {
+      mockHook.mockReturnValue({
+        data: [
+          makeCampaign({
+            id: 'campaign-utc',
+            name: 'UTC Campaign',
+            endDate: '2026-06-03T00:00:00.000Z',
+          }),
+        ],
+        isLoading: false,
+      });
+
+      render(<CampaignsWidget />);
+
+      expect(screen.getByText('1d left')).toBeTruthy();
+      expect(screen.queryByText('Ends today')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      process.env.TZ = previousTimezone;
+    }
   });
 
   it('navigates to the campaign detail page when a campaign card is clicked', () => {

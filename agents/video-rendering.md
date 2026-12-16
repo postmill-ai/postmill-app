@@ -12,7 +12,7 @@ with one `video_export` credit charged. Sibling docs: `agents/backend.md`,
 |---|---|---|---|
 | `design` | `provider = 'chromium-ffmpeg'` | Encodes a Designer timeline composition (headless Chromium frame capture → FFmpeg) to mp4/webm/gif/animated-webp + thumbnail | `POST /design/render-video` → `VideoRenderService.enqueueRender` |
 | `merge` | `model = 'local/ffmpeg-merge'`, `creditType = 'video_export'` | FFmpeg trim + xfade merge of stored clips | `POST /media/replicate/merge` (MEDIA + VIDEO_EXPORTS billing gate) → `ReplicateRunnerService.runMerge` resolves clips host-side into the workdir and creates a `video_export` job, then `VideoRenderService.enqueueMerge` |
-| template preview | `provider = 'chromium-ffmpeg'`, `creditType = 'none'`, payload carries `templateId` | Cheap animated-WebP thumbnail for a video-mode template (first 3 s, 12 fps, 0.5× scale) | Automatic fire-and-forget from `DesignTemplateController` create/update → `VideoRenderService.enqueueTemplatePreview` |
+| template preview | `provider = 'chromium-ffmpeg'`, `creditType = 'none'`, payload carries `templateId` + `previewRevision` | Cheap animated-WebP thumbnail for a video-mode template (first 3 s, 12 fps, 0.5× scale) | Automatic fire-and-forget from `DesignTemplateController` create/update → `VideoRenderService.enqueueTemplatePreview` |
 
 ## Template animated previews
 
@@ -32,17 +32,24 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
   video-render.service.ts) and `MediaJobsActivity.processRenderJob` skips
   `recordCredit` for it. The sentinel exists because every other local render
   (design exports and merges, both `video_export`) IS charged — never switch to
-  a null-means-free rule. The VIDEO_EXPORTS in-flight gate
-  (`countInFlightVideoExports`) counts only `creditType = 'video_export'` rows,
-  so previews hold no entitlement slot.
-- **Completion links the thumbnail.** The payload's `templateId` routes the
-  completion in `processVideoRender`: the animated WebP is stored via
-  `completeJobWithBuffer` with `metadata.internal = 'design-preview'` (hidden
-  from the media-library listing), no separate JPEG thumbnail artifact, and
-  `notify: false`; then `linkTemplatePreview` resolves the stored File row by
-  `artifactUrl` and `DesignService.updateTemplate` points `thumbnailFileId` at
-  it (soft-deleting the replaced static thumbnail). Linking is best-effort — a
-  failure leaves the static JPEG in place and never fails the job.
+  a null-means-free rule. Template Store replacement renders also use `NO_CREDIT`
+  when their previous job completed, because that job already consumed the export
+  credit; their reservation skips a second allowance check. The VIDEO_EXPORTS
+  in-flight gate (`countInFlightVideoExports`) counts only `creditType = 'video_export'`
+  rows, so previews and these replacements hold no entitlement slot.
+- **Completion links the thumbnail — but only for the current revision.** The
+  payload carries `templateId` and the template's `previewRevision` captured at
+  enqueue time; every saved document bumps `DesignTemplate.previewRevision`.
+  `processVideoRender` stores the animated WebP via `completeJobWithBuffer` with
+  `metadata.internal = 'design-preview'` (hidden from the media-library listing),
+  no separate JPEG thumbnail artifact, and `notify: false`; then
+  `linkTemplatePreview` resolves the stored File row by `artifactUrl` and asks
+  `DesignService.linkTemplatePreview` for a **conditional** thumbnail write
+  (revision still current). A late render of an older save is discarded — its
+  artifact is soft-deleted and neither the current preview nor its File is
+  touched — so an older animation can never overwrite a newer edit. Linking is
+  best-effort — a failure leaves the static JPEG in place and never fails the
+  job.
 - Template panel tiles render the thumbnail in a plain `<img>`, so the WebP
   animates on its own; no frontend changes.
 
@@ -142,7 +149,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      module. Blur rides the canvas/CSS filter pipeline in both renderers (merged
      into `ctx.filter` with the clip's own filters); in the Konva preview it
      applies to image/video/sticker clips (the FilteredClipImage offscreen
-     path) — text/shape/caption clips show the opacity ramp only.
+     path) — text/shape/caption clips show the opacity ramp only. Splitting a
+     clip partitions its transitions (`splitClipTransitions` in
+     `timeline-split.ts`): each half keeps only the edge still external to it,
+     and the new internal boundary pairs nothing — a plain cut. A preserved
+     duration clamps to the shortened half.
    - `RenderVideoDesignDto.scale` is any multiplier in 0.25–4 (the 720p/1080p/4K
      shorthands and platform presets resolve to one) and `normalizeLoudness`
      (default off) appends `loudnorm=I=-14:TP=-1.5` to the FINAL `amix` leg of
@@ -195,6 +206,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      and injected frame renderer share that evaluator. Exits are timed relative to the clip
      end; zoom presets scale width/height from the clip base and motion presets offset x/y/rotation.
      All visual track types share the same keyframe evaluator, while reveal stays text-only.
+     Collaboration clip Y maps write, synchronize and read every optional clip field: scalars as
+     values and structured fields (`fillGradient`, `textStroke`, `motionPath`, `textReveal` including
+     `offsetMs`, `captionStyle`, beats, motion blur, QR, smart filters, text extrusion, voiceover,
+     crop and focal point) as JSON. Older shared clips without a key rebuild without it.
    - Copy/Paste Animation writes only the existing keyframe, KAN-16 `motionPath`, and text-reveal
      channels through `designer-doc/animation-clipboard.ts`; there is no separate renderer or preset
      model. Pasted keyframe/reveal/path times are normalized from source to target duration. Position
@@ -251,11 +266,57 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      clips ignore the curve. In the editor the clip's timeline length is
      DERIVED from the curve — editing points keeps the consumed source window
      fixed and recomputes `endMs` through the inverse mapping, clamped inside
-     the composition (never extends the output). Splitting a ramped clip
+     the composition (never extends the output). Splitting uses
+     `splitSourceForClip` for both constant-speed and ramped clips, so the cut
+     source frame stays continuous in forward and reverse. A ramped clip also
      splits the curve at the cut (`splitSpeedCurveForClip`): each side keeps
-     the points for the source window it plays, re-based, with trim-in fixed
-     for continuity (reversed clips mirror — the second half keeps the
-     original trim-in).
+     the points for the source window it plays, re-based (reversed clips
+     mirror — the second half keeps the original trim-in). Splitting likewise
+     divides the clip's own animation state: the first half keeps `fadeInMs`
+     and `transitionIn`, the second
+     `fadeOutMs` and `transitionOut` (never both of either pair on both halves,
+     which dips at every cut and forms a fresh transition window there).
+     `splitKeyframes` (`designer-doc/keyframes`) divides the keyframes per
+     group — the manual frames and each preset category, the same grouping the
+     renderer composes — and windows them to each half, re-basing the second.
+     A boundary frame at the cut carries the group's original interpolated
+     value, evaluated against the preset's `base` snapshot so a moved clip
+     still meets the original at the cut. A segment that straddles the cut is
+     subdivided with exact bezier handles (the quadratic presets, including
+     `easeInOut` with a midpoint frame; de Casteljau for object handles), so
+     both halves keep the authored curve instead of re-stretching a shorter
+     segment. A group that sits wholly on one side only gains a boundary frame
+     when it has frames before the cut (and an exit that starts after it is
+     dropped from the first half), so finished presets stay recognisable to
+     the inspector. An entrance that finishes by the cut stays on the first
+     half (so it cannot replay); a straddled entrance continues from its
+     boundary frame. A finished entrance or an exit that has not started is
+     dropped only when that changes nothing: presets write absolute opacity, so
+     if the held opacity still replaces the clip's own, that half keeps one
+     held boundary frame instead. A looping emphasis preset keeps the
+     unchanged cycle on the first half and a phase-rotated cycle on the second,
+     so it resumes at `cutOffsetMs % cycleMs` instead of restarting. Both
+     halves keep the clip's stored `keyframes` array shape — an empty array
+     stays an empty array — so a split does not change the document.
+     Timed text follows `designer-doc/timed-text-split`, the same rule Freeze
+     Frame uses: a text reveal carries its elapsed `offsetMs` into the second
+     half (clamped to the reveal window), and an implicit whole-clip reveal
+     window is pinned to the ORIGINAL duration on both halves. Caption words
+     stay IDENTICAL on both halves — a caption draws every word and only
+     restyles the active one, so re-timing them would reflow the line at the
+     cut and put `text` out of step with `words`. The elapsed time rides the
+     clip-local `wordsOffsetMs`, which both renderers add when sampling the
+     clip and which never propagates to a linked variant.
+   - **Freeze Frame holds timed text too.** Ctrl+F splits a clip into first /
+     frozen hold / resumed segments. The hold carries no fades or transitions,
+     and it keeps the timed-text part from the cut (`splitTimedText`), including
+     `wordsOffsetMs`. Because its `speed` is 0 both renderers sample the hold at
+     `0 + wordsOffsetMs`, so the text reveal stays at the cut's progress and
+     caption words keep the states they showed at the cut for the whole hold —
+     the hold never shows the clip's first word. The resumed segment receives
+     the Split contract at `resumeOffsetMs` (reveal `offsetMs` and
+     `wordsOffsetMs`), so playback continues where the original would have been
+     after the hold rather than replaying.
    - Ramped AUDIO is approximated: `mixAudio` keeps the constant-rate
      atrim/atempo chain but feeds it the curve's integrated source window and
      the clip's AVERAGE speed (`averageSpeedForClip`), logging a warn per
@@ -281,8 +342,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      accumulation buffer once rather than per sample. Pixel-ops-only modes are
      not offered on clips — neither clip renderer has a per-layer backdrop
      pipeline for them.
-   - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export' })`
-     creates the `AIMediaJob` row. Ordinary Designer exports send a bounded client-generated
+   - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export', userId })`
+     creates the `AIMediaJob` row; `DesignController.renderVideo` passes the authenticated requester
+     and template-store renders pass the submission's `submittedByUserId`, so completion notices
+     target that member. Template animated previews deliberately omit `userId` (system job,
+     silent). Ordinary Designer exports send a bounded client-generated
      `idempotencyKey` per output attempt; `(organizationId, idempotencyKey)` is unique, and atomic
      create-or-return replays the same job instead of rendering or charging twice. A repeated pending
      request may republish its payload and deterministic event to recover an interrupted enqueue.
@@ -296,13 +360,19 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    `media-render`, `concurrency: { limit: getRenderConcurrency() }` (default 3). Calls
    `MediaJobsActivity.processRenderJob(jobId)`
    (`libraries/nestjs-libraries/src/inngest/activities/media-jobs.activity.ts`), which:
-   - No-ops unless the job is still `pending` (idempotency — guarantees exactly one
-     credit charge).
+   - Renders only a `pending` job; a pending chargeable job gets `AIMediaJob.creditDueAt`
+     before rendering. A `completed` job that still carries the flag is charged without
+     re-rendering. The insert is keyed by `jobId` (`Credits.jobId` unique per `type`) and
+     then clears the flag. The minutely `processPendingMediaJobs` sweep charges completed
+     jobs that still carry it; legacy jobs never carry the flag, so they are not charged
+     again.
    - Routes merge jobs to `processMergeRender`, design jobs to `processVideoRender`.
    - After a **confirmed-completed** render, charges one credit:
-     `SubscriptionService.recordCredit(org, 'video_export')` — a plain insert,
+     `SubscriptionService.recordCredit(org, 'video_export', jobId)` — a plain insert,
      deliberately **not** transaction-wrapped (a ~5 s interactive-transaction timeout
-     would abort a long render and silently skip metering). A terminal-`failed` after-read
+     would abort a long render and silently skip metering). Only the invocation that
+     performed the terminal completion compare-and-set charges; a render that lost to
+     the stale-landing sweep skips its own charge. A terminal-`failed` after-read
      returns cleanly (the render recorded its own error; throwing would burn every
      Inngest retry re-reading the same failed status); only a non-terminal after-read
      throws, so a retry observes the eventual outcome. Neither path reaches the charge.
@@ -313,7 +383,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      job still `pending` checks for a live runner via the progress key: fresh progress →
      skip; no/stale progress (`LIVE_RUNNER_PROGRESS_WINDOW_MS`, 60 s) → the holder
      crashed, so the stale claim + progress keys are deleted and the job re-dispatched
-     instead of failed. The payload key must
+     instead of failed. Because `processing` is written only after the claim is won, the
+     marker stores its acquisition time and a claim younger than the same 60 s window
+     also counts as live — a duplicate that loses the race in that window reads
+     `pending` and must not break the winner's claim. The payload key must
      survive the render — the `render-frame` route serves it to headless Chromium —
      so it is only `DEL`eted (with the claim key) in `finally` after the encode
      concludes, and only by the claim winner. Merge payloads have no route reader and
@@ -322,12 +395,28 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      duplicate that loses `GETDEL` skip without touching the job, while a genuinely
      missing payload on a pending job fails with "No pending merge payload found".
      `processing` is written only after both the marker and the payload are won; the
-     marker expires on its own so a crashed winner cannot strand the job.
+     marker expires on its own so a crashed winner cannot strand the job. The shared
+     workdir has the same ownership rule: only a runner that actually took the payload
+     removes it, so a duplicate loser (even one that wins an expired marker) cannot
+     delete the winner's assets, raw clips, mounts, or output.
    - Podman path (`isPodmanRenderEnabled()`): writes the spec into
      `renderWorkDir(jobId)` = `os.tmpdir()/postmill-render-work/<jobId>`, then
      `PodmanRenderService.run(workDir, spec, renderTimeoutMs)`.
    - In-process fallback: `FfmpegVideoEncoderService` (+ `ChromiumFrameCaptureService`)
-     under `withTimeout(renderTimeoutMs)`.
+     under `runWithRenderDeadline(renderTimeoutMs)` (`design-render/render-deadline.ts`).
+     The deadline is a real cancellation, not a `Promise.race` that abandons work:
+     the signal is aborted BEFORE the job fails, `captureFrames` closes the Chromium
+     browser and rejects its strides, every ffmpeg/ffprobe child (`runFfmpeg`,
+     audio probes, `mergeLocalFiles`) is SIGKILLed, and in-flight audio downloads
+     abort. The encoder is handed a directory inside the job workdir
+     (`renderWorkDir(jobId)/encode`) so its frame sequence/output is removable even
+     when the encode settles after the deadline; the encoder also removes its own
+     private `mkdtemp` dir on any failure/abort. The deadline waits (bounded) for
+     the aborted work to unwind before the caller's `finally` deletes shared temp
+     dirs, and a task that resolves successfully while the abort fires is still
+     treated as timed out. The in-process merge path uses the same deadline around
+     `mergeLocalFiles` (`getRenderTimeoutMs()`), so a hung trim/xfade/ffprobe child
+     cannot outlive its failed job and the workdir cleanup that follows.
    - `renderTimeoutMs` = `max(getRenderTimeoutMs(), ceil(frames * 250ms * megapixels * scale²))`
      where `frames = ceil(durationMs/1000 * fps)` and `megapixels =
      (width * height)/1e6` of the unscaled canvas (1 MP fallback when unknown) —
@@ -453,19 +542,43 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      mp4/webm, because players/platforms treat video-only files inconsistently.
    - Stores the artifact via `MediaJobLifecycleService.completeJobWithBuffer` (org
      storage, mime/metadata, thumbnail); on error marks the job `failed` (error truncated
-     to 1000 chars), reports to Sentry (`subsystem: video-render`), and always removes
-     the workdir in `finally`.
+     to 1000 chars), reports to Sentry (`subsystem: video-render`), and removes the
+     workdir in `finally` only when this runner owns the claim — a duplicate loser leaves
+     the winner's shared workdir untouched.
 5. **Safety-net sweep** — `apps/backend/src/inngest/functions/media-jobs-poll.ts`
    (`media-jobs-poll`, every minute, `concurrency: 1`) →
    `MediaJobsActivity.processPendingMediaJobs`: re-enqueues **stale** still-pending local
    renders (past `STALE_RENDER_MS`, so jobs merely queued behind the concurrency cap are
    left alone), fans out `media/poll-job` events for external-provider jobs, and — when
    Inngest is disabled — renders inline under a host semaphore holding the same 3-cap
-   with a per-job timeout. Local renders stuck in `processing` (a crashed runner never
+   with a per-job timeout. Before the sweep it reclaims rows stranded in the transient
+   `landing` completion state: if the interrupted completion already wrote a File (looked
+   up by its `mediaJobId` metadata), the job is finalized from that artifact instead of
+   re-rendering, its `video_export` credit is recorded once through the job-scoped
+   idempotent credit path under the same completion compare-and-set (clearing
+   `creditDueAt`; local renders only; template previews stay free), and a Designer
+   export's stored poster choice (custom path + timestamp)
+   is re-applied; a design render with no stored artifact is reset to `pending` so it is
+   re-enqueued from its Redis payload, whose re-dispatch breaks the crashed runner's stale
+   claim; a merge render with no stored artifact is failed with a clear "interrupted while
+   saving" message because its payload was consumed by GETDEL and cannot be re-rendered
+   (a failed artifact lookup leaves the merge row in `landing` for the next sweep instead,
+   since the File may exist); other providers return to `processing` for the poll path,
+   while a buffer job that stored nothing and has no provider reference (slide/caption/
+   transcript) is failed immediately with an actionable message instead of waiting for the
+   24 h timeout (a failed artifact lookup leaves it in `landing` for the next sweep).
+   The live completion finalizes from `landing` or from any non-completed state the
+   sweep may have moved a slow upload to (`pending`, `processing`, `failed`), so a slow
+   run still lands its finished output; a run that loses to a sweep that already
+   completed the row skips its notification and its `video_export` charge — exactly one
+   path owns the completion and bills for it. Local renders stuck in
+   `processing` (a crashed runner never
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting
-   and the user can retry. The sweep selects at most `ceil(limit/5)` jobs per organization
+   and the user can retry. The failure write is an atomic `processing → failed` claim,
+   so a render that finished after the sweep sampled it keeps its completed outcome
+   instead of being overwritten. The sweep selects at most `ceil(limit/5)` jobs per organization
    across the **whole** eligible queue (a DB-side `ROW_NUMBER() PARTITION BY
    organizationId`), then fills any leftover slots oldest-first — no fixed oldest-first
    candidate window, so one org's backlog can never push another org's poll-dependent jobs
@@ -475,8 +588,18 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
 
 - `libraries/nestjs-libraries/src/media/design-render/podman-render.service.ts`
   (`PodmanRenderService`): writes `<workdir>/job.json`, runs
-  `podman run --rm --name postmill-render-<jobId>-<suffix>` with the workdir
-  mounted and cgroup caps (cpus/memory), in a shared pod for an aggregate cap.
+  `podman run --rm --name postmill-render-<jobId>-<suffix> --pull=never` with the
+  workdir mounted and cgroup caps (cpus/memory), in a shared pod for an aggregate cap.
+  Before the first run it preflights `podman image exists <image>` and caches a present
+  image. Only exit 1 counts as missing: that throws `RenderMisconfiguredError` (image,
+  backend user, documented build command) before any container is created or run, is
+  logged once per process, and is re-probed on the next job — building the image takes
+  effect without a backend restart. A `podman run` that fails with `image not known` (the
+  image was removed after a successful preflight) also clears the cached present image,
+  so the next job probes again. Other probe failures (storage error, spawn failure,
+  timeout) surface as ordinary errors, not as a missing image. The caller stores the
+  generic `RENDER_UNAVAILABLE_MESSAGE` on the job and reports at most one
+  fixed-fingerprint `captureMessage` — never `captureException` per job.
   On wall-clock timeout the podman CLI client is SIGKILLed AND the named
   container is best-effort `podman kill`ed before the error is thrown —
   otherwise the detached container keeps running and the caller's workdir
@@ -581,12 +704,29 @@ pipeline. `NEXT_PUBLIC_BACKEND_URL` / `FRONTEND_URL` feed `baseUrl()`.
 - Org-scope every status/artifact read (`getJob(orgId, jobId)` pattern); the Inngest
   entry points are job-id-only by necessity but must re-scope immediately.
 - Merge clips are resolved from storage **host-side** (`resolveClipsToFiles`) — storage
-  credentials never enter the render container. Design-render remote visual media is
+  credentials never enter the render container. Each `fileId` clip must be read through
+  the adapter of its File's folder ancestry
+  (`StorageService.resolveAdapterForFolder(file.folderId, orgId)`), exactly like a media
+  read; the platform base adapter is only the fallback for files whose folder chain has no
+  `storageProviderId`. Never hard-code `resolveAdapterForFolder(null, …)` for a File — that
+  reads org-mounted S3 clips against unrelated base storage. Design-render remote visual media is
   likewise pre-downloaded host-side (`render-assets.ts`) into the mounted workdir and
   served to the in-container Chromium by request interception from `/work/assets`
   (token-gated `render-asset` route as fallback) — never hand the container a remote
   clip URL to stream.
+- `mergeLocalFiles` probes each clip for an audio stream before building the filtergraph.
+  A video-only clip is fed through generated `anullsrc` silence; never reference `[i:a]`
+  unconditionally — ffmpeg aborts the whole merge with “Stream specifier ':a' … matches
+  no streams”.
 - `VIDEO_RENDER_NETWORK=host` weakens container network isolation; treat as a security
   decision, not a convenience flag.
+- A missing render image is a server misconfiguration, not a per-job render failure. Keep the
+  `podman image exists` preflight and `--pull=never`: cache only a present image, treat only
+  exit 1 as missing, and re-probe on the next job so building the image takes effect without a
+  restart (log it once per process). A `run` that reports `image not known` clears the cached
+  present image so the next job probes again. A missing `localhost/postmill-render:latest` must fail fast
+  with `RenderMisconfiguredError`, store the generic `RENDER_UNAVAILABLE_MESSAGE` on the job,
+  and produce at most one fixed-fingerprint Sentry `captureMessage` — never a
+  `captureException` (or raw podman stderr) per job.
 - When touching the container contract (`render-job-spec.ts`, worker CLI), rebuild the
   `postmill-render` image; host and worker are versioned together.

@@ -17,8 +17,10 @@ import {
   ProviderVersionRetiredError,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  redactError,
 } from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
+import { BadBodyError, RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 
 // Where the org fixes a provider's key / plan, by kernel domain.
 const SETTINGS_URL_BY_DOMAIN: Record<string, string> = {
@@ -29,7 +31,45 @@ const SETTINGS_URL_BY_DOMAIN: Record<string, string> = {
   storage: '/settings/storage',
 };
 
+// A provider's access token expired or was revoked. The org has to reconnect
+// the channel; this is account state, not an app bug. Never 401: the frontend
+// treats 401 as the Postmill session logout, not "reconnect this channel".
+const REFRESH_TOKEN_FALLBACK_MESSAGE =
+  "The connected channel's authorization expired. Reconnect the channel, then try again.";
+
+function sanitizeRefreshTokenMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return REFRESH_TOKEN_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
+// A provider's rejection is user-caused (bad content, missing permission on the
+// connected account), so it must never reach Sentry as an unhandled error. The
+// provider message is already the human-readable one selected by
+// `handleErrors`; never echo `BadBodyError.json` (raw upstream response) or
+// `body` (the outbound request) into the response.
+const BAD_BODY_FALLBACK_MESSAGE =
+  "The connected channel rejected the request. Check the content and the channel's permissions, then try again.";
+
+function sanitizeBadBodyMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return BAD_BODY_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
 @Catch(
+  BadBodyError,
+  RefreshTokenError,
   ProviderUpstreamError,
   ProviderVersionRetiredError,
   ProviderVersionDeprecatedForWriteError,
@@ -51,6 +91,16 @@ export class ProviderExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof ProviderUpstreamError) {
       this._upstream(exception, response);
+      return;
+    }
+
+    if (exception instanceof RefreshTokenError) {
+      this._refreshToken(exception, response);
+      return;
+    }
+
+    if (exception instanceof BadBodyError) {
+      this._badBody(exception, response);
       return;
     }
 
@@ -84,6 +134,30 @@ export class ProviderExceptionFilter implements ExceptionFilter {
     }
 
     response.status(status).json(body);
+  }
+
+  // The connected channel's token no longer works (revoked, or expired without
+  // a refresh). 400 with a reconnect message so the user knows what to do; the
+  // raw provider body/request are never echoed, and the Sentry backstop must
+  // not see this account-state failure as an unhandled 500.
+  private _refreshToken(exception: RefreshTokenError, response: Response) {
+    response.status(HttpStatus.BAD_REQUEST).json({
+      statusCode: HttpStatus.BAD_REQUEST,
+      error: 'RefreshTokenError',
+      message: sanitizeRefreshTokenMessage(exception.message),
+    });
+  }
+
+  // A provider rejected the request body (4xx from the platform: content
+  // invalid, permission missing on the connected account). 422 is a 4xx the
+  // frontend leaves alone, and it keeps this out of the Sentry backstop —
+  // these are user errors, not app bugs.
+  private _badBody(exception: BadBodyError, response: Response) {
+    response.status(HttpStatus.UNPROCESSABLE_ENTITY).json({
+      statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
+      error: 'BadBodyError',
+      message: sanitizeBadBodyMessage(exception.message),
+    });
   }
 
   // An upstream provider (the org's OpenAI / Google / Runway … account) said

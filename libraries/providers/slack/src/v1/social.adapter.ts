@@ -10,7 +10,7 @@ import {
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { makeId, makeOauthState, SocialNotFoundError } from '@postmill-ai/provider-kernel';
+import { makeId, makeOauthState, NotEnoughScopes, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -30,6 +30,9 @@ const SLACK_AUTH_ERRORS = [
   'account_inactive',
 ];
 const SLACK_RATE_LIMIT_ERRORS = ['ratelimited', 'rate_limited'];
+// Slack returns 100 conversations per page; this is a hard stop so a
+// pathological cursor chain can never loop forever.
+const SLACK_CHANNELS_MAX_PAGES = 100;
 
 export class SlackProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Slack has moderate API limits
@@ -39,9 +42,11 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
   editor = 'normal' as const;
   scopes = [
     'channels:read',
+    'channels:history',
     'chat:write',
     'users:read',
     'groups:read',
+    'groups:history',
     'channels:join',
     'chat:write.customize',
   ];
@@ -74,7 +79,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     setupSteps: [
       'Open the Slack API portal and click "Create New App" → "From scratch" (or pick an existing app).',
       'Under OAuth & Permissions → Redirect URLs, add the callback URL shown below and save.',
-      'Under OAuth & Permissions → Scopes → Bot Token Scopes, add: channels:read, chat:write, users:read, groups:read, channels:join, chat:write.customize.',
+      'Under OAuth & Permissions → Scopes → Bot Token Scopes, add: channels:read, channels:history, chat:write, users:read, groups:read, groups:history, channels:join, chat:write.customize.',
       'Copy the Client ID and Client Secret from Basic Information → App Credentials into the fields below.',
     ],
   };
@@ -193,7 +198,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         clientInformation?.client_id || ''
       }&redirect_uri=${encodeURIComponent(
         this._buildRedirectUri('/integrations/social/slack')
-      )}&scope=channels:read,chat:write,users:read,groups:read,channels:join,chat:write.customize&state=${state}`,
+      )}&scope=${this.scopes.join(',')}&state=${state}`,
       codeVerifier: makeId(10),
       state,
     };
@@ -207,7 +212,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     },
     clientInformation?: ClientInformation
   ) {
-    const { access_token, team, bot_user_id, scope } = await (
+    const tokenResponse = await (
       await this.fetch(`https://slack.com/api/oauth.v2.access`, {
         method: 'POST',
         headers: {
@@ -224,9 +229,24 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       })
     ).json();
 
-    this.checkScopes(this.scopes, scope.split(','));
+    // Slack returns HTTP 200 with `ok: false` for a rejected or expired code.
+    // Return a user-facing reason instead of crashing on `scope.split`.
+    if (
+      tokenResponse?.ok === false ||
+      !tokenResponse?.access_token ||
+      !tokenResponse?.team?.id ||
+      !tokenResponse?.bot_user_id
+    ) {
+      return `Slack authorization failed: ${
+        tokenResponse?.error || 'invalid_response'
+      }`;
+    }
 
-    const { user } = await (
+    const { access_token, team, bot_user_id, scope } = tokenResponse;
+
+    this.checkScopes(this.scopes, (scope || '').split(','));
+
+    const userResponse = await (
       await this.fetch(`https://slack.com/api/users.info?user=${bot_user_id}`, {
         method: 'GET',
         headers: {
@@ -234,6 +254,14 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         },
       })
     ).json();
+
+    if (userResponse?.ok === false || !userResponse?.user) {
+      return `Slack authorization failed: ${
+        userResponse?.error || 'user_lookup_failed'
+      }`;
+    }
+
+    const { user } = userResponse;
 
     return {
       id: team.id,
@@ -251,22 +279,39 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     dataSchema: [],
   })
   async channels(accessToken: string, params: any, id: string) {
-    const list = await (
-      await this.fetch(
-        `https://slack.com/api/conversations.list?types=public_channel,private_channel`,
-        {
+    const channels: { id: string; name: string }[] = [];
+    let cursor: string | undefined;
+    let page = 0;
+
+    do {
+      let url = `https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=100`;
+      if (cursor) {
+        url += `&cursor=${encodeURIComponent(cursor)}`;
+      }
+
+      const list = await (
+        await this.fetch(url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
-        }
-      )
-    ).json();
+        })
+      ).json();
 
-    return list.channels.map((p: any) => ({
-      id: p.id,
-      name: p.name,
-    }));
+      this._assertSlackOk(list, 'channels');
+
+      for (const channel of list.channels || []) {
+        channels.push({
+          id: channel.id,
+          name: channel.name,
+        });
+      }
+
+      cursor = list.response_metadata?.next_cursor || undefined;
+      page++;
+    } while (cursor && page < SLACK_CHANNELS_MAX_PAGES);
+
+    return channels;
   }
 
   async deletePost(
@@ -398,6 +443,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         postId: ts,
         releaseURL: permalink || '',
         status: 'posted',
+        settings: { ...firstPost.settings, channel: responseChannel || channel },
       },
     ];
   }
@@ -491,10 +537,15 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    postSettings?: { channel?: string }
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
     try {
-      const channel = id;
+      const channel = postSettings?.channel;
+      if (!channel) {
+        throw new Error('Slack conversation id is missing from the stored post settings');
+      }
       let url = `https://slack.com/api/conversations.replies?channel=${channel}&ts=${postId}&limit=100`;
       if (cursor) {
         url += `&cursor=${cursor}`;
@@ -507,13 +558,22 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         },
       });
       const json = await response.json() as any;
+      if (json?.error === 'missing_scope') {
+        throw new NotEnoughScopes(
+          'Slack needs channels:history and groups:history. Reconnect Slack and grant the new scopes.'
+        );
+      }
       if (json?.ok === false) {
         throw new Error('Slack comment fetch failed');
       }
       const messages = json?.messages || [];
 
+      // `conversations.replies` returns the whole thread for any message in it,
+      // including the root and sibling replies. Slack threads are flat, so a
+      // message belongs to the polled post only when its `thread_ts` points at
+      // that post; this also drops the root when the polled id is a reply.
       const comments: SocialCommentDTO[] = messages
-        .filter((m: any) => m.ts !== postId)
+        .filter((m: any) => m.ts !== postId && m.thread_ts === postId)
         .map((msg: any) => ({
           platformCommentId: msg.ts,
           // Slack threads are flat: every message here replies to the post, and
@@ -544,10 +604,15 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    postSettings?: { channel?: string }
   ): Promise<SocialCommentDTO> {
     try {
-      const channel = id;
+      const channel = postSettings?.channel;
+      if (!channel) {
+        throw new Error('Slack conversation id is missing from the stored post settings');
+      }
       const response = await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -576,7 +641,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         content: message,
         createdAt: new Date().toISOString(),
       };
-    } catch (err) {
+    } catch {
       return {
         platformCommentId: '',
         parentPlatformCommentId: parentCommentId,
@@ -588,18 +653,6 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         createdAt: new Date().toISOString(),
       };
     }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
   }
 
   async changeProfilePicture(id: string, accessToken: string, url: string) {

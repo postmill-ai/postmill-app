@@ -71,7 +71,10 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
-    const pathname = url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname;
+    const rawPathname = url.pathname;
+    // Mocks match backend paths without the frontend's `/api` prefix, but decisions
+    // about what may be proxied have to see the request as the browser sent it.
+    const pathname = rawPathname.startsWith('/api/') ? rawPathname.slice(4) : rawPathname;
     const brandId = url.searchParams.get('brandId');
 
     if (url.hostname.endsWith('.ingest.us.sentry.io')) return json(route, {});
@@ -316,7 +319,7 @@ async function installMocks(page: Page, role: 'editor' | 'member' = 'editor') {
     if (method === 'GET' && pathname === '/media/tools/status') return json(route, { operations: {}, tools: {} });
 
     const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
-    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
+    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !rawPathname.startsWith('/api/')) {
       const frontend = new URL(frontendOrigin);
       if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
         throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');

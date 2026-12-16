@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Stage, Layer, Rect, Group } from 'react-konva';
 import type Konva from 'konva';
@@ -10,7 +10,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import type { SelectedIntegrations } from '@postmill-ai/frontend/components/composer/store';
 import { PicksSocialsComponent } from '@postmill-ai/frontend/components/composer/picks.socials.component';
@@ -36,6 +36,17 @@ import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/soci
 import type { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { variantProviders, groupFilesByProvider } from './export-channels';
 import { readErrorMessage } from './read-error-message';
+import {
+  beginNoWorkspaceBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceBatch,
+  extendNoWorkspaceBatchDeferral,
+  isNoWorkspaceRedirectPending,
+  markNoWorkspaceRedirectPending,
+  navigateToNoWorkspace,
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  stashNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 import { ExportBackgroundImage, isRenderableImage, loadBackgroundImage } from './export-background';
 import { mergePosterPoll } from './poster-selection';
 import { analyzeDesignerPreflight } from './design-preflight';
@@ -52,10 +63,12 @@ import {
   runStaticExportBatch,
   uploadExportBlob,
   getDefaultFormat,
+  isNoWorkspaceExportFailure,
   type ExportFallbackFormat,
   type StaticExportCompleted,
   type StaticExportFailure,
   type StaticExportPendingUpload,
+  type StaticExportBatchState,
   type StaticExportTask,
 } from './export-format';
 
@@ -498,6 +511,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   // Object URLs of the just-exported blobs, keyed by saved file id, so the
   // done step can offer a real browser download alongside the /files copy.
   const downloadUrlsRef = useRef(new Map<string, string>());
+  const mountedRef = useRef(true);
   const cancelStaticRender = useCallback(() => {
     if (staticRequestPhaseRef.current === 'upload') {
       staticAbortAfterUploadRef.current = true;
@@ -506,11 +520,16 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     }
   }, []);
   useEffect(
-    () => () => {
-      previewAbortRef.current?.abort();
-      cancelStaticRender();
-      downloadUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      downloadUrlsRef.current.clear();
+    () => {
+      mountedRef.current = true;
+      const downloadUrls = downloadUrlsRef.current;
+      return () => {
+        mountedRef.current = false;
+        previewAbortRef.current?.abort();
+        cancelStaticRender();
+        downloadUrls.forEach((url) => URL.revokeObjectURL(url));
+        downloadUrls.clear();
+      };
     },
     [cancelStaticRender]
   );
@@ -548,9 +567,19 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   }
   const [renderJobs, setRenderJobs] = useState<RenderJob[]>([]);
   const renderJobsRef = useRef(renderJobs);
-  useEffect(() => {
+  // Bumped when a fresh batch is enqueued so the poller starts on the new jobs
+  // immediately (a retry happens while the rendering step is already open).
+  const [pollTick, setPollTick] = useState(0);
+  // Layout effect so Retry/Back handlers fired right after Render Failed
+  // renders see the committed jobs, never the previous render's list.
+  useLayoutEffect(() => {
     renderJobsRef.current = renderJobs;
   }, [renderJobs]);
+  // Settings the enqueued batch was started with. Coming Back and starting a
+  // render again may only skip outputs that already have an artifact while the
+  // settings are unchanged — a format/quality/scale change makes every finished
+  // render stale and must re-enqueue the whole batch.
+  const renderConfigRef = useRef('');
   const posterSourceRef = useRef(posterSource);
   useEffect(() => {
     posterSourceRef.current = posterSource;
@@ -559,13 +588,28 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   const enqueueInFlightRef = useRef(false);
   const renderAttemptKeysRef = useRef(new Map<string, string>());
   const renderStatus = useMemo(
-    () => (renderJobs.length ? (renderJobs.every((j) => j.status === 'completed') ? 'completed' : renderJobs.some((j) => j.status === 'failed') ? 'failed' : 'rendering') : ''),
+    () => {
+      if (!renderJobs.length) return '';
+      if (renderJobs.some((j) => j.status === 'failed')) return 'failed';
+      if (renderJobs.every((j) => j.status === 'completed')) return 'completed';
+      // 'skipped' rows are outputs the video-export cap refused. A batch that
+      // only has finished + skipped rows is a partial success, not a failure:
+      // the dialog must let the user keep the artifacts and retry the gap.
+      if (renderJobs.every((j) => j.status === 'completed' || j.status === 'skipped')) {
+        return 'partial';
+      }
+      return 'rendering';
+    },
     [renderJobs]
   );
-  const renderProgress = useMemo(
-    () => (renderJobs.length ? Math.round(renderJobs.reduce((sum, j) => sum + j.progress, 0) / renderJobs.length) : 0),
-    [renderJobs]
-  );
+  const renderProgress = useMemo(() => {
+    // Rows the cap refused never progress; averaging them in would drag the
+    // bar down while the enqueued renders are still running.
+    const active = renderJobs.filter((j) => j.status !== 'skipped');
+    return active.length
+      ? Math.round(active.reduce((sum, j) => sum + j.progress, 0) / active.length)
+      : 0;
+  }, [renderJobs]);
   const renderError = useMemo(
     () => renderJobs.find((j) => j.error)?.error || '',
     [renderJobs]
@@ -579,8 +623,18 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   const hasRunningRender = useMemo(
     () =>
       isEnqueuing ||
-      renderJobs.some((j) => j.id && j.status !== 'completed' && j.status !== 'failed'),
+      renderJobs.some(
+        (j) => j.id && j.status !== 'completed' && j.status !== 'failed' && j.status !== 'skipped'
+      ),
     [isEnqueuing, renderJobs]
+  );
+  const skippedRenderCount = useMemo(
+    () => renderJobs.filter((j) => j.status === 'skipped').length,
+    [renderJobs]
+  );
+  const skippedRenderReason = useMemo(
+    () => renderJobs.find((j) => j.status === 'skipped')?.error || '',
+    [renderJobs]
   );
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -600,7 +654,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [videoCanvasHeight]
   );
 
-  const user = useUser();
+  const permissions = usePermissions();
   const brandColors = useBrandColors();
   const brandFonts = useBrandFonts();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
@@ -615,7 +669,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       }),
     [doc, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
   const isBrandCompliant = brandViolations.length === 0 || brandAdminOverride;
 
   const selectedOutputs = useMemo(() => {
@@ -628,6 +682,34 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     return [doc.outputs[state.currentOutput]];
   }, [doc.outputs, exportAll, multiOutput, store, forceAllOutputs]);
   const selectedOutputIds = JSON.stringify(selectedOutputs.map((output) => output.id));
+
+  // The render settings that change the bytes a render produces. A resume may
+  // only skip outputs that already completed while this is unchanged. Poster
+  // and folder are deliberately excluded: polling auto-selects a generated
+  // poster, and neither changes the finished video a user already has.
+  const videoConfigSignature = useMemo(
+    () =>
+      JSON.stringify({
+        outputs: selectedOutputIds,
+        formats: outputFormats,
+        videoFormat,
+        videoQuality,
+        videoBitrateKbps,
+        videoFps,
+        videoScale,
+        normalizeLoudness,
+      }),
+    [
+      selectedOutputIds,
+      outputFormats,
+      videoFormat,
+      videoQuality,
+      videoBitrateKbps,
+      videoFps,
+      videoScale,
+      normalizeLoudness,
+    ]
+  );
 
   useEffect(() => {
     if (stepRef.current === 'done') return;
@@ -999,6 +1081,19 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     setPosterTimeMs(Math.max(0, Math.round(state.playheadMs || 0)));
   }, [store]);
 
+  const outputFormatFor = useCallback(
+    (composition: DesignerDoc['outputs'][number]): RenderJob['format'] => {
+      const chosenFormat = outputFormats[composition.id];
+      return chosenFormat === 'mp4' ||
+        chosenFormat === 'webm' ||
+        chosenFormat === 'gif' ||
+        chosenFormat === 'webp-animated'
+        ? chosenFormat
+        : videoFormat;
+    },
+    [outputFormats, videoFormat]
+  );
+
   const startVideoRender = useCallback(async (retryOutputs?: DesignerDoc['outputs']) => {
     // A double click can fire the handler twice before React re-renders Retry
     // as disabled; guard synchronously so each failed output is enqueued (and
@@ -1006,11 +1101,13 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     if (enqueueInFlightRef.current) return;
     enqueueInFlightRef.current = true;
     // Re-rendering an accepted output would charge a second video_export
-    // credit, so retry replaces only failed outputs and keeps every other job.
+    // credit, so retry replaces only failed/skipped outputs and keeps every
+    // other job — including siblings still rendering — tracked.
     const keptJobs = retryOutputs
-      ? renderJobsRef.current.filter((j) => j.status !== 'failed')
+      ? renderJobsRef.current.filter((j) => j.status !== 'failed' && j.status !== 'skipped')
       : [];
     if (!retryOutputs) setRenderJobs([]);
+    renderConfigRef.current = videoConfigSignature;
     setIsEnqueuing(true);
     try {
       const outputsToRender = retryOutputs ?? (exportAll || forceAllOutputs
@@ -1019,14 +1116,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       const jobs: RenderJob[] = [];
       for (let i = 0; i < outputsToRender.length; i++) {
         const composition = outputsToRender[i];
-        const chosenFormat = outputFormats[composition.id];
-        const outputFormat: RenderJob['format'] =
-          chosenFormat === 'mp4' ||
-          chosenFormat === 'webm' ||
-          chosenFormat === 'gif' ||
-          chosenFormat === 'webp-animated'
-            ? chosenFormat
-            : videoFormat;
+        const outputFormat = outputFormatFor(composition);
         const outputName = composition.name || composition.formatId || `output_${i + 1}`;
         const previousJob = retryOutputs
           ? renderJobsRef.current.find((job) => job.outputId === composition.id)
@@ -1056,9 +1146,53 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               idempotencyKey,
             }),
           });
+          if (res.status === 402) {
+            // The org is at its video-export cap. LayoutContext.afterRequest has
+            // already shown the payment dialog and offered /billing; every
+            // remaining output would hit the same cap and re-open the dialog per
+            // output. Stop the batch instead, keeping the renders already
+            // enqueued in this pass so they keep polling and land in Files.
+            // Record the refused output and everything after it as skipped so
+            // the dialog reports a partial batch and offers to retry only the
+            // gap — otherwise it says "Render Complete" and a resume re-posts
+            // (and re-charges) the renders the user already has.
+            // When nothing was enqueued, stay on this step so the user can
+            // resume from Start Render after upgrading.
+            const reason = await readErrorMessage(
+              res,
+              t(
+                'designer_video_export_limit_reached',
+                'Your plan has reached its video export limit.'
+              )
+            );
+            const skipped: RenderJob[] = outputsToRender
+              .slice(i)
+              .map((skippedComposition, offset) => ({
+                // Synthetic ids must not collide with polled job ids and are
+                // never polled (status 'skipped' short-circuits the poll).
+                id: `skipped:${skippedComposition.id}`,
+                outputId: skippedComposition.id,
+                outputName:
+                  skippedComposition.name ||
+                  skippedComposition.formatId ||
+                  `output_${i + offset + 1}`,
+                format: outputFormatFor(skippedComposition),
+                status: 'skipped',
+                progress: 0,
+                artifactUrl: null,
+                thumbnailUrl: null,
+                error: reason,
+              }));
+            if (jobs.length > 0 || keptJobs.length > 0) {
+              setRenderJobs([...keptJobs, ...jobs, ...skipped]);
+              setStep('video-rendering');
+              if (jobs.length > 0) setPollTick((tick) => tick + 1);
+            }
+            return;
+          }
           if (!res.ok) {
-            // Surface the server's real reason (402 billing / 400 validation /
-            // 409 { error }) instead of a bare "failed to enqueue".
+            // Surface the server's real reason (400 validation / 409 { error })
+            // instead of a bare "failed to enqueue".
             const reason = await readErrorMessage(
               res,
               t('designer_failed_to_enqueue_render_for_name', 'Failed to enqueue render for {{name}}', {
@@ -1095,23 +1229,62 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
 
       setRenderJobs([...keptJobs, ...jobs]);
       setStep('video-rendering');
+      setPollTick((tick) => tick + 1);
     } finally {
       enqueueInFlightRef.current = false;
       setIsEnqueuing(false);
     }
-  }, [doc, store, exportAll, forceAllOutputs, outputFormats, videoFormat, videoQuality, videoBitrateKbps, videoFps, videoScale, normalizeLoudness, posterUrl, posterTimeMs, selectedFolderId, fetch, toaster, t]);
+  }, [doc, store, exportAll, forceAllOutputs, outputFormatFor, videoConfigSignature, videoQuality, videoBitrateKbps, videoFps, videoScale, normalizeLoudness, posterUrl, posterTimeMs, selectedFolderId, fetch, toaster, t]);
+
+  const candidateVideoOutputs = useCallback(
+    () =>
+      exportAll || forceAllOutputs
+        ? doc.outputs.filter((o) => 'tracks' in o)
+        : [doc.outputs[store.getState().currentOutput || 0]],
+    [doc.outputs, exportAll, forceAllOutputs, store]
+  );
 
   const retryFailedRenders = useCallback(() => {
-    const candidates = exportAll || forceAllOutputs
-      ? doc.outputs.filter((o) => 'tracks' in o)
-      : [doc.outputs[store.getState().currentOutput || 0]];
     startVideoRender(
-      candidates.filter((o) => {
+      candidateVideoOutputs().filter((o) => {
         const job = renderJobsRef.current.find((j) => j.outputId === o.id);
-        return !job || job.status === 'failed';
+        // A skipped output was refused at the export cap; it has no job yet, so
+        // it must be retried after upgrading without touching completed ones.
+        return !job || job.status === 'failed' || job.status === 'skipped';
       })
     );
-  }, [doc, store, exportAll, forceAllOutputs, startVideoRender]);
+  }, [candidateVideoOutputs, startVideoRender]);
+
+  /**
+   * Start Render on the options step. Coming Back from a partial/failed batch
+   * keeps the finished renders, so starting again only resumes the outputs that
+   * never produced an artifact — a fresh full re-render would charge another
+   * video_export credit per completed render. Changing a render setting
+   * invalidates the kept batch and starts over.
+   */
+  const startOrResumeVideoRender = useCallback(() => {
+    const jobs = renderJobsRef.current;
+    if (!jobs.length || renderConfigRef.current !== videoConfigSignature) {
+      void startVideoRender();
+      return;
+    }
+    const candidates = candidateVideoOutputs();
+    const finished = new Set(
+      jobs.filter((j) => j.status === 'completed').map((j) => j.outputId)
+    );
+    const remaining = candidates.filter((o) => !finished.has(o.id));
+    if (remaining.length === 0) {
+      // Everything already has an artifact; show the finished batch again.
+      setRenderJobs(jobs.filter((j) => j.status === 'completed'));
+      setStep('video-rendering');
+      return;
+    }
+    if (remaining.length < candidates.length) {
+      void startVideoRender(remaining);
+      return;
+    }
+    void startVideoRender();
+  }, [candidateVideoOutputs, startVideoRender, videoConfigSignature]);
 
   useEffect(() => {
     if (step !== 'video-rendering' || renderJobsRef.current.length === 0) {
@@ -1125,11 +1298,13 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     const poll = async () => {
       try {
         const currentJobs = renderJobsRef.current;
-        const pendingJobs = currentJobs.filter((j) => j.id && j.status !== 'completed' && j.status !== 'failed');
+        const pendingJobs = currentJobs.filter((j) =>
+          j.id && j.status !== 'completed' && j.status !== 'failed' && j.status !== 'skipped'
+        );
         if (pendingJobs.length === 0) return;
         const nextJobs = await Promise.all(
           currentJobs.map(async (job) => {
-            if (job.status === 'completed' || job.status === 'failed' || !job.id) return job;
+            if (job.status === 'completed' || job.status === 'failed' || job.status === 'skipped' || !job.id) return job;
             const res = await fetch(`/media/designs/render-video/${job.id}`);
             if (!res.ok) return job;
             const data = await res.json();
@@ -1172,7 +1347,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         pollRef.current = null;
       }
     };
-  }, [step, fetch, t]);
+  }, [step, fetch, t, pollTick]);
 
   // Pre-fill alt from the output's alt when exporting
   const getOutputAlt = useCallback(
@@ -1367,9 +1542,14 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           format: task.format,
           scale: task.scale,
         });
-        try {
-          downloadUrlsRef.current.set(saved.id, URL.createObjectURL(blob));
-        } catch {}
+        // The dialog may have closed while this upload was in flight; its
+        // download URL would never be shown and the unmount cleanup already
+        // ran, so creating it would leak the blob until the page reloads.
+        if (mountedRef.current) {
+          try {
+            downloadUrlsRef.current.set(saved.id, URL.createObjectURL(blob));
+          } catch {}
+        }
         return saved;
       } finally {
         staticRequestPhaseRef.current = 'render';
@@ -1394,6 +1574,31 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       signal,
     });
   }, [doc, selectedOutputs, fetch]);
+
+  // The dialog can close while an upload is still in flight. The upload is
+  // deliberately not aborted, so its file lands in Files after the dialog is
+  // gone. Report it both immediately (the global toaster outlives the dialog)
+  // and as a persistent in-app notice, so the user does not have to discover
+  // the row in Files by hand.
+  const reportExportAfterClose = useCallback(async (completed: StaticExportCompleted[]) => {
+    if (!completed.length) return;
+    const count = completed.length;
+    // The standalone Files screen opens folders from path segments, not a
+    // folderId query param, so link to the root rather than a misleading URL.
+    toaster.show(
+      t('designer_exported_n_files', 'Exported {{count}} file', { count }),
+      'success',
+      '/files',
+      t('open_in_files', 'Open in Files')
+    );
+    try {
+      await fetch('/notifications/designer-export-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count }),
+      });
+    } catch {}
+  }, [fetch, t, toaster]);
 
   const localizeStaticExportFailure = useCallback((failure: StaticExportFailure) => {
     const diagnostic = failure.diagnostic;
@@ -1507,6 +1712,42 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     staticRenderAbortRef.current = controller;
     staticAbortAfterUploadRef.current = false;
     staticRequestPhaseRef.current = 'render';
+    // The uploads that already landed before the workspace was lost; the
+    // deferred-redirect cleanup in `finally` reports this many.
+    let exportedCount = retryFailedOnly ? savedFiles.length : 0;
+    // How many of those were already stashed for /no-workspace. Reporting the
+    // delta keeps the count right when this runs more than once (a pending
+    // redirect at settle, then the `finally`) and when the layout flushes a
+    // batch that overran its deferral bound.
+    let reportedCount = 0;
+    const reportCompletedExports = () => {
+      const delta = exportedCount - reportedCount;
+      if (delta <= 0) return;
+      stashNoWorkspaceSavedMedia(delta);
+      reportedCount = exportedCount;
+    };
+    // Settle the deferred redirect at most once per run. The `finally` repeats
+    // the call to cover cancel/throw paths, and it must not stash twice while
+    // another batch still owns the navigation.
+    let workspaceRedirectSettled = false;
+    /**
+     * A `NO_WORKSPACE` refusal is deferred while the export batch is in flight
+     * (see `components/layout/no.workspace.ts`), so the batch is the only place
+     * that can leave the tab. Exports already uploaded stay in the Files
+     * library; record how many before routing so /no-workspace can report them
+     * instead of leaving the user to find them by hand.
+     *
+     * Returns true when a redirect was pending for this run.
+     */
+    const settleDeferredNoWorkspaceRedirect = () => {
+      if (workspaceRedirectSettled) return true;
+      if (!isNoWorkspaceRedirectPending()) return false;
+      workspaceRedirectSettled = true;
+      reportCompletedExports();
+      markNoWorkspaceRedirectPending();
+      if (consumeNoWorkspaceRedirectPending()) navigateToNoWorkspace();
+      return true;
+    };
     setExporting(true);
     setExportProgress({ done: retryFailedOnly ? savedFiles.length : 0, total: selectedOutputs.length });
     try {
@@ -1643,17 +1884,53 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
         : emptyStaticExportBatch();
       let settled = retryFailedOnly ? savedFiles.length : 0;
       setExportProgress({ done: settled, total: tasks.length });
-      const batch = await runStaticExportBatch(tasks, uploadBlob, previous, {
-        retryFailedOnly,
-        outputId: retryOutputId,
-        signal: controller.signal,
-        onTaskSettled: () => {
-          settled += 1;
-          setExportProgress({ done: settled, total: tasks.length });
-        },
-      });
-      if (controller.signal.aborted) return;
+      // Hold the layout's NO_WORKSPACE redirect for the whole batch: uploads
+      // already in Files must be reported, not unloaded with the tab. The
+      // export deadline is far above a save's, and each settled output re-arms
+      // it so only a task that hangs can reach the cap. If a task hangs past
+      // the cap, the layout still redirects; the flusher records the outputs
+      // that had already uploaded before the tab unloads.
+      let batch: StaticExportBatchState;
+      const noWorkspaceBatch = beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        reportCompletedExports,
+      );
+      try {
+        batch = await runStaticExportBatch(tasks, uploadBlob, previous, {
+          retryFailedOnly,
+          outputId: retryOutputId,
+          signal: controller.signal,
+          onTaskSettled: (_task, completedCount) => {
+            // Track uploads as they land, not only when the whole batch
+            // returns: a cap-triggered redirect can interrupt a still-running
+            // task after earlier outputs are already in Files.
+            exportedCount = completedCount;
+            settled += 1;
+            setExportProgress({ done: settled, total: tasks.length });
+            extendNoWorkspaceBatchDeferral(
+              NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+              noWorkspaceBatch,
+            );
+          },
+          stopWhen: isNoWorkspaceExportFailure,
+        });
+      } finally {
+        endNoWorkspaceBatch(reportCompletedExports, noWorkspaceBatch);
+      }
+      exportedCount = batch.completed.length;
       if (staticConfigurationVersionRef.current !== configurationVersion || staticExportRunRef.current !== run) return;
+      // A poll may have been the request that noticed the lost workspace; a
+      // refusal on this batch's own requests is equally terminal.
+      if (batch.failures.some(isNoWorkspaceExportFailure)) {
+        markNoWorkspaceRedirectPending();
+      }
+      if (settleDeferredNoWorkspaceRedirect()) return;
+      if (controller.signal.aborted) {
+        const alreadyReported = new Set(previous.completed.map((file) => file.key));
+        const lateCompleted = batch.completed.filter((file) => !alreadyReported.has(file.key));
+        if (lateCompleted.length) await reportExportAfterClose(lateCompleted);
+        return;
+      }
       const results: ExportedFile[] = batch.completed;
       const failures = batch.failures.map(localizeStaticExportFailure);
       setSavedFiles(results);
@@ -1694,6 +1971,10 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       }
     } finally {
       if (staticExportRunRef.current === run) {
+        // Cancel, a failure, or an unmount must not leave a deferred
+        // NO_WORKSPACE unclaimed: without this the tab would sit on a
+        // workspace it no longer belongs to.
+        settleDeferredNoWorkspaceRedirect();
         setExporting(false);
         staticRequestPhaseRef.current = 'idle';
         staticRenderAbortRef.current = null;
@@ -1719,6 +2000,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     savedFiles,
     staticExportFailures,
     localizeStaticExportFailure,
+    reportExportAfterClose,
   ]);
 
   const handleUseCompletedExports = useCallback(async () => {
@@ -2565,7 +2847,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               {t('back', 'Back')}
             </button>
             <button
-              onClick={() => startVideoRender()}
+              onClick={() => startOrResumeVideoRender()}
               disabled={isEnqueuing}
               className="px-4 h-[38px] rounded-[6px] bg-green-600 text-white text-[13px] font-medium hover:bg-green-700 disabled:opacity-50 transition-all"
             >
@@ -2711,6 +2993,45 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                 )}
               </>
             )}
+
+            {renderStatus === 'partial' && (
+              <>
+                <svg width="40" height="40" viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="11" fill="#f59e0b" stroke="none" />
+                  <path d="M12 7v6" stroke="white" strokeWidth="2" strokeLinecap="round" />
+                  <circle cx="12" cy="16.5" r="1.2" fill="white" />
+                </svg>
+                <div className="text-[14px] text-textColor font-medium">
+                  {t('designer_render_partial_title', 'Render Partially Complete')}
+                </div>
+                {skippedRenderReason && (
+                  <div className="text-[12px] text-newTextColor/60 text-center">{skippedRenderReason}</div>
+                )}
+                <div className="text-[12px] text-newTextColor/60 text-center">
+                  {t('designer_render_skipped_count', '{{skipped}} of {{total}} renders skipped', {
+                    skipped: skippedRenderCount,
+                    total: renderJobs.length,
+                  })}
+                </div>
+                {completedRenderCount > 0 && (
+                  <div className="w-full flex flex-col gap-1">
+                    {renderJobs
+                      .filter((j) => j.status === 'completed' && j.artifactUrl)
+                      .map((j) => (
+                        <a
+                          key={j.id}
+                          href={j.artifactUrl || undefined}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[12px] text-btnPrimaryAccent hover:underline truncate"
+                        >
+                          {j.outputName}
+                        </a>
+                      ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           <div className="flex justify-between gap-2 mt-2">
@@ -2718,8 +3039,6 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               onClick={() => {
                 if (hasRunningRender) return;
                 setStep('video-render');
-                setRenderJobs([]);
-                renderAttemptKeysRef.current.clear();
               }}
               disabled={hasRunningRender}
               className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
@@ -2738,6 +3057,33 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                     ? t('designer_save_and_create_post', 'Save & Create Post')
                     : t('done', 'Done')}
               </button>
+            )}
+            {renderStatus === 'partial' && (
+              <div className="flex gap-2">
+                {completedRenderCount > 0 && (
+                  <button
+                    onClick={() => {
+                      if (hasRunningRender) return;
+                      handleVideoDone();
+                    }}
+                    disabled={creatingDrafts || hasRunningRender}
+                    className="px-4 h-[38px] rounded-[6px] bg-designerAccent text-white text-[13px] font-medium hover:bg-designerAccent/80 disabled:opacity-50 transition-all"
+                  >
+                    {creatingDrafts
+                      ? t('designer_creating_drafts_ellipsis', 'Creating drafts...')
+                      : isCreatePost
+                        ? t('designer_save_and_create_post', 'Save & Create Post')
+                        : t('designer_use_completed_renders', 'Use completed renders')}
+                  </button>
+                )}
+                <button
+                  onClick={retryFailedRenders}
+                  disabled={isEnqueuing}
+                  className="px-4 h-[38px] rounded-[6px] bg-green-600 text-white text-[13px] font-medium hover:bg-green-700 disabled:opacity-50 transition-all"
+                >
+                  {t('designer_retry_skipped', 'Retry skipped')}
+                </button>
+              </div>
             )}
             {renderStatus === 'failed' && (
               <div className="flex gap-2">

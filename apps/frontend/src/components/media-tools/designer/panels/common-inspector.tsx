@@ -5,7 +5,7 @@ import { Slider, SegmentedControl, Stepper } from '../controls';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import type { DesignerBlendMode, DesignerElement } from '../designer.store';
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
-import { BLEND_LABELS } from './layers-panel';
+import { BLEND_LABELS, blendLabelKey } from './layers-panel';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   groupBounds,
@@ -13,6 +13,8 @@ import {
   isEffectivelyLocked,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { alignBox, alignmentFrame, distribute } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
+import { applySelectionTargetGeometry, selectionGeometryTargets, type SelectionGeometryTarget } from '../group-selection';
 
 interface CommonInspectorProps {
   selected: DesignerElement[];
@@ -50,8 +52,6 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   const isSingleGroup = selected.length === 1 && primary.type === 'group';
   const derivedBounds = isSingleGroup ? groupBounds(activeChildren, primary.id) : null;
   const geometryPrimary = derivedBounds ? { ...primary, ...derivedBounds } : primary;
-  const canvasW = output.width;
-  const canvasH = output.height;
 
   const [aspectLocked, setAspectLocked] = useState(false);
   const aspectRatio =
@@ -84,99 +84,50 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   };
 
   const isMulti = selected.length > 1;
+  const geometryTargets = selectionGeometryTargets(activeChildren, ids);
+  const updateGeometryTarget = (target: SelectionGeometryTarget, updates: Partial<DesignerElement>) =>
+    applySelectionTargetGeometry(activeChildren, target, updates, updateElement);
 
   const alignH = (pos: 'left' | 'center' | 'right') => {
-    if (isSingleGroup && derivedBounds) {
-      const x = pos === 'left'
-        ? 0
-        : pos === 'right'
-          ? canvasW - derivedBounds.width
-          : Math.round((canvasW - derivedBounds.width) / 2);
-      setGeometry({ x });
-      pushHistory('align_layers');
-      return;
-    }
-    if (isMulti) {
-      const minX = Math.min(...selected.map((s) => s.x));
-      const maxX = Math.max(...selected.map((s) => s.x + s.width));
-      selected.forEach((el) => {
-        let x: number;
-        if (pos === 'left') x = minX;
-        else if (pos === 'right') x = maxX - el.width;
-        else x = Math.round(minX + (maxX - minX) / 2 - el.width / 2);
-        updateElement(el.id, { x });
-      });
-    } else {
-      selected.forEach((el) => {
-        let x: number;
-        if (pos === 'left') x = 0;
-        else if (pos === 'right') x = canvasW - el.width;
-        else x = Math.round((canvasW - el.width) / 2);
-        updateElement(el.id, { x });
-      });
-    }
-    pushHistory('align_layers');
+    const frame = alignmentFrame(geometryTargets, output);
+    let updated = false;
+    geometryTargets.forEach((target) => {
+      const update = alignBox(target, pos, frame);
+      if (update.x === undefined) return;
+      updated = updateGeometryTarget(target, { x: pos === 'center' ? Math.round(update.x) : update.x }) || updated;
+    });
+    if (updated) pushHistory('align_layers');
   };
 
   const alignV = (pos: 'top' | 'middle' | 'bottom') => {
-    if (isSingleGroup && derivedBounds) {
-      const y = pos === 'top'
-        ? 0
-        : pos === 'bottom'
-          ? canvasH - derivedBounds.height
-          : Math.round((canvasH - derivedBounds.height) / 2);
-      setGeometry({ y });
-      pushHistory('align_layers');
-      return;
-    }
-    if (isMulti) {
-      const minY = Math.min(...selected.map((s) => s.y));
-      const maxY = Math.max(...selected.map((s) => s.y + s.height));
-      selected.forEach((el) => {
-        let y: number;
-        if (pos === 'top') y = minY;
-        else if (pos === 'bottom') y = maxY - el.height;
-        else y = Math.round(minY + (maxY - minY) / 2 - el.height / 2);
-        updateElement(el.id, { y });
-      });
-    } else {
-      selected.forEach((el) => {
-        let y: number;
-        if (pos === 'top') y = 0;
-        else if (pos === 'bottom') y = canvasH - el.height;
-        else y = Math.round((canvasH - el.height) / 2);
-        updateElement(el.id, { y });
-      });
-    }
-    pushHistory('align_layers');
+    const frame = alignmentFrame(geometryTargets, output);
+    let updated = false;
+    geometryTargets.forEach((target) => {
+      const update = alignBox(target, pos, frame);
+      if (update.y === undefined) return;
+      updated = updateGeometryTarget(target, { y: pos === 'middle' ? Math.round(update.y) : update.y }) || updated;
+    });
+    if (updated) pushHistory('align_layers');
   };
 
   const distributeHorizontal = () => {
-    const sorted = [...selected].sort((a, b) => a.x - b.x);
-    const minX = sorted[0].x;
-    const maxX = sorted[sorted.length - 1].x + sorted[sorted.length - 1].width;
-    const totalWidth = sorted.reduce((sum, s) => sum + s.width, 0);
-    const gap = (maxX - minX - totalWidth) / (sorted.length - 1);
-    let x = minX;
-    for (const s of sorted) {
-      updateElement(s.id, { x });
-      x += s.width + gap;
+    const moves = distribute(geometryTargets, 'horizontal-gaps');
+    let updated = false;
+    for (const target of geometryTargets) {
+      const update = moves[target.id];
+      if (update) updated = updateGeometryTarget(target, update) || updated;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
-    const sorted = [...selected].sort((a, b) => a.y - b.y);
-    const minY = sorted[0].y;
-    const maxY = sorted[sorted.length - 1].y + sorted[sorted.length - 1].height;
-    const totalHeight = sorted.reduce((sum, s) => sum + s.height, 0);
-    const gap = (maxY - minY - totalHeight) / (sorted.length - 1);
-    let y = minY;
-    for (const s of sorted) {
-      updateElement(s.id, { y });
-      y += s.height + gap;
+    const moves = distribute(geometryTargets, 'vertical-gaps');
+    let updated = false;
+    for (const target of geometryTargets) {
+      const update = moves[target.id];
+      if (update) updated = updateGeometryTarget(target, update) || updated;
     }
-    pushHistory('distribute_layers');
+    if (updated) pushHistory('distribute_layers');
   };
 
   const resetToOriginal = () => {
@@ -279,7 +230,9 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           className="w-[160px] h-[26px] px-1.5 rounded-md bg-newBgColor border border-studioBorder text-[11px] text-textColor outline-hidden"
         >
           {SELECTABLE_BLEND_MODES.map((m) => (
-            <option key={m} value={m}>{BLEND_LABELS[m] || m}</option>
+            <option key={m} value={m}>
+              {t(blendLabelKey(m), BLEND_LABELS[m] || m)}
+            </option>
           ))}
         </select>
       </div>
