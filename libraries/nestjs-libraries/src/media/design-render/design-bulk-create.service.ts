@@ -293,6 +293,10 @@ export class DesignBulkCreateService extends DesignBulkService {
       folderId ||= (await this._fileService.createFolder(orgId, {
         name: `${nameBase} (${job.id})`,
       })).id;
+      // Persist the folder on the job row as well as the Redis payload: the
+      // dead-runner sweep may run after the payload TTL, and its notice should
+      // still open the batch folder rather than degrading to /files.
+      await this._aiSettings.updateMediaJob(orgId, job.id, { folderId });
       const batch = await this._designService.createBatch(orgId, userId, {
         name: nameBase,
         jobId: job.id,
@@ -1051,6 +1055,113 @@ export class DesignBulkCreateService extends DesignBulkService {
         `Bulk Create ${params.jobId}: notification failed: ${(err as Error)?.message}`
       );
     }
+  }
+
+  /**
+   * Recovery for a Bulk Create runner that died before its own catch ran. The
+   * media-jobs sweep calls this once the export budget is spent: the job row is
+   * failed and the initiator gets a persistent in-app notice — the dialog's
+   * status poll died with the runner, so it cannot tell them.
+   *
+   * A crashed runner has already written some designs and files. We surface
+   * them (count + folder deep link) instead of deleting them: the sweep cannot
+   * prove no live runner is still finishing a row, and deleting a user's visible
+   * work is worse than leaving it labelled. Notification delivery is best-effort
+   * and never changes the recorded failure.
+   */
+  async failStuckBulkCreate(
+    job: {
+      id: string;
+      organizationId: string;
+      userId?: string | null;
+      folderId?: string | null;
+    },
+    error: string,
+  ): Promise<boolean> {
+    const orgId = job.organizationId;
+    let payload: DesignBulkCreatePayload | undefined;
+    try {
+      const raw = await ioRedis.get(payloadKey(job.id));
+      if (raw) payload = JSON.parse(raw) as DesignBulkCreatePayload;
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not read the batch payload: ${(err as Error)?.message}`
+      );
+    }
+
+    // The sweep samples a snapshot, so the runner may have completed (or a
+    // second sweep may have failed it) in the meantime. Claim processing →
+    // failed atomically and only tell the initiator when this call won: a job
+    // that finished in the meantime keeps its completed outcome.
+    const claimed = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      job.id,
+      ['processing'],
+      'failed',
+    );
+    if (!claimed) return false;
+    await this._aiSettings.updateMediaJob(orgId, job.id, { error });
+
+    let batchId: string | undefined;
+    let batchName: string | undefined;
+    let designCount = 0;
+    try {
+      const batch = await this._designService.getBatchByJobId(orgId, job.id);
+      if (batch) {
+        batchId = batch.id;
+        batchName = batch.name;
+        const full = await this._designService.getBatch(orgId, batch.id);
+        if (full) {
+          batchName = full.name || batchName;
+          designCount = full.designs.length;
+        }
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not summarise partial artifacts: ${(err as Error)?.message}`
+      );
+    }
+
+    const userId = payload?.userId ?? job.userId ?? undefined;
+    if (!userId) return true;
+
+    // Prefer the persisted folder: the payload can expire before the sweep
+    // declares a runner dead. Only when neither the folder nor its job row is
+    // known fall back to the Designer batch route, which still shows the
+    // designs the crash left behind.
+    const folderId = payload?.folderId ?? job.folderId ?? undefined;
+    const link = folderId
+      ? `/files?folderId=${encodeURIComponent(folderId)}`
+      : batchId
+        ? `/media/designer?batchId=${encodeURIComponent(batchId)}`
+        : '/files';
+    const destination = folderId
+      ? 'the batch folder in Files'
+      : batchId
+        ? 'the Designer batch'
+        : 'Files';
+    const label = batchName ? `Bulk Create "${batchName}"` : 'Bulk Create';
+    const artifacts =
+      designCount > 0
+        ? ` ${designCount} design${designCount === 1 ? '' : 's'} created before the crash, with ${
+            designCount === 1 ? 'its files' : 'their files'
+          }, ${designCount === 1 ? 'is' : 'are'} still in ${destination} — review or delete ${
+            designCount === 1 ? 'it' : 'them'
+          }.`
+        : ` No completed designs were left behind in ${destination}.`;
+    await this._notifyBulkCreate({
+      orgId,
+      userId,
+      jobId: job.id,
+      title: 'Bulk Create failed',
+      message: `${label} stopped before it finished: ${error}.${artifacts}`,
+      link,
+      metadata: {
+        exportOutcome: 'failed',
+        partialDesigns: designCount,
+      },
+    });
+    return true;
   }
 
   /**

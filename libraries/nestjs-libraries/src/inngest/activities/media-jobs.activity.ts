@@ -19,7 +19,10 @@ import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurre
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 import { Organization } from '@prisma/client';
-import { DESIGN_BULK_CREATE_OPERATION } from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
+import {
+  DESIGN_BULK_CREATE_OPERATION,
+  DesignBulkCreateService,
+} from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -37,6 +40,7 @@ export class MediaJobsActivity {
     private _subscriptionService: SubscriptionService,
     private _organizationService: OrganizationService,
     private _designExportActivity: DesignExportActivity,
+    private _designBulkCreateService: DesignBulkCreateService,
     private _videoThumbnailService: VideoThumbnailService,
     @Optional() private _templateStoreSubmissions?: TemplateStoreSubmissionService,
   ) {}
@@ -299,6 +303,25 @@ export class MediaJobsActivity {
           DESIGN_EXPORT_TIMEOUT_MS + MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
         if (Date.now() - since <= budgetMs) continue;
         try {
+          const error = 'Export exceeded its wall-clock budget with no live runner';
+          if (job.operation === DESIGN_BULK_CREATE_OPERATION) {
+            // A Bulk Create runner that died owns designs/files written before
+            // the crash and never reaches its own catch. Fail the row and tell
+            // the initiator what is left in Files (KAN-1805); the dialog poll
+            // stopped with the runner. A lost claim means it finished (or was
+            // failed) while the sweep was deciding — do not overwrite that.
+            const failed =
+              await this._designBulkCreateService.failStuckBulkCreate(
+                job,
+                error
+              );
+            result.processed++;
+            if (failed) {
+              result.failed++;
+              this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+            }
+            continue;
+          }
           // Atomic confirm-and-fail: the sampled row may have completed (or been
           // failed by another sweep) since the pending read, so only a job that is
           // STILL `processing` is dead. A conditional write — not a separate read
@@ -309,7 +332,7 @@ export class MediaJobsActivity {
             job.id,
             ['processing'],
             'failed',
-            { error: 'Export exceeded its wall-clock budget with no live runner' },
+            { error },
           );
           if (failed !== 1) {
             this.logger.log(
@@ -318,14 +341,8 @@ export class MediaJobsActivity {
             continue;
           }
           // The initiating member's poll is long gone by now; the sweep owns
-          // the user-facing outcome for a dead runner; Bulk Create jobs keep
-          // their own outcome notice path.
-          if (job.operation !== DESIGN_BULK_CREATE_OPERATION) {
-            await this._designExportActivity.notifyExportFailed(
-              job,
-              'Export exceeded its wall-clock budget with no live runner'
-            );
-          }
+          // the user-facing outcome for a dead runner.
+          await this._designExportActivity.notifyExportFailed(job, error);
           result.processed++;
           result.failed++;
           this.logger.warn(`Design export ${job.id} failed: stuck in processing`);

@@ -85,6 +85,9 @@ function makeActivity(opts: {
     }),
     notifyExportFailed: vi.fn(async () => undefined),
   };
+  const designBulkCreate = {
+    failStuckBulkCreate: vi.fn(async () => true),
+  };
   const activity = new MediaJobsActivity(
     lifecycle as any,
     aiSettings as any,
@@ -92,9 +95,10 @@ function makeActivity(opts: {
     subscriptionService as any,
     organizationService as any,
     designExportActivity as any,
+    designBulkCreate as any,
     { generateForFile: vi.fn() } as any,
   );
-  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExportActivity };
+  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExportActivity, designBulkCreate };
 }
 
 describe('MediaJobsActivity', () => {
@@ -419,8 +423,8 @@ describe('MediaJobsActivity', () => {
     expect(result.failed).toBe(0);
   });
 
-  it('leaves Bulk Create stuck-timeout notices to the Bulk Create path', async () => {
-    const { activity, aiSettings, designExportActivity } = makeActivity({
+  it('routes a stuck Bulk Create export through its recovery path and not the export notice', async () => {
+    const { activity, aiSettings, designExportActivity, designBulkCreate } = makeActivity({
       pending: [
         {
           id: 'bc1',
@@ -437,15 +441,63 @@ describe('MediaJobsActivity', () => {
 
     const result = await activity.processPendingMediaJobs();
 
-    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
-      'org-1',
-      'bc1',
-      ['processing'],
-      'failed',
-      expect.objectContaining({ error: 'Export exceeded its wall-clock budget with no live runner' })
+    expect(designBulkCreate.failStuckBulkCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'bc1', organizationId: 'org-1' }),
+      'Export exceeded its wall-clock budget with no live runner',
     );
+    expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
     expect(designExportActivity.notifyExportFailed).not.toHaveBeenCalled();
     expect(result.failed).toBe(1);
+  });
+
+
+  it('fails a stuck Bulk Create export through its recovery path so the initiator is notified', async () => {
+    const { activity, aiSettings, designBulkCreate } = makeActivity({
+      pending: [
+        {
+          id: 'b1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          operation: 'design-bulk-create',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(designBulkCreate.failStuckBulkCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'b1', organizationId: 'org-1' }),
+      'Export exceeded its wall-clock budget with no live runner',
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.failed).toBe(1);
+  });
+
+  it('does not count a Bulk Create sweep that lost the claim as failed', async () => {
+    const { activity, designBulkCreate } = makeActivity({
+      pending: [
+        {
+          id: 'b1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          operation: 'design-bulk-create',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+    designBulkCreate.failStuckBulkCreate.mockResolvedValueOnce(false);
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(result.processed).toBe(1);
+    expect(result.failed).toBe(0);
   });
 
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});
