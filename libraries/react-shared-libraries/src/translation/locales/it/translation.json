@@ -9026,5 +9026,9 @@
   "no_workspace_saved_media_description_other": "{{count}} file hanno terminato il salvataggio poco prima che cambiasse il tuo accesso all’area di lavoro. Se il tuo accesso verrà ripristinato, li troverai nella libreria dei file.",
   "autopost_save_failed": "Impossibile salvare la regola di autopost",
   "invite_link_unavailable": "Invito creato, ma non è stato possibile copiare il link",
-  "webhook_save_failed": "Impossibile salvare il webhook"
+  "webhook_save_failed": "Impossibile salvare il webhook",
+  "failed_to_delete_files": "Impossibile eliminare i file",
+  "failed_to_move_files": "Impossibile spostare i file",
+  "failed_to_delete_campaign": "Impossibile eliminare la campagna",
+  "failed_to_update_campaign": "Impossibile aggiornare la campagna"
 }

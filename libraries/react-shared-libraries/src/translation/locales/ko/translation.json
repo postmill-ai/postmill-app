@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다.",
   "autopost_save_failed": "자동 게시 규칙을 저장하지 못했습니다",
   "invite_link_unavailable": "초대는 생성되었지만 링크를 복사하지 못했습니다",
-  "webhook_save_failed": "웹훅을 저장하지 못했습니다"
+  "webhook_save_failed": "웹훅을 저장하지 못했습니다",
+  "failed_to_delete_files": "파일을 삭제하지 못했습니다",
+  "failed_to_move_files": "파일을 이동하지 못했습니다",
+  "failed_to_delete_campaign": "캠페인을 삭제하지 못했습니다",
+  "failed_to_update_campaign": "캠페인을 업데이트하지 못했습니다"
 }

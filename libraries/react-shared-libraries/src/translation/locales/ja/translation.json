@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "ワークスペースへのアクセスが変わる直前に、{{count}} 個のファイルの保存が完了しました。アクセスが復元された場合は、ファイルライブラリで確認できます。",
   "autopost_save_failed": "自動投稿ルールを保存できませんでした",
   "invite_link_unavailable": "招待は作成されましたが、リンクをコピーできませんでした",
-  "webhook_save_failed": "ウェブフックを保存できませんでした"
+  "webhook_save_failed": "ウェブフックを保存できませんでした",
+  "failed_to_delete_files": "ファイルを削除できませんでした",
+  "failed_to_move_files": "ファイルを移動できませんでした",
+  "failed_to_delete_campaign": "キャンペーンを削除できませんでした",
+  "failed_to_update_campaign": "キャンペーンを更新できませんでした"
 }

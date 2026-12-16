@@ -9358,5 +9358,9 @@
   "no_workspace_saved_media_description_other": "اكتمل حفظ {{count}} ملفات قبل تغيّر صلاحيتك على مساحة العمل بقليل. إذا استُعيدت صلاحيتك فستجدها في مكتبة الملفات.",
   "autopost_save_failed": "تعذّر حفظ قاعدة النشر التلقائي",
   "invite_link_unavailable": "تم إنشاء الدعوة، لكن تعذّر نسخ الرابط",
-  "webhook_save_failed": "تعذّر حفظ الويب هوك"
+  "webhook_save_failed": "تعذّر حفظ الويب هوك",
+  "failed_to_delete_files": "تعذّر حذف الملفات",
+  "failed_to_move_files": "تعذّر نقل الملفات",
+  "failed_to_delete_campaign": "تعذّر حذف الحملة",
+  "failed_to_update_campaign": "تعذّر تحديث الحملة"
 }

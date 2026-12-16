@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız.",
   "autopost_save_failed": "Otomatik gönderi kuralı kaydedilemedi",
   "invite_link_unavailable": "Davet oluşturuldu ancak bağlantı kopyalanamadı",
-  "webhook_save_failed": "Webhook kaydedilemedi"
+  "webhook_save_failed": "Webhook kaydedilemedi",
+  "failed_to_delete_files": "Dosyalar silinemedi",
+  "failed_to_move_files": "Dosyalar taşınamadı",
+  "failed_to_delete_campaign": "Kampanya silinemedi",
+  "failed_to_update_campaign": "Kampanya güncellenemedi"
 }

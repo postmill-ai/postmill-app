@@ -9026,5 +9026,9 @@
   "no_workspace_saved_media_description_other": "{{count}} archivos terminaron de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, los encontrarás en la biblioteca de archivos.",
   "autopost_save_failed": "No se pudo guardar la regla de autopublicación",
   "invite_link_unavailable": "Invitación creada, pero no se pudo copiar el enlace",
-  "webhook_save_failed": "No se pudo guardar el webhook"
+  "webhook_save_failed": "No se pudo guardar el webhook",
+  "failed_to_delete_files": "No se pudieron eliminar los archivos",
+  "failed_to_move_files": "No se pudieron mover los archivos",
+  "failed_to_delete_campaign": "No se pudo eliminar la campaña",
+  "failed_to_update_campaign": "No se pudo actualizar la campaña"
 }

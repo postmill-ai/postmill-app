@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "{{count}} file selesai disimpan tepat sebelum akses ruang kerja Anda berubah. Jika akses Anda dipulihkan, file tersebut akan ada di pustaka file.",
   "autopost_save_failed": "Gagal menyimpan aturan autopost",
   "invite_link_unavailable": "Undangan dibuat, tetapi tautan tidak dapat disalin",
-  "webhook_save_failed": "Gagal menyimpan webhook"
+  "webhook_save_failed": "Gagal menyimpan webhook",
+  "failed_to_delete_files": "Gagal menghapus file",
+  "failed_to_move_files": "Gagal memindahkan file",
+  "failed_to_delete_campaign": "Gagal menghapus kampanye",
+  "failed_to_update_campaign": "Gagal memperbarui kampanye"
 }

@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện tệp.",
   "autopost_save_failed": "Không lưu được quy tắc đăng tự động",
   "invite_link_unavailable": "Đã tạo lời mời nhưng không thể sao chép liên kết",
-  "webhook_save_failed": "Không lưu được webhook"
+  "webhook_save_failed": "Không lưu được webhook",
+  "failed_to_delete_files": "Không thể xóa tệp",
+  "failed_to_move_files": "Không thể di chuyển tệp",
+  "failed_to_delete_campaign": "Không thể xóa chiến dịch",
+  "failed_to_update_campaign": "Không thể cập nhật chiến dịch"
 }

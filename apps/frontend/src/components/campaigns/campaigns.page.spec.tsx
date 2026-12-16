@@ -146,7 +146,21 @@ describe('CampaignsPage mutation failures', () => {
 
     await cardProps().onArchive();
 
-    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).toHaveBeenCalledWith('Failed to update campaign', 'warning');
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign archived', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the campaign list as-is and shows the refusal when archiving is rejected', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 402,
+      json: async () => ({ message: 'Your plan does not include archiving' }),
+    });
+
+    await cardProps().onArchive();
+
+    expect(mockShow).toHaveBeenCalledWith('Your plan does not include archiving', 'warning');
     expect(mockShow).not.toHaveBeenCalledWith('Campaign archived', 'success');
     expect(mockSwrMutate).not.toHaveBeenCalled();
   });
@@ -165,9 +179,41 @@ describe('CampaignsPage mutation failures', () => {
 
     await cardProps().onDelete();
 
-    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).toHaveBeenCalledWith('Failed to delete campaign', 'warning');
     expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
     expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the campaign and shows the server refusal instead of claiming success', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ message: 'Your role cannot delete campaigns' }),
+    });
+
+    await cardProps().onDelete();
+
+    expect(mockShow).toHaveBeenCalledWith('Your role cannot delete campaigns', 'warning');
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports deleted and refreshes only after the server accepts the delete', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    await cardProps().onDelete();
+
+    expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
+  });
+
+  it('reports archived and refreshes only after the server accepts the update', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    await cardProps().onArchive();
+
+    expect(mockShow).toHaveBeenCalledWith('Campaign archived', 'success');
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
   });
 
   it('retains success behavior for archive and delete', async () => {

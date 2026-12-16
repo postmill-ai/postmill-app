@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "{{count}} bestanden zijn net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je ze terug in de bestandenbibliotheek.",
   "autopost_save_failed": "Autopost-regel opslaan mislukt",
   "invite_link_unavailable": "Uitnodiging aangemaakt, maar de link kon niet worden gekopieerd",
-  "webhook_save_failed": "Webhook opslaan mislukt"
+  "webhook_save_failed": "Webhook opslaan mislukt",
+  "failed_to_delete_files": "Bestanden verwijderen mislukt",
+  "failed_to_move_files": "Bestanden verplaatsen mislukt",
+  "failed_to_delete_campaign": "Campagne verwijderen mislukt",
+  "failed_to_update_campaign": "Campagne bijwerken mislukt"
 }

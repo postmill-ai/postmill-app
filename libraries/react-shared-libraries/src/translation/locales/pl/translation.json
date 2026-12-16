@@ -9196,5 +9196,9 @@
   "no_workspace_saved_media_description_other": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików.",
   "autopost_save_failed": "Nie udało się zapisać reguły autopost",
   "invite_link_unavailable": "Zaproszenie utworzone, ale nie udało się skopiować linku",
-  "webhook_save_failed": "Nie udało się zapisać webhooka"
+  "webhook_save_failed": "Nie udało się zapisać webhooka",
+  "failed_to_delete_files": "Nie udało się usunąć plików",
+  "failed_to_move_files": "Nie udało się przenieść plików",
+  "failed_to_delete_campaign": "Nie udało się usunąć kampanii",
+  "failed_to_update_campaign": "Nie udało się zaktualizować kampanii"
 }

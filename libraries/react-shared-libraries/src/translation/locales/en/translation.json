@@ -9018,5 +9018,9 @@
   "no_workspace_saved_media_description_other": "{{count}} files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library.",
   "autopost_save_failed": "Could not save the autopost rule",
   "invite_link_unavailable": "Invitation created, but the link could not be copied",
-  "webhook_save_failed": "Could not save the webhook"
+  "webhook_save_failed": "Could not save the webhook",
+  "failed_to_delete_files": "Failed to delete files",
+  "failed_to_move_files": "Failed to move files",
+  "failed_to_delete_campaign": "Failed to delete campaign",
+  "failed_to_update_campaign": "Failed to update campaign"
 }

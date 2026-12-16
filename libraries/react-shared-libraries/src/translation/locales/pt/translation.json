@@ -9026,5 +9026,9 @@
   "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros.",
   "autopost_save_failed": "Não foi possível salvar a regra de autopost",
   "invite_link_unavailable": "Convite criado, mas não foi possível copiar o link",
-  "webhook_save_failed": "Não foi possível salvar o webhook"
+  "webhook_save_failed": "Não foi possível salvar o webhook",
+  "failed_to_delete_files": "Não foi possível excluir os arquivos",
+  "failed_to_move_files": "Não foi possível mover os arquivos",
+  "failed_to_delete_campaign": "Não foi possível excluir a campanha",
+  "failed_to_update_campaign": "Não foi possível atualizar a campanha"
 }
