@@ -27,10 +27,10 @@ export interface Params {
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
   /**
-   * Session/billing chokepoint (see LayoutContext). The boolean is legacy:
-   * `false` means "handled, don't treat the response as data", but it no longer
-   * withholds the response. Every call settles — a dialog that the user closes
-   * must not strand the caller (and its lock) forever.
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
    */
   afterRequest?: (
     url: string,
@@ -76,20 +76,14 @@ export const customFetch = (
         : {}),
     });
 
-    // The handler (LayoutContext) reads the failure envelope to fill its
-    // payment/trial dialogs. Hand it a clone so the body the caller still needs
-    // is not consumed. Success bodies are streamed (exports/downloads) and are
-    // never cloned.
-    if (params?.afterRequest) {
-      const handlerResponse = fetchRequest.ok
-        ? fetchRequest
-        : fetchRequest.clone();
-      await params.afterRequest(url, options, handlerResponse);
-    }
-
-    // Always settle. Returning a never-resolving promise here left every caller
-    // awaiting a handled 402/406 pending forever (no unlock, no error, no
-    // success), which is the opposite of "handled".
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead; handlers must clone before reading the body.
+    await params?.afterRequest?.(url, options, fetchRequest);
     return fetchRequest;
   };
 };
