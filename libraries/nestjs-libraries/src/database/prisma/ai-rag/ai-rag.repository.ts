@@ -134,6 +134,37 @@ export class AiRagRepository {
   }
 
   /**
+   * True when every chunk row for the source has a stored pgvector embedding.
+   * Legacy sources indexed before embedding resolution was fixed carry a content
+   * hash but no side-table rows; the backfill treats that as changed and
+   * re-embeds them instead of skipping them forever. Partial generations count
+   * as missing too, because vector search cannot find the unembedded chunks.
+   */
+  async sourceHasVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT COUNT(*)::int AS "total",
+              COUNT(e."contentIndexId")::int AS "embedded"
+       FROM "AIContentIndex" ci
+       LEFT JOIN "AIContentEmbedding" e ON e."contentIndexId" = ci.id
+       WHERE ci."organizationId" = $1
+         AND ci."sourceType" = $2
+         AND ci."sourceId" = $3`,
+      organizationId,
+      sourceType,
+      sourceId,
+    )) as Array<{ total: number | bigint; embedded: number | bigint }>;
+    const row = rows[0];
+    if (!row) return false;
+    const total = Number(row.total);
+    const embedded = Number(row.embedded);
+    return total > 0 && embedded === total;
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *

@@ -227,6 +227,8 @@ export class RagController {
       pineconeIndex: rag.pineconeIndex || '',
       pineconeHost: rag.pineconeHost || '',
       pineconeConfigured: !!(secret.pineconeApiKey || rag.pineconeApiKey),
+      // Empty means "use the AI provider's default embedding model".
+      embeddingModel: typeof rag.embeddingModel === 'string' ? rag.embeddingModel : '',
       embeddingDimension: rag.embeddingDimension || 1536,
       chunkSize: rag.chunkSize || 500,
       chunkOverlap: rag.chunkOverlap || 100,
@@ -268,6 +270,7 @@ export class RagController {
       pineconeApiKey?: string | null;
       pineconeIndex?: string;
       pineconeHost?: string;
+      embeddingModel?: string;
       embeddingDimension?: number;
       chunkSize?: number;
       chunkOverlap?: number;
@@ -312,6 +315,13 @@ export class RagController {
     if (body.pgTable !== undefined) rag.pgTable = body.pgTable;
     if (body.pineconeIndex !== undefined) rag.pineconeIndex = body.pineconeIndex;
     if (body.pineconeHost !== undefined) rag.pineconeHost = body.pineconeHost;
+    if (body.embeddingModel !== undefined) {
+      const trimmed = body.embeddingModel.trim();
+      // An empty value clears the override and falls back to the provider's
+      // catalog default embedding model.
+      if (trimmed) rag.embeddingModel = trimmed;
+      else delete rag.embeddingModel;
+    }
     if (body.embeddingDimension !== undefined) rag.embeddingDimension = body.embeddingDimension;
     if (body.chunkSize !== undefined) rag.chunkSize = body.chunkSize;
     if (body.chunkOverlap !== undefined) rag.chunkOverlap = body.chunkOverlap;
