@@ -30,6 +30,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-blur';
 import type { EaseType } from '../video-preview';
 import { NATIVE_BLEND_ORDER } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
+import { blendLabelKey } from './layers-panel';
 import {
   clipTimeForSourceTime,
   hasSpeedCurve,
@@ -454,7 +455,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     (updates: Partial<VideoClip>) => {
       // Locked tracks stay inspectable but read-only: no write, no toast, no
       // empty history entry.
-      if (locked) return;
+      if (locked) return false;
       const st = store.getState();
       // A rejected write used to vanish silently — the inspector looked alive
       // but nothing landed. Say so.
@@ -463,22 +464,29 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-        return;
+        return false;
       }
       st.pushHistory(clipPatchHistoryLabel(updates));
+      return true;
     },
     [locked, store, outputIndex, trackId, clipId, toaster, translate],
   );
 
   // Continuous controls (sliders, keyframe drags) write silently per tick and
   // commit ONE history entry on release — the same discipline
-  // `updateElementsSilent` gives the element inspector.
+  // `updateElementsSilent` gives the element inspector. Return the store's
+  // acceptance so gradient controls can skip the release commit when the write
+  // was rejected (a frozen output), instead of pushing an unchanged snapshot.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
-      if (locked) return;
-      if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
+      if (locked) return false;
+      const accepted = store
+        .getState()
+        .updateClipSilent(outputIndex, trackId, clipId, updates);
+      if (accepted) {
         pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
       }
+      return accepted;
     },
     [locked, store, outputIndex, trackId, clipId],
   );
@@ -489,8 +497,8 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     pendingClipHistoryLabel.current = null;
   }, [locked, store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
-    if (commit) updateClip(updates);
-    else updateClipSilent(updates);
+    if (commit) return updateClip(updates);
+    return updateClipSilent(updates);
   }, [updateClip, updateClipSilent]);
 
   const replacePicker = useMediaPicker({
@@ -1238,7 +1246,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         >
           {NATIVE_BLEND_ORDER.map((m) => (
             <option key={m} value={m}>
-              {translate(`designer_blend_${m.replace(/-/g, '_')}`, CLIP_BLEND_LABELS[m] || m)}
+              {translate(blendLabelKey(m), CLIP_BLEND_LABELS[m] || m)}
             </option>
           ))}
         </select>

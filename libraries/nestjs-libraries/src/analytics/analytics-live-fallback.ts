@@ -123,7 +123,8 @@ export class AnalyticsLiveFallbackService {
     orgId: string,
     integrationMap: Record<string, string>,
     from: Date,
-    to: Date
+    to: Date,
+    utcDayWindow = false
   ) {
     const rows: {
       organizationId: string;
@@ -132,6 +133,14 @@ export class AnalyticsLiveFallbackService {
       value: number;
       date: Date;
     }[] = [];
+
+    // Provider datapoints are date-only strings, stamped as UTC midnight below.
+    // Overview callers pass *local* start/end of the display days, so compare
+    // calendar days in the host zone by default; callers whose windows are UTC
+    // days (post detail, channel refresh) opt into UTC day strings.
+    const dayOf = utcDayWindow ? dayjs.utc : dayjs;
+    const fromDay = dayOf(from).format('YYYY-MM-DD');
+    const toDay = dayOf(to).format('YYYY-MM-DD');
 
     for (const [integrationId, data] of Object.entries(providerData)) {
       if (!data) continue;
@@ -149,12 +158,13 @@ export class AnalyticsLiveFallbackService {
           item.label.toLowerCase().replace(/\s+/g, '_');
 
         for (const dp of item.data || []) {
-          // R4.1(b): normalize to midnight so a refresh persists on the same
+          // R4.1(b): normalize to UTC midnight so a refresh persists on the same
           // (integrationId, metric, date) key the daily sweep uses — otherwise a
           // raw timestamp adds a second same-day row buildFilledDayMap
           // double-counts forever.
-          const dpDate = dayjs(dp.date).startOf('day').toDate();
-          if (dpDate >= from && dpDate <= to) {
+          const dpDate = dayjs.utc(dp.date).startOf('day').toDate();
+          const dpDay = dayjs.utc(dp.date).format('YYYY-MM-DD');
+          if (dpDay >= fromDay && dpDay <= toDay) {
             rows.push({
               organizationId: orgId,
               integrationId,
@@ -201,7 +211,7 @@ export class AnalyticsLiveFallbackService {
 
       const merged = new Map<string, SnapshotLike>();
       const keyOf = (row: SnapshotLike) =>
-        `${row.integrationId}:${row.metric}:${dayjs(row.date).startOf('day').toISOString()}`;
+        `${row.integrationId}:${row.metric}:${dayjs.utc(row.date).startOf('day').toISOString()}`;
       for (const row of snapshots) {
         merged.set(keyOf(row), row);
       }

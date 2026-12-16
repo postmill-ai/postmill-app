@@ -17,7 +17,6 @@ export const metadata: ProviderMetadata = {
   "mediaCategories": [
     "image-focal-point",
     "image-slide",
-    "image-to-image",
     "text-to-image"
   ],
   "hasModelList": true,
@@ -40,9 +39,6 @@ export const metadata: ProviderMetadata = {
     ],
     "text-to-image": [
       "flux-1-schnell",
-      "flux"
-    ],
-    "image-to-image": [
       "flux"
     ]
   },

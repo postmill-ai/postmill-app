@@ -40,6 +40,7 @@ import {
   PlatformS3StorageBase,
   S3StorageBase,
   makeS3StorageModule,
+  storedArtifactFile,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
 
@@ -59,8 +60,24 @@ describe('S3StorageBase', () => {
     bucket = 'bucket',
     endpoint?: string,
     publicUrl?: string,
+    ssrfSafeLookup?: any,
   ) =>
-    new S3StorageBase(logger, fetchStub, 'S3', region, creds, bucket, endpoint, publicUrl);
+    new S3StorageBase(
+      logger,
+      fetchStub,
+      'S3',
+      region,
+      creds,
+      bucket,
+      endpoint,
+      publicUrl,
+      ssrfSafeLookup,
+    );
+
+  const safeLookup = ((hostname: string, _options: any, callback: any) => {
+    if (hostname === '127.0.0.1') return callback(new Error('Blocked IP'), '', 0);
+    callback(null, '93.184.215.14', 4);
+  }) as any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -139,6 +156,46 @@ describe('S3StorageBase', () => {
       expect(url).toContain('https://cdn.example.com/');
     });
 
+    it('allows a PDF upload copied into a BYO folder', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+
+      const url = await adapter.writeBuffer(body, 'application/pdf');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+      expect(url).toContain('https://cdn.example.com/');
+    });
+
+    it('allows text documents with no magic bytes when the declared type is allowed', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('name,value\nalpha,1\n'), 'text/csv');
+      await adapter.writeBuffer(Buffer.from('# Title\n\nBody'), 'text/markdown');
+      await adapter.writeBuffer(Buffer.from('name\tvalue\nalpha\t1\n'), 'text/tab-separated-values');
+
+      const keys = s3ClientMock.send.mock.calls.map(([cmd]) => cmd.config);
+      expect(keys.map((cmd) => cmd.ContentType)).toEqual([
+        'text/csv',
+        'text/markdown',
+        'text/tab-separated-values',
+      ]);
+      expect(keys[0].Key).toMatch(/\.csv$/);
+      expect(keys[1].Key).toMatch(/\.md$/);
+      expect(keys[2].Key).toMatch(/\.tsv$/);
+    });
+
+    it('rejects an active SVG type even when declared', async () => {
+      const adapter = make();
+      await expect(
+        adapter.writeBuffer(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'image/svg+xml'),
+      ).rejects.toThrow('Unsupported stored artifact type');
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+
     it('allows an uploaded M4A detected from its magic bytes', async () => {
       s3ClientMock.send.mockResolvedValue({});
       const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
@@ -181,6 +238,83 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('audio/x-wav');
       expect(cmd.config.Key).toMatch(/\.wav$/);
     });
+
+    it('returns an endpoint-derived URL when publicUrl is blank', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+
+      const url = await adapter.writeBuffer(Buffer.from('hello world transcript'), 'text/plain');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(url).toBe(
+        `https://nyc3.digitaloceanspaces.com/my-bucket/${cmd.config.Key}`,
+      );
+      expect(url).not.toContain('amazonaws.com');
+    });
+
+    it.each([
+      ['text/markdown', 'md', '# Title\n\nBody\n'],
+      ['text/csv', 'csv', 'name,value\none,1\n'],
+      ['text/tab-separated-values', 'tsv', 'name\tvalue\none\t1\n'],
+      ['application/json', 'json', '{"ok":true}\n'],
+    ])(
+      'allows an uploaded %s document and keeps its extension',
+      async (mime, ext, body) => {
+        s3ClientMock.send.mockResolvedValue({});
+        const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+        await adapter.writeBuffer(Buffer.from(body), mime);
+
+        const cmd = s3ClientMock.send.mock.calls[0][0];
+        expect(cmd.config.ContentType).toBe(mime);
+        expect(cmd.config.Key).toMatch(new RegExp(`\\.${ext}$`));
+      },
+    );
+
+    it('allows an uploaded PDF detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(
+        Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'),
+      );
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+    });
+
+    it('ignores a category such as document instead of rejecting the text payload', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('# Title\n'), 'document');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('text/plain');
+      expect(cmd.config.Key).toMatch(/\.txt$/);
+    });
+  });
+
+  describe('storedArtifactFile', () => {
+    it('recovers a markdown MIME from the filename when there is no magic type', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 's3-artifact-md-'));
+      try {
+        const source = join(dir, 'notes.md');
+        writeFileSync(source, '# Title\n\nBody\n');
+
+        const artifact = await storedArtifactFile(source);
+
+        expect(artifact.mime).toBe('text/markdown');
+        expect(artifact.ext).toBe('md');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('writeFileStream', () => {
@@ -222,6 +356,31 @@ describe('S3StorageBase', () => {
       make('us-east-1', 'bucket');
       expect(s3ClientConfigs[0].forcePathStyle).toBe(false);
     });
+
+    it('routes SDK requests through the injected DNS-pinned SSRF lookup', async () => {
+      s3ClientConfigs.length = 0;
+      make('us-east-1', 'bucket', 'https://minio.example.com', undefined, safeLookup);
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.httpsAgent.options.lookup).toBe(safeLookup);
+      expect((await config.httpAgentProvider()).options.lookup).toBe(safeLookup);
+    });
+
+    it('rejects a blocked literal-IP endpoint before issuing an SDK request', () => {
+      s3ClientConfigs.length = 0;
+      expect(() =>
+        make('us-east-1', 'bucket', 'https://127.0.0.1:9000', undefined, safeLookup),
+      ).toThrow('blocked address');
+      expect(s3ClientConfigs).toHaveLength(0);
+    });
+
+    it('leaves the SDK transport untouched without an injected lookup (platform/tests)', () => {
+      s3ClientConfigs.length = 0;
+      make('us-east-1', 'bucket', 'https://minio.example.com');
+      expect(s3ClientConfigs[0].requestHandler).toBeUndefined();
+    });
   });
 
   describe('testConnection', () => {
@@ -243,6 +402,47 @@ describe('S3StorageBase', () => {
       expect(result.ok).toBe(false);
       expect(result.error).toContain('Access Denied');
     });
+
+    it('rejects a Storj config without a Public URL before making a request', async () => {
+      const adapter = new S3StorageBase(
+        logger,
+        fetchStub,
+        'STORJ',
+        'us-1',
+        creds,
+        'bucket',
+        'https://gateway.storjshare.io',
+        undefined,
+      );
+
+      const result = await adapter.testConnection();
+
+      expect(result).toEqual({
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      });
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts a Storj config with a Public URL', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = new S3StorageBase(
+        logger,
+        fetchStub,
+        'STORJ',
+        'us-1',
+        creds,
+        'bucket',
+        'https://gateway.storjshare.io',
+        'https://link.storjshare.io/s/public-bucket',
+      );
+
+      const result = await adapter.testConnection();
+
+      expect(result.ok).toBe(true);
+      expect(s3ClientMock.send.mock.calls[0][0].config.Bucket).toBe('bucket');
+    });
   });
 
   describe('getFileUrl', () => {
@@ -253,11 +453,36 @@ describe('S3StorageBase', () => {
       );
     });
 
-    it('constructs AWS S3 URL when publicUrl is not set', () => {
+    it('constructs AWS S3 URL for native AWS when publicUrl is not set', () => {
       const adapter = make('us-west-2', 'my-bucket');
       expect(adapter.getFileUrl('file.png')).toBe(
         'https://my-bucket.s3.us-west-2.amazonaws.com/file.png',
       );
+    });
+
+    it('uses the custom endpoint with path-style addressing when publicUrl is not set', () => {
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+      expect(adapter.getFileUrl('path/to/file.png')).toBe(
+        'https://nyc3.digitaloceanspaces.com/my-bucket/path/to/file.png',
+      );
+    });
+
+    it('does not fabricate an amazonaws.com URL for a non-AWS provider without a derivable base', () => {
+      expect(
+        () =>
+          new S3StorageBase(
+            logger,
+            fetchStub,
+            'WASABI',
+            'us-east-1',
+            creds,
+            'bucket',
+          ),
+      ).toThrow(/requires a Public URL or a custom Endpoint/);
     });
   });
 
@@ -369,6 +594,23 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('image/png');
       expect(cmd.config.Body).toBe(PNG);
       expect(result.path).toContain('.png');
+    });
+
+    it('returns an endpoint-derived path when publicUrl is blank', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make(
+        'nyc3',
+        'my-bucket',
+        'https://nyc3.digitaloceanspaces.com',
+      );
+
+      const result = await adapter.uploadFile({ buffer: PNG, size: PNG.length });
+
+      expect(result.path).toBe(
+        `https://nyc3.digitaloceanspaces.com/my-bucket/${result.filename}`,
+      );
+      expect(result.destination).toBe(result.path);
+      expect(result.path).not.toContain('amazonaws.com');
     });
 
     it('uploads an application/pdf export', async () => {
@@ -512,6 +754,18 @@ describe('S3StorageBase', () => {
     });
   });
 
+  describe('resolveStorageObjectKey', () => {
+    it('resolves flat keys verbatim, preserving literal URL characters', () => {
+      const adapter = make();
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir1/a+b@c.png'),
+      ).toBe('a+b@c.png');
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir2/a+b@c.png'),
+      ).toBe('a+b@c.png');
+    });
+  });
+
   describe('platform tenant scope', () => {
     const makeTenant = () =>
       new PlatformS3StorageBase(
@@ -540,6 +794,65 @@ describe('S3StorageBase', () => {
       expect(url).toBe(
         `https://postmill.fsn1.your-objectstorage.com/${cmd.config.Key}`,
       );
+    });
+
+    it('uses the custom endpoint when no platform public URL is configured', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      expect(adapter.getFileUrl('org-1/2026/11/07/image.png')).toBe(
+        'https://fsn1.your-objectstorage.com/postmill/org-1/2026/11/07/image.png',
+      );
+    });
+
+    it('round-trips the endpoint-derived URL it returns', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      const url = adapter.getFileUrl('org-1/2026/12/12/x.png');
+
+      expect(url).toBe(
+        'https://fsn1.your-objectstorage.com/postmill/org-1/2026/12/12/x.png',
+      );
+      expect((adapter as any).objectKey(url)).toBe('org-1/2026/12/12/x.png');
+    });
+
+    it('still resolves a persisted virtual-hosted Amazon URL with a custom endpoint', () => {
+      const adapter = new PlatformS3StorageBase(
+        logger,
+        fetchStub,
+        'S3',
+        'fsn1',
+        creds,
+        'postmill',
+        'https://fsn1.your-objectstorage.com',
+        undefined,
+        'org-1',
+      );
+
+      expect(
+        (adapter as any).objectKey(
+          'https://postmill.s3.fsn1.amazonaws.com/org-1/a.png',
+        ),
+      ).toBe('org-1/a.png');
     });
 
     it('reads migrated objects through their legacy app URL', async () => {
@@ -598,7 +911,11 @@ describe('makeS3StorageModule credential mapping', () => {
   const runtime = (credentials: Record<string, string>) =>
     ({
       credentials,
-      extras: { bucket: 'bucket', region: 'us-west-004' },
+      extras: {
+        bucket: 'bucket',
+        region: 'us-west-004',
+        endpoint: 'https://s3.us-west-004.backblazeb2.com',
+      },
       fetch: fetchStub,
       logger,
     }) as any;
