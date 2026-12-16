@@ -727,13 +727,15 @@ export class SocialCommentsService {
     let cursor: string | undefined;
 
     for (let page = 0; page < 5; page++) {
-      const result = await provider.fetchComments(
-        integration.internalId,
-        token,
-        postId,
-        cursor,
-        integration,
-        clientInformation
+      const result = await this._runWithChannelEgress(integration, () =>
+        provider.fetchComments(
+          integration.internalId,
+          token,
+          postId,
+          cursor,
+          integration,
+          clientInformation
+        )
       );
 
       for (const remote of result.comments ?? []) {

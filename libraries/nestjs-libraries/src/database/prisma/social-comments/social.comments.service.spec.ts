@@ -303,7 +303,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       },
     };
 
-    const buildLikeService = (provider: any) => {
+    const buildLikeService = (provider: any, egress?: ChannelEgressService) => {
       const localIntegrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
@@ -319,7 +319,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
         guardrails as any,
         { getBrand: vi.fn() } as any,
         undefined,
-        undefined
+        undefined,
+        egress
       );
       return { localService, localIntegrationManager };
     };
@@ -353,6 +354,55 @@ describe('SocialCommentsService — controller-moved logic', () => {
         linkedinPost.integration,
         undefined
       );
+    });
+
+    it('runs the legacy lookup and the like on the channel VPN dispatcher', async () => {
+      const dispatcher = { id: 'vpn-dispatcher' } as any;
+      let fetchSeen: unknown;
+      let likeSeen: unknown;
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn().mockResolvedValue({});
+      const provider = {
+        fetchComments: vi.fn().mockImplementation(async () => {
+          fetchSeen = getVpnDispatcher();
+          return {
+            comments: [
+              {
+                platformCommentId: '456',
+                author: { id: 'urn:li:person:person-1', username: 'person-1' },
+                content: 'Legacy reply',
+              },
+            ],
+          };
+        }),
+        likeComment: vi.fn().mockImplementation(async () => {
+          likeSeen = getVpnDispatcher();
+          return { liked: true };
+        }),
+      };
+      const egress = new ChannelEgressService(
+        {
+          getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+            identifier: 'custom-proxy',
+            regionId: 'region-1',
+            vpnVersion: 'v1',
+          }),
+        } as any,
+        {
+          resolveProxyForChannel: vi
+            .fn()
+            .mockResolvedValue({ region: { id: 'region-1' } }),
+        } as any,
+        { get: vi.fn().mockReturnValue(dispatcher) } as any
+      );
+      const { localService } = buildLikeService(provider, egress);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).resolves.toEqual({ liked: true });
+      expect(fetchSeen).toBe(dispatcher);
+      expect(likeSeen).toBe(dispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
     });
 
     it('does not resolve another author\'s identical reply', async () => {
