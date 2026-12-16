@@ -6,7 +6,7 @@ export const AI_BUDGET_EXCEEDED_FALLBACK =
 /**
  * A budget refusal reuses the 429 status the throttler uses, so callers must
  * match on the body's error tag — otherwise a capped org would be told to slow
- * down (or, worse, that its Replicate balance is low).
+ * down (or, worse, handed a provider-balance message that does not apply).
  */
 export function isBudgetExceededBody(body: unknown): boolean {
   return (

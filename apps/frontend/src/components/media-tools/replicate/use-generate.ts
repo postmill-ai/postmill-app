@@ -11,7 +11,7 @@ import {
   AI_BUDGET_EXCEEDED_FALLBACK,
   AI_BUDGET_EXCEEDED_KEY,
   isBudgetExceededBody,
-} from './budget-error';
+} from '../budget-error';
 
 // Category → execution routing (mirrors the backend allowlist execution modes).
 const SYNC_CATEGORIES = [

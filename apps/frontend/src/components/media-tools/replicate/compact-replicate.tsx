@@ -21,7 +21,7 @@ import {
   AI_BUDGET_EXCEEDED_FALLBACK,
   AI_BUDGET_EXCEEDED_KEY,
   isBudgetExceededBody,
-} from './budget-error';
+} from '../budget-error';
 import type { CompactOperation, CompactStudioResult } from '../studio-kit/compact-registry';
 import type { GeneratedMediaMetadata } from '../studio-kit/types';
 

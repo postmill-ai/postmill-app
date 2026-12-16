@@ -5,6 +5,9 @@ import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
+import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 
 export interface TranscriptWord {
   word: string;
@@ -63,6 +66,7 @@ export class DeepgramService {
     private readonly _storage: StorageService,
     private readonly _fileService: FileService,
     private readonly _resolution: ProviderResolutionService,
+    private readonly _budget: BudgetService,
   ) {}
 
   async getStatus(orgId: string): Promise<{ configured: boolean }> {
@@ -90,19 +94,62 @@ export class DeepgramService {
       throw new ForbiddenException('Deepgram transcription is not available.');
     }
 
-    const { buffer, mimeType } = await this._readFile(orgId, params.fileId);
-
-    const { text, words } = await adapter.speechToTextWords(buffer, {
-      credentials,
-      model: params.model || 'nova-2',
-      mimeType,
-      input: {
-        smartFormat: true,
-        ...(params.language ? { language: params.language } : {}),
-      },
+    // KAN-1634: Deepgram is a paid media provider like any other, so the org's
+    // AI budget applies here too. Admit before reading the file or calling the
+    // provider, reserving the per-operation estimate so concurrent runs cannot
+    // overshoot the cap. Charge only after the provider returns a transcript.
+    const model = params.model || 'nova-2';
+    const costUsd = OPERATION_COST_USD.stt;
+    const check = await this._budget.checkBudget('media', orgId, 'deepgram', {
+      reservationUsd: costUsd,
     });
+    if (!check.allowed) {
+      throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
+    }
+    const reservationId = check.reservationId;
 
-    return { text, words, segments: this._buildSegments(words, text) };
+    try {
+      const { buffer, mimeType } = await this._readFile(orgId, params.fileId);
+
+      const { text, words } = await adapter.speechToTextWords(buffer, {
+        credentials,
+        model,
+        mimeType,
+        input: {
+          smartFormat: true,
+          ...(params.language ? { language: params.language } : {}),
+        },
+      });
+
+      await this._recordSpend(orgId, model, costUsd, reservationId);
+      return { text, words, segments: this._buildSegments(words, text) };
+    } finally {
+      if (reservationId) await this._budget.releaseReservation(reservationId);
+    }
+  }
+
+  private async _recordSpend(
+    orgId: string,
+    model: string,
+    costUsd: number,
+    reservationId?: string,
+  ): Promise<void> {
+    try {
+      await this._budget.recordSpend({
+        scope: 'media',
+        organizationId: orgId,
+        provider: 'deepgram',
+        model,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd,
+        reservationId,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Deepgram spend recording failed for org ${orgId}: ${(err as Error)?.message}`,
+      );
+    }
   }
 
   // Persist a transcript as a completed `stt` media job — the transcript text lands in
@@ -122,6 +169,10 @@ export class DeepgramService {
       operation: 'stt',
       model: 'deepgram',
       version: config?.version ?? 'v1',
+      // KAN-1634: the saved job mirrors the charge `transcribe` already recorded, so
+      // the render queue and budget view agree on what the transcript cost. This is
+      // job metadata only — it is not a second AISpendLog row.
+      costUsd: OPERATION_COST_USD.stt,
       inputJson: JSON.stringify({ operation: 'stt', segments: params.segments?.length ?? 0 }),
     });
     const completion = await this._lifecycle.completeJobWithBuffer(

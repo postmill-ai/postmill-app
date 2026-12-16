@@ -144,6 +144,7 @@ export default defineConfig({
       'src/components/media-tools/designer/controls/*.spec.{ts,tsx}',
       'src/components/media-tools/designer/sell-design/*.spec.{ts,tsx}',
       'src/components/media-tools/designer/panels/*.spec.{ts,tsx}',
+      'src/components/media-tools/deepgram/*.spec.{ts,tsx}',
       'src/components/media-tools/ai-designer/*.spec.{ts,tsx}',
       'src/components/media-tools/studio-kit/*.spec.{ts,tsx}',
       'src/components/media-tools/replicate/*.spec.{ts,tsx}',
