@@ -443,6 +443,46 @@ test('flags column operations without the optional COLUMN keyword', () => {
   assert.match(result.stderr, /"existing" SET NOT NULL/);
 });
 
+test('flags unquoted keyword-named columns in the optional COLUMN forms', () => {
+  // Regression for KAN-1657: the fallback rejected every PostgreSQL object
+  // keyword, so a column named type/value/index was missed even though those
+  // words can only name the column after DROP/ADD/ALTER inside ALTER TABLE.
+  const sql =
+    'ALTER TABLE "X" DROP type;\n' +
+    'ALTER TABLE "X" DROP IF EXISTS value;\n' +
+    'ALTER TABLE "X" ADD index TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ADD type TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER value SET NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER type SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  const added = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(added.length, 2, result.stderr);
+  const altered = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(altered.length, 2, result.stderr);
+});
+
+test('does not flag non-column actions whose first word is a keyword', () => {
+  const sql =
+    'DROP TYPE "T";\n' +
+    'DROP INDEX "i";\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT "x_check" CHECK (true);\n' +
+    'ALTER TABLE "X" ADD PRIMARY KEY ("a");\n' +
+    'ALTER TABLE "X" ADD FOREIGN KEY ("a") REFERENCES "Y" ("b");\n' +
+    'ALTER TABLE "X" ALTER CONSTRAINT "c" DEFERRABLE;\n' +
+    'ALTER TABLE "X" ALTER "a" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "a" DROP DEFAULT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('flags unquoted non-ASCII column names in the optional COLUMN forms', () => {
   // Regression for KAN-1656: the optional-COLUMN fallback tested the first
   // letter with an ASCII-only pattern, so a bare `DROP école`, `ADD école …
@@ -470,6 +510,8 @@ test('does not widen non-column operations for non-ASCII names', () => {
   const sql =
     'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +
     'ALTER TABLE "X" ALTER "école" DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER école DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER école DROP DEFAULT;\n' +
     'ALTER TABLE "X" ADD CONSTRAINT école_check CHECK (true);';
 
   const result = runGuard(sql);
