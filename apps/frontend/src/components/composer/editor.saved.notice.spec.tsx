@@ -134,6 +134,33 @@ describe('Editor saved-media notice', () => {
     expect(mocks.clear).toHaveBeenCalledTimes(1);
   });
 
+  it('surfaces a completed upload from a media-disabled field such as the thread finisher', async () => {
+    renderEditor({ disableMedia: true });
+
+    expect(() =>
+      mocks.uploaderOptions.current.onUploadSuccess([{ id: 'finisher-file' }])
+    ).not.toThrow();
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['finisher-file'] }),
+      })
+    );
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    expect(
+      await screen.findByText(
+        /1 upload\(s\) were saved to Files because this field cannot attach media/
+      )
+    ).toBeTruthy();
+    expect(mocks.clear).toHaveBeenCalledTimes(1);
+  });
+
   it('toasts a Files link and records a persistent notice for saved media', async () => {
     renderEditor({});
 
