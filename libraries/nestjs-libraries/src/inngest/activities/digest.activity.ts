@@ -13,11 +13,16 @@ import {
   NotificationCategory,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 
+/** Scheduled cadences, plus the one-off sweep for stranded instant rows. */
+export type DigestDeliveryFrequency =
+  | Extract<DigestFrequency, 'daily' | 'weekly'>
+  | 'instant';
+
 export type DigestTarget = {
   userId: string;
   email: string;
   organizationId: string;
-  frequency: Extract<DigestFrequency, 'daily' | 'weekly'>;
+  frequency: DigestDeliveryFrequency;
 };
 
 @Injectable()
@@ -31,9 +36,12 @@ export class DigestActivity {
   ) {}
 
   async getPendingDigestTargets(
-    frequency: Extract<DigestFrequency, 'daily' | 'weekly'>
+    frequency: DigestDeliveryFrequency
   ): Promise<Omit<DigestTarget, 'frequency'>[]> {
-    const rows = await this._preferenceService.getPreferencesByDigestFrequency(frequency);
+    const rows = await this._preferenceService.getPreferencesByDigestFrequency(
+      frequency,
+      frequency === 'instant' ? { requirePendingQueue: true } : undefined
+    );
     const targets: Omit<DigestTarget, 'frequency'>[] = [];
 
     for (const row of rows) {
@@ -66,9 +74,11 @@ export class DigestActivity {
       return { sent: false };
     }
 
-    // The frequency may have changed after fan-out. Never send a daily batch
-    // on a weekly schedule (or vice versa); frequency transitions have their
-    // own disposition (KAN-1128), so leave the rows untouched here.
+    // The frequency may have changed after fan-out. Never send a batch on a
+    // schedule the recipient no longer uses; frequency transitions have their
+    // own disposition (KAN-1128), so leave the rows untouched here. An instant
+    // target exists only to drain rows stranded by a failed transition flush,
+    // so the current frequency being instant is the eligibility check.
     if (preferences.digestFrequency !== frequency) {
       return { sent: false };
     }
@@ -99,7 +109,11 @@ export class DigestActivity {
 
     if (!alreadyEnqueued && deliverable.length > 0) {
       const body = formatDigestBody(deliverable);
-      const subject = `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`;
+      const subject = {
+        instant: '[Postmill] Notifications digest',
+        daily: '[Postmill] Daily digest',
+        weekly: '[Postmill] Weekly digest',
+      }[frequency];
 
       const result = await this._emailService.sendEmailSync(
         email,
@@ -111,7 +125,7 @@ export class DigestActivity {
       );
       if (result?.status !== 'sent') {
         this._logger.warn(
-          `Digest delivery was skipped for a ${frequency} digest; ${deliverable.length} queued item(s) left pending`
+          `Digest delivery was skipped (${frequency}); ${deliverable.length} queued item(s) left pending`
         );
         return { sent: false };
       }
@@ -139,7 +153,7 @@ export class DigestActivity {
     return preferences.masters.email && categoryToggles.email;
   }
 
-  async sendPendingDigests(frequency: Extract<DigestFrequency, 'daily' | 'weekly'>): Promise<{
+  async sendPendingDigests(frequency: DigestDeliveryFrequency): Promise<{
     sent: number;
     failed: number;
   }> {

@@ -400,9 +400,10 @@ export class NotificationPreferenceService {
     }, {} as Record<string, DigestFrequency>);
   }
 
-  async getPreferencesByDigestFrequency(frequency: DigestFrequency): Promise<
-    Array<{ userId: string; user: { email: string } }>
-  > {
+  async getPreferencesByDigestFrequency(
+    frequency: DigestFrequency,
+    options: { requirePendingQueue?: boolean } = {}
+  ): Promise<Array<{ userId: string; user: { email: string } }>> {
     return this._preferences.model.notificationPreference.findMany({
       where: {
         digestFrequency: frequency,
@@ -413,6 +414,12 @@ export class NotificationPreferenceService {
               disabled: false,
             },
           },
+          // The instant sweep only needs users with queued rows. Filtering in
+          // the preference query keeps the daily cron from loading every
+          // instant-frequency account on the instance.
+          ...(options.requirePendingQueue
+            ? { notificationDigestQueues: { some: {} } }
+            : {}),
         },
       },
       select: {
