@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Slider } from '@postmill-ai/react/form/slider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
@@ -96,7 +97,7 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
   }, [options, form]);
 
   const callBack = useCallback(async (values: any) => {
-    await fetch(data?.id ? `/autopost/${data?.id}` : '/autopost', {
+    const res = await fetch(data?.id ? `/autopost/${data?.id}` : '/autopost', {
       method: data?.id ? 'PUT' : 'POST',
       body: JSON.stringify({
         ...(data?.id ? { id: data.id } : {}),
@@ -104,6 +105,19 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
         ...(!syncLast ? { lastUrl } : { lastUrl: '' }),
       }),
     });
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the form open and surface the
+    // failure instead of confirming a rule the server refused. A 429 already
+    // gets the shared localized notice from LayoutContext.afterRequest.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('autopost_save_failed', 'Could not save the autopost rule')),
+          'warning'
+        );
+      }
+      return;
+    }
     toast.show(
       data?.id ? t('autopost_updated', 'Autopost updated successfully') : t('autopost_added', 'Autopost added successfully'),
       'success'

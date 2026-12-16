@@ -9,6 +9,7 @@ import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import type { FileItem } from './file-manager';
 
 const loadDims = (src: string) =>
@@ -98,29 +99,48 @@ export const BulkToolbar: FC<{
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedFiles.length === 0) return;
-    await fetch('/files/bulk/delete', {
+    const res = await fetch('/files/bulk/delete', {
       method: 'POST',
       body: JSON.stringify({ ids: selectedFiles.map(f => f.id) }),
     });
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the selection on failure so the
+    // user can retry, and surface the server's reason instead of reporting the
+    // files as deleted. A 429 already gets the shared localized notice.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toaster.show(await readErrorMessage(res, t('failed_to_delete_files', 'Failed to delete files')), 'warning');
+      }
+      return;
+    }
     onClearSelection();
     onRefresh();
     toaster.show(t('files_deleted_count', '{{count}} files deleted', { count: selectedFiles.length }), 'success');
-  }, [selectedFiles, fetch, onClearSelection, onRefresh, toaster]);
+  }, [selectedFiles, fetch, onClearSelection, onRefresh, toaster, t]);
 
   const handleBulkMove = useCallback(async () => {
     if (selectedFiles.length === 0) return;
-    await fetch('/files/bulk/move', {
+    const res = await fetch('/files/bulk/move', {
       method: 'POST',
       body: JSON.stringify({
         ids: selectedFiles.map(f => f.id),
         folderId: targetFolderId,
       }),
     });
+    // Leave the dialog and selection open on a refusal so the user can pick
+    // another destination or retry after resolving the server message. A 429
+    // already gets the shared localized rate-limit notice.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toaster.show(await readErrorMessage(res, t('failed_to_move_files', 'Failed to move files')), 'warning');
+      }
+      return;
+    }
     setShowMoveDialog(false);
     onClearSelection();
     onRefresh();
     toaster.show(t('files_moved_count', '{{count}} files moved', { count: selectedFiles.length }), 'success');
-  }, [selectedFiles, targetFolderId, fetch, onClearSelection, onRefresh, toaster]);
+  }, [selectedFiles, targetFolderId, fetch, onClearSelection, onRefresh, toaster, t]);
 
   const collectFolders = (items: FolderItem[], depth = 0): { id: string; name: string; depth: number }[] => {
     const result: { id: string; name: string; depth: number }[] = [];
