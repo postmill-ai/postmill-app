@@ -767,29 +767,70 @@ describe('AiSettingsRepository', () => {
       });
     });
 
-    it('skips the cursor row so pages do not repeat their boundary job', async () => {
+    it('anchors the next page on the cursor job createdAt/id keyset (no cursor+skip)', async () => {
+      const cursorCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockMediaJob.findUnique.mockResolvedValue({ createdAt: cursorCreatedAt });
+
       await repository.getMediaJobs('org1', 10, { cursor: 'job-9' });
 
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: { id: 'job-9', organizationId: 'org1' },
+        select: { createdAt: true },
+      });
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org1' },
+        where: {
+          organizationId: 'org1',
+          AND: [
+            {
+              OR: [
+                { createdAt: { lt: cursorCreatedAt } },
+                { createdAt: cursorCreatedAt, id: { lt: 'job-9' } },
+              ],
+            },
+          ],
+        },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 10,
-        cursor: { id: 'job-9' },
-        skip: 1,
+      });
+    });
+
+    it('keeps the status/provider filter when paging with a cursor', async () => {
+      const cursorCreatedAt = new Date('2026-01-02T00:00:00.000Z');
+      mockMediaJob.findUnique.mockResolvedValue({ createdAt: cursorCreatedAt });
+
+      await repository.getMediaJobs('org1', 10, {
+        status: 'pending',
+        provider: 'runway',
+        cursor: 'job-9',
+      });
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org1',
+          status: 'pending',
+          provider: 'runway',
+          AND: [
+            {
+              OR: [
+                { createdAt: { lt: cursorCreatedAt } },
+                { createdAt: cursorCreatedAt, id: { lt: 'job-9' } },
+              ],
+            },
+          ],
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 10,
       });
     });
 
     it('falls back to the first page when the cursor row no longer exists', async () => {
-      mockMediaJob.findMany
-        .mockRejectedValueOnce(
-          Object.assign(new Error('RecordNotFound'), { code: 'P2025' })
-        )
-        .mockResolvedValueOnce([{ id: 'job-1' }]);
+      mockMediaJob.findUnique.mockResolvedValue(null);
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'job-1' }]);
 
       const result = await repository.getMediaJobs('org1', 10, { cursor: 'gone' });
 
-      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(2);
-      expect(mockMediaJob.findMany).toHaveBeenLastCalledWith({
+      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org1' },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 10,
