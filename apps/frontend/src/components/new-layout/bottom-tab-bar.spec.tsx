@@ -195,7 +195,14 @@ describe('BottomTabBar', () => {
 
   it('moves Analytics, Campaigns, Media and remaining items into More', () => {
     renderBar();
+    expect(
+      screen.getByRole('button', { name: 'More' }).getAttribute('aria-controls'),
+    ).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+    const more = screen.getByRole('button', { name: 'More' });
+    expect(more.getAttribute('aria-controls')).toBe('bottom-more-sheet');
+    expect(document.getElementById('bottom-more-sheet')).not.toBeNull();
 
     const dialog = screen.getByRole('dialog', { name: 'More' });
     for (const label of ['Analytics', 'Campaigns', 'Media', 'Agent', 'Settings']) {

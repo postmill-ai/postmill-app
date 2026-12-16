@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { useT } from '../translation/get.transation.service.client';
@@ -27,6 +27,9 @@ class ToasterEmitter extends EventTarget {
 }
 
 const toaster = new ToasterEmitter();
+const subscribeToClient = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 
 type ActiveToast = {
   text: string;
@@ -45,6 +48,11 @@ const MAX_QUEUED_TOASTS = 3;
 
 export const Toaster = () => {
   const t = useT();
+  const mounted = useSyncExternalStore(
+    subscribeToClient,
+    getClientSnapshot,
+    getServerSnapshot
+  );
   const [active, setActive] = useState<ActiveToast | null>(null);
   // Mirrors `active` so the event listener can tell, synchronously, whether a
   // sticky notice currently owns the single toast slot.
@@ -125,13 +133,16 @@ export const Toaster = () => {
     clearHideTimer();
     showNext();
   }, [clearHideTimer, showNext]);
-  if (!active) {
+  // The toast lives in a body portal, which has no server-rendered markup.
+  // Defer mounting until after hydration so SSR output and the first client
+  // render match; the live region then exists before any toast can be shown.
+  if (!mounted) {
     return <></>;
   }
   // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
   // fixed toast loses the stacking battle against the settings nav and the
   // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
-  const toast = (
+  const toast = active ? (
     <div
       className={clsx(
         'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-h-[56px] w-[calc(100vw-32px)] max-w-[560px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
@@ -242,10 +253,20 @@ export const Toaster = () => {
         </defs>
       </svg>
     </div>
+  ) : null;
+
+  // The live region wrapper is always mounted (empty when no toast is visible)
+  // because screen readers only announce content inserted into a live region
+  // that already exists in the accessibility tree. Mounting the region together
+  // with its text leaves most assistive tech silent.
+  const liveRegion = (
+    <div role="status" aria-live="polite" aria-atomic="true">
+      {toast}
+    </div>
   );
   return typeof document !== 'undefined'
-    ? createPortal(toast, document.body)
-    : toast;
+    ? createPortal(liveRegion, document.body)
+    : liveRegion;
 };
 export const useToaster = () => {
   return {

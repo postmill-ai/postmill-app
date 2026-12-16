@@ -295,6 +295,8 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     metric: selectedMetric || '',
     integrations,
     campaigns,
+    from,
+    to,
   });
 
   const oldestSync = useMemo(() => {

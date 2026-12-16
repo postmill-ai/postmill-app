@@ -193,6 +193,115 @@ describe('DashboardBriefService', () => {
     expect(memberPrompt).not.toContain('ADMIN_ONLY');
   });
 
+  it('uses the configured timezone for the window, attention, and cache key', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 16:00 in UTC is already 2026-12-11 in Auckland.
+    vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+    try {
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockRedisService.get.mockResolvedValue(null);
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+      mockAiModelProvider.generateText.mockResolvedValue('brief text');
+      mockRedisService.set.mockResolvedValue(undefined);
+
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Pacific/Auckland'
+      );
+
+      expect(mockAnalyticsService.getOverview).toHaveBeenCalledWith(
+        mockOrg,
+        '2026-12-05',
+        '2026-12-11',
+        [],
+        false
+      );
+      expect(mockDashboardService.getAttention).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        [],
+        undefined,
+        'Pacific/Auckland'
+      );
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^dashboard:brief:org-1:2026-12-11:[0-9a-f]{64}$/),
+        expect.any(String),
+        expect.any(Number)
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one cache key for different spellings of the same zone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T16:00:00.000Z'));
+    try {
+      mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      mockRedisService.get.mockResolvedValue(null);
+      mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+      mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+      mockPostsService.getTopPosts.mockResolvedValue([]);
+      mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+      mockAiModelProvider.generateText.mockResolvedValue('brief text');
+      mockRedisService.set.mockResolvedValue(undefined);
+
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'Pacific/Auckland'
+      );
+      await service.generateBrief(
+        mockOrg,
+        mockUser,
+        fullAccess,
+        undefined,
+        'PACIFIC/auckland'
+      );
+
+      const keys = new Set(mockRedisService.set.mock.calls.map((call) => call[0]));
+      expect(keys.size).toBe(1);
+      const [key] = [...keys];
+      expect(key).toMatch(/^dashboard:brief:org-1:2026-12-11:[0-9a-f]{64}$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an invalid configured timezone instead of throwing', async () => {
+    mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
+    mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+    mockRedisService.get.mockResolvedValue(null);
+    mockDashboardService.getAttention.mockResolvedValue({ items: [] });
+    mockAnalyticsService.getOverview.mockResolvedValue({ kpis: [], byChannel: [] });
+    mockPostsService.getTopPosts.mockResolvedValue([]);
+    mockDashboardService.getSchedule.mockResolvedValue({ days: [], gaps: [] });
+    mockAiModelProvider.generateText.mockResolvedValue('brief text');
+    mockRedisService.set.mockResolvedValue(undefined);
+
+    await expect(
+      service.generateBrief(mockOrg, mockUser, fullAccess, undefined, 'Not/AZone')
+    ).resolves.toMatchObject({ brief: 'brief text' });
+
+    expect(mockDashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      [],
+      undefined,
+      'UTC'
+    );
+  });
+
   it('single-flights concurrent generate requests so only one LLM call is made', async () => {
     mockBudgetService.checkBudget.mockResolvedValue({ allowed: true });
     mockAiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });

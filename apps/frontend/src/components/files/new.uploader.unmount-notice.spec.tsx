@@ -326,15 +326,17 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     ]);
   });
 
-  it('names the folder in a sticky notice when the page is already gone', async () => {
+  it('names the folder in a sticky notice when the host surface is closed', async () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets / Logos';
     h.folderHref = '/files/Brand%20assets/Logos';
-    const { uppy, onUploadSuccess, unmount } = rendered();
+    // Uploads cancel on unmount by default; a closed picker stays mounted with
+    // `active: false`, which is the late completion that still saves.
+    const { uppy, onUploadSuccess, rerender } = rendered();
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
-    unmount();
+    rerender({ active: false });
 
     await act(async () => {
       await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
@@ -353,11 +355,11 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
   });
 
   it('names All Files when the saved row landed at the root', async () => {
-    const { uppy, unmount } = rendered();
+    const { uppy, rerender } = rendered();
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
-    unmount();
+    rerender({ active: false });
 
     await act(async () => {
       await uppy.emit('complete', localComplete(id, 'a.png', null));
@@ -379,11 +381,11 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets';
     h.folderHref = '/files/Brand%20assets';
-    const { uppy, onUploadSuccess, onFileUploadSuccess, unmount } = rendered();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, rerender } = rendered();
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
-    unmount();
+    rerender({ active: false });
 
     await act(async () => {
       await uppy.emit('complete', transloaditComplete(id, 'a.png'));
