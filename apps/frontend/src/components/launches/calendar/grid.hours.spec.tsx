@@ -193,6 +193,18 @@ describe('CalendarColumn hour matching', () => {
     expect(firstTwo).toEqual([2]);
   });
 
+  it('renders a two-hour spring-forward post in exactly one row', () => {
+    // Antarctica/Troll skips 01:00 and 02:00 at 01:00 UTC on 29 March 2026, so
+    // 03:30 +02:00 (01:30 UTC) must render once, in the 03:00 row.
+    const [postRows] = renderDay(
+      '2026-03-29',
+      ['2026-03-29T01:30:00Z'],
+      'Antarctica/Troll'
+    );
+
+    expect(postRows).toEqual([3]);
+  });
+
   it('keeps boundary posts in the later row only', () => {
     const [postRows] = renderDay('2026-03-08', ['2026-03-08T10:00:00Z']);
 

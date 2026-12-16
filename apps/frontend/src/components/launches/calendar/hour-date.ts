@@ -72,8 +72,48 @@ const pad = (value: number) => String(value).padStart(2, '0');
 // clock by more than an hour — two hours in Antarctica/Troll, three in
 // Antarctica/Casey — so try every offset the zone uses around the wall time and
 // keep the earliest instant that reads back as that wall time. Sampling a day
-// and a half either side brackets any single transition.
+// and a half either side brackets any single transition. A wall time no offset
+// reads back was skipped by a spring-forward transition; that row is empty and
+// starts at the transition (see `skippedWallStart`).
 const OFFSET_SAMPLE_HOURS = [-36, 0, 36];
+
+// A wall time inside a spring-forward gap has no instant, so its row is empty:
+// it must start where the clock jumps over the gap, which is the transition
+// instant. dayjs's guess for a skipped wall time keeps the pre-transition offset
+// instead, which lands later than the transition once a zone skips more than an
+// hour (Antarctica/Troll skips two hours, Antarctica/Casey skipped three). The
+// 02:00 guess would then sit after the 03:00 row and cover 01:00-03:00 twice.
+// The zone's offsets bracket the instant the offset changes, and between them
+// the wall clock only moves forward, so bisect for the first instant at or past
+// the skipped wall time. Returns null when the sampled offsets cannot bracket
+// the transition, leaving the caller's dayjs guess in place.
+const skippedWallStart = (
+  wallInstant: number,
+  wallTime: string,
+  timezone: string,
+  offsets: number[]
+) => {
+  let before = wallInstant - Math.max(...offsets);
+  let after = wallInstant - Math.min(...offsets);
+
+  if (
+    zonedParts(before, timezone).wall >= wallTime ||
+    zonedParts(after, timezone).wall < wallTime
+  ) {
+    return null;
+  }
+
+  while (after - before > 1) {
+    const middle = Math.floor((before + after) / 2);
+    if (zonedParts(middle, timezone).wall >= wallTime) {
+      after = middle;
+    } else {
+      before = middle;
+    }
+  }
+
+  return after;
+};
 
 const firstWallOccurrence = (
   resolved: dayjs.Dayjs,
@@ -99,7 +139,14 @@ const firstWallOccurrence = (
     }
   }
 
-  return earliest === null ? resolved : newDayjs(earliest, timezone);
+  if (earliest !== null) {
+    return newDayjs(earliest, timezone);
+  }
+
+  const skipped = skippedWallStart(wallInstant, wallTime, timezone, [
+    ...offsets,
+  ]);
+  return skipped === null ? resolved : newDayjs(skipped, timezone);
 };
 
 // A week column asks for the same 25 boundaries (hour 0..24) from 48 call sites,
@@ -190,8 +237,10 @@ export const hourDate = (
 
 // Half-open [start, end) range covered by one hour row. On a fall-back day the
 // repeated wall hours make the affected rows wider; on a spring-forward day the
-// skipped hour makes one row empty. Either way every instant of the local day
-// falls in exactly one row — no gap and no double coverage.
+// skipped hours make their rows empty, except that a sub-hour skip
+// (Australia/Lord_Howe's 30 minutes) leaves the start of the first skipped row.
+// Either way every instant of the local day falls in exactly one row — no gap
+// and no double coverage.
 export const hourRange = (
   date: dayjs.Dayjs,
   hour: number,
