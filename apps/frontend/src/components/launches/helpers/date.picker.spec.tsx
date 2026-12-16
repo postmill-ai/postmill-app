@@ -149,6 +149,28 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('references the popover only while it is mounted', () => {
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        showTime={false}
+        showTimezone={false}
+      />
+    );
+
+    const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    const controls = trigger.getAttribute('aria-controls');
+    expect(controls).toBeTruthy();
+    expect(document.getElementById(controls!)).not.toBeNull();
+
+    fireEvent.click(view.getByText('Close'));
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+  });
+
   it('keeps Escape in the picker from closing the surrounding modal', () => {
     const view = render(<ModalEscapeHarness />);
     const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
