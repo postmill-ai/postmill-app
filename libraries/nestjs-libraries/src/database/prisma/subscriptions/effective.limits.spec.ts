@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  effectiveChannelLimit,
   effectivePlanLimits,
   effectiveTeamSeatLimit,
   entitledSubscription,
@@ -242,6 +243,109 @@ describe('effectiveTeamSeatLimit', () => {
   it('has no cap on self-hosted deployments without billing', () => {
     delete process.env.STRIPE_PUBLISHABLE_KEY;
     expect(effectiveTeamSeatLimit(seatSubscription(), seatNow)).toBe(
+      Number.POSITIVE_INFINITY
+    );
+  });
+});
+
+describe('effectiveChannelLimit', () => {
+  const originalStripeKey = process.env.STRIPE_PUBLISHABLE_KEY;
+  const now = new Date('2026-12-12T00:00:00.000Z');
+  function channelSubscription(overrides: Record<string, unknown> = {}) {
+    return {
+      subscriptionTier: 'PRO',
+      totalChannels: pricing.PRO.channel,
+      extraStorageGb: 0,
+      extraVideoExports: 0,
+      extraChannels: 0,
+      extraTeamMembers: 0,
+      extraPosts: 0,
+      extraBrandKits: 0,
+      extraWebhooks: 0,
+      extraCompetitors: 0,
+      limitOverrides: null,
+      gracePeriodEnd: null,
+      createdAt: new Date(),
+      ...overrides,
+    } as any;
+  }
+
+  beforeEach(() => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+  });
+
+  afterEach(() => {
+    if (originalStripeKey === undefined) {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+    } else {
+      process.env.STRIPE_PUBLISHABLE_KEY = originalStripeKey;
+    }
+  });
+
+  it('uses the STARTER allowance when the organization has no subscription', () => {
+    expect(effectiveChannelLimit(null, now)).toBe(pricing.STARTER.channel);
+  });
+
+  it('uses the persisted base channel count plus add-ons', () => {
+    expect(effectiveChannelLimit(channelSubscription(), now)).toBe(
+      channelSubscription().totalChannels + 0
+    );
+    expect(
+      effectiveChannelLimit(channelSubscription({ extraChannels: 5 }), now)
+    ).toBe(pricing.PRO.channel + 5);
+  });
+
+  it('lets a manual override replace base plus add-ons', () => {
+    expect(
+      effectiveChannelLimit(
+        channelSubscription({
+          extraChannels: 10,
+          limitOverrides: { channel: 4 },
+        }),
+        now
+      )
+    ).toBe(4);
+  });
+
+  it('falls back to STARTER once a dunning grace window lapsed', () => {
+    expect(
+      effectiveChannelLimit(
+        channelSubscription({ gracePeriodEnd: new Date(now.getTime() - 1) }),
+        now
+      )
+    ).toBe(pricing.STARTER.channel);
+  });
+
+  it('falls back to STARTER for a soft-deleted row', () => {
+    expect(
+      effectiveChannelLimit(
+        channelSubscription({ deletedAt: new Date(now.getTime() - 1) }),
+        now
+      )
+    ).toBe(pricing.STARTER.channel);
+  });
+
+  it('falls back to STARTER once cancelAt is more than a day past', () => {
+    expect(
+      effectiveChannelLimit(
+        channelSubscription({ cancelAt: new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000) }),
+        now
+      )
+    ).toBe(pricing.STARTER.channel);
+  });
+
+  it('keeps the paid cap within a day after cancelAt', () => {
+    expect(
+      effectiveChannelLimit(
+        channelSubscription({ cancelAt: new Date(now.getTime() - 60 * 60 * 1000) }),
+        now
+      )
+    ).toBe(pricing.PRO.channel);
+  });
+
+  it('has no cap on self-hosted deployments without billing', () => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+    expect(effectiveChannelLimit(channelSubscription(), now)).toBe(
       Number.POSITIVE_INFINITY
     );
   });

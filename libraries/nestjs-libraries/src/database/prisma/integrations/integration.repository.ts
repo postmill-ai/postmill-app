@@ -4,7 +4,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
-import { Integration } from '@prisma/client';
+import { Integration, Prisma } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
@@ -13,6 +13,7 @@ import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
+import { effectiveChannelLimit } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 
 @Injectable()
 export class IntegrationRepository {
@@ -23,6 +24,70 @@ export class IntegrationRepository {
     private _mentions: PrismaRepository<'mentions'>,
     private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * The same population the CHANNEL entitlement gate counts: every live row
+   * that is not waiting on re-authentication. Disabled rows still occupy a
+   * stored channel until the user deletes them, so they count here too.
+   */
+  private _channelSlotsInUse(tx: Prisma.TransactionClient, org: string) {
+    return tx.integration.count({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        refreshNeeded: false,
+      },
+    });
+  }
+
+  private async _effectiveChannelLimit(
+    tx: Prisma.TransactionClient,
+    org: string
+  ) {
+    const subscription = await tx.subscription.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+      },
+      select: {
+        subscriptionTier: true,
+        totalChannels: true,
+        extraStorageGb: true,
+        extraVideoExports: true,
+        extraChannels: true,
+        extraTeamMembers: true,
+        extraPosts: true,
+        extraBrandKits: true,
+        extraWebhooks: true,
+        extraCompetitors: true,
+        limitOverrides: true,
+        gracePeriodEnd: true,
+        cancelAt: true,
+        deletedAt: true,
+      },
+    });
+    return effectiveChannelLimit(subscription);
+  }
+
+  /**
+   * Fail (and roll back the write) only when this transaction pushed the org
+   * over its cap. A pre-existing over-cap state is left alone so a re-auth or
+   * page save of a channel that was already counted never fails needlessly.
+   */
+  private async _assertNoChannelOvershoot(
+    tx: Prisma.TransactionClient,
+    org: string,
+    occupiedBefore: number
+  ) {
+    const occupiedAfter = await this._channelSlotsInUse(tx, org);
+    if (occupiedAfter <= occupiedBefore) {
+      return;
+    }
+    const limit = await this._effectiveChannelLimit(tx, org);
+    if (occupiedAfter > limit) {
+      throw new QuotaExceededException('channel');
+    }
+  }
 
   getMentions(platform: string, q: string) {
     return this._mentions.model.mentions.findMany({
@@ -213,6 +278,17 @@ export class IntegrationRepository {
     // page replacement must not leave posts moved or the previous matching
     // channel renamed while the replacement stays uninstalled.
     return this._transaction.model.$transaction(async (tx) => {
+      // A page-selection save can revive a soft-deleted row (and clears
+      // `disabled`), which would add a live channel. Do it under the same
+      // channel lock as a fresh connect so a page save cannot race the cap.
+      const enforceCap = billingEnabled();
+      if (enforceCap) {
+        await acquireQuotaLock(tx, organizationId, 'channels');
+      }
+      const occupiedBefore = enforceCap
+        ? await this._channelSlotsInUse(tx, organizationId)
+        : 0;
+
       const existing = await tx.integration.findUnique({
         where: {
           organizationId_internalId: {
@@ -226,10 +302,14 @@ export class IntegrationRepository {
       // example after a failed token refresh), not a replacement. Touch no
       // posts and keep the channel live.
       if (existing && existing.id === id) {
-        return tx.integration.update({
+        const updated = await tx.integration.update({
           where: { id, organizationId },
           data,
         });
+        if (enforceCap) {
+          await this._assertNoChannelOvershoot(tx, organizationId, occupiedBefore);
+        }
+        return updated;
       }
 
       if (existing) {
@@ -279,13 +359,17 @@ export class IntegrationRepository {
         });
       }
 
-      return tx.integration.update({
+      const updated = await tx.integration.update({
         where: {
           id,
           organizationId,
         },
         data,
       });
+      if (enforceCap) {
+        await this._assertNoChannelOvershoot(tx, organizationId, occupiedBefore);
+      }
+      return updated;
     });
   }
 
@@ -346,7 +430,38 @@ export class IntegrationRepository {
       ? AuthService.fixedEncryption(refreshToken)
       : '';
 
-    const upsert = await this._integration.model.integration.upsert({
+    return this._transaction.model.$transaction(async (tx) => {
+      // Connecting a channel is an admission decision, not just an upsert: the
+      // `@CheckPolicies` guard counted channels before this request reached the
+      // repository, so a concurrent connect for the last free slot could both
+      // pass. Take the same per-org channel lock as `enableChannel`, then verify
+      // that this write did not push the org past its effective cap. Re-auth of
+      // an already-counted channel is excluded below, matching the gate's
+      // refresh exemption.
+      const enforceCap = billingEnabled();
+      if (enforceCap) {
+        await acquireQuotaLock(tx, org, 'channels');
+      }
+      const occupiedBefore = enforceCap
+        ? await this._channelSlotsInUse(tx, org)
+        : 0;
+      // Read the target row before the write. A reconnect of a live row —
+      // including one flagged `refreshNeeded` — is not a new channel and must
+      // keep working at the cap, exactly as the CHANNEL gate exempts refreshes.
+      // Only a fresh insert or a soft-deleted revival adds a slot.
+      const prior = enforceCap
+        ? await tx.integration.findUnique({
+            where: {
+              organizationId_internalId: {
+                organizationId: org,
+                internalId,
+              },
+            },
+            select: { deletedAt: true },
+          })
+        : null;
+
+      const upsert = await tx.integration.upsert({
       where: {
         organizationId_internalId: {
           internalId,
@@ -421,12 +536,19 @@ export class IntegrationRepository {
         // (no username) must leave the comment pause in place.
         ...(username ? { commentsRefreshNeeded: false } : {}),
       },
-    });
+      });
 
-    if (oneTimeToken) {
-      const rootId =
+      // Check right after the target row's upsert: the shared one-time-token
+      // propagation below can clear `refreshNeeded` on sibling rows during a
+      // background refresh, which is not a connect creating a new channel.
+      if (enforceCap && (!prior || prior.deletedAt)) {
+        await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
+      }
+
+      if (oneTimeToken) {
+        const rootId =
         (
-          await this._integration.model.integration.findFirst({
+          await tx.integration.findFirst({
             where: {
               organizationId: org,
               internalId: internalId,
@@ -434,7 +556,7 @@ export class IntegrationRepository {
           })
         )?.rootInternalId || internalId;
 
-      await this._integration.model.integration.updateMany({
+      await tx.integration.updateMany({
         where: {
           id: {
             not: upsert.id,
@@ -452,9 +574,9 @@ export class IntegrationRepository {
       });
     }
 
-    return upsert;
+      return upsert;
+    });
   }
-
   needsToBeRefreshed() {
     return this._integration.model.integration.findMany({
       where: {
@@ -767,6 +889,7 @@ export class IntegrationRepository {
       },
     });
   }
+
 
   createOrUpdatePlug(org: string, integrationId: string, body: PlugDto) {
     return this._plugs.model.plugs.upsert({
