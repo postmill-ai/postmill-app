@@ -35,6 +35,9 @@ function makeService(
 ) {
   const storageService = {
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(prefixes),
+    isOrgStoragePath: vi.fn(async (_orgId: string, filePath: string) =>
+      prefixes.some((prefix) => filePath.startsWith(prefix)),
+    ),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   };
