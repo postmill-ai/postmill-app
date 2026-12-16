@@ -381,7 +381,13 @@ export class MediaController {
     try {
       saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
     } catch (err) {
-      await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'save-failed');
+      const quotaRefusal =
+        err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+      await this._notifyGeneratedImageNotSaved(
+        org.id,
+        user?.id,
+        quotaRefusal ? 'storage-quota' : 'save-failed'
+      );
       throw err;
     }
     try {
@@ -401,7 +407,7 @@ export class MediaController {
   private async _notifyGeneratedImageNotSaved(
     orgId: string,
     userId: string | undefined,
-    reason: 'download-failed' | 'save-failed'
+    reason: 'storage-quota' | 'download-failed' | 'save-failed'
   ) {
     if (!userId) return;
     try {

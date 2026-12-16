@@ -130,10 +130,10 @@ background save fails — a failure before the paid provider call must not claim
 treats it as best-effort: the save error is rethrown regardless, so the notice never masks it.
 
 `notifyGeneratedImageNotSaved(orgId, userId, reason)` records an in-app-only notice addressed to the
-requester (`media` category, `/files` link, no email/push/comms) when the prompt image route has
-already billed the org but the provider result could not be downloaded (`download-failed`) or written
-to Files (`save-failed`). The controller's notice call is best-effort; it must never mask the original
-generation/save error.
+requester (`media` category, no email/push/comms) for a synchronous generation that was billed but
+could not be filed: `storage-quota` (hosted cap reached; links to `/billing`) or `download-failed` /
+`save-failed` (links to `/files`). The controller's notice call is best-effort; it must never mask the
+original generation/save error.
 
 Media-job ready/failure notices (`MediaJobLifecycleService._notify`) target only the initiating
 member via `targetUserIds: [job.userId]` — never the whole organization, since failure text names

@@ -17,7 +17,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   })),
 }));
 
-import { BadRequestException, HttpStatus } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { EXCEPTION_FILTERS_METADATA } from '@nestjs/common/constants';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
@@ -435,7 +435,7 @@ describe('MediaController — Designer AI-media routes', () => {
     });
 
     it('generate-image-with-prompt persists and returns { id, path, name }', async () => {
-      const { controller, aiMediaService } = build();
+      const { controller, aiMediaService, notificationService } = build();
 
       const res = await controller.generateImageFromText(org, user, 'a cat');
 
@@ -444,6 +444,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'data:image/png;base64,abc',
         'generated'
       );
+      expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
       expect(res).toEqual({
         id: 'file-1',
         path: 'http://localhost/uploads/file-1.png',
@@ -490,6 +491,62 @@ describe('MediaController — Designer AI-media routes', () => {
       ).rejects.toThrow('storage down');
 
       expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
+    });
+
+    it('leaves a requester-targeted notice when the paid image cannot be saved over quota', async () => {
+      const { controller, notificationService } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(
+          new HttpException('Hosted storage limit reached.', HttpStatus.PAYMENT_REQUIRED)
+        ),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('Hosted storage limit reached.');
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'storage-quota'
+      );
+    });
+
+    it('leaves the same notice when a save fails for a non-quota reason', async () => {
+      const { controller, notificationService } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(new Error('storage down')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('storage down');
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed'
+      );
+    });
+
+    it('still surfaces the save error when the loss notice itself fails', async () => {
+      const { controller } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(new Error('storage down')),
+      }, {}, {
+        notifyGeneratedImageNotSaved: vi.fn().mockRejectedValue(new Error('notifications down')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('storage down');
+    });
+
+    it('records no loss notice when generation is refused before it is billed', async () => {
+      const { controller, notificationService } = build();
+      vi.spyOn(controller as any, '_generateImageUrl').mockRejectedValue(
+        new Error('refused before billing')
+      );
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('refused before billing');
+      expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
     });
 
     it('rewrites a terse prompt but keeps the original request alongside', async () => {
