@@ -1,4 +1,6 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
@@ -342,6 +344,87 @@ export class SocialCommentsRepository {
       },
       select: { id: true, platformCommentId: true },
     });
+  }
+
+  // Resolve the posts a bot-wide comment queue refers to. The caller drains one
+  // bot shared by every channel/org that uses it, so targets are matched by the
+  // chat the update came from plus the replied-to message id. Message ids are
+  // per chat (`postPlatformId` alone would collide across chats and across
+  // providers), and a shared bot can carry another organization's replies, so
+  // this is deliberately not scoped to one org: each comment is written with
+  // its target post's own `organizationId`.
+  //
+  // `Integration.token` is stored v2:-encrypted with a random IV, so it cannot
+  // be compared in SQL. Query by provider and release id, then decrypt each
+  // candidate and keep the ones whose token is one of the drained chats.
+  async getPostsByCommentQueueTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    releaseIds: string[]
+  ) {
+    if (!chatIds.length || !releaseIds.length) {
+      return [];
+    }
+    const chats = new Set(chatIds);
+    const wantedReleaseIds = new Set(releaseIds);
+    // Telegram albums store a comma-separated compound release id ('42,43').
+    // Match each incoming message id at a token boundary, then verify with the
+    // same split used elsewhere (the SQL LIKE patterns are a superset filter).
+    const releaseIdMatches = releaseIds.flatMap((id) => [
+      { releaseId: { startsWith: `${id},` } },
+      { releaseId: { startsWith: `${id}, ` } },
+      { releaseId: { endsWith: `,${id}` } },
+      { releaseId: { endsWith: `, ${id}` } },
+      { releaseId: { contains: `,${id},` } },
+      { releaseId: { contains: `,${id}, ` } },
+      { releaseId: { contains: `, ${id},` } },
+      { releaseId: { contains: `, ${id}, ` } },
+    ]);
+    const candidates = await this._post.model.post.findMany({
+      where: {
+        deletedAt: null,
+        integration: {
+          is: {
+            providerIdentifier,
+            deletedAt: null,
+          },
+        },
+        OR: [
+          { releaseId: { in: releaseIds } },
+          ...releaseIdMatches,
+        ],
+      },
+      select: {
+        id: true,
+        releaseId: true,
+        integrationId: true,
+        organizationId: true,
+        integration: { select: { token: true } },
+      },
+    });
+
+    const targets: typeof candidates = [];
+    for (const candidate of candidates) {
+      if (
+        !candidate.releaseId ||
+        !splitReleaseIds(candidate.releaseId).some((id) => wantedReleaseIds.has(id))
+      ) {
+        continue;
+      }
+      if (!candidate.integration?.token) continue;
+      try {
+        const { token } = decryptIntegrationTokens({
+          token: candidate.integration.token,
+        });
+        if (!token || !chats.has(token)) continue;
+        targets.push({ ...candidate, integration: { token } });
+      } catch {
+        // A row that cannot be decrypted is not a usable target; skip it rather
+        // than failing the whole drain.
+        continue;
+      }
+    }
+    return targets;
   }
 
   /**

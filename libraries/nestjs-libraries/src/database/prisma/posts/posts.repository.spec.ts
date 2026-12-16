@@ -1312,6 +1312,8 @@ describe('group date changes', () => {
         state: true,
         publishDate: true,
         integrationId: true,
+        // KAN-472: changeGroupDate refuses imported roots, so it needs this.
+        creationMethod: true,
         integration: {
           select: { providerIdentifier: true, providerVersion: true },
         },

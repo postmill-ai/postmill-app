@@ -123,6 +123,9 @@ Friendica, Misskey, Sharkey, Bluesky, Telegram, Dev.to, Hashnode, WordPress.
 Dev.to comments are synced and shown read-only: **Reply** and **Like** are hidden because Forem's
 public API has no endpoint for creating comments or reacting to them.
 
+Telegram channels that use a linked discussion group receive comments only when the Postmill bot is
+an admin of that discussion group — comments are posted there, not in the channel itself.
+
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
 Matrix, Odysee, Medium, Discourse, TikTok.
