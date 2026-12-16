@@ -3370,3 +3370,101 @@ describe('FileService — failed design export cleanup', () => {
     expect(model.file.delete).toHaveBeenCalled();
   });
 });
+
+describe('FileService — save-media path probe error mapping', () => {
+  const orgPrefix = 'https://cdn.example.com/org-1/';
+  const filePath = `${orgPrefix}export.png`;
+  const bytes = Buffer.from('image-bytes');
+
+  function makeStorage(overrides: Record<string, unknown> = {}) {
+    const adapter = { readFile: vi.fn().mockResolvedValue(bytes) };
+    return {
+      adapter,
+      storage: {
+        getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([orgPrefix]),
+        resolveAdapterForPathWithConfigId: vi
+          .fn()
+          .mockImplementation(async (path: string) =>
+            path.startsWith(orgPrefix) ? { adapter, configId: null } : null,
+          ),
+        resolveAdapterForFolderWithConfigId: vi
+          .fn()
+          .mockResolvedValue({ adapter, configId: null }),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+        assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+        ...overrides,
+      },
+    };
+  }
+
+  it('lets the hosted-quota 402 through instead of reporting a missing object', async () => {
+    const quota = new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+    const { adapter, storage } = makeStorage({
+      assertWithinQuota: vi.fn().mockRejectedValue(quota),
+    });
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath),
+    ).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+    expect(adapter.readFile).toHaveBeenCalledWith(filePath);
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      bytes.length,
+      null,
+    );
+  });
+
+  it('reports an unreadable object as 404 without charging quota', async () => {
+    const { adapter, storage } = makeStorage();
+    adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storage.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('returns the buffer and byte size when the object is within quota', async () => {
+    const { storage } = makeStorage();
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).resolves.toEqual({
+      buffer: bytes,
+      fileSize: bytes.length,
+      configId: null,
+      path: filePath,
+    });
+    expect(storage.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
+      'folder-1',
+      'org-1',
+      { forWrite: true },
+    );
+  });
+
+  it('rejects a path outside the org prefixes before touching storage', async () => {
+    const { storage } = makeStorage();
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://elsewhere.example.com/org-1/x.png'),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Invalid storage path',
+    });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+});
