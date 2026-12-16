@@ -62,6 +62,10 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+function encodedPayload(fields: Record<string, unknown>) {
+  return Buffer.from(JSON.stringify(fields)).toString('base64');
+}
+
 describe('walletAuthModule', () => {
   it('exposes the auth manifest shape', () => {
     expect(walletAuthModule.manifest).toMatchObject({
@@ -119,6 +123,58 @@ describe('walletAuthModule', () => {
     await adapter.generateLink({ publicKey });
 
     expect(await adapter.getToken(signedPayload('deadbeef'))).toBe('');
+  });
+
+  describe('getUser fail-closed (KAN-1332)', () => {
+    it('fails closed for a missing provider token without touching Redis', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+
+      await expect(adapter.getUser('')).resolves.toBe(false);
+      expect(redis.setCalls).toEqual([]);
+      expect(redis.values.size).toBe(0);
+    });
+
+    it('fails closed for a payload without a signature', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      const challenge = await adapter.generateLink({ publicKey });
+
+      await expect(
+        adapter.getUser(encodedPayload({ publicKey, challenge, signature: '' }))
+      ).resolves.toBe(false);
+    });
+
+    it('fails closed when the signature does not verify', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      const challenge = await adapter.generateLink({ publicKey });
+      const attacker = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        attacker.secretKey
+      );
+
+      await expect(
+        adapter.getUser(
+          encodedPayload({
+            publicKey,
+            challenge,
+            signature: Buffer.from(signature).toString('hex'),
+          })
+        )
+      ).resolves.toBe(false);
+    });
+
+    it('fails closed when the stored challenge does not match', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      await adapter.generateLink({ publicKey });
+
+      await expect(adapter.getUser(signedPayload('deadbeef'))).resolves.toBe(
+        false
+      );
+    });
   });
 
   it('consumeToken makes the signed payload single-use', async () => {

@@ -45,6 +45,10 @@ export interface AuthCapability {
 
 Every auth module is registered in the kernel regardless of its credentials, so kernel resolution alone is **not** authorization to authenticate. `AuthService.loginOrRegisterProvider` and `AuthService.checkExists` call `AuthProviderManager.isConfigured(provider)` first and refuse an unknown/unconfigured provider with a `400` before resolving the adapter or touching the user table. `isConfigured` is true for `LOCAL`, for a provider whose env credential gate is satisfied, or for a provider with an enabled `AuthProviderConfig` row — the same set `getProviders()` advertises, because both read `_envProviders()`. A new provider's env gate therefore must be added there; otherwise the login page never offers it **and** its `/auth/register` and `/auth/oauth/:provider/exists` paths are refused.
 
+### Admission: configured providers only
+
+Every auth module is registered in the kernel regardless of its credentials, so kernel resolution alone is **not** authorization to authenticate. `AuthService.loginOrRegisterProvider` and `AuthService.checkExists` call `AuthProviderManager.isConfigured(provider)` first and refuse an unknown/unconfigured provider with a `400` before resolving the adapter or touching the user table. `isConfigured` is true for `LOCAL`, for a provider whose env credential gate is satisfied, or for a provider with an enabled `AuthProviderConfig` row — the same set `getProviders()` advertises, because both read `_envProviders()`. A new provider's env gate therefore must be added there; otherwise the login page never offers it **and** its `/auth/register` and `/auth/oauth/:provider/exists` paths are refused.
+
 ### Missing-email providers (`emailRequired`)
 
 Most adapters must return an email (X/Facebook mint a synthetic `*.login.postmill.local`
@@ -77,6 +81,8 @@ Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `librar
 The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`ProviderRuntimeContext` in `libraries/providers/kernel/src/module.ts`) — cast it locally.
 
 `AuthProviderManager.getProviders()` (in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`) also **advertises** providers on the login page: it lists every provider whose full env credential set passes a hardcoded env-presence check, then overlays enabled `AuthProviderConfig` rows (DB wins per provider key; env-only providers stay listed). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment; do not copy that pattern.
+
+Farcaster login is the one provider whose two env halves are read by different apps: `NEYNAR_CLIENT_ID` by the frontend Neynar widget and `NEYNAR_SECRET_KEY` by the backend signer lookup. Its gate requires both; the client id alone is the channel-posting credential and cannot verify a login.
 
 ## Dual-use platform channel apps: FACEBOOK / X / LINKEDIN
 
