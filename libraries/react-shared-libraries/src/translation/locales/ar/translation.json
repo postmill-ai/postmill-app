@@ -4959,6 +4959,8 @@
   "failed_to_load_templates": "فشل تحميل القوالب",
   "upload_in_progress": "الرفع قيد التقدم، يرجى الانتظار ثم المحاولة مرة أخرى.",
   "media_upload_not_available": "لا يمكن إضافة الوسائط إلى هذا الحقل. أضفها إلى منشورك بدلاً من ذلك.",
+  "media_saved_after_leaving_composer": "اكتمل رفع {{count}} ملف (ملفات) إلى الملفات بعد مغادرة المحرر. افتح الملفات للعثور عليها.",
+  "open_files": "فتح الملفات",
   "invalid_value": "قيمة غير صالحة",
   "failed_to_update_plug": "فشل تحديث المكون",
   "plug_updated": "تم تحديث المكون",

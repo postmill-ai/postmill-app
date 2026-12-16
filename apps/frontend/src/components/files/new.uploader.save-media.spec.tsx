@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -146,18 +146,27 @@ const completeBatch = (names: string[]) => ({
 
 const renderUploader = () => {
   const onUploadSuccess = vi.fn();
+  const onLateSavedMedia = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
-  renderHook(() =>
+  const view = renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
+      onLateSavedMedia,
       onFileUploadSuccess,
       onStart: vi.fn(),
       onEnd,
       allowedFileTypes: 'image/*',
     })
   );
-  return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
+  return {
+    uppy: h.instances[0],
+    unmount: view.unmount,
+    onUploadSuccess,
+    onLateSavedMedia,
+    onFileUploadSuccess,
+    onEnd,
+  };
 };
 
 const addFiles = (uppy: any, names: string[]) => {
@@ -408,5 +417,91 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       'warning'
     );
     expect(h.locked).toBe(false);
+  });
+
+  it('reports persisted rows through onLateSavedMedia when the host unmounts during save-media', async () => {
+    let resolveSave!: (value: any) => void;
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return new Promise((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const {
+      uppy,
+      unmount,
+      onUploadSuccess,
+      onLateSavedMedia,
+      onFileUploadSuccess,
+    } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['late.png']);
+    let pending!: Promise<any>;
+    act(() => {
+      pending = uppy.emit('complete', completeBatch(['late.png']));
+    });
+    await waitFor(() => expect(resolveSave).toBeTypeOf('function'));
+
+    // The editor closes while POST /files/save-media is still in flight. The
+    // server-created row must not vanish; the host learns it was saved.
+    unmount();
+    await act(async () => {
+      resolveSave(
+        response({ ok: true, status: 200, body: savedMedia('late.png') })
+      );
+      await pending;
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'media-late.png',
+        name: 'late.png',
+        path: '/uploads/late.png',
+      }),
+    ]);
+  });
+
+  it('reports persisted rows through onLateSavedMedia when a local completion arrives after unmount', async () => {
+    h.transloadit = [];
+    const {
+      uppy,
+      unmount,
+      onUploadSuccess,
+      onLateSavedMedia,
+      onFileUploadSuccess,
+    } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['local-late.png']);
+    unmount();
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [
+          {
+            id: 'file-local-late.png',
+            meta: { addedOrder: '0' },
+            response: { body: savedMedia('local-late.png') },
+          },
+        ],
+        failed: [],
+      });
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'media-local-late.png',
+        name: 'local-late.png',
+        path: '/uploads/local-late.png',
+      }),
+    ]);
   });
 });

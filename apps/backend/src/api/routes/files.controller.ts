@@ -16,7 +16,8 @@ import {
 } from '@nestjs/common';
 import { UploadValidationError } from '@postmill-ai/provider-kernel';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Organization, User } from '@prisma/client';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
@@ -44,6 +45,7 @@ import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.s
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
 import { SaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.dto';
+import { SavedMediaNoticeDto } from '@postmill-ai/nestjs-libraries/dtos/file/saved.media.notice.dto';
 import { UploadServerBodyDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.server.dto';
 import { UploadSimpleBodyDto } from '@postmill-ai/nestjs-libraries/dtos/file/upload.simple.dto';
 import { SearchFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/search.files.query.dto';
@@ -291,6 +293,22 @@ export class FilesController {
       }
       throw err;
     }
+  }
+
+  /**
+   * A composer upload that completed after its editor was left is already a
+   * File row (and quota). Record a persistent in-app notice for the uploader so
+   * the media is discoverable later instead of only in the passive Files list.
+   */
+  @Post('/saved-notice')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  savedMediaNotice(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: SavedMediaNoticeDto
+  ) {
+    return this._fileService.notifySavedMedia(org.id, user.id, body.fileIds);
   }
 
   @Delete('/:id')

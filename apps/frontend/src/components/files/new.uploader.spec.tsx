@@ -481,6 +481,32 @@ describe('useUppyUploader', () => {
     expect(onUploadSuccess).not.toHaveBeenCalled();
   });
 
+  it('reports a local completion that lands after unmount when the host handles late saves', async () => {
+    const onLateSavedMedia = vi.fn();
+    const { uppy, unmount, onUploadSuccess, onFileUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      onLateSavedMedia,
+    });
+    uppy.addFile(makeFile('late-saved.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+    expect(FakeXMLHttpRequest.requests[0].aborted).toBe(false);
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(
+        savedFile('saved-late-host', 'late-saved.png')
+      );
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(onLateSavedMedia).toHaveBeenCalledWith([
+        savedFile('saved-late-host', 'late-saved.png'),
+      ])
+    );
+  });
+
   it('delivers a completion while the editor is still mounted', async () => {
     const { uppy, onUploadSuccess } = setup({ validateBeforeAdd: true });
     uppy.addFile(makeFile('mounted.png', 'image/png'));

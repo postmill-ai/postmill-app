@@ -4932,6 +4932,8 @@
   "failed_to_load_templates": "Échec du chargement des modèles",
   "upload_in_progress": "Téléchargement en cours, veuillez patienter puis réessayer.",
   "media_upload_not_available": "Impossible d'ajouter des médias à ce champ. Ajoutez-les à votre publication à la place.",
+  "media_saved_after_leaving_composer": "{{count}} fichier(s) ont fini d’être téléversés dans Fichiers après que vous avez quitté le composeur. Ouvrez Fichiers pour les retrouver.",
+  "open_files": "Ouvrir Fichiers",
   "invalid_value": "Valeur invalide",
   "failed_to_update_plug": "Échec de la mise à jour du plug",
   "plug_updated": "Plug mis à jour",

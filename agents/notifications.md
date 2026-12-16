@@ -92,7 +92,10 @@ durable result.
 (no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
 the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
-backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
+backs the Designer's late-completion notice. The composer's late saved-media notice
+(`POST /files/saved-notice` → `FileService.notifySavedMedia`) uses the same uploader-addressed,
+in-app-only `inAppTargetUserId` pattern for File rows that finish saving after the editor is gone.
+A targeted row is returned by the list/unread queries
 only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
 media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
 calling it, including when the ordinary failure notification is suppressed with `notify: false`.

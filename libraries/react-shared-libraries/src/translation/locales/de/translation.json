@@ -4927,6 +4927,8 @@
   "failed_to_load_templates": "Vorlagen konnten nicht geladen werden",
   "upload_in_progress": "Upload läuft gerade. Bitte warten und erneut versuchen.",
   "media_upload_not_available": "Medien können diesem Feld nicht hinzugefügt werden. Füge sie stattdessen deinem Beitrag hinzu.",
+  "media_saved_after_leaving_composer": "{{count}} Datei(en) wurden in Dateien hochgeladen, nachdem du den Composer verlassen hast. Öffne Dateien, um sie zu finden.",
+  "open_files": "Dateien öffnen",
   "invalid_value": "Ungültiger Wert",
   "failed_to_update_plug": "Plug konnte nicht aktualisiert werden",
   "plug_updated": "Plug aktualisiert",

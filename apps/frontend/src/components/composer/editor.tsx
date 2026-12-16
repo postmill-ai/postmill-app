@@ -738,6 +738,7 @@ export const Editor: FC<{
   }, [emojiPickerOpen]);
   const t = useT();
   const toaster = useToaster();
+  const fetch = useFetch();
   const [editorInstance, setEditorInstance] = useState<any>(null);
   const editorRef = useCallback(
     (instance: { editor: any } | null) => {
@@ -760,6 +761,41 @@ export const Editor: FC<{
     );
   }, [toaster, t]);
 
+  // The upload can finish after its editor is gone (the composer was left or
+  // the owning post was removed). The File rows already exist and consumed
+  // quota, so surface them immediately and record a persistent in-app notice
+  // instead of leaving the save discoverable only in Files.
+  const notifyLateUpload = useCallback(
+    async (saved: any[]) => {
+      const files = saved.filter((file) => file?.id);
+      if (!files.length) return;
+
+      toaster.show(
+        t(
+          'media_saved_after_leaving_composer',
+          '{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.',
+          { count: files.length }
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+
+      // The toast is immediate; the notification row keeps the completed upload
+      // discoverable after it fades (or after a reload) in the header bell.
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: files.map((file) => file.id) }),
+        });
+      } catch {
+        // Best-effort: the upload already succeeded and the toast still points
+        // at Files, so a failed notice must not surface an upload error.
+      }
+    },
+    [t, toaster, fetch]
+  );
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
@@ -767,22 +803,30 @@ export const Editor: FC<{
         uppy.clear();
         return;
       }
+      const files = Array.isArray(result) ? result : [];
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
-      const attached = appendImages?.(result) !== false;
+      const attached = appendImages?.(files) !== false;
       if (!attached) {
-        toaster.show(
-          t(
-            'upload_target_removed',
-            'The post this upload belonged to was removed, so the attachment was not added to another post.'
-          ),
-          'warning'
-        );
+        if (files.some((file) => file?.id)) {
+          void notifyLateUpload(files);
+        } else {
+          toaster.show(
+            t(
+              'upload_target_removed',
+              'The post this upload belonged to was removed, so the attachment was not added to another post.'
+            ),
+            'warning'
+          );
+        }
       }
       // The uploader removes only the completed batch's successful files.
       // Clearing the whole queue here would delete a second batch that is
       // still queued or uploading.
+    },
+    onLateSavedMedia: (saved: any[]) => {
+      void notifyLateUpload(saved);
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},
