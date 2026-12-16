@@ -68,7 +68,26 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
     if (current && 'children' in current && pageCount(current) > count) onContentAdded?.();
   };
 
+  const movePage = (i: number, delta: -1 | 1) => {
+    const target = i + delta;
+    if (target < 0 || target >= count) return;
+    store.getState().reorderPage(i, target);
+  };
+
   const actionsFor = (i: number): ContextMenuItem[] => [
+    ...(count > 1 ? [
+      {
+        label: t('designer_move_page_earlier', 'Move earlier'),
+        onClick: () => movePage(i, -1),
+        disabled: output.frozen === true || i === 0,
+      },
+      {
+        label: t('designer_move_page_later', 'Move later'),
+        onClick: () => movePage(i, 1),
+        disabled: output.frozen === true || i === count - 1,
+      },
+      { divider: true } as const,
+    ] : []),
     {
       label: t('designer_duplicate_page', 'Duplicate page'),
       onClick: () => duplicatePage(i),

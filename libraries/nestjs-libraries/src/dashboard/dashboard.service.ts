@@ -169,11 +169,18 @@ export class DashboardService {
     return `dashboard:summary:${orgId}:${userId}`;
   }
 
-  private _attentionCacheKey(orgId: string, userId: string, permittedKinds: AttentionKind[]) {
+  private _attentionCacheKey(
+    orgId: string,
+    userId: string,
+    permittedKinds: AttentionKind[],
+    timezone?: string,
+  ) {
     const permissionHash = createHash('sha256')
       .update(JSON.stringify([...permittedKinds].sort()))
       .digest('hex');
-    return `dashboard:attention:${orgId}:${userId}:${permissionHash}`;
+    // "today" in schedule-gaps depends on the zone, so a payload computed for
+    // one zone must not be served to a viewer in another.
+    return `dashboard:attention:${orgId}:${userId}:${permissionHash}:${timezone || 'UTC'}`;
   }
 
   async getSummary(
@@ -459,7 +466,12 @@ export class DashboardService {
     planUsage?: PlanUsageSnapshot,
     timezone?: string,
   ): Promise<DashboardAttentionResponse> {
-    const cacheKey = this._attentionCacheKey(orgId, userId, permittedKinds);
+    const cacheKey = this._attentionCacheKey(
+      orgId,
+      userId,
+      permittedKinds,
+      timezone,
+    );
 
     try {
       const cached = await this._redisService.get(cacheKey);

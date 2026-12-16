@@ -10,8 +10,11 @@ import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/p
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
+import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
 // explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
@@ -115,6 +118,35 @@ export class StorageService {
     return config as StorageConfigRow;
   }
 
+  /**
+   * Apply the deployment's outbound SSRF policy to tenant-controlled storage
+   * endpoints before they are persisted. The S3 SDK does not go through
+   * `safeFetch`, so without this a storage admin could point the backend at
+   * loopback, link-local, or private services. Connect-time DNS pinning lives
+   * in the provider kernel (`ssrfSafeS3RequestOptions`); this save-time gate
+   * fails the request before any SDK request is made.
+   */
+  async #assertSafeStorageUrls(
+    type: StorageProviderType,
+    endpoint: string | null | undefined,
+    publicUrl: string | null | undefined
+  ) {
+    if (type === StorageProviderType.LOCAL) return;
+
+    const urls: Array<[string, string | null | undefined]> = [
+      ['Endpoint', endpoint],
+      ['Public URL', publicUrl],
+    ];
+    for (const [label, value] of urls) {
+      if (value === null || value === undefined || !value.trim()) continue;
+      if (!(await isSafePublicHttpsUrl(value.trim()))) {
+        throw new BadRequestException(
+          `${label} must be a public HTTPS URL that does not resolve to a private, loopback, or link-local address`
+        );
+      }
+    }
+  }
+
   #decryptCredentials(config: Pick<StorageConfigRow, 'credentials'>) {
     return config.credentials
       ? (JSON.parse(this._encryptionService.decrypt(config.credentials)) as Record<string, string>)
@@ -126,7 +158,7 @@ export class StorageService {
     overrides?: StorageConnectionOverrides
   ): IStorageAdapter {
     return this._resolution.resolveStorage(
-      this.#storageTypeToKernelId(config.type),
+      storageProviderTypeToKernelId(config.type),
       {
         version: config.version ?? 'v1',
         // The edit form never receives stored secrets, so it only posts the
@@ -178,12 +210,6 @@ export class StorageService {
     );
   }
 
-  #storageTypeToKernelId(type: StorageProviderType): string {
-    // Preserve underscores so the kernel providerId matches the manifest
-    // (e.g. `cloudflare_r2`, `backblaze_b2`, `s3_compatible`).
-    return type.toLowerCase();
-  }
-
   async getProviderConfigs(orgId: string) {
     const configs = await this._storageRepository.findByOrg(orgId);
     const results = configs.map((c) => this.#sanitize(c));
@@ -227,6 +253,12 @@ export class StorageService {
     },
     userId?: string
   ) {
+    await this.#assertSafeStorageUrls(
+      data.type,
+      data.endpoint,
+      data.publicUrl
+    );
+
     const encrypted = data.credentials
       ? this._encryptionService.encrypt(JSON.stringify(data.credentials))
       : undefined;
@@ -247,7 +279,7 @@ export class StorageService {
     // version resolves to latest-active.
     const version = this._resolution.resolveWriteVersion(
       'storage',
-      this.#storageTypeToKernelId(data.type),
+      storageProviderTypeToKernelId(data.type),
       data.version
     );
 
@@ -354,7 +386,7 @@ export class StorageService {
     stored: Record<string, string>,
     submitted: Record<string, string>
   ) {
-    const kernelId = this.#storageTypeToKernelId(type);
+    const kernelId = storageProviderTypeToKernelId(type);
     const manifest = this._resolution
       .listManifests('storage')
       .find((m) => m.providerId === kernelId);
@@ -440,6 +472,12 @@ export class StorageService {
       };
     }
 
+    await this.#assertSafeStorageUrls(
+      config.type,
+      data.endpoint !== undefined ? data.endpoint : config.endpoint,
+      data.publicUrl !== undefined ? data.publicUrl : config.publicUrl
+    );
+
     const updateData: any = {};
     if (data.name !== undefined) updateData.name = data.name;
     if (mergedCredentials) {
@@ -484,7 +522,7 @@ export class StorageService {
       // that would newly pin a deprecated/retired/preview version is rejected).
       updateData.version = this._resolution.resolveWriteVersion(
         'storage',
-        this.#storageTypeToKernelId(config.type),
+        storageProviderTypeToKernelId(config.type),
         data.version,
         config.version ? { currentVersion: config.version } : undefined
       );
@@ -675,8 +713,17 @@ export class StorageService {
       return null;
     }
 
-    const subscription =
+    const rawSubscription =
       await this._subscriptionRepository.getSubscriptionByOrganizationId(orgId);
+    // Entitlement liveness: a lapsed dunning grace window, a soft-deleted row,
+    // or a scheduled end more than a day past `cancelAt` no longer entitles
+    // the org. Mirror the billing gates' live-subscription rule so the
+    // generation pre-flight refuses at the same boundary as the STORAGE
+    // policy: fall back to the STARTER base and drop the paid tier's add-ons,
+    // overrides, and BYO-storage entitlement.
+    const subscription = isSubscriptionLive(rawSubscription)
+      ? rawSubscription
+      : null;
     const tier = subscription?.subscriptionTier || 'STARTER';
     const plan = pricing[tier] ?? pricing['STARTER'];
 
@@ -706,6 +753,15 @@ export class StorageService {
       'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
       402
     );
+  }
+
+  // Pre-flight admission for generation entry points that persist an artifact
+  // whose final size is not known yet (media generation). The STORAGE billing
+  // policy grants while `used < cap` — i.e. a full org is refused — so check
+  // against the one-byte minimum a generated artifact can occupy. The exact
+  // artifact size is still enforced by assertWithinQuota at save time.
+  async assertStorageHeadroom(orgId: string) {
+    return this.assertWithinQuota(orgId, 1);
   }
 
   // Enforce per-org local storage quota before a local write (#57).
@@ -748,6 +804,34 @@ export class StorageService {
       }
       return write(tx);
     });
+  }
+
+  /**
+   * Non-throwing sibling of `assertWithinQuota` for callers deciding whether
+   * billable work is worth starting: a generated image whose import can only
+   * be refused wastes the provider spend.
+   *
+   * Probes with one byte, not zero: `used + 0 > cap` is false at the exact
+   * cap, so a zero-size probe would admit a generation whose artifact can
+   * never be kept. Save-time enforcement still checks the real artifact size.
+   * Self-host and BYO-entitled mounts have no hosted meter and always report
+   * headroom. An unexpected meter failure fails open — quota enforcement is
+   * still authoritative at save time, and a pre-flight must not become a new
+   * availability dependency.
+   */
+  async hasHostedStorageHeadroom(orgId: string): Promise<boolean> {
+    try {
+      await this.assertWithinQuota(orgId, 1);
+      return true;
+    } catch (err) {
+      if (err instanceof HttpException && err.getStatus() === 402) {
+        return false;
+      }
+      this._logger.warn(
+        `Storage headroom check failed for org ${orgId}; continuing without a pre-flight refusal (${err instanceof Error ? err.message : String(err)}).`
+      );
+      return true;
+    }
   }
 
   // Platform-hosted storage has no config id and keeps the hosted quota in both
@@ -851,6 +935,7 @@ export class StorageService {
 
     for (const media of page) {
       lastId = media.id;
+      let newPath: string | undefined;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
 
@@ -865,7 +950,7 @@ export class StorageService {
           target.id
         );
 
-        const newPath = await targetAdapter.writeBuffer(buffer, media.type);
+        newPath = await targetAdapter.writeBuffer(buffer, media.type);
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);
@@ -879,12 +964,33 @@ export class StorageService {
           newPath,
           targetFolderId
         );
-        await sourceAdapter.removeFile(media.path);
-        migrated++;
       } catch (err: any) {
+        // Any target object written before the row was repointed is untracked;
+        // remove it so retries don't accumulate duplicate copies.
+        if (newPath) {
+          try {
+            await targetAdapter.removeFile(newPath);
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Storage migration: could not remove untracked target object ${newPath} for media ${media.id}: ${(cleanupErr as Error).message}`
+            );
+          }
+        }
         failed++;
         errors.push(`${media.name || media.id}: ${err.message}`);
+        continue;
       }
+
+      // The row now points at newPath. A source-delete failure is post-commit
+      // and warn-only: the move itself already succeeded.
+      try {
+        await sourceAdapter.removeFile(media.path);
+      } catch (err) {
+        this._logger.warn(
+          `Storage migration: repointed media ${media.id} but could not remove source object ${media.path}: ${(err as Error).message}`
+        );
+      }
+      migrated++;
     }
 
     const done = page.length < limit;
@@ -918,6 +1024,13 @@ export class StorageService {
 
   async mount(id: string, orgId: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
+
+    // LOCAL is the platform base, not a BYO provider: it is never mounted.
+    // Refusing here mirrors unmount() and keeps a LOCAL-bound mount root from
+    // being created (KAN-1442).
+    if (config.type === StorageProviderType.LOCAL) {
+      throw new BadRequestException('Cannot mount the local storage provider.');
+    }
 
     await this._storageRepository.update(orgId, id, { mounted: true });
 
@@ -1112,19 +1225,33 @@ export class StorageService {
           prefix: config.publicUrl.replace(/\/$/, '') + '/',
           configId: config.id,
         });
-      } else if (
-        config.bucket &&
-        config.region &&
-        (config.type === StorageProviderType.S3 ||
-          config.type === StorageProviderType.S3_COMPATIBLE)
+        continue;
+      }
+      if (
+        config.type === StorageProviderType.LOCAL ||
+        // R2/MediaLocker have no derivable public base: without a Public URL
+        // their getFileUrl returns a relative path (R2) or an async presigned
+        // GET (MediaLocker). Legacy rows may still lack one, so never invoke
+        // it here — their persisted prefixes remain publicUrl-only.
+        config.type === StorageProviderType.CLOUDFLARE_R2 ||
+        config.type === StorageProviderType.MEDIALOCKER
       ) {
-        // Default S3 virtual-hosted URL when no custom publicUrl/CDN is set.
-        // Only do this for true S3-compatible provider types; R2/Wasabi/B2/etc.
-        // have their own endpoint shapes and should rely on publicUrl.
-        targets.push({
-          prefix: `https://${config.bucket}.s3.${config.region}.amazonaws.com/`,
-          configId: config.id,
-        });
+        continue;
+      }
+      // No Public URL/CDN configured: ask the resolved adapter for the base it
+      // actually persists. This keeps the accepted prefix in lockstep with
+      // getFileUrl (custom endpoints use path-style `<endpoint>/<bucket>`, only
+      // native AWS falls back to the virtual-hosted amazonaws.com URL).
+      try {
+        const prefix = this.#buildAdapter(config).getFileUrl('');
+        if (/^https?:\/\//i.test(prefix)) {
+          targets.push({
+            prefix: prefix.endsWith('/') ? prefix : `${prefix}/`,
+            configId: config.id,
+          });
+        }
+      } catch {
+        // A config that cannot derive a public reference never persists one.
       }
     }
 
