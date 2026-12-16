@@ -6,13 +6,17 @@ describe('OrgPortabilityRepository export recovery (integration)', () => {
   it('re-dispatches only stale processing exports and lets a retry reclaim them', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new OrgPortabilityRepository(prisma as any);
+    let userId: string | undefined;
+    let organizationId: string | undefined;
     try {
       const user = await prisma.user.create({
         data: { email: 'export-recovery@example.test', providerName: 'LOCAL' },
       });
+      userId = user.id;
       const organization = await prisma.organization.create({
         data: { name: 'Export recovery organization' },
       });
+      organizationId = organization.id;
       const createJob = (status: string) => prisma.orgPortabilityJob.create({
         data: {
           organizationId: organization.id,
@@ -39,6 +43,17 @@ describe('OrgPortabilityRepository export recovery (integration)', () => {
       const reclaimed = await prisma.orgPortabilityJob.findUnique({ where: { id: stale.id } });
       expect(reclaimed).toMatchObject({ status: 'processing', error: null });
     } finally {
+      if (organizationId) {
+        await prisma.orgPortabilityJob
+          .deleteMany({ where: { organizationId } })
+          .catch(() => undefined);
+        await prisma.organization
+          .delete({ where: { id: organizationId } })
+          .catch(() => undefined);
+      }
+      if (userId) {
+        await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
+      }
       await prisma.$disconnect();
     }
   });
