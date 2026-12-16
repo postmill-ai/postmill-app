@@ -1075,6 +1075,24 @@ describe('DesignBulkCreateService processing', () => {
     );
   });
 
+  it('falls back to the Designer view when the payload has no batch id', async () => {
+    const { service, notificationService } = makeService();
+    seedPayload();
+    const payload = JSON.parse(redis.get('design-bulk:payload:job-1')!);
+    delete payload.batchId;
+    redis.set('design-bulk:payload:job-1', JSON.stringify(payload));
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create finished',
+        link: '/media/designer',
+        metadata: expect.objectContaining({ batchId: undefined }),
+      })
+    );
+  });
+
   it('notifies the initiator when the batch fails', async () => {
     const { service, designService, notificationService } = makeService();
     designService.createDesign.mockRejectedValue(new Error('Invalid row'));
