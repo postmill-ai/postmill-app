@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -28,17 +28,46 @@ class ToasterEmitter extends EventTarget {
 }
 
 const toaster = new ToasterEmitter();
+const subscribeToClient = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
+
+const PersistentDismiss = ({ onDismiss }: { onDismiss: () => void }) => {
+  const t = useT();
+  return (
+    <button
+      type="button"
+      aria-label={t('dismiss', 'Dismiss')}
+      onClick={onDismiss}
+      className="shrink-0 rounded-[6px] p-[4px] text-textColor/70 transition-colors hover:bg-boxHover hover:text-textColor"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="16"
+        height="16"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M4 4l8 8M12 4l-8 8"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    </button>
+  );
+};
 
 const ToastCard = ({
   message,
   persistent,
   onDismiss,
-  dismissLabel,
 }: {
   message: ToastMessage;
   persistent: boolean;
   onDismiss: () => void;
-  dismissLabel: string;
 }) => {
   const type = message.type || 'success';
   // A persistent and a transient card can be mounted together, so the glow
@@ -48,11 +77,6 @@ const ToastCard = ({
     : 'filter0_f_376_2968';
   return (
     <div
-      // A persistent notice outlives the surface that created it, so announce
-      // it assertively; the transient copy stays polite.
-      role={persistent ? 'alert' : 'status'}
-      aria-live={persistent ? 'assertive' : 'polite'}
-      aria-atomic="true"
       className={clsx(
         'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] relative text-textColor h-[56px] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
         type === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : type === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
@@ -95,30 +119,7 @@ const ToastCard = ({
           {message.hrefLabel || message.href}
         </a>
       )}
-      {persistent && (
-        <button
-          type="button"
-          aria-label={dismissLabel}
-          onClick={onDismiss}
-          className="shrink-0 rounded-[6px] p-[4px] text-textColor/70 transition-colors hover:bg-boxHover hover:text-textColor"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="16"
-            height="16"
-            viewBox="0 0 16 16"
-            fill="none"
-            aria-hidden="true"
-          >
-            <path
-              d="M4 4l8 8M12 4l-8 8"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
-      )}
+      {persistent && <PersistentDismiss onDismiss={onDismiss} />}
       <svg
         xmlns="http://www.w3.org/2000/svg"
         width="60"
@@ -165,13 +166,17 @@ const ToastCard = ({
 };
 
 export const Toaster = () => {
-  const t = useT();
   // Normal toasts and persistent notices live in separate slots: a later toast
   // must never replace or time out a notice the ticket requires to stay until
   // the user dismisses it.
   const [transient, setTransient] = useState<ToastMessage | null>(null);
   const [persistent, setPersistent] = useState<ToastMessage | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useSyncExternalStore(
+    subscribeToClient,
+    getClientSnapshot,
+    getServerSnapshot
+  );
 
   const clearHideTimer = useCallback(() => {
     if (hideTimer.current) {
@@ -205,39 +210,45 @@ export const Toaster = () => {
     };
   }, [clearHideTimer]);
 
-  if (!transient && !persistent) {
+  // The toast lives in a body portal, which has no server-rendered markup.
+  // Defer mounting until after hydration so SSR output and the first client
+  // render match; the live regions then exist before any toast can be shown.
+  if (!mounted) {
     return <></>;
   }
 
-  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
-  // fixed toast loses the stacking battle against the settings nav and the
-  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
-  const toast = (
+  const liveRegion = (
     <div className="fixed start-[50%] top-[32px] z-[1000] flex w-max max-w-[calc(100vw-32px)] -translate-x-[50%] flex-col items-center gap-[8px]">
-      {persistent && (
-        <ToastCard
-          message={persistent}
-          persistent
-          onDismiss={() => setPersistent(null)}
-          dismissLabel={t('dismiss', 'Dismiss')}
-        />
-      )}
-      {transient && (
-        <ToastCard
-          message={transient}
-          persistent={false}
-          onDismiss={() => {
-            clearHideTimer();
-            setTransient(null);
-          }}
-          dismissLabel={t('dismiss', 'Dismiss')}
-        />
-      )}
+      {/* The live regions are always mounted (empty when no toast is visible)
+          because screen readers only announce content inserted into a region
+          that already exists in the accessibility tree. Persistent notices
+          use an assertive alert region; transient copy stays polite. */}
+      <div role="alert" aria-live="assertive" aria-atomic="true">
+        {persistent && (
+          <ToastCard
+            message={persistent}
+            persistent
+            onDismiss={() => setPersistent(null)}
+          />
+        )}
+      </div>
+      <div role="status" aria-live="polite" aria-atomic="true">
+        {transient && (
+          <ToastCard
+            message={transient}
+            persistent={false}
+            onDismiss={() => {
+              clearHideTimer();
+              setTransient(null);
+            }}
+          />
+        )}
+      </div>
     </div>
   );
   return typeof document !== 'undefined'
-    ? createPortal(toast, document.body)
-    : toast;
+    ? createPortal(liveRegion, document.body)
+    : liveRegion;
 };
 export const useToaster = () => {
   return {

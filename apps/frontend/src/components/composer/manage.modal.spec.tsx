@@ -1131,6 +1131,37 @@ describe('ManageModal', () => {
     expect(h.state.setSubmissionPending).toHaveBeenLastCalledWith(false);
   });
 
+  it('keeps the loading lock after an ambiguous final save rejection', async () => {
+    const mutate = vi.fn();
+    let saveAttempts = 0;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts' && ++saveAttempts === 1) {
+        throw new TypeError('Failed to fetch');
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal({ mutate });
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'We are experiencing some difficulty, try to refresh the page',
+        'warning'
+      )
+    );
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(1);
+    expect(mutate).toHaveBeenCalled();
+    expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
   // 3.8 — double-submit window before setLoading(true).
   it('3.8: a second click during preflight does not create a second post', async () => {
     let resolvePreflight!: (v: any) => void;

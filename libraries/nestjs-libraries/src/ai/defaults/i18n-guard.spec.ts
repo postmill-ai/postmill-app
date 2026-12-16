@@ -208,6 +208,18 @@ describe('i18n guard', () => {
     );
   });
 
+  it('extracts the keys of [key, fallback] label tables passed to t()', () => {
+    expect(usedKeys).toEqual(
+      expect.arrayContaining([
+        'extra_posts',
+        'extra_posts_description',
+        'comms_code_instructions_slack',
+        'ai_media_category_image_outpaint',
+        'ai_media_category_help_image_outpaint',
+      ])
+    );
+  });
+
   it('translates the AI error display messages in every UI locale', () => {
     const en = load('en');
     for (const locale of UI_LOCALES) {
