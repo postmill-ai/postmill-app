@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import React from 'react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -208,6 +209,50 @@ describe('useUppyUploader composer lock ownership', () => {
 
     expect(useLaunchStore.getState().locked).toBe(false);
     expect(useLaunchStore.getState().lockedBy).toEqual([]);
+  });
+
+  it('gives a remounted editor at the same tree position a fresh lock owner', async () => {
+    const props = {
+      onUploadSuccess: vi.fn(),
+      onStart: vi.fn(),
+      onEnd: vi.fn(),
+      allowedFileTypes: 'image/*',
+    };
+    const Child = () => {
+      useUppyUploader(props);
+      return null;
+    };
+    const Host = ({ show }: { show: boolean }) => (show ? <Child /> : null);
+
+    const view = render(<Host show={true} />);
+    await act(async () => {});
+    const firstUppy = h.instances[h.instances.length - 1];
+    const firstFileId = addFile(firstUppy, 'a.png');
+    const firstOwner = useLaunchStore.getState().lockedBy[0];
+
+    view.rerender(<Host show={false} />);
+    expect(useLaunchStore.getState().lockedBy).toEqual([]);
+
+    view.rerender(<Host show={true} />);
+    await act(async () => {});
+    const secondUppy = h.instances[h.instances.length - 1];
+    addFile(secondUppy, 'b.png');
+    const secondOwner = useLaunchStore.getState().lockedBy[0];
+
+    expect(secondOwner).not.toBe(firstOwner);
+
+    // A stale completion from the replaced mount at the same tree position
+    // must not release the new mount's lock either.
+    await act(async () => {
+      await firstUppy.emit(
+        'complete',
+        localComplete([{ id: firstFileId, name: 'a.png' }])
+      );
+    });
+
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toEqual([secondOwner]);
+    view.unmount();
   });
 
   it('stays locked until every live uploader settles', async () => {

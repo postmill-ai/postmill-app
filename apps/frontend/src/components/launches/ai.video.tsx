@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useId, useState } from 'react';
+import { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -8,6 +8,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 
 const POLL_INTERVAL_MS = 3000;
 const MAX_POLLS = 200; // ~10 minutes
@@ -28,7 +29,12 @@ const AiVideoModal: FC<{
   const toaster = useToaster();
   const acquireLock = useLaunchStore((p) => p.acquireLock);
   const releaseLock = useLaunchStore((p) => p.releaseLock);
-  const lockOwner = `ai-video:${useId()}`;
+  // A fresh operation key per mount: useId is derived from the tree position
+  // and can be reused by a replacement modal while the previous request is
+  // still settling, letting the old release clear the new operation's lock.
+  const lockOwnerRef = useRef('');
+  if (!lockOwnerRef.current) lockOwnerRef.current = `ai-video:${makeId(12)}`;
+  const lockOwner = lockOwnerRef.current;
   const [prompt, setPrompt] = useState('');
   const [polling, setPolling] = useState(false);
 

@@ -1225,7 +1225,7 @@ describe('ManageModal', () => {
     );
   });
 
-  it('re-checks pending media after preflight and before building the payload', async () => {
+  it('re-checks pending media that starts during preflight before server validation', async () => {
     let pending = false;
     h.state.hasPendingOperations = () => pending;
     h.runPreflightImpl = vi.fn(async () => {
@@ -1239,6 +1239,36 @@ describe('ManageModal', () => {
       fireEvent.click(scheduleButton());
     });
 
+    expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter(
+        (c: any[]) => c[0] === '/posts/valid'
+      )
+    ).toHaveLength(0);
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
+  });
+
+  it('re-checks pending media that starts during server validation before sending the payload', async () => {
+    let pending = false;
+    h.state.hasPendingOperations = () => pending;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        // Simulate a second editor starting an upload while validation is in flight.
+        pending = true;
+        return res(true, 200, VALID_OK);
+      }
+      if (url === '/posts') return res(true, 200, {});
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(h.fetchImpl).toHaveBeenCalledWith('/posts/valid', expect.anything());
     expect(postCalls()).toBe(0);
     expect(h.toasterShow.mock.calls.flat()).toContain(
       'Upload current in progress, please wait and then try again.'
