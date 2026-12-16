@@ -76,7 +76,7 @@ Convenience senders already on the service — use them when they fit instead of
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
 (digest), `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyMagicGrabBackgroundNotSaved`,
+`notifyGeneratedImageSaved`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
 `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
@@ -124,6 +124,12 @@ filed: `storage-quota` (hosted cap reached; links to `/billing`) or `save-failed
 `metadata.requestedBy`. `AiMediaService.magicGrab` calls it only when the final
 background save fails — a failure before the paid provider call must not claim a loss. The caller
 treats it as best-effort: the save error is rethrown regardless, so the notice never masks it.
+
+`notifyGeneratedImageNotSaved(orgId, userId, reason)` records an in-app-only notice addressed to the
+requester (`media` category, `/files` link, no email/push/comms) when the prompt image route has
+already billed the org but the provider result could not be downloaded (`download-failed`) or written
+to Files (`save-failed`). The controller's notice call is best-effort; it must never mask the original
+generation/save error.
 
 ## The 10 categories — three lockstep places
 

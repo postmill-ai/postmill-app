@@ -1031,6 +1031,37 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyGeneratedImageNotSaved', () => {
+    it('sends an in-app-only notice to the requester when the result download failed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageNotSaved('org-1', 'user-1', 'download-failed');
+
+      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Generated image not saved',
+        link: '/files',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        metadata: { reason: 'download-failed', requestedBy: 'user-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      }));
+      expect(notifySpy.mock.calls[0][0].message).toContain('could not be downloaded');
+    });
+
+    it('describes a save failure when the byte write could not be filed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageNotSaved('org-1', 'user-1', 'save-failed');
+
+      expect(notifySpy.mock.calls[0][0].message).toContain('saving it to Files failed');
+      expect(notifySpy.mock.calls[0][0].link).toBe('/files');
+      expect(notifySpy.mock.calls[0][0].targetUserIds).toEqual(['user-1']);
+      expect(notifySpy.mock.calls[0][0].inAppTargetUserId).toBe('user-1');
+    });
+  });
+
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);

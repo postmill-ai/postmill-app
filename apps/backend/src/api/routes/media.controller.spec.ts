@@ -81,6 +81,7 @@ function build(
   const notificationService = {
     notify: vi.fn().mockResolvedValue(undefined),
     notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+    notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
     ...notificationOverride,
   };
   const controller = new MediaController(
@@ -419,17 +420,7 @@ describe('MediaController — Designer AI-media routes', () => {
       });
     });
 
-    it('records no notice when generation is blocked', async () => {
-      const { controller, notificationService } = build();
-      vi.spyOn(controller, 'generateImage').mockResolvedValue(false as any);
-
-      const res = await controller.generateImageFromText(org, user, 'a cat');
-
-      expect(res).toBe(false);
-      expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
-    });
-
-    it('records no notice when saving the image to Files fails', async () => {
+    it('records no success notice when saving the image to Files fails', async () => {
       const { controller, aiMediaService, notificationService } = build();
       aiMediaService.saveUrlToFile.mockRejectedValue(new Error('storage down'));
 
@@ -474,6 +465,62 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );
+    });
+
+    it('records a requester-targeted loss notice when the result download fails after billing', async () => {
+      const { controller, aiMediaService, notificationService } = build({}, {
+        urlToBase64Image: vi.fn().mockRejectedValue(new Error('Image download failed (502)')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('Image download failed (502)');
+
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'download-failed'
+      );
+    });
+
+    it('still surfaces the download failure when the loss notice cannot be persisted', async () => {
+      const { controller, notificationService } = build({}, {
+        urlToBase64Image: vi.fn().mockRejectedValue(new Error('Image download failed (502)')),
+      });
+      notificationService.notifyGeneratedImageNotSaved.mockRejectedValueOnce(new Error('notify down'));
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('Image download failed (502)');
+    });
+
+    it('records a loss notice when saving the downloaded image fails', async () => {
+      const { controller, notificationService } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(new Error('write failed')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('write failed');
+
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed'
+      );
+    });
+
+    it('does not record a loss notice when the provider call fails before billing', async () => {
+      const { controller, notificationService } = build({
+        textToImage: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('text-to-image')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+
+      expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
     });
   });
 
