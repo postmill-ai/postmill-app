@@ -148,7 +148,7 @@ const ownerApiKey = {
   user: {
     id: 'u-1',
     isSuperAdmin: false,
-    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
+    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner', isSystem: true } }],
   },
 };
 
