@@ -52,7 +52,7 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 
 | Primitive | Import | Key props / contract |
 |---|---|---|
-| `Button` | `@postmill-ai/react/form/button` | Native `<button>` + `secondary`, `danger`, `loading` (built-in spinner, disables), `innerClassName`, `size` (`default` \| `compact` \| `compact-icon`). Compact variants own height/padding/font size; do not add conflicting sizing utilities. Defaults `type="button"`. |
+| `Button` | `@postmill-ai/react/form/button` | Native `<button>` + `secondary`, `danger`, `loading` (built-in spinner, disables), `innerClassName`, `size` (`default` \| `compact` \| `compact-icon`). The variant's height/padding/font-size live in the components layer, so a caller's own size utility (e.g. `h-[34px]`) still wins when a one-off size is genuinely needed; prefer `size` for the standard variants. Defaults `type="button"`. |
 | `Input` | `@postmill-ai/react/form/input` | `label`, `name` (both required), `icon`, `error`, `removeError`, `disableForm`, `customUpdate` (called when the RHF value changes), `translationKey`/`translationParams`. Reads RHF field error automatically. |
 | `Select` | `@postmill-ai/react/form/select` | `label`, `name`, `extraForm` (RegisterOptions), `hideErrors`, `disableForm`. |
 | `CustomSelect` | `@postmill-ai/react/form/custom.select` | `options: {value, label, icon?}[]`; stores the whole `{value,label}` object in RHF (`form.setValue`). **Requires FormProvider** — calls `form.watch`/`form.setValue` unconditionally; `disableForm` is declared but not implemented. |
@@ -80,7 +80,7 @@ container-width folding with `containerAware`, without changing the default beha
   maxVisible={7}             // optional desktop cap; mobile always keeps 3
   containerAware             // opt-in: fold from this bar's inline size, not the viewport
   wrap                       // pill variant only: wrap every desktop chip onto additional rows
-  renderItem={…}             // only for a bespoke selected style; must apply `slotProps`
+  renderItem={…}             // only for a bespoke selected style; apply `slotProps` and, for tabs, `tabProps`
 />
 ```
 
@@ -98,7 +98,10 @@ container-width folding with `containerAware`, without changing the default beha
 - `section` groups the item under a header in the overflow menu (used by `/media` and `/settings`,
   which can carry 14–47 entries). Pass an **already-translated** label.
 - Using `renderItem`? You must spread `slotProps` (class + `data-overflow-slot`) or your overflow
-  items stay visible on mobile and the component does nothing.
+  items stay visible on mobile and the component does nothing. For `semantics="tabs"`, also spread
+  `tabProps` onto the `role="tab"` element — that is what wires up the roving tab stop and
+  ArrowLeft/ArrowRight/Home/End selection and focus, including when the active tab moves out of or
+  into the responsive fold.
 - **Testing:** jsdom applies no CSS, so both the inline and desktop-only copies are queryable. Assert
   on `[data-overflow-slot="inline"]` or the exported pure `splitOverflowItems` — never mock
   `matchMedia`, the component deliberately doesn't use it.
@@ -194,7 +197,7 @@ openModal({
 });
 ```
 
-- `openModal` params: `title?`, `ariaLabel?` (accessible dialog name, especially with `removeLayout`), `children` (`ReactNode | ((close: () => void) => ReactNode)` — the render-prop `close` honors `askClose`), `size?`, `maxSize?`, `height?`, `top?`, `fullScreen?`, `center?`, `askClose?` (confirm before closing), `withCloseButton?` (default true), `closeOnEscape?`, `closeOnClickOutside?`, `onClose?`, `id?` (dedupes by id), `removeLayout?` (bare overlay, no card chrome), `classNames?.modal`.
+- `openModal` params: `title?`, `ariaLabel?` (accessible dialog name, especially with `removeLayout`), `children` (`ReactNode | ((close: () => void) => ReactNode)` — the render-prop `close` honors `askClose`), `size?`, `maxSize?`, `height?`, `top?`, `fullScreen?`, `center?`, `askClose?` (confirm before closing), `withCloseButton?` (default true), `closeOnEscape?`, `closeOnClickOutside?` (default true; `false` keeps backdrop clicks from closing), `onClose?`, `id?` (dedupes by id), `removeLayout?` (bare overlay, no card chrome), `classNames?.modal`.
 - Modals **stack**: each layer renders at `zIndex = 200 + index`; only the topmost responds to Escape,
   including from focused form fields and content-editable controls. `closeOnEscape: false` opts out.
 - A11y and chrome are built in: `role="dialog"` + `aria-modal`, `aria-labelledby` from `title`, focus trap (Tab cycles, focus restored on close), body scroll-lock, backdrop blur of `.blurMe` elements.
@@ -206,7 +209,7 @@ openModal({
 
 ## Feedback
 
-- **Toasts**: `useToaster().show(text, 'success' | 'warning', href?, hrefLabel?, sticky?)` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. Pass `sticky: true` for an outcome the user must still be able to read later (a failed media save, a finished background job); it stays until dismissed.
+- **Toasts**: `useToaster().show(text, 'success' | 'warning', href?, hrefLabel?, sticky?)` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. Pass `sticky: true` for an outcome the user must still be able to read later (a failed media save, a finished background job); it stays until dismissed. The message is exposed through a persistent `role="status"` / `aria-live="polite"` region, so screen-reader users hear every toast.
 - **Tooltips**: one global `react-tooltip` instance (`components/layout/top.tip.tsx`, `<Tooltip id="tooltip"/>`). Attach with attributes on the element: `data-tooltip-id="tooltip"` + `data-tooltip-content="..."`. Do not mount additional `Tooltip` instances.
 
 ## State conventions per context
@@ -237,7 +240,7 @@ openModal({
 - UTC→local rendering: `UtcToLocalDateRender` (`@postmill-ai/react/helpers/utc.date.render`) — `date`, `format`.
 - **All user-facing strings** go through `useT()` from `@postmill-ai/react/translation/get.transation.service.client` (the filename typo `transation` is real — import it exactly). Pattern: `t('snake_case_key', 'English fallback', params?)`. Server components use `getT()` from `@postmill-ai/react/translation/get.translation.service.backend`. Form labels use `TranslatedLabel` (`label` = fallback, `translationKey` optional).
 - **Designer history labels are keys, never display strings.** Store/panel code pushes stable keys (`pushHistory('add_text')`) from `HISTORY_LABEL_DEFAULTS` (`components/media-tools/designer/history-labels.ts`); the History panel renders `t('designer_history_' + key, historyLabelDefault(key))`. Catalogs carry `designer_history_<key>` in all 16 locales, and `history-labels-parity.spec` fails on any pushed literal missing from the map or any missing catalog entry.
-- **Never add a `t()` key without its catalog entry.** A missing key silently renders the English fallback in every locale. Every new key must be added to `en` **and all 15 UI locales** in `libraries/react-shared-libraries/src/translation/locales/` (use `{{param}}` placeholders — single `{param}` is not interpolated). When the interpolated value is user text (a name, URL, or error), also pass `interpolation: { escapeValue: false }` so i18next does not render HTML entities such as `&#39;`. `i18n-guard.spec.ts` runs `tools/codegen/collect-i18n-keys.mjs` directly and fails CI when a used key has no `en` entry, when a catalog contains duplicate keys, or when a locale drops a placeholder. Audit locally with `node tools/codegen/collect-i18n-keys.mjs` (`--list` prints every key). There is no committed key manifest — that keeps parallel UI PRs from conflicting.
+- **Never add a `t()` key without its catalog entry.** A missing key silently renders the English fallback in every locale. Every new key must be added to `en` **and all 15 UI locales** in `libraries/react-shared-libraries/src/translation/locales/` (use `{{param}}` placeholders — single `{param}` is not interpolated). When the interpolated value is user text (a name, URL, or error), also pass `interpolation: { escapeValue: false }` so i18next does not render HTML entities such as `&#39;`. `i18n-guard.spec.ts` runs `tools/codegen/collect-i18n-keys.mjs` directly and fails CI when a used key has no `en` entry, when a catalog contains duplicate keys, or when a locale drops a placeholder. The extractor follows `t()`, `i18next.t()`, `i18n.t()`, and any local identifier bound to `useT()`/`getT()` or `useTranslation().t` (including `const { t: translate } = useTranslation()`). Label tables of `[key, fallback]` pairs are extractable too: `t(TABLE[id][0], TABLE[id][1])` and a local `const copy = TABLE[id]` followed by `t(copy.title[0], copy.title[1])` both resolve to their keys. Keys built by concatenation or template substitution (`'provider_field_' + spec.key`) still cannot be enumerated statically — keep such keys' catalogs complete by hand. Audit locally with `node tools/codegen/collect-i18n-keys.mjs` (`--list` prints every key). There is no committed key manifest — that keeps parallel UI PRs from conflicting.
 - **Translation PRs land one at a time.** When several open PRs add keys to the same catalogs, merge them in sequence; rebase each later PR and drop keys already on `main`. The duplicate-key guard fails if two entries for one key slip through, because `JSON.parse` would silently keep only the last value.
 - Optional literal-string audit: `I18N_LINT=1 pnpm exec eslint apps/frontend/src` enables `i18next/no-literal-string` at warn (off by default — see eslint.config.mjs).
 
