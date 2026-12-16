@@ -26,6 +26,8 @@ const mockOrganization = {
       $executeRaw: mockExecuteRaw,
       $queryRaw: mockTxQueryRaw,
       apiKey: mockApiKey.apiKey,
+      oAuthAuthorization: mockMemberCredentials.oAuthAuthorization,
+      federationGrant: mockMemberCredentials.federationGrant,
     })),
   },
 };
@@ -60,6 +62,10 @@ const mockApiKey = {
     updateMany: vi.fn(),
   },
 };
+const mockMemberCredentials = {
+  oAuthAuthorization: { deleteMany: vi.fn() },
+  federationGrant: { deleteMany: vi.fn() },
+};
 
 const mockPrismaRepository = (model: any) => ({ model });
 
@@ -71,6 +77,8 @@ const userOrgModel = mockUserOrg.userOrganization;
 const userModel = mockUser.user;
 const appRoleModel = mockAppRole.appRole;
 const digestQueueModel = mockDigestQueue.notificationDigestQueue;
+const oauthAuthorizationModel = mockMemberCredentials.oAuthAuthorization;
+const federationGrantModel = mockMemberCredentials.federationGrant;
 
 describe('OrganizationRepository', () => {
   let repository: OrganizationRepository;
@@ -97,6 +105,46 @@ describe('OrganizationRepository', () => {
 
   afterEach(() => {
     delete process.env.STRIPE_PUBLISHABLE_KEY;
+  });
+
+  describe('deleteTeamMember credential cleanup', () => {
+    it('deletes the member’s OAuth authorizations and federation grants with the membership in one transaction', async () => {
+      oauthAuthorizationModel.deleteMany.mockResolvedValue({ count: 2 });
+      federationGrantModel.deleteMany.mockResolvedValue({ count: 1 });
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        repository.deleteTeamMember('org-1', 'u-1')
+      ).resolves.toEqual({ id: 'uo-1' });
+
+      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(oauthAuthorizationModel.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', userId: 'u-1' },
+      });
+      expect(federationGrantModel.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', userId: 'u-1' },
+      });
+      expect(userOrgModel.delete).toHaveBeenCalledWith({
+        where: {
+          userId_organizationId: { userId: 'u-1', organizationId: 'org-1' },
+        },
+      });
+    });
+
+    it('does not delete another org’s credentials for the same user', async () => {
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await repository.deleteTeamMember('org-1', 'u-1');
+
+      for (const model of [oauthAuthorizationModel, federationGrantModel]) {
+        expect(model.deleteMany).toHaveBeenCalledTimes(1);
+        expect(model.deleteMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ organizationId: 'org-1' }),
+          })
+        );
+      }
+    });
   });
 
   describe('markSetupCompleted', () => {

@@ -981,7 +981,19 @@ export class OrganizationRepository {
     // transaction as the membership delete. Authentication already fails closed
     // without an enabled membership; revoking also stops the stale key row from
     // being revived if the user is re-invited later with a different role.
+    // Removing a member must also retire every credential that acted for that
+    // membership. OAuth authorizations and federation grants are separate rows
+    // (not FK children of UserOrganization), so without this they outlive the
+    // membership and the ex-member keeps org access until the token expires.
+    // Fail-closed verification happens on every token use as well; this cleanup
+    // makes sure a later re-join cannot resurrect an old credential.
     return this._transaction.model.$transaction(async (tx) => {
+      await tx.oAuthAuthorization.deleteMany({
+        where: { organizationId: orgId, userId },
+      });
+      await tx.federationGrant.deleteMany({
+        where: { organizationId: orgId, userId },
+      });
       await tx.apiKey.updateMany({
         where: { userId, organizationId: orgId, revokedAt: null },
         data: { revokedAt: new Date() },
