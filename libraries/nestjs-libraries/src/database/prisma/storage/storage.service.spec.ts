@@ -2269,6 +2269,55 @@ describe('StorageService — operator-selected S3 base', () => {
     ).toBe(false);
   });
 
+  it('resolves the provider that owns a stored path', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      region: 'auto',
+      publicUrl: 'https://cdn.byo.example',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const owner = await service.resolveAdapterForPathWithConfigId(
+      'https://cdn.byo.example/org-1/result.png',
+      'org-1',
+    );
+
+    expect(owner).toEqual({ adapter: adapterMock, configId: 'r2-1' });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' }),
+    );
+  });
+
+  it('resolves a platform-base path to the base adapter', async () => {
+    const service = makeStorageService(makeRepo());
+
+    const owner = await service.resolveAdapterForPathWithConfigId(
+      'https://postmill.fsn1.your-objectstorage.com/org-1/result.png',
+      'org-1',
+    );
+
+    expect(owner).toEqual({ adapter: adapterMock, configId: null });
+  });
+
+  it('returns null for a path outside every org-owned prefix', async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.resolveAdapterForPathWithConfigId(
+        'https://evil.example.com/org-1/result.png',
+        'org-1',
+      ),
+    ).resolves.toBeNull();
+  });
+
   it('reports only tenant-scoped platform usage for the base card', async () => {
     adapterMock.getUsageBytes.mockResolvedValue(BigInt(42));
     const repo = makeRepo({

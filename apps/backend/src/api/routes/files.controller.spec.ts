@@ -484,6 +484,36 @@ describe('FilesController', () => {
         expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
       });
     });
+
+    it('saves a cross-provider copy at its new path and cleans it up on failure', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new Error('row write failed'));
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toThrow('row write failed');
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://byo.example.com/copied.png',
+        undefined,
+        'folder-1',
+        4,
+      );
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -520,6 +550,33 @@ describe('FilesController', () => {
         expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
       ]);
       expect(result).toHaveLength(2);
+    });
+
+    it('cleans up copies already written when a sibling import fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://byo.example.com/copied-a.png',
+          cleanup,
+        })
+        .mockRejectedValueOnce(
+          new HttpException('Storage object not found', 404)
+        );
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
+            { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
+          ],
+        } as any)
+      ).rejects.toMatchObject({ status: 404 });
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockBulkSave).not.toHaveBeenCalled();
     });
   });
 
