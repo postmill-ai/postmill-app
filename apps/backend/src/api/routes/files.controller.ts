@@ -166,6 +166,7 @@ export class FilesController {
             ...(body.sourceDesignName
               ? { source: 'designer', sourceDesignName: body.sourceDesignName }
               : {}),
+            mimeType: uploadedFile.mimetype || file?.mimetype,
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -238,6 +239,7 @@ export class FilesController {
           outputId: body.outputId,
           formatId: body.formatId,
           pageNumber: body.pageNumber,
+          mimeType: getFile.mimetype || file?.mimetype,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -269,15 +271,31 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-    return this._fileService.saveFile(
-      org.id,
-      body.name,
-      body.path,
-      body.originalName || undefined,
-      body.folderId,
-      fileSize
-    );
+    try {
+      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
+      return await this._fileService.saveFile(
+        org.id,
+        body.name,
+        body.path,
+        body.originalName || undefined,
+        body.folderId,
+        fileSize
+      );
+    } catch (err) {
+      // The Transloadit export is already written to storage before this route
+      // runs. A refused save (quota, folder ownership, DB error) must not leave
+      // that paid object behind as untracked bytes. Best-effort: the helper only
+      // removes org-owned paths no File row references, and the original
+      // refusal always surfaces.
+      try {
+        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
+        );
+      }
+      throw err;
+    }
   }
 
   @Delete('/:id')
@@ -557,7 +575,7 @@ export class FilesController {
         // Attribution disclosed by the provider on the download response (e.g.
         // Vecteezy's requires_attribution/required_attribution_url) is persisted
         // on the imported file and overrides any client-supplied value.
-        return this._fileService.importFromUrl(org.id, {
+        return await this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
           ...(attribution ? { attribution: { ...body.attribution, ...attribution } } : {}),
@@ -566,6 +584,11 @@ export class FilesController {
       } catch (err) {
         if (err instanceof ContentPackDailyCapError) {
           throw new HttpException(err.message, 402);
+        }
+        // The org's own storage limits (402 hosted quota, 413 size or BYO
+        // quota) carry fixed messages with nothing from the provider in them.
+        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+          throw err;
         }
         if (
           err instanceof Error &&

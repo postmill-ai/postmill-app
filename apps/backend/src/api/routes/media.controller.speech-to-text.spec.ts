@@ -41,6 +41,7 @@ function build() {
     {} as any, // _brandsService
     {} as any, // _videoSegmentTransform
     {} as any, // _designerAssistant
+    { notify: vi.fn().mockResolvedValue(undefined) } as any, // _notificationService
   );
   return { controller, aiMediaService };
 }
@@ -89,7 +90,7 @@ describe('MediaController — speech-to-text audio download cap', () => {
     });
     expect(aiMediaService.speechToText).toHaveBeenCalledWith(
       Buffer.from('audio-bytes'),
-      { orgId: 'org-1' },
+      { orgId: 'org-1', persistTranscript: true },
     );
   });
 

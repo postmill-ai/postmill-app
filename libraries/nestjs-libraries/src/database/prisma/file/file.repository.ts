@@ -4,7 +4,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
-import { Prisma } from '@prisma/client';
+import { Prisma, StorageProviderType } from '@prisma/client';
 import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
 
@@ -43,6 +43,9 @@ const MIME_MAP: Record<string, string> = {
   '.ogg': 'audio/ogg',
   '.flac': 'audio/flac',
   '.aac': 'audio/aac',
+  // Keep in lockstep with the accepted upload MIME list: file-type sniffs M4A
+  // as audio/x-m4a, and storage normalizes the stored object to a `.m4a` name.
+  '.m4a': 'audio/x-m4a',
   '.pdf': 'application/pdf',
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -52,7 +55,9 @@ const MIME_MAP: Record<string, string> = {
   '.tar': 'application/x-tar',
   '.gz': 'application/gzip',
   '.txt': 'text/plain',
+  '.md': 'text/markdown',
   '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
   '.json': 'application/json',
 };
 
@@ -177,6 +182,10 @@ export class FileRepository {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      // MIME detected from the uploaded bytes (upload endpoints). Preferred
+      // over the extension map so a normalized storage filename cannot
+      // downgrade a known type to application/octet-stream.
+      mimeType?: string;
     },
     /**
      * Transaction client from `withOrgQuotaLock`. When present, the folder
@@ -184,7 +193,7 @@ export class FileRepository {
      */
     tx?: Prisma.TransactionClient
   ) {
-    const mimeType = mimeFromName(fileName);
+    const mimeType = options?.mimeType || mimeFromName(fileName);
     const fileType = mediaCategoryFromMime(mimeType);
     const meta: Record<string, unknown> = {
       mimeType,
@@ -427,6 +436,21 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Any row referencing this storage path, live or trashed. Cleanup of an
+   * untracked object must not delete bytes another row still points at, and
+   * trashed rows count: restoring one must still find its object.
+   */
+  findAnyByPath(org: string, filePath: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        path: filePath,
+      },
+      select: { id: true },
+    });
+  }
+
   findInlineAssetByHash(org: string, hash: string) {
     return this._file.model.file.findFirst({
       where: {
@@ -475,6 +499,65 @@ export class FileRepository {
         organizationId: org,
       },
     });
+  }
+
+  /**
+   * One page of expired trashed rows for the retention sweep, ordered by id so
+   * a cursor keeps making progress even when every row on a page fails to
+   * purge and therefore survives for the next run.
+   */
+  findExpiredTrashedFiles(
+    cutoff: Date,
+    afterId: string | undefined,
+    take: number
+  ) {
+    return this._file.model.file.findMany({
+      where: {
+        deletedAt: { not: null, lt: cutoff },
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      select: {
+        id: true,
+        organizationId: true,
+        folderId: true,
+        path: true,
+      },
+      orderBy: { id: 'asc' },
+      take,
+    });
+  }
+
+  /**
+   * Re-check, immediately before the object delete, that the row is still a
+   * trashed file past the cutoff. A file restored during the sweep must survive
+   * with its bytes intact, so it is skipped before the adapter is touched.
+   */
+  isExpiredTrashedFile(org: string, id: string, cutoff: Date) {
+    return this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+      },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Hard-delete an expired trashed row after its storage object is gone.
+   * The predicate is re-asserted so a file restored between the candidate read
+   * and this write is not destroyed; returns the number of rows actually
+   * deleted (0 when it was restored or already purged).
+   */
+  async deleteExpiredTrashedFile(org: string, id: string, cutoff: Date) {
+    const r = await this._file.model.file.deleteMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+    return r.count;
   }
 
   saveMediaInformation(org: string, data: SaveMediaInformationDto) {
@@ -1125,16 +1208,85 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Folder ids whose bytes live on a BYO provider: every folder bound to an
+   * org-owned, non-LOCAL storage config, plus all of its descendants (nested
+   * folders inherit the provider through the ancestor walk in
+   * `resolveAdapterForFolderWithConfigId`).
+   *
+   * Folders bound to the LOCAL config or to a config that `findById(orgId, …)`
+   * cannot resolve (e.g. another org's) fall back to platform storage, so their
+   * bytes are hosted and must stay counted.
+   */
+  async #providerBackedFolderIds(
+    org: string,
+    tx?: Prisma.TransactionClient
+  ): Promise<string[]> {
+    const folderModel = tx ? tx.fileFolder : this._fileFolder.model.fileFolder;
+    const folders = await folderModel.findMany({
+      where: { organizationId: org },
+      select: {
+        id: true,
+        parentId: true,
+        storageProvider: { select: { type: true, organizationId: true } },
+      },
+    });
+    if (!folders.length) return [];
+
+    const childrenByParent = new Map<string, string[]>();
+    for (const folder of folders) {
+      if (!folder.parentId) continue;
+      const siblings = childrenByParent.get(folder.parentId) ?? [];
+      siblings.push(folder.id);
+      childrenByParent.set(folder.parentId, siblings);
+    }
+
+    const providerBacked = new Set<string>();
+    const queue = folders
+      .filter(
+        (folder) =>
+          folder.storageProvider?.organizationId === org &&
+          folder.storageProvider.type !== StorageProviderType.LOCAL
+      )
+      .map((folder) => folder.id);
+    for (const folderId of queue) providerBacked.add(folderId);
+
+    while (queue.length) {
+      const current = queue.pop()!;
+      for (const childId of childrenByParent.get(current) ?? []) {
+        if (providerBacked.has(childId)) continue;
+        providerBacked.add(childId);
+        queue.push(childId);
+      }
+    }
+
+    return [...providerBacked];
+  }
+
+  /**
+   * Hosted (Postmill-storage) bytes only: BYO-backed files live in the org's own
+   * bucket and must not be charged against — or block — the hosted plan cap.
+   * `assertWithinQuota` adds the incoming write to this figure.
+   */
   async getStorageBytes(
     org: string,
     tx?: Prisma.TransactionClient
   ): Promise<number> {
     const fileModel = tx ? tx.file : this._file.model.file;
+    const providerBackedFolderIds = await this.#providerBackedFolderIds(org, tx);
     const result = await fileModel.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,
         deletedAt: null,
+        ...(providerBackedFolderIds.length
+          ? {
+              OR: [
+                { folderId: null },
+                { folderId: { notIn: providerBackedFolderIds } },
+              ],
+            }
+          : {}),
       },
     });
     return result._sum.fileSize ?? 0;

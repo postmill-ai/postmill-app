@@ -39,12 +39,22 @@ const useWatchlist = () => {
 
 // 6.3 — competitor overlay: your channels' metric vs a watched account's, own
 // solid + watched dashed (kit palette). Empty series → EmptyState.
-const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) => {
+const WatchlistGrowthChart: FC<{ id: string; name: string; from: string; to: string }> = ({
+  id,
+  name,
+  from,
+  to,
+}) => {
   const t = useT();
-  const { data, error, isLoading, mutate } = useWatchlistSeries(id, 'followers');
+  const { data, error, isLoading, mutate } = useWatchlistSeries(id, 'followers', from, to);
 
   const own = useMemo(() => data?.own || [], [data]);
-  const watched = useMemo(() => data?.watched || [], [data]);
+  // The watched account's history is unbounded; plot only the active range so
+  // both lines cover the same days.
+  const watched = useMemo(
+    () => (data?.watched?.series || []).filter((point) => point.date >= from && point.date <= to),
+    [data, from, to]
+  );
 
   if (isLoading) return <TabSkeleton variant="chart" />;
 
@@ -101,7 +111,12 @@ const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) =>
   );
 };
 
-export const WatchlistTab: FC = () => {
+interface WatchlistTabProps {
+  from: string;
+  to: string;
+}
+
+export const WatchlistTab: FC<WatchlistTabProps> = ({ from, to }) => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
@@ -333,7 +348,12 @@ export const WatchlistTab: FC = () => {
       )}
 
       {growthAccount && (
-        <WatchlistGrowthChart id={growthAccount.id} name={growthAccount.name} />
+        <WatchlistGrowthChart
+          id={growthAccount.id}
+          name={growthAccount.name}
+          from={from}
+          to={to}
+        />
       )}
     </div>
   );

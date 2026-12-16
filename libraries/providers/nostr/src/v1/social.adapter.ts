@@ -117,37 +117,40 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
     return {};
   }
 
-  private async publish(pubkey: string, event: any) {
-    let id = '';
-    for (const relay of list) {
-      try {
-        const relayInstance = await Relay.connect(relay);
-        const value = new Promise<any>((resolve) => {
-          relayInstance.subscribe([{ kinds: [1], authors: [pubkey] }], {
-            eoseTimeout: 6000,
-            onevent: (event) => {
-              resolve(event);
-            },
-            oneose: () => {
-              resolve({});
-            },
-            onclose: () => {
-              resolve({});
-            },
-          });
-        });
+  private async publish(event: any): Promise<string> {
+    if (!event?.id) {
+      throw new Error('Nostr publish failed: the signed event has no id');
+    }
 
+    let accepted = false;
+    const failures: string[] = [];
+
+    for (const relay of list) {
+      let relayInstance: Relay | undefined;
+      try {
+        relayInstance = await Relay.connect(relay);
+        // Relay.publish resolves only after the relay acknowledges the event
+        // with an OK message (and rejects on rejection or timeout), so a
+        // resolved publish is evidence that this relay accepted it.
         await relayInstance.publish(event);
-        const all = await value;
-        relayInstance.close();
-        // relayInstance.close();
-        id = id || all?.id;
+        accepted = true;
       } catch (err) {
-        /**empty**/
+        failures.push(`${relay}: ${(err as Error)?.message || 'unknown error'}`);
+      } finally {
+        relayInstance?.close();
       }
     }
 
-    return id;
+    if (!accepted) {
+      // Never report a publication that no relay accepted — callers persist the
+      // returned post id and notify the user, so an empty id would masquerade
+      // as a successful publish with a broken release URL.
+      throw new Error(
+        `Nostr publish failed: no relay accepted the event (${failures.join('; ')})`
+      );
+    }
+
+    return event.id;
   }
 
   async authenticate(params: {
@@ -211,12 +214,12 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
       password
     );
 
-    const eventId = await this.publish(id, textEvent);
+    const eventId = await this.publish(textEvent);
 
     return [
       {
         id: firstPost.id,
-        postId: String(eventId),
+        postId: eventId,
         releaseURL: `https://primal.net/e/${eventId}`,
         status: 'completed',
       },
@@ -248,12 +251,12 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
       password
     );
 
-    const eventId = await this.publish(id, textEvent);
+    const eventId = await this.publish(textEvent);
 
     return [
       {
         id: commentPost.id,
-        postId: String(eventId),
+        postId: eventId,
         releaseURL: `https://primal.net/e/${eventId}`,
         status: 'completed',
       },
