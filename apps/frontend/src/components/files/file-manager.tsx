@@ -13,6 +13,7 @@ import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
 import type { UploadFailure } from '@postmill-ai/frontend/components/files/new.uploader';
+import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
 import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
@@ -565,12 +566,15 @@ export const FileManager: FC<{
     tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [highlightedFileId, data]);
 
+
   /**
    * A batch filed into the open folder is only on screen when the grid shows
    * that folder's full, first, newest-first listing. A search, a type or tag
    * filter, a later page and any other order all narrow or reorder the result
    * set, so a correctly filed row can still be outside the refreshed grid.
    */
+  const notifyUploadComplete = useUploadCompletionNotice();
+
   const uploadRowsVisibleInGrid =
     !search.trim() &&
     !debouncedSearch.trim() &&
@@ -583,10 +587,11 @@ export const FileManager: FC<{
   /**
    * Uploads are filed into the folder that was open when each file was added.
    * A batch can finish after the browser has switched folders, so revalidating
-   * the open folder alone would leave the destination invisible. Keep a notice
-   * naming every destination that is outside the current view until dismissed.
-   * When the server refused part of the batch, also surface one combined
-   * warning with the destination and the refused file names.
+   * the open folder alone would leave the destination invisible. The persistent
+   * per-user notification names where the files landed from anywhere in the
+   * app; keep the page-local notice for destinations outside the current view
+   * until dismissed. When the server refused part of the batch, also surface one
+   * combined warning with the destination and the refused file names.
    */
   const handleUploadComplete = useCallback(
     (files?: UploadedFile[], failures: UploadFailure[] = []) => {
@@ -595,6 +600,7 @@ export const FileManager: FC<{
         (file): file is UploadedFile & { id: string } =>
           typeof file?.id === 'string' && file.id.length > 0
       );
+      notifyUploadComplete(savedFiles);
       if (!savedFiles.length) {
         // Nothing was filed, so there is no destination to name. Keep the
         // per-file reasons the Transloadit save returned.
@@ -687,7 +693,7 @@ export const FileManager: FC<{
         );
       }
     },
-    [refresh, t, toaster, uploadRowsVisibleInGrid]
+    [refresh, t, toaster, uploadRowsVisibleInGrid, notifyUploadComplete]
   );
 
   /**

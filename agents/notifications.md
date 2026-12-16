@@ -38,6 +38,11 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | Trusted, already-escaped HTML body for the email (immediate or digest-queue). When omitted, `message` is escaped and used. |
 
+Reads/counts/feeds in `NotificationsRepository` filter to
+`targetUserId IS NULL OR targetUserId = caller`; the org-wide feed
+(`getNotificationsPaginatedForOrg`) and public API only see untargeted rows, and
+mark-read/delete apply the same visibility clause.
+
 Fan-out mechanics (`notify`, :105-194):
 1. `OrganizationRepository.getTeam(orgId)`; members with `disabled` membership or
    `user.activated === false` are skipped (:127-130).
@@ -79,7 +84,9 @@ notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyP
 `notifyGeneratedImageSaved`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
 `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
-`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
+`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
+`notifyUploadComplete` (personal, `inAppTargetUserId` + `media` category, in-app only,
+links to the destination folder). Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
@@ -96,7 +103,12 @@ the quota alert never appears for non-owners and owners have independent read st
 `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
 the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
-backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
+backs the Designer's late-completion notice. `notifyUploadComplete(orgId, userId, folderName,
+link, fileCount)` addresses its in-app row to the uploader (`inAppTargetUserId`), uses the
+`media` category, links to the destination folder (or `/files` for All Files), and caps delivery
+to in-app only; its self-scoped `POST /notifications/upload-complete` route folds duplicate
+destinations, resolves folder names through the org-scoped files service, and is gated on
+`media/create`. A targeted row is returned by the list/unread queries
 only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
 media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
 calling it, including when the ordinary failure notification is suppressed with `notify: false`.

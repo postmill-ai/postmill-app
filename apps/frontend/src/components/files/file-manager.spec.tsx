@@ -1136,3 +1136,27 @@ describe('FileManager bulk move result races', () => {
     expect(screen.queryByText('alpha.png')).toBeNull();
   });
 });
+
+describe('FileManager upload completion notice', () => {
+  it('records a persistent notice naming the destination folder after completing', async () => {
+    renderManager();
+    await screen.findByTestId('uploader');
+
+    act(() => uploaderProps.current.onUploadComplete([{ id: 'uploaded-1', folderId: 'd1' }]));
+
+    await waitFor(() => {
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true);
+    });
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call?.[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'd1', fileCount: 1 }],
+    });
+  });
+});

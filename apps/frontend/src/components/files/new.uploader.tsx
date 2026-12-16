@@ -12,6 +12,7 @@ import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { collectTransloaditSaves } from './transloadit-results';
+import type { UploadedFile } from './upload.types';
 import {
   checkUploadLimit,
   UPLOAD_ALLOWED_MIME_TYPES,
@@ -254,12 +255,7 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
 
 export type UploadFailure = { name: string; message: string };
 
-/**
- * The saved library row fields the completion path needs. A refused
- * `/files/save-media` response is an error envelope with no `id`, so callers
- * can tell a saved row from a failed save without re-reading the HTTP status.
- */
-export type UploadedFile = { id?: string; folderId?: string | null };
+export type { UploadedFile } from './upload.types';
 
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
@@ -1751,9 +1747,15 @@ export function useUppyUploader(props: {
       });
       if (transloaditRef.current.length === 0) {
         callbacksRef.current.onFileUploadSuccess?.(response.body, file);
-        // Uppy's single-file retryUpload does not emit `complete`.
-        if (retryingFileIds.delete(file.id)) {
+        // Uppy's single-file retryUpload never emits `complete`, so the batch
+        // completion callback would never see a saved retry. Forward the saved
+        // row here so it still produces the persistent, destination-naming
+        // upload notice.
+        if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
+          if (response.body?.id) {
+            callbacksRef.current.onUploadSuccess([response.body]);
+          }
         }
       }
     });

@@ -6,12 +6,12 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   useUppyUploader,
   type UploadFailure,
-  type UploadedFile,
 } from '@postmill-ai/frontend/components/files/new.uploader';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload.types';
 
 export type { UploadedFile };
 

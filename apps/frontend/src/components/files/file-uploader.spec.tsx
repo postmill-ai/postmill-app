@@ -44,6 +44,21 @@ describe('FileUploader', () => {
     await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith(rows));
   });
 
+  it('passes the saved rows with their destination folder to the host', async () => {
+    const onUploadComplete = vi.fn();
+    render(
+      <FileUploader folderId="folder-b" onUploadComplete={onUploadComplete} />
+    );
+
+    const saved = [
+      { id: 'file-1', folderId: 'folder-a' },
+      { id: 'file-2', folderId: 'folder-a' },
+    ];
+    uppyProps.current.onUploadSuccess(saved);
+
+    await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith(saved));
+  });
+
   it('passes an empty list when the batch returned no rows', async () => {
     const onUploadComplete = vi.fn();
     render(<FileUploader folderId={null} onUploadComplete={onUploadComplete} />);
