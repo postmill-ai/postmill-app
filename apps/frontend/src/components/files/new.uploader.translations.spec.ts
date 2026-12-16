@@ -17,7 +17,23 @@ const readCatalog = (locale: string) =>
 const locales = fs.readdirSync(localeRoot);
 const english = readCatalog('en');
 
+const placeholders = (value: string) =>
+  [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
+
 describe('uploader save-failure translation', () => {
+  it('keeps the save-failure placeholders in every locale', () => {
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of ['upload_save_failed', 'upload_save_partial']) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(
+          placeholders(catalog[key]),
+          `${locale} ${key} placeholders`,
+        ).toEqual(placeholders(english[key]));
+      }
+    }
+  });
+
   const assertLocalized = (key: string) => {
     expect(english[key]).toBeTruthy();
 

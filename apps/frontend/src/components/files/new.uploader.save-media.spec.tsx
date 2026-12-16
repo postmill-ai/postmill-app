@@ -453,6 +453,75 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     expect(h.locked).toBe(false);
   });
 
+  it('names every file when a 429 throttles the whole batch', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve(
+          refusal(429, { statusCode: 429, message: 'Too many requests' })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('still warns about refused files when the host success callback throws', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return Promise.resolve(
+            refusal(404, { statusCode: 404, message: 'Not found' })
+          );
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const onUploadSuccess = vi.fn(() => {
+      throw new Error('host callback failed');
+    });
+    renderHook(() =>
+      useUppyUploader({
+        onUploadSuccess,
+        onStart: vi.fn(),
+        onEnd: vi.fn(),
+        allowedFileTypes: 'image/*',
+      })
+    );
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await expect(runBatch(uppy, ['a.png', 'b.png'])).rejects.toBeInstanceOf(
+      Error
+    );
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(h.toast).toHaveBeenLastCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+  });
+
   it('unlocks and names every file when every save-media request rejects', async () => {
     h.fetch = vi.fn((url: string) => {
       if (url === '/files/limits') return limitsResponse();
