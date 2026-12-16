@@ -204,7 +204,9 @@ describe('Editor media uploads', () => {
     expect(() =>
       mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }])
     ).not.toThrow();
-    expect(mocks.clear).toHaveBeenCalled();
+    // The uploader prunes only the completed batch; clearing the queue here
+    // would drop a second batch that is still queued or uploading.
+    expect(mocks.clear).not.toHaveBeenCalled();
     expect(mocks.show).toHaveBeenCalledWith(
       'Media was saved to Files because this field cannot attach it.',
       'warning',
@@ -234,7 +236,7 @@ describe('Editor media uploads', () => {
     mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }]);
 
     expect(appendImages).not.toHaveBeenCalled();
-    expect(mocks.clear).toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
     expect(mocks.show).toHaveBeenCalledWith(
       'Media was saved to Files because this field cannot attach it.',
       'warning',
@@ -252,6 +254,25 @@ describe('Editor media uploads', () => {
         body: JSON.stringify({ fileIds: ['saved'] }),
       })
     );
+  });
+
+  it('surfaces a media-disabled completion without dropping a queued second batch', async () => {
+    renderEditor({ disableMedia: true });
+
+    mocks.uploaderOptions.current.onUploadSuccess([{ id: 'first' }]);
+    mocks.uploaderOptions.current.onUploadSuccess([{ id: 'second' }]);
+
+    await waitFor(() => {
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['first'] }),
+      });
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['second'] }),
+      });
+    });
+    expect(mocks.clear).not.toHaveBeenCalled();
   });
 
   it('uploads and appends media when the field supports it', () => {

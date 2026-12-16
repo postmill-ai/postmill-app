@@ -933,13 +933,11 @@ export const Editor: FC<{
       if (mediaDisabled) {
         // The uploader has already persisted the file to Files, so surface it
         // with the same durable notice as an unattachable append: toast,
-        // inline status, and persistent in-app notification. Clear the
-        // completed queue even if showing the notice fails.
-        try {
-          void notifySavedToFiles(result);
-        } finally {
-          uppy.clear();
-        }
+        // inline status, and persistent in-app notification. The uploader
+        // removes only the completed batch's successful files; clearing the
+        // whole queue here would drop a second batch that is still queued or
+        // uploading.
+        void notifySavedToFiles(result);
         return;
       }
       const files = Array.isArray(result) ? result : [];
