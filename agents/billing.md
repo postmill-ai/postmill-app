@@ -163,6 +163,11 @@ The storage quota applies the shared `isSubscriptionLive` rule (lapsed grace, so
 than 24h past `cancelAt`) before merging add-ons and overrides, so the generation pre-flight
 refuses at the same tier boundary as the STORAGE billing policy.
 
+The hosted storage quota (`storage.service.ts` `assertWithinQuota`) applies the same
+`isSubscriptionLive` check before resolving the plan and BYO entitlement, so a lapsed dunning
+grace window, or a row more than 24h past `cancelAt`, falls back to the STARTER base — add-ons,
+`limitOverrides`, and the BYO waiver do not survive the lapse.
+
 ## Super-admin scope
 
 `User.isSuperAdmin` bypasses **RBAC only** (`org-rbac.guard.ts` line ~75). It does **not**

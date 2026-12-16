@@ -492,6 +492,122 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       await expect(service.assertWithinQuota('org-1', gb)).resolves.toBeUndefined();
       expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
     });
+
+    // KAN-1388: the hosted meter must use the effective (live) plan, not the
+    // raw Subscription tier left behind by a lapsed entitlement.
+    it('limits a PRO org whose grace window lapsed to the STARTER cap', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        extraStorageGb: 0,
+        gracePeriodEnd: new Date(Date.now() - 60 * 60 * 1000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      // 2GB fits PRO (5GB) but not the lapsed org's STARTER cap (1GB).
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).rejects.toThrow(
+        'Hosted storage limit reached'
+      );
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+    });
+
+    it('limits a PRO org more than a day past cancelAt to the STARTER cap', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        extraStorageGb: 0,
+        cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).rejects.toThrow(
+        'Hosted storage limit reached'
+      );
+    });
+
+    it('drops add-ons and limitOverrides once the entitlement lapsed', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        extraStorageGb: 10,
+        limitOverrides: { storage_gb: 50 },
+        gracePeriodEnd: new Date(Date.now() - 60 * 60 * 1000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      // The raw plan + add-on + override would allow 50GB; the STARTER
+      // fallback caps at 1GB.
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).rejects.toThrow(
+        'Hosted storage limit reached'
+      );
+    });
+
+    it('loses the BYO-storage waiver when a TEAM grace window lapsed', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+        gracePeriodEnd: new Date(Date.now() - 60 * 60 * 1000),
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).rejects.toThrow('Hosted storage limit reached');
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+    });
+
+    it('keeps the paid cap and BYO waiver for a cancellation inside the 24h slack window', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+        cancelAt: new Date(Date.now() - 60 * 60 * 1000),
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).resolves.toBeUndefined();
+      expect(storageRepository.findById).toHaveBeenCalledWith('org-1', 's3-1');
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+    });
+
+    it('keeps the paid PRO cap while a grace window is still open', async () => {
+      const { service, subscriptionService, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        extraStorageGb: 0,
+        gracePeriodEnd: new Date(Date.now() + 60 * 60 * 1000),
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(2 * gb);
+
+      await expect(service.assertWithinQuota('org-1', 1)).resolves.toBeUndefined();
+    });
   });
 
   describe('StorageService.withHostedStorageQuota', () => {
