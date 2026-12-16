@@ -73,10 +73,14 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
     });
     // Guard the success path — the shared fetch does not throw on 4xx, so an unconditional
     // success toast + onDone() previously fired even on a 400 (spurious "created", swallowed error).
+    // A 429 already gets the shared localized rate-limit notice.
     if (!res.ok) {
-      const body = await res.json().catch(() => ({} as any));
-      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      toast.show(msg || t('create_user_failed', 'Failed to create user'), 'warning');
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('create_user_failed', 'Failed to create user')),
+          'warning'
+        );
+      }
       return;
     }
     toast.show(t('user_created', 'User created successfully'), 'success');
