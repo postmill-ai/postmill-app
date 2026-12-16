@@ -673,6 +673,16 @@ export class AIModelProvider {
       `AI provider call failed for scope "${scope}" ` +
       `(primary: ${(primaryErr as Error).message}; ` +
       `fallback: ${(fallbackErr as Error).message})`;
+    // When neither provider can serve the capability, the combined attempt is
+    // still a capability gap: keeping that classification lets callers (RAG)
+    // index text-only and stops the outer catch from blaming the fallback's
+    // health for a configuration fact.
+    if (
+      primaryErr instanceof CapabilityNotAvailable &&
+      fallbackErr instanceof CapabilityNotAvailable
+    ) {
+      return new CapabilityNotAvailable(combined, primaryErr.capability);
+    }
     // Keep the primary's classification so the response is still the
     // provider's failure (502 + kind), with both attempts in the text.
     if (primaryErr instanceof ProviderUpstreamError) {
@@ -1090,7 +1100,7 @@ export class AIModelProvider {
         // reject it on their embeddings endpoint. Resolve an embedding-kind
         // model instead — an explicit override (RAG settings) wins, otherwise
         // the provider's catalog default.
-        const selection = await this._pickEmbeddingModel(config, options?.modelId);
+        const selection = await this._pickEmbeddingModel(config, options);
         if (!selection) {
           throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
         }
@@ -1137,7 +1147,7 @@ export class AIModelProvider {
     try {
       const config = await this._resolveConfig(scope, orgId);
       if (!config?.adapter?.createEmbeddingModel) return null;
-      const selection = await this._pickEmbeddingModel(config, options?.modelId);
+      const selection = await this._pickEmbeddingModel(config, options);
       if (!selection) return null;
       if (
         options?.dimension &&
@@ -1159,16 +1169,19 @@ export class AIModelProvider {
   /**
    * Pick the embedding model for a resolved provider config. The utility
    * scope's configured modelId is a chat model and must never be used here.
-   * Prefer an explicit caller override (the RAG settings), then the provider's
-   * first catalog entry of kind "embedding". The catalog is cached (24h) behind
-   * `listModels`, so a live models request is not made on every index job.
+   * Prefer an explicit caller override (the RAG settings), then the first
+   * catalog entry of kind "embedding" — preferring one whose declared width
+   * matches the configured vector store, since the first entry is not always
+   * the usable one (e.g. Groq lists 384 before 1536). The catalog is cached
+   * (24h) behind `listModels`, so a live models request is not made on every
+   * index job.
    */
   private async _pickEmbeddingModel(
     config: ResolvedConfig,
-    override?: string,
+    options?: { modelId?: string; dimension?: number },
   ): Promise<{ modelId: string; dimension?: number } | undefined> {
     const models = await this._catalogEmbeddingModels(config);
-    const explicit = override?.trim();
+    const explicit = options?.modelId?.trim();
     if (explicit) {
       // The catalog entry (when present) supplies the model's vector width for
       // the store-dimension guard; an operator-chosen id may be absent from it.
@@ -1177,9 +1190,14 @@ export class AIModelProvider {
         dimension: models.find((model) => model.id === explicit)?.dimension,
       };
     }
-    const match = models.find(
+    const embeddingModels = models.filter(
       (model) => model.kind === 'embedding' && model.capabilities?.embeddings !== false,
     );
+    const storeDimension = options?.dimension;
+    const match =
+      (storeDimension
+        ? embeddingModels.find((model) => model.dimension === storeDimension)
+        : undefined) ?? embeddingModels[0];
     return match ? { modelId: match.id, dimension: match.dimension } : undefined;
   }
 

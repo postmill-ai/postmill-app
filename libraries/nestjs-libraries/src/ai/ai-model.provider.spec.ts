@@ -378,6 +378,75 @@ describe('AIModelProvider', () => {
       expect(google.createEmbeddingModel).not.toHaveBeenCalled();
     });
 
+    it('prefers a catalog embedding model whose width matches the vector store', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-large',
+            label: 'Text Embedding 3 Large',
+            kind: 'embedding',
+            dimension: 3072,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await provider.embeddingModel('utility', 'org-1', { dimension: 1536 });
+
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+      expect(openai.createEmbeddingModel).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'text-embedding-3-large',
+      );
+    });
+
+    it('keeps a capability gap when neither the primary nor the fallback can embed', async () => {
+      const anthropic = makeAdapter({
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        createEmbeddingModel: undefined,
+      });
+      const fallback = makeAdapter({
+        identifier: 'openai',
+        name: 'OpenAI',
+        createEmbeddingModel: undefined,
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return anthropic;
+        if (id === 'openai') return fallback;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-openai-own' },
+        defaultModel: 'gpt-4o',
+      });
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
     it('throws CapabilityNotAvailable when the catalog has no embedding model', async () => {
       const openai = makeAdapter({
         listModels: vi.fn().mockResolvedValue([
