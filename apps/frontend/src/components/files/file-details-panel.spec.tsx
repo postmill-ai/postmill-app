@@ -267,6 +267,81 @@ describe('FileDetailsPanel — mutation failures', () => {
 
   afterEach(cleanup);
 
+  it('does not duplicate the shared rate-limit notice when rename is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+    const input = screen.getByLabelText('Name');
+    fireEvent.change(input, { target: { value: 'New name.png' } });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/files/f1/rename',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(input).toHaveProperty('value', 'New name.png');
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('does not duplicate the shared rate-limit notice when adding a tag is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    render(<FileDetailsPanel file={{ ...file, tags: '["existing"]' }} onClose={vi.fn()} onRefresh={vi.fn()} />);
+
+    const input = screen.getByLabelText('Tags');
+    fireEvent.change(input, { target: { value: 'new-tag' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/files/f1/tags',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(screen.queryByText('new-tag')).toBeNull();
+    expect(screen.getByText('existing')).toBeTruthy();
+  });
+
+  it('does not duplicate the shared rate-limit notice when removing a tag is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    render(<FileDetailsPanel file={{ ...file, tags: '["existing"]' }} onClose={vi.fn()} onRefresh={vi.fn()} />);
+
+    fireEvent.click(screen.getByText('existing').querySelector('button')!);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/files/f1/tags',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(screen.getByText('existing')).toBeTruthy();
+  });
+
   it('keeps a failed rename editable and shows the server error', async () => {
     mockFetch.mockResolvedValue({ ok: false, json: async () => ({ message: 'Rename is not allowed' }) });
     const onRefresh = vi.fn();
