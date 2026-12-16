@@ -65,6 +65,7 @@ export type PostDetails<T = any> = {
                                  // url is the public media URL for platforms that fetch it; path may be a local file
   poll?: PollDetails;            // { options: string[], duration: number /* hours */ }
   firstComment?: string;
+  publishedAt?: string;          // stable ISO publish time for this occurrence; derive signed/hashed ids from it
 };
 
 export type PostResponse = {
@@ -85,6 +86,8 @@ A provider that publishes one logical post to several destinations (Reddit subre
 `postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`). When a provider publishes multiple remote objects for one local post, return each extra object in `additionalReleases`; Postmill persists the list and deletes every entry before soft-deleting the local group.
 
 **Classify media by filename, not by the whole URL string.** Use `hasExtension(m.path, 'mp4')` from `@postmill-ai/helpers/utils/has.extension`; it ignores the query string, so a cached CDN URL like `https://host/clip.mp4?x=1` is a video. Never `endsWith('.mp4')`/`indexOf('mp4')` on the path, and strip the query string before MIME lookups (`stripUrlQuery(m.path)`), otherwise `mime-types` returns `false` for the same URL. Post-media validation (`ValidUrlExtension`) cuts the path at the first `?` the same way, and neither cuts at `#` (validation rejects `clip.mp4#t=2`), so a post that passes validation is classified the same at publish time.
+
+`publishedAt` is the stable publish time for the current occurrence (for a repeat post, the occurrence's time, not the original row's `publishDate`). A provider whose platform id is derived from the payload (Nostr signs `created_at` into the event id) must build it from `publishedAt` rather than the wall clock: an Inngest retry then re-sends the identical event, so relays/APIs that already accepted the first attempt dedupe it instead of creating a duplicate.
 
 ## 3. Package layout and module export
 

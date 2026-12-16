@@ -455,7 +455,8 @@ export class PostActivity {
     postId: string,
     lastPostId: string | undefined,
     integration: Integration,
-    posts: Post[]
+    posts: Post[],
+    publishedAt?: string
   ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
@@ -484,6 +485,9 @@ export class PostActivity {
     const commentPayload = await Promise.all(
       (newPosts || []).map(async (p) => {
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -501,6 +505,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) to the top level.
           ...(settings.poll ? { poll: settings.poll } : {}),
         };
@@ -556,7 +564,8 @@ export class PostActivity {
     postId: string,
     integration: Integration,
     firstComment: string,
-    originalSettings?: Record<string, unknown>
+    originalSettings?: Record<string, unknown>,
+    publishedAt?: string
   ) {
     // 2.5: re-read the decrypted token (slimmed out of step state).
     integration = await this._withDecryptedIntegration(integration);
@@ -596,6 +605,7 @@ export class PostActivity {
               // see it — an empty settings object 404s the thread creation.
               settings: originalSettings || {},
               media: [],
+              ...(publishedAt ? { publishedAt } : {}),
             },
           ],
           integration,
@@ -643,7 +653,11 @@ export class PostActivity {
     }
   }
 
-  async postSocial(integration: Integration, posts: Post[]) {
+  async postSocial(
+    integration: Integration,
+    posts: Post[],
+    publishedAt?: string
+  ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
     }
@@ -691,6 +705,9 @@ export class PostActivity {
           integration.providerIdentifier
         );
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -708,6 +725,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) up to the
           // top-level `poll` the adapter reads.
           ...(settings.poll ? { poll: settings.poll } : {}),

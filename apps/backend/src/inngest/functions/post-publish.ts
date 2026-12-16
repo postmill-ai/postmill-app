@@ -14,6 +14,20 @@ import { capitalize, sortBy } from 'lodash';
 const MAX_RETRIES = 5;
 
 /**
+ * The stable publish time for the current occurrence, as an ISO string.
+ * Repeat occurrences reuse the same Post row but must sign a new Nostr event,
+ * so the timestamp comes from the occurrence cursor (event data or the
+ * memoized get-post step) — never from the immutable row's publishDate.
+ */
+const toIsoString = (value: unknown): string | undefined => {
+  if (!value) {
+    return undefined;
+  }
+  const date = new Date(value as string | number | Date);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+};
+
+/**
  * A provider can answer HTTP 200 yet reject the publication (e.g. Kick/Twitch
  * chat set `is_sent: false`). Never let a failed response reach `updatePost` or
  * the root published notification — fail the step instead so the post is marked
@@ -196,6 +210,7 @@ const runPostPublish = (postActivity: PostActivity) =>
 
     const currentOccurrenceDate =
       occurrenceDate || (firstPost as any).publishDate;
+    const currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
     const claimed = await step.run('claim-publish', () =>
@@ -296,9 +311,11 @@ const runPostPublish = (postActivity: PostActivity) =>
                 postsList[i].id,
                 organizationId
               );
-              return postActivity.postSocial(post.integration as Integration, [
-                postsList[i],
-              ]);
+              return postActivity.postSocial(
+                post.integration as Integration,
+                [postsList[i]],
+                currentOccurrenceIso
+              );
             });
             // Empty result = the post was deleted after the claim; end the run
             // quietly (no update-post, no ERROR state, no failure notification).
@@ -329,7 +346,8 @@ const runPostPublish = (postActivity: PostActivity) =>
                   ? undefined
                   : postsResults[i - 1].postId,
                 post.integration,
-                [postsList[i]]
+                [postsList[i]],
+                currentOccurrenceIso
               )
             );
             // Same deleted-after-claim bail as post-social above.
@@ -587,7 +605,8 @@ const runPostPublish = (postActivity: PostActivity) =>
               postsResults[0].postId,
               post.integration,
               firstComment,
-              JSON.parse(post.settings || '{}')
+              JSON.parse(post.settings || '{}'),
+              currentOccurrenceIso
             ),
             post.integration?.providerIdentifier ?? ''
           );
