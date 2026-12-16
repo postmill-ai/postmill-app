@@ -13,6 +13,7 @@ import {
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import dayjs from 'dayjs';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
@@ -37,13 +38,16 @@ const useApiKeys = () => {
   return useSWR('api-keys', async () => {
     const res = await fetch('/user/api-keys');
     if (!res.ok) {
-      throw new Error(`Failed to load API keys (${res.status})`);
+      throw Object.assign(new Error(`Failed to load API keys (${res.status})`), {
+        status: res.status,
+      });
     }
     return res.json();
   }, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 };
 
