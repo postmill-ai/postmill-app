@@ -359,6 +359,17 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     return commentView;
   }
 
+  private customThumbnail(
+    media: PostDetails<LemmySettingsDto>['media']
+  ): { custom_thumbnail?: string } {
+    // Lemmy fetches the cover itself, so it needs a publicly reachable URL,
+    // never a server-local storage path.
+    const thumbnail = media?.[0]?.url ?? media?.[0]?.path;
+    return thumbnail && /^https?:\/\//i.test(thumbnail)
+      ? { custom_thumbnail: thumbnail }
+      : {};
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -389,9 +400,7 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
                           : lemmy.value.url,
                     }
                   : {}),
-                ...(firstPost.media?.length
-                  ? { custom_thumbnail: firstPost.media[0].path }
-                  : {}),
+                ...this.customThumbnail(firstPost.media),
                 nsfw: false,
               }),
               method: 'POST',
