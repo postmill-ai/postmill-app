@@ -557,6 +557,21 @@ export const FileManager: FC<{
   }, [highlightedFileId, data]);
 
   /**
+   * A batch filed into the open folder is only on screen when the grid shows
+   * that folder's full, first, newest-first listing. A search, a type or tag
+   * filter, a later page and any other order all narrow or reorder the result
+   * set, so a correctly filed row can still be outside the refreshed grid.
+   */
+  const uploadRowsVisibleInGrid =
+    !search.trim() &&
+    !debouncedSearch.trim() &&
+    !filterType &&
+    !filterTag &&
+    page === 0 &&
+    sortField === 'createdAt' &&
+    sortOrder === 'desc';
+
+  /**
    * Uploads are filed into the folder that was open when each file was added.
    * A batch can finish after the browser has switched folders, so revalidating
    * the open folder alone would leave the destination invisible. Keep a notice
@@ -583,8 +598,10 @@ export const FileManager: FC<{
       const destinations = new Set<string | null>();
       for (const file of savedFiles) {
         const folderId = file.folderId ?? null;
-        // A batch that landed in the open folder is already visible in the grid.
-        if (folderId === selectedFolderIdRef.current) continue;
+        // The open folder's grid only proves the batch is visible when the
+        // listing is unfiltered, unpaged and in the default order; otherwise
+        // the row is hidden and the destination still needs the notice.
+        if (folderId === selectedFolderIdRef.current && uploadRowsVisibleInGrid) continue;
         destinations.add(folderId);
       }
       if (destinations.size > 0) {
@@ -661,15 +678,27 @@ export const FileManager: FC<{
         );
       }
     },
-    [refresh, t, toaster]
+    [refresh, t, toaster, uploadRowsVisibleInGrid]
   );
 
+  /**
+   * Opening the destination has to actually reveal the batch: the narrowing
+   * that hid it (search, type/tag filter, later page, other order) would still
+   * apply after navigating, so the folder would look empty of the upload.
+   * Widen the listing back to its full newest-first first page.
+   */
   const openUploadDestination = useCallback(
     (folderId: string | null) => {
+      setSearch('');
+      setFilterType(lockedType || '');
+      setFilterTag('');
+      setSortField('createdAt');
+      setSortOrder('desc');
+      setPage(0);
       handleFolderSelect(folderId);
       setUploadNotice(null);
     },
-    [handleFolderSelect]
+    [handleFolderSelect, lockedType]
   );
 
   // Names are resolved on render, not when the batch completes: the folder tree
