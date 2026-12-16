@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "Gagal menghapus anggota tim",
   "change_team_member_role_failed": "Gagal mengubah peran anggota tim",
   "remove_selected_failed": "Gagal menghapus anggota yang dipilih",
-  "remove_selected_partial_failed": "{{failed}} dari {{total}} anggota yang dipilih tidak dapat dihapus"
+  "remove_selected_partial_failed": "{{failed}} dari {{total}} anggota yang dipilih tidak dapat dihapus",
+  "upload_save_unconfirmed": "Tidak dapat memastikan bahwa {{file}} tersimpan. File mungkin sudah ada di pustaka Files; periksa di sana sebelum mengunggahnya lagi.",
+  "upload_save_partial_unconfirmed": "Tersimpan {{saved}} dari {{total}} file. Tidak dapat memastikan: {{files}}. Periksa pustaka Files Anda sebelum mengunggahnya lagi — mungkin file sudah ada di sana.",
+  "upload_save_partial_refused": "Tersimpan {{saved}} dari {{total}} file. {{refusal}} Tidak dapat memastikan: {{files}}. Periksa pustaka Files Anda sebelum mengunggahnya lagi — mungkin file sudah ada di sana."
 }

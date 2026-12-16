@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "Ekip üyesi kaldırılamadı",
   "change_team_member_role_failed": "Ekip üyesinin rolü değiştirilemedi",
   "remove_selected_failed": "Seçilen üyeler kaldırılamadı",
-  "remove_selected_partial_failed": "Seçilen {{total}} üyeden {{failed}} tanesi kaldırılamadı"
+  "remove_selected_partial_failed": "Seçilen {{total}} üyeden {{failed}} tanesi kaldırılamadı",
+  "upload_save_unconfirmed": "{{file}} dosyasının kaydedildiği doğrulanamadı. Dosya kitaplığında zaten olabilir; yeniden yüklemeden önce orayı kontrol edin.",
+  "upload_save_partial_unconfirmed": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler.",
+  "upload_save_partial_refused": "{{total}} dosyadan {{saved}} tanesi kaydedildi. {{refusal}} Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler."
 }

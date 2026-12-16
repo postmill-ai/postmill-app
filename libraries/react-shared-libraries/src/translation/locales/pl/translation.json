@@ -9170,5 +9170,8 @@
   "remove_team_member_failed": "Nie udało się usunąć członka zespołu",
   "change_team_member_role_failed": "Nie udało się zmienić roli członka zespołu",
   "remove_selected_failed": "Nie udało się usunąć wybranych członków",
-  "remove_selected_partial_failed": "Nie udało się usunąć {{failed}} z {{total}} wybranych członków"
+  "remove_selected_partial_failed": "Nie udało się usunąć {{failed}} z {{total}} wybranych członków",
+  "upload_save_unconfirmed": "Nie udało się potwierdzić zapisania {{file}}. Plik może już znajdować się w bibliotece plików; sprawdź tam przed ponownym przesłaniem.",
+  "upload_save_partial_unconfirmed": "Zapisano {{saved}} z {{total}} plików. Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być.",
+  "upload_save_partial_refused": "Zapisano {{saved}} z {{total}} plików. {{refusal}} Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być."
 }

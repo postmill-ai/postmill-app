@@ -9002,5 +9002,8 @@
   "remove_team_member_failed": "Impossible de supprimer le membre de l'équipe",
   "change_team_member_role_failed": "Impossible de modifier le rôle du membre de l'équipe",
   "remove_selected_failed": "Impossible de supprimer les membres sélectionnés",
-  "remove_selected_partial_failed": "{{failed}} membres sélectionnés sur {{total}} n'ont pas pu être supprimés"
+  "remove_selected_partial_failed": "{{failed}} membres sélectionnés sur {{total}} n'ont pas pu être supprimés",
+  "upload_save_unconfirmed": "Impossible de confirmer l'enregistrement de {{file}}. Il est peut-être déjà dans votre bibliothèque de fichiers ; vérifiez-y avant de le téléverser à nouveau.",
+  "upload_save_partial_unconfirmed": "{{saved}} fichiers sur {{total}} enregistrés. Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà.",
+  "upload_save_partial_refused": "{{saved}} fichiers sur {{total}} enregistrés. {{refusal}} Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà."
 }

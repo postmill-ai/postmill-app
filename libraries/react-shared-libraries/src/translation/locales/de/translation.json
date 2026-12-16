@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "Teammitglied konnte nicht entfernt werden",
   "change_team_member_role_failed": "Rolle des Teammitglieds konnte nicht geändert werden",
   "remove_selected_failed": "Die ausgewählten Mitglieder konnten nicht entfernt werden",
-  "remove_selected_partial_failed": "{{failed}} von {{total}} ausgewählten Mitgliedern konnten nicht entfernt werden"
+  "remove_selected_partial_failed": "{{failed}} von {{total}} ausgewählten Mitgliedern konnten nicht entfernt werden",
+  "upload_save_unconfirmed": "Es konnte nicht bestätigt werden, dass {{file}} gespeichert wurde. Die Datei ist möglicherweise bereits in Ihrer Dateibibliothek; prüfen Sie dort, bevor Sie sie erneut hochladen.",
+  "upload_save_partial_unconfirmed": "{{saved}} von {{total}} Dateien gespeichert. Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
+  "upload_save_partial_refused": "{{saved}} von {{total}} Dateien gespeichert. {{refusal}} Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden."
 }

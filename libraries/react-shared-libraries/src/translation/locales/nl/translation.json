@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "Kan teamlid niet verwijderen",
   "change_team_member_role_failed": "Kan de rol van het teamlid niet wijzigen",
   "remove_selected_failed": "Kan de geselecteerde leden niet verwijderen",
-  "remove_selected_partial_failed": "{{failed}} van de {{total}} geselecteerde leden konden niet worden verwijderd"
+  "remove_selected_partial_failed": "{{failed}} van de {{total}} geselecteerde leden konden niet worden verwijderd",
+  "upload_save_unconfirmed": "Kon niet bevestigen dat {{file}} is opgeslagen. Het staat mogelijk al in je bestandenbibliotheek; controleer dat daar voordat je het opnieuw uploadt.",
+  "upload_save_partial_unconfirmed": "{{saved}} van {{total}} bestanden opgeslagen. Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al.",
+  "upload_save_partial_refused": "{{saved}} van {{total}} bestanden opgeslagen. {{refusal}} Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al."
 }

@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "チームメンバーを削除できませんでした",
   "change_team_member_role_failed": "チームメンバーの役割を変更できませんでした",
   "remove_selected_failed": "選択したメンバーを削除できませんでした",
-  "remove_selected_partial_failed": "選択した{{total}}人のうち{{failed}}人を削除できませんでした"
+  "remove_selected_partial_failed": "選択した{{total}}人のうち{{failed}}人を削除できませんでした",
+  "upload_save_unconfirmed": "{{file}} が保存されたことを確認できませんでした。Files ライブラリに既にある可能性があります。再アップロードする前に確認してください。",
+  "upload_save_partial_unconfirmed": "{{total}} 件中 {{saved}} 件を保存しました。確認できませんでした: {{files}}。再アップロードする前に Files ライブラリを確認してください — 既に保存されている可能性があります。",
+  "upload_save_partial_refused": "{{total}} 件中 {{saved}} 件を保存しました。{{refusal}} 確認できませんでした: {{files}}。再アップロードする前に Files ライブラリを確認してください — 既に保存されている可能性があります。"
 }

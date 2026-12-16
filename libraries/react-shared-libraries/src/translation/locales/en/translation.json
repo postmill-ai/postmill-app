@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "Failed to remove team member",
   "change_team_member_role_failed": "Failed to change team member role",
   "remove_selected_failed": "Failed to remove the selected members",
-  "remove_selected_partial_failed": "{{failed}} of {{total}} selected members could not be removed"
+  "remove_selected_partial_failed": "{{failed}} of {{total}} selected members could not be removed",
+  "upload_save_unconfirmed": "Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.",
+  "upload_save_partial_unconfirmed": "Saved {{saved}} of {{total}} files. Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.",
+  "upload_save_partial_refused": "Saved {{saved}} of {{total}} files. {{refusal}} Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there."
 }

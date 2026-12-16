@@ -33,15 +33,39 @@ describe('uploader save-failure translation', () => {
   it('resolves the save-failure keys in every UI locale', () => {
     assertLocalized('upload_save_failed');
     assertLocalized('upload_save_partial');
+    assertLocalized('upload_save_unconfirmed');
+    assertLocalized('upload_save_partial_unconfirmed');
+    assertLocalized('upload_save_partial_refused');
   });
 
   it('keeps the partial-save placeholders in every locale', () => {
     for (const locale of fs.readdirSync(localeRoot)) {
       const catalog = readCatalog(locale);
+      for (const key of [
+        'upload_save_partial',
+        'upload_save_partial_unconfirmed',
+        'upload_save_partial_refused',
+      ]) {
+        for (const placeholder of ['{{saved}}', '{{total}}']) {
+          expect(catalog[key], `${locale} ${key} ${placeholder}`).toContain(
+            placeholder,
+          );
+        }
+      }
       for (const placeholder of ['{{saved}}', '{{total}}', '{{files}}']) {
         expect(
           catalog.upload_save_partial,
           `${locale} upload_save_partial ${placeholder}`,
+        ).toContain(placeholder);
+        expect(
+          catalog.upload_save_partial_unconfirmed,
+          `${locale} upload_save_partial_unconfirmed ${placeholder}`,
+        ).toContain(placeholder);
+      }
+      for (const placeholder of ['{{refusal}}', '{{files}}']) {
+        expect(
+          catalog.upload_save_partial_refused,
+          `${locale} upload_save_partial_refused ${placeholder}`,
         ).toContain(placeholder);
       }
     }

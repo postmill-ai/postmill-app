@@ -9330,5 +9330,8 @@
   "remove_team_member_failed": "تعذرت إزالة عضو الفريق",
   "change_team_member_role_failed": "تعذر تغيير دور عضو الفريق",
   "remove_selected_failed": "تعذرت إزالة الأعضاء المحددين",
-  "remove_selected_partial_failed": "تعذرت إزالة {{failed}} من {{total}} من الأعضاء المحددين"
+  "remove_selected_partial_failed": "تعذرت إزالة {{failed}} من {{total}} من الأعضاء المحددين",
+  "upload_save_unconfirmed": "تعذر التأكد من حفظ {{file}}. قد يكون موجودًا بالفعل في مكتبة الملفات؛ تحقق هناك قبل تحميله مرة أخرى.",
+  "upload_save_partial_unconfirmed": "تم حفظ {{saved}} من {{total}} ملفات. تعذر التأكد من: {{files}}. تحقق من مكتبة الملفات قبل تحميلها مرة أخرى — قد تكون موجودة هناك بالفعل.",
+  "upload_save_partial_refused": "تم حفظ {{saved}} من {{total}} ملفات. {{refusal}} تعذر التأكد من: {{files}}. تحقق من مكتبة الملفات قبل تحميلها مرة أخرى — قد تكون موجودة هناك بالفعل."
 }

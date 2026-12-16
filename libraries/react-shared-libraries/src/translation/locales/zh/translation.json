@@ -8994,5 +8994,8 @@
   "remove_team_member_failed": "无法移除团队成员",
   "change_team_member_role_failed": "无法更改团队成员的角色",
   "remove_selected_failed": "无法移除所选成员",
-  "remove_selected_partial_failed": "无法移除所选 {{total}} 名成员中的 {{failed}} 名"
+  "remove_selected_partial_failed": "无法移除所选 {{total}} 名成员中的 {{failed}} 名",
+  "upload_save_unconfirmed": "无法确认 {{file}} 是否已保存。它可能已在文件库中；请先在那里查看，再重新上传。",
+  "upload_save_partial_unconfirmed": "已保存 {{saved}}/{{total}} 个文件。无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。",
+  "upload_save_partial_refused": "已保存 {{saved}}/{{total}} 个文件。{{refusal}} 无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。"
 }

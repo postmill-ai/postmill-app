@@ -9002,5 +9002,8 @@
   "remove_team_member_failed": "No se pudo eliminar al miembro del equipo",
   "change_team_member_role_failed": "No se pudo cambiar el rol del miembro del equipo",
   "remove_selected_failed": "No se pudieron eliminar los miembros seleccionados",
-  "remove_selected_partial_failed": "No se pudieron eliminar {{failed}} de {{total}} miembros seleccionados"
+  "remove_selected_partial_failed": "No se pudieron eliminar {{failed}} de {{total}} miembros seleccionados",
+  "upload_save_unconfirmed": "No se pudo confirmar que se guardara {{file}}. Es posible que ya esté en tu biblioteca de archivos; compruébalo allí antes de volver a subirlo.",
+  "upload_save_partial_unconfirmed": "Se guardaron {{saved}} de {{total}} archivos. No se pudo confirmar: {{files}}. Comprueba tu biblioteca de archivos antes de volver a subirlos; es posible que ya estén allí.",
+  "upload_save_partial_refused": "Se guardaron {{saved}} de {{total}} archivos. {{refusal}} No se pudo confirmar: {{files}}. Comprueba tu biblioteca de archivos antes de volver a subirlos; es posible que ya estén allí."
 }
