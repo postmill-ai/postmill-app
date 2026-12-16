@@ -880,6 +880,69 @@ describe('RagService', () => {
       expect(ioRedis.lpush).toHaveBeenCalled();
     });
 
+    it('runs a queued index job after deletion and does not recreate the source', async () => {
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+
+      let newest = 0;
+      let storedRows: Array<{ id: string; chunkIndex: number; chunk: string }> = [];
+      mockRepo.allocateSourceVersion.mockImplementation(async () => BigInt(++newest));
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        if (Number(params.indexVersion) < newest) {
+          return { applied: false, rows: [] };
+        }
+        newest = Number(params.indexVersion);
+        storedRows = params.chunks.map((chunk: string, i: number) => ({
+          id: params.rowIds[i],
+          chunkIndex: i,
+          chunk,
+        }));
+        return { applied: true, rows: storedRows };
+      });
+      mockRepo.sourceRowsStillPresent.mockImplementation(async (
+        _org: string,
+        _type: string,
+        _id: string,
+        ids: string[],
+      ) => {
+        if (!ids.length) return false;
+        const present = new Set(storedRows.map((row) => row.id));
+        return ids.every((id) => present.has(id));
+      });
+      mockRepo.deleteContentIndexEntries.mockImplementationOnce(async () => {
+        storedRows = [];
+        return { count: 0 };
+      });
+
+      const service = createService();
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'post-1',
+        content: 'Deleted content.',
+      });
+      await service.deleteItem('org-1', 'post', 'post-1');
+      expect(storedRows).toEqual([]);
+
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      vi.mocked(ioRedis.brpoplpush)
+        .mockImplementationOnce(async () => redisList.pop() ?? null)
+        .mockImplementationOnce(async () => {
+          (service as any)._workerRunning = false;
+          return redisList.pop() ?? null;
+        });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(storedRows).toEqual([]);
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+    });
+
     it('swallows an RPOP error then stops', async () => {
       enableRag();
       const service = createService();
