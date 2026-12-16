@@ -104,13 +104,17 @@ that verifies decides which channel providers the request applies to.
 - **Deauthorize** (the user removed the app on Meta's side): every channel that
   user connected is marked *reconnect needed* (badge + notification, like an
   expired token). Nothing is deleted; scheduled posts stay until reconnected.
-- **Data deletion**: the user's scheduled posts are soft-deleted, synced
-  comments, analytics and plugs for those channels are hard-deleted, the channel
-  rows are soft-deleted with tokens/profile scrubbed, and Meta receives a
-  `confirmation_code` plus a status URL
+- **Data deletion**: the user's scheduled posts are soft-deleted, imported
+  snapshots are hard-deleted (they are Meta-derived content, not restorable
+  drafts; channels the user already deleted in Postmill are included), synced
+  comments, analytics and plugs for those channels are
+  hard-deleted, the channel rows are soft-deleted with tokens/profile scrubbed,
+  and Meta receives a `confirmation_code` plus a status URL
   (`…/integrations/social/meta/data-deletion?code=<code>`, kept 180 days).
-  Accounts created with Facebook Login are reported on that page, never deleted
-  automatically.
+  The status is `completed` only when every channel was purged; on a failure it
+  is `failed`, the affected channel is left in place for a retried callback,
+  and the status page asks the user to retry. Accounts created with Facebook
+  Login are reported on that page, never deleted automatically.
 - Delivery is logged in the backend journal (`meta deauthorize hit`,
   `verified via …`, `matched N channels`, `no channel matches user_id …`).
 - The callbacks carry Meta's **app-scoped** user id. For Facebook/Instagram
@@ -582,8 +586,9 @@ REDDIT_CLIENT_SECRET: '<your-client-secret>'
    App → From scratch**.
 2. Under **OAuth & Permissions**, add the redirect URL
    `https://<your-domain>/integrations/social/slack` and the bot token
-   scopes `channels:read`, `chat:write`, `users:read`, `groups:read`,
-   `channels:join`, `chat:write.customize`.
+   scopes `channels:read`, `channels:history`, `chat:write`, `users:read`,
+   `groups:read`, `groups:history`, `channels:join`, `chat:write.customize`.
+   Existing connections must be reconnected to grant the history scopes.
 3. Under **Basic Information**, copy the Client ID and Client Secret:
 
 ```yaml

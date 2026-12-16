@@ -23,6 +23,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/federation/federation.service';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
+import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
 import { User, Organization } from '@prisma/client';
 import {
   AuthorizeFederationQueryDto,
@@ -119,9 +120,7 @@ export class FederationController {
   }
 
   private async userinfo(authorization?: string) {
-    const token = authorization?.startsWith('Bearer ')
-      ? authorization.slice('Bearer '.length)
-      : undefined;
+    const token = stripBearerScheme(authorization);
     if (!token || !token.startsWith('posf_')) {
       throw new HttpException(
         { error: 'invalid_token' },
@@ -162,9 +161,7 @@ export class FederationController {
     @UploadedFile(new DesignImportValidationPipe()) file: Express.Multer.File,
   ) {
     try {
-      const token = authorization?.startsWith('Bearer ')
-        ? authorization.slice('Bearer '.length)
-        : undefined;
+      const token = stripBearerScheme(authorization);
       if (!token || !token.startsWith('posf_')) {
         throw new HttpException(
           { error: 'invalid_token' },

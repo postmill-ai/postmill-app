@@ -1,4 +1,5 @@
 import type { createDesignerStore } from './designer.store';
+import { readErrorMessage } from './read-error-message';
 
 type DesignerStoreApi = ReturnType<typeof createDesignerStore>;
 
@@ -53,10 +54,10 @@ export const runPdesignExport = async ({
   const deadline = now() + timeoutMs;
   try {
     const startRes = await fetchFn(`/media/designs/${designId}/export`, { method: 'POST' });
-    const startData = await startRes.json().catch(() => null);
     if (!startRes.ok) {
-      throw new Error(startData?.message || failedMessage);
+      throw new Error(await readErrorMessage(startRes, failedMessage));
     }
+    const startData = await startRes.json().catch(() => null);
     const jobId = startData?.id;
     if (!jobId) throw new Error(failedMessage);
 
@@ -64,10 +65,10 @@ export const runPdesignExport = async ({
     for (;;) {
       await wait(pollMs);
       const res = await fetchFn(`/media/designs/export/${jobId}`);
-      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error(data?.message || failedMessage);
+        throw new Error(await readErrorMessage(res, failedMessage));
       }
+      const data = await res.json().catch(() => null);
       if (data?.status === 'completed') {
         artifactUrl = data.artifactUrl;
         break;

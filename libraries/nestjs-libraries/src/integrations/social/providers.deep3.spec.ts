@@ -35,7 +35,15 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/credentials', () => ({
   replaceCredentialsMap: vi.fn(),
 }));
 vi.mock('ws', () => {
-  return { default: class MockWebSocket extends EventEmitter { close = vi.fn(); } };
+  return {
+    default: class MockWebSocket extends EventEmitter {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      close = vi.fn();
+    },
+  };
 });
 
 const mockAxios = vi.hoisted(() => {
@@ -116,12 +124,15 @@ const mockNostrRelaySubscribe = vi.hoisted(() => vi.fn((_filters: any, options: 
 }));
 vi.mock('nostr-tools', () => ({
   getPublicKey: mockNostrGetPublicKey,
-  Relay: {
-    connect: vi.fn().mockResolvedValue({
+  Relay: class MockRelay {
+    static connect = vi.fn().mockResolvedValue({
       subscribe: mockNostrRelaySubscribe,
       publish: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(),
-    }),
+    });
+    connect = vi.fn().mockResolvedValue(undefined);
+    publish = vi.fn().mockResolvedValue(undefined);
+    close = vi.fn();
   },
   finalizeEvent: vi.fn((event: any) => ({ ...event, id: 'event-id-123', sig: 'sig-123' })),
   SimplePool: vi.fn(function() {

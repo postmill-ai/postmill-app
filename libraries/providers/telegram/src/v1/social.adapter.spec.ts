@@ -1,5 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { clearAllCredentials, setCredentials } from '@postmill-ai/provider-kernel';
 import { TelegramProvider } from './social.adapter';
+import { resetTelegramUpdateReaders } from './update-reader';
+
+beforeEach(() => {
+  resetTelegramUpdateReaders();
+  clearAllCredentials();
+});
+
+afterEach(() => {
+  clearAllCredentials();
+  vi.useRealTimers();
+});
 
 describe('TelegramProvider.analytics', () => {
   it('logs a warning and returns [] when the member-count call throws', async () => {
@@ -22,6 +35,22 @@ describe('TelegramProvider.analytics', () => {
     // Security 3AK: no token/body content in the logged message.
     const msg = warn.mock.calls[0]?.[0] as string;
     expect(msg).not.toContain('bot-token');
+  });
+});
+
+describe('TelegramProvider.processMedia', () => {
+  it('classifies a query-string image as a photo with its real filename', () => {
+    const provider = new TelegramProvider();
+    const [media] = (provider as any).processMedia([
+      { id: 'm1', path: 'https://cdn.example.com/x/pic.png?x=1#f' },
+    ]);
+
+    expect(media.type).toBe('photo');
+    expect(media.media).toBe('https://cdn.example.com/x/pic.png?x=1#f');
+    expect(media.fileOptions).toEqual({
+      filename: 'pic.png',
+      contentType: 'image/png',
+    });
   });
 });
 
@@ -51,7 +80,9 @@ describe('TelegramProvider.getBotId', () => {
     const result = await provider.getBotId({ word: 'ab12' });
 
     // No chatId — the connect must not complete against a private DM.
-    expect(result).toEqual({ lastChatId: 101 });
+    // No chatId — the connect must not complete against a private DM, and the
+    // response carries no cursor any more.
+    expect(result).toEqual({});
     expect(sendMessage).toHaveBeenCalledWith(
       8861130977,
       expect.stringContaining('in your channel or group')
@@ -121,12 +152,124 @@ describe('TelegramProvider.getBotId', () => {
 
     const result = await provider.getBotId(
       { word: 'ab12' },
-      { organizationId: 'org-1' } as any
+      { organizationId: 'org-1' } as any,
+      { client_id: 'channel-bot', commsWebhookToken: 'tok' } as any
     );
 
     expect(deleteWebHook).toHaveBeenCalledTimes(1);
     expect(getUpdates).toHaveBeenCalledTimes(2);
     expect(result).toEqual({ chatId: -1001234567890 });
+  });
+
+  it("never detaches another org's comms webhook on a shared bot", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = makeProvider({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/org-b-token',
+      })),
+    });
+    (provider as any).resolveBotToken = vi.fn(() => 'shared-bot');
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.getBotId(
+        { word: 'ab12' },
+        { organizationId: 'org-a' } as any,
+        { client_id: 'shared-bot', commsWebhookToken: 'org-a-token' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+  it('does not fail the connect when the non-admin notice cannot be sent', async () => {
+    const provider = makeProvider({
+      getUpdates: vi.fn(async () => [
+        {
+          update_id: 100,
+          channel_post: {
+            message_id: 7,
+            text: '/connect ab12',
+            chat: { id: -1001234567890, type: 'channel' },
+          },
+        },
+      ]),
+      getMe: vi.fn(async () => ({ id: 42 })),
+      getChatMember: vi.fn(async () => ({ status: 'member' })),
+      sendMessage: vi.fn(async () => {
+        throw new Error('ETELEGRAM: 400 Bad Request: chat not found');
+      }),
+    });
+    const warn = vi
+      .spyOn((provider as any).logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    await expect(provider.getBotId({ word: 'ab12' })).resolves.toEqual({
+      chatId: -1001234567890,
+    });
+    // The send must be awaited and caught, not left floating.
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('connect notice could not be sent')
+    );
+  });
+
+  it('catches a rejected delayed delete instead of leaking an unhandled rejection', async () => {
+    vi.useFakeTimers();
+    const chatId = -1001234567890;
+    const deleteMessage = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(
+        new Error('ETELEGRAM: 400 Bad Request: message to delete not found')
+      );
+    const provider = makeProvider({
+      getUpdates: vi.fn(async () => [
+        {
+          update_id: 100,
+          channel_post: {
+            message_id: 7,
+            text: '/connect ab12',
+            chat: { id: chatId, type: 'channel' },
+          },
+        },
+      ]),
+      getMe: vi.fn(async () => ({ id: 42 })),
+      getChatMember: vi.fn(async () => ({
+        status: 'administrator',
+        can_delete_messages: true,
+      })),
+      deleteMessage,
+      sendMessage: vi.fn(async () => ({ message_id: 8 })),
+    });
+    const warn = vi
+      .spyOn((provider as any).logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    // The real failure mode is the process-wide unhandledRejection event; a
+    // rejection escaping the timer callback would be reported here.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(provider.getBotId({ word: 'ab12' })).resolves.toEqual({
+        chatId,
+      });
+
+      await vi.advanceTimersByTimeAsync(10000);
+
+      expect(deleteMessage).toHaveBeenLastCalledWith(chatId, 8);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('connect message could not be deleted')
+      );
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 
@@ -164,17 +307,48 @@ describe('TelegramProvider.fetchComments', () => {
 
     const result = await provider.fetchComments(
       'chan',
-      'chat-id',
+      '-1001234567890',
       '7',
       undefined,
       {} as any,
-      { client_id: 'channel-bot' } as any
+      { client_id: 'channel-bot', commsWebhookToken: 'tok' } as any
     );
 
     expect(deleteWebHook).toHaveBeenCalledTimes(1);
     expect(result.comments).toHaveLength(1);
     expect(result.comments[0].platformCommentId).toBe('10');
-    expect(result.nextCursor).toBe('21');
+    // Per-post reads must not acknowledge the bot-wide queue.
+    expect(result.nextCursor).toBeUndefined();
+  });
+
+  it("never detaches another org's comms webhook on a shared bot", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/org-b-token',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'shared-bot', commsWebhookToken: 'org-a-token' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
   });
 
   it("leaves a BYO bot's own webhook alone and surfaces the getUpdates conflict", async () => {
@@ -205,6 +379,328 @@ describe('TelegramProvider.fetchComments', () => {
     ).rejects.toThrow(/webhook is active/);
     expect(deleteWebHook).not.toHaveBeenCalled();
     expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a Postmill comms webhook alone when the org has no comms config', async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/some-token',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'channel-bot' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TelegramProvider shared per-bot update reader', () => {
+  const botToken = 'bot-token';
+  const integration = { organizationId: 'org-1' } as any;
+
+  const makeProvider = (bot: Record<string, unknown>) => {
+    setCredentials('org-1', 'telegram', { clientId: botToken });
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => bot);
+    return provider;
+  };
+
+  const connectUpdate = {
+    update_id: 100,
+    message: {
+      message_id: 4,
+      text: '/connect ab12',
+      chat: { id: -1001234567890, type: 'channel' },
+    },
+  };
+
+  const replyUpdate = {
+    update_id: 101,
+    message: {
+      message_id: 201,
+      text: 'reply on the post',
+      date: 1700000000,
+      chat: { id: -1001234567890 },
+      from: { id: 5, first_name: 'Ada', username: 'ada' },
+      reply_to_message: { message_id: 42 },
+    },
+  };
+
+  const replyUpdateWithId = (updateId: number, messageId: number) => ({
+    update_id: updateId,
+    message: {
+      message_id: messageId,
+      text: `reply ${messageId}`,
+      date: 1700000000,
+      chat: { id: -1001234567890 },
+      from: { id: 5, first_name: 'Ada', username: 'ada' },
+      reply_to_message: { message_id: 42 },
+    },
+  });
+
+  const ordinaryUpdate = (updateId: number) => ({
+    update_id: updateId,
+    message: {
+      message_id: 1000 + updateId,
+      text: `chatter ${updateId}`,
+      date: 1700000000,
+      chat: { id: -1001234567890 },
+    },
+  });
+
+  const botBasics = () => ({
+    getMe: vi.fn(async () => ({ id: 42, username: 'postmill_bot' })),
+    getChatMember: vi.fn(async () => ({
+      status: 'administrator',
+      can_delete_messages: true,
+    })),
+    deleteMessage: vi.fn(async () => true),
+    sendMessage: vi.fn(async () => ({ message_id: 8 })),
+  });
+
+  const makeBot = (updates: unknown[]) => ({
+    getUpdates: vi.fn(async () => updates),
+    ...botBasics(),
+  });
+
+  // A fake bot that applies Bot API offset semantics: calling getUpdates with
+  // an offset confirms (deletes) everything below it, and no offset returns the
+  // oldest unconfirmed updates up to `limit`. This is what makes the backlog
+  // cases meaningful — a fake that re-serves everything cannot catch a poll
+  // that never advances.
+  const makeQueueBot = (queue: any[]) => {
+    let confirmed = 0;
+    return {
+      ...botBasics(),
+      getUpdates: vi.fn(async (params: { offset?: number; limit?: number } = {}) => {
+        if (params.offset !== undefined) {
+          confirmed = Math.max(confirmed, params.offset);
+        }
+        return queue
+          .filter((update) => update.update_id >= confirmed)
+          .slice(0, params.limit ?? 100);
+      }),
+    };
+  };
+
+  const connectAt = (updateId: number) => ({
+    update_id: updateId,
+    message: {
+      message_id: 9000 + updateId,
+      text: '/connect ab12',
+      chat: { id: -1001234567890, type: 'channel' },
+    },
+  });
+
+  it('a connect poll does not drop pending comment replies', async () => {
+    const bot = makeBot([connectUpdate, replyUpdate]);
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+
+    // The connect poll must not acknowledge the queue: the reply is still
+    // available to the comment drain that follows.
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      undefined,
+      { client_id: botToken } as any
+    );
+
+    expect(drained.updates).toHaveLength(1);
+    expect(drained.updates[0].postPlatformId).toBe('42');
+    expect(drained.updates[0].comment.platformCommentId).toBe('201');
+    // Both consumers have now handled the batch, so the next cursor is safe to
+    // persist (it acknowledges updates 100 and 101).
+    expect(drained.nextCursor).toBe('102');
+  });
+
+  it('a comment drain does not swallow a pending /connect message', async () => {
+    const bot = makeBot([replyUpdate, connectUpdate]);
+    const provider = makeProvider(bot);
+
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      undefined,
+      { client_id: botToken } as any
+    );
+
+    // The reply is delivered, but the unclaimed connect update pins the
+    // acknowledgement cursor so the next read replays the batch.
+    expect(drained.updates).toHaveLength(1);
+    expect(drained.nextCursor).toBeUndefined();
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
+  it('never uses the browser-supplied id as the polling offset', async () => {
+    const bot = makeBot([connectUpdate]);
+    const provider = makeProvider(bot);
+
+    await provider.getBotId({ word: 'ab12', id: 999 }, integration);
+
+    expect(bot.getUpdates).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: undefined })
+    );
+  });
+
+  it('releases a connect command when the handler throws so the next poll retries', async () => {
+    const bot = makeBot([connectUpdate]);
+    (bot.getMe as any).mockRejectedValueOnce(new Error('telegram down'));
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).rejects.toThrow('telegram down');
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
+  it('reaches a /connect behind a full page of channel chatter', async () => {
+    // 120 ordinary group messages fill the first page; the command is 121.
+    const queue = [
+      ...Array.from({ length: 120 }, (_, index) => ordinaryUpdate(index + 1)),
+      connectAt(121),
+    ];
+    const bot = makeQueueBot(queue);
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+    // It acknowledged the first page (which staged nothing it could lose) to
+    // reach the second, and stopped as soon as the command was staged.
+    expect(bot.getUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('persists replies before paging past them to reach a /connect', async () => {
+    // The first page holds replies; the command sits behind them on page two.
+    const queue: any[] = [];
+    for (let id = 1; id <= 120; id++) {
+      queue.push(
+        id === 5 || id === 50 || id === 99
+          ? replyUpdateWithId(id, 300 + id)
+          : ordinaryUpdate(id)
+      );
+    }
+    queue.push(connectAt(121));
+    const bot = makeQueueBot(queue);
+    const provider = makeProvider(bot);
+
+    const persisted: unknown[] = [];
+    let storedCursor: string | undefined;
+    const persistReplies = vi.fn(
+      async (batch: {
+        updates: any[];
+        nextCursor?: string;
+      }) => {
+        persisted.push(...batch.updates);
+        if (batch.nextCursor) {
+          storedCursor = batch.nextCursor;
+        }
+      }
+    );
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration, undefined, {
+        persistReplies,
+      })
+    ).resolves.toEqual({ chatId: -1001234567890 });
+
+    // Each reply on the acknowledged page was written before the poll moved on.
+    expect(persistReplies).toHaveBeenCalledTimes(1);
+    expect(
+      (persisted as any[]).map((u) => u.comment.platformCommentId)
+    ).toEqual(['305', '350', '399']);
+    expect((persisted as any[])[0].chatPlatformId).toBe('-1001234567890');
+    // The acknowledgement cursor covers the page those replies came from.
+    expect(storedCursor).toBe('101');
+
+    // The connect-time pass was the replies' final consumer: it persisted them
+    // and dispatched their webhooks. Later drains resume past them via the
+    // stored cursor, so they must not be returned (or notified) again.
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      storedCursor,
+      { client_id: botToken } as any
+    );
+    expect(drained.updates).toEqual([]);
+    expect(drained.nextCursor).toBe('122');
+  });
+
+  it('does not move the acknowledgement past replies it cannot persist', async () => {
+    const queue = [
+      ...Array.from({ length: 99 }, (_, index) => ordinaryUpdate(index + 1)),
+      replyUpdateWithId(100, 400),
+      connectAt(121),
+    ];
+    const bot = makeQueueBot(queue);
+    const provider = makeProvider(bot);
+
+    // No sink: the page with a reply must stay unacknowledged, so the command
+    // behind it is not reachable yet.
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({});
+
+    const drained = await provider.fetchCommentUpdates(
+      'chat',
+      'chat',
+      integration,
+      undefined,
+      { client_id: botToken } as any
+    );
+    expect(drained.updates.map((u) => u.comment.platformCommentId)).toEqual([
+      '400',
+    ]);
+    expect(drained.nextCursor).toBe('101');
+
+    // Once the drain's cursor is stored, the next connect poll resumes past
+    // the replies and finds the command.
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration, undefined, {
+        cursor: drained.nextCursor,
+        persistReplies: vi.fn(async () => undefined),
+      })
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
+  it('returns no cursor in the connect response', async () => {
+    const bot = makeBot([replyUpdate]);
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({});
   });
 });
 
@@ -489,6 +985,501 @@ describe('TelegramProvider.post media groups', () => {
   });
 });
 
+describe('TelegramProvider queue-backed comments', () => {
+  const makeProvider = (getUpdates: ReturnType<typeof vi.fn>) => {
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ getUpdates }));
+    return provider;
+  };
+
+  it('drains every pending reply once, with the chat it came from', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 10,
+        message: {
+          message_id: 101,
+          text: 'reply on A',
+          date: 1700000000,
+          chat: { id: -1001 },
+          from: { id: 5, first_name: 'Ada', username: 'ada' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 11,
+        message: {
+          message_id: 102,
+          text: 'same message id in another chat',
+          date: 1700000001,
+          chat: { id: -2002 },
+          from: { id: 6, first_name: 'Linus' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 12,
+        message: {
+          message_id: 103,
+          text: 'not a reply',
+          date: 1700000002,
+          chat: { id: -1001 },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      'chat-id',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(getUpdates).toHaveBeenCalledWith({
+      offset: undefined,
+      allowed_updates: ['message', 'channel_post'],
+      limit: 100,
+    });
+    expect(result.updates).toHaveLength(2);
+    // Message ids are per chat, so the update must carry the chat id too.
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001',
+      postPlatformId: '42',
+      comment: { platformCommentId: '101', content: 'reply on A' },
+    });
+    expect(result.updates[1]).toMatchObject({
+      chatPlatformId: '-2002',
+      postPlatformId: '42',
+      comment: {
+        platformCommentId: '102',
+        content: 'same message id in another chat',
+      },
+    });
+    // The cursor is only a hint; the caller stores it after persisting.
+    expect(result.nextCursor).toBe('13');
+  });
+
+  it('maps a linked discussion-group reply back to the original channel post', async () => {
+    // A channel post (42 in channel -1001234567890) is automatically copied
+    // into its discussion group (message 777 in -1009999). Comments reply to
+    // that group copy, so the update must carry the original channel target —
+    // not the group chat and the copy's message id.
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 20,
+        message: {
+          message_id: 501,
+          text: 'comment under the channel post',
+          date: 1700000100,
+          chat: { id: -1009999, type: 'supergroup' },
+          from: { id: 7, first_name: 'Grace', username: 'grace' },
+          reply_to_message: {
+            message_id: 777,
+            date: 1700000000,
+            chat: { id: -1009999, type: 'supergroup' },
+            is_automatic_forward: true,
+            forward_from_chat: { id: -1001234567890, type: 'channel' },
+            forward_from_message_id: 42,
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001234567890',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.updates).toHaveLength(1);
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001234567890',
+      postPlatformId: '42',
+      comment: {
+        platformCommentId: '501',
+        content: 'comment under the channel post',
+        author: { id: '7', name: 'Grace', username: 'grace' },
+      },
+    });
+  });
+
+  it('per-post fetchComments matches a discussion-group reply to the channel post', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 21,
+        message: {
+          message_id: 502,
+          text: 'comment under the channel post',
+          date: 1700000200,
+          chat: { id: -1009999, type: 'supergroup' },
+          from: { id: 8, first_name: 'Alan' },
+          reply_to_message: {
+            message_id: 778,
+            date: 1700000000,
+            chat: { id: -1009999, type: 'supergroup' },
+            is_automatic_forward: true,
+            forward_from_chat: { id: -1001234567890, type: 'channel' },
+            forward_from_message_id: 42,
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      undefined,
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('502');
+    expect(result.nextCursor).toBeUndefined();
+  });
+
+  it('per-post fetchComments matches an album post against every message id in its compound release id', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 24,
+        message: {
+          message_id: 505,
+          text: 'reply to the first album message',
+          date: 1700000500,
+          chat: { id: -1001 },
+          from: { id: 11, first_name: 'Ada' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 25,
+        message: {
+          message_id: 506,
+          text: 'reply to the second album message',
+          date: 1700000501,
+          chat: { id: -1001 },
+          from: { id: 11, first_name: 'Ada' },
+          reply_to_message: { message_id: 43 },
+        },
+      },
+      {
+        update_id: 26,
+        message: {
+          message_id: 507,
+          text: 'reply to an unrelated message',
+          date: 1700000502,
+          chat: { id: -1001 },
+          from: { id: 11, first_name: 'Ada' },
+          reply_to_message: { message_id: 44 },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      '-1001',
+      '42,43',
+      undefined,
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.comments.map((comment) => comment.platformCommentId)).toEqual([
+      '505',
+      '506',
+    ]);
+  });
+
+  it('keeps a manual forward in its own chat instead of the forwarded channel', async () => {
+    // A user can forward any channel post by hand; that message carries
+    // `forward_from_chat` / `forward_from_message_id` too, but without
+    // `is_automatic_forward`. Treating it as the linked-group copy would let
+    // anyone drive replies into another org's post.
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 22,
+        message: {
+          message_id: 503,
+          text: 'reply to a manually forwarded post',
+          date: 1700000300,
+          chat: { id: -1007777, type: 'supergroup' },
+          from: { id: 9, first_name: 'Mallory' },
+          reply_to_message: {
+            message_id: 888,
+            date: 1700000000,
+            chat: { id: -1007777, type: 'supergroup' },
+            forward_from_chat: { id: -1001234567890, type: 'channel' },
+            forward_from_message_id: 42,
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001234567890',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.updates).toHaveLength(1);
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1007777',
+      postPlatformId: '888',
+      comment: { platformCommentId: '503' },
+    });
+  });
+
+  it('reads an automatic forward from forward_origin when the legacy fields are absent', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 23,
+        message: {
+          message_id: 504,
+          text: 'comment under the channel post',
+          date: 1700000400,
+          chat: { id: -1009999, type: 'supergroup' },
+          from: { id: 10, first_name: 'Barbara' },
+          reply_to_message: {
+            message_id: 889,
+            date: 1700000000,
+            chat: { id: -1009999, type: 'supergroup' },
+            is_automatic_forward: true,
+            forward_origin: {
+              type: 'channel',
+              chat: { id: -1001234567890, type: 'channel' },
+              message_id: 42,
+            },
+          },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchCommentUpdates(
+      'chat-id',
+      '-1001234567890',
+      {} as any,
+      undefined,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.updates).toHaveLength(1);
+    expect(result.updates[0]).toMatchObject({
+      chatPlatformId: '-1001234567890',
+      postPlatformId: '42',
+      comment: { platformCommentId: '504' },
+    });
+  });
+
+  it('passes the persisted cursor as the acknowledgement offset', async () => {
+    const getUpdates = vi.fn(async () => []);
+    const provider = makeProvider(getUpdates);
+
+    await provider.fetchCommentUpdates(
+      'chat-id',
+      'chat-id',
+      {} as any,
+      '13',
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(getUpdates).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: 13 }),
+    );
+  });
+
+  it('per-post fetchComments never acknowledges the bot queue or crosses chats', async () => {
+    const getUpdates = vi.fn(async () => [
+      {
+        update_id: 10,
+        message: {
+          message_id: 101,
+          text: 'reply on A',
+          date: 1700000000,
+          chat: { id: -1001 },
+          from: { id: 5, first_name: 'Ada' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+      {
+        update_id: 11,
+        message: {
+          message_id: 102,
+          text: 'reply to the same message id in another chat',
+          date: 1700000001,
+          chat: { id: -2002 },
+          from: { id: 6, first_name: 'Linus' },
+          reply_to_message: { message_id: 42 },
+        },
+      },
+    ]);
+    const provider = makeProvider(getUpdates);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      '-1001',
+      '42',
+      '13',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(getUpdates).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: undefined }),
+    );
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('101');
+    expect(result.nextCursor).toBeUndefined();
+  });
+});
+
+describe('TelegramProvider.replyToComment', () => {
+  const makeProvider = (sendMessage: ReturnType<typeof vi.fn>) => {
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMessage }));
+    return provider;
+  };
+
+  it('replies in the discussion group the comment came from, not the channel', async () => {
+    const sendMessage = vi.fn(async () => ({ message_id: 900 }));
+    const provider = makeProvider(sendMessage);
+
+    const result = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {},
+      {
+        parentCommentRaw: JSON.stringify({
+          message_id: 501,
+          chat: { id: -1009999, type: 'supergroup' },
+        }),
+      },
+    );
+
+    // The comment id (501) only exists in the group, so sending it to the
+    // channel would either fail or reply to an unrelated channel message.
+    expect(sendMessage).toHaveBeenCalledWith(-1009999, 'Thanks!', {
+      reply_to_message_id: 501,
+      parse_mode: 'HTML',
+    });
+    expect(result.platformCommentId).toBe('900');
+  });
+
+  it('stores the sent message so a reply to Postmill’s own reply stays in the group', async () => {
+    // Telegram never delivers the bot's own messages through getUpdates, so a
+    // reply to Postmill's reply only knows its chat from the stored raw payload.
+    // Without it the follow-up falls back to the channel, where message 900
+    // does not exist.
+    const sent = { message_id: 900, chat: { id: -1009999, type: 'supergroup' } };
+    const sendMessage = vi.fn(async () => sent);
+    const provider = makeProvider(sendMessage);
+
+    const result = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {},
+      {
+        parentCommentRaw: JSON.stringify({
+          message_id: 501,
+          chat: { id: -1009999, type: 'supergroup' },
+        }),
+      },
+    );
+
+    expect(result.raw).toEqual(sent);
+
+    const followUp = await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '900',
+      'Thanks again!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {},
+      { parentCommentRaw: JSON.stringify(result.raw) },
+    );
+
+    expect(sendMessage).toHaveBeenLastCalledWith(-1009999, 'Thanks again!', {
+      reply_to_message_id: 900,
+      parse_mode: 'HTML',
+    });
+    expect(followUp.platformCommentId).toBe('900');
+  });
+
+  it('falls back to the connected chat when the stored raw payload is missing', async () => {
+    const sendMessage = vi.fn(async () => ({ message_id: 901 }));
+    const provider = makeProvider(sendMessage);
+
+    await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '43',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {},
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith('-1001234567890', 'Thanks!', {
+      reply_to_message_id: 43,
+      parse_mode: 'HTML',
+    });
+  });
+
+  it('reads replyContext from the ninth argument, after postSettings', async () => {
+    // SocialCommentsService and SocialProviderKernelAdapter pass the parsed
+    // post settings as the eighth argument and replyContext as the ninth. If
+    // the adapter declared replyContext eighth, postSettings would bind to it
+    // and the discussion-group chat would be lost.
+    const sendMessage = vi.fn(async () => ({ message_id: 902 }));
+    const provider = makeProvider(sendMessage);
+
+    await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {},
+      {
+        parentCommentRaw: JSON.stringify({
+          message_id: 501,
+          chat: { id: -1009999, type: 'supergroup' },
+        }),
+      },
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith(-1009999, 'Thanks!', {
+      reply_to_message_id: 501,
+      parse_mode: 'HTML',
+    });
+  });
+});
+
 describe('TelegramProvider.deletePost', () => {
   it('deletes the message from the connected chat', async () => {
     const deleteMessage = vi.fn().mockResolvedValue(true);
@@ -535,6 +1526,7 @@ describe('TelegramProvider.fetchComments', () => {
             message_id: 101,
             text: 'direct reply',
             date: 1700000000,
+            chat: { id: -1001234567890 },
             from: { id: 5, first_name: 'Ada', username: 'ada' },
             reply_to_message: { message_id: 42 },
           },
@@ -545,6 +1537,7 @@ describe('TelegramProvider.fetchComments', () => {
             message_id: 102,
             text: 'reply to the post again',
             date: 1700000001,
+            chat: { id: -1001234567890 },
             from: { id: 6, first_name: 'Linus' },
             reply_to_message: { message_id: 42 },
           },
@@ -555,7 +1548,7 @@ describe('TelegramProvider.fetchComments', () => {
 
     const result = await provider.fetchComments(
       'chat-id',
-      'chat-id',
+      '-1001234567890',
       '42',
       undefined,
       {} as any,
@@ -565,5 +1558,83 @@ describe('TelegramProvider.fetchComments', () => {
     expect(result.comments).toHaveLength(2);
     expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
     expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+  });
+});
+
+describe('TelegramProvider.post — media groups', () => {
+  class NonRetriableBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+    }
+  }
+
+  const installPorts = () => {
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: vi.fn() as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: vi.fn(async () => {}),
+      sharp: undefined as any,
+      readOrFetch: vi.fn(async () => Buffer.from('')),
+      safeFetch: vi.fn() as any,
+    } as any);
+  };
+
+  it('does not republish the first media group when the second fails', async () => {
+    installPorts();
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValueOnce([{ message_id: 11 }])
+      .mockRejectedValueOnce(new Error('Telegram timed out'));
+
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const error = await provider
+      .post(
+        'chan',
+        '-1001',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            media: Array.from({ length: 11 }, (_, i) => ({
+              id: `m${i}`,
+              path: `https://cdn.example.com/${i}.jpg`,
+            })),
+          } as any,
+        ],
+        {} as any,
+        { client_id: 'bot-token' } as any
+      )
+      .catch((err) => err);
+
+    // Two groups: the first is sent once, the second is never retried.
+    expect(sendMediaGroup).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+});
+
+describe('TelegramProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new TelegramProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+      reconcileDeletions: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
   });
 });

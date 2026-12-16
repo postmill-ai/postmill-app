@@ -10,6 +10,11 @@ let searchParams: Record<string, string> = {};
 // Loading by default so the heavy calendar tree stays unmounted; the deep-link
 // tests flip it to render the page body.
 let integrationsLoading = true;
+let brandsLoading = false;
+const mockFetch = vi.fn();
+const brands = [
+  { id: 'brand-1', name: 'Sunny', timezone: 'America/New_York' },
+];
 
 const createMockCalendar = () => ({
   startDate: '2026-11-16',
@@ -34,6 +39,7 @@ const createMockCalendar = () => ({
   channelFilter: [] as string[],
   setChannelFilter: vi.fn(),
   campaigns: [{ id: 'campaign-1', name: 'Winter launch' }],
+  timezone: 'Pacific/Kiritimati',
   campaignFilter: [] as string[],
   setCampaignFilter: vi.fn(),
   tags: [],
@@ -62,6 +68,9 @@ const createMockCalendar = () => ({
   appliedFilterCount: 0,
   customRange: false,
   applyCustomRange: vi.fn(),
+  pauseStatus: null as any,
+  reloadCalendarView: vi.fn(),
+  reloadPauseStatus: vi.fn(),
 });
 let mockCalendar = createMockCalendar();
 
@@ -134,6 +143,18 @@ vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list'
     mutate: vi.fn(),
     error: undefined,
   }),
+}));
+vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
+  useBrands: () => ({
+    data: brandsLoading ? undefined : brands,
+    isLoading: brandsLoading,
+  }),
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
@@ -229,6 +250,11 @@ describe('LaunchesComponent — ?post= deep link', () => {
     vi.clearAllMocks();
     searchParams = {};
     integrationsLoading = false;
+    brandsLoading = false;
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ posts: [{ brandId: 'brand-1' }] }),
+    });
   });
 
   it('opens the post detail modal for the linked post', async () => {
@@ -239,8 +265,27 @@ describe('LaunchesComponent — ?post= deep link', () => {
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
     const children = mockOpenModal.mock.calls[0][0].children;
     expect(children.props.postId).toBe('post-42');
+    expect(children.props.timezone).toBe('America/New_York');
+    expect(mockFetch).toHaveBeenCalledWith('/posts/post-42');
     // The param is dropped, so closing the modal doesn't leave a URL that reopens it.
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/posts', { scroll: false }));
+  });
+
+  it('waits for brands before resolving the linked post brand zone', async () => {
+    searchParams = { post: 'post-42' };
+    brandsLoading = true;
+    const { rerender } = render(<LaunchesComponent />);
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    brandsLoading = false;
+    rerender(<LaunchesComponent />);
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockOpenModal.mock.calls[0][0].children.props.timezone).toBe(
+      'America/New_York'
+    );
   });
 
   it('opens nothing without the param', async () => {
@@ -332,6 +377,34 @@ describe('Filters — visible calendar navigation and quick filters', () => {
     expect(mockCalendar.setListState).toHaveBeenCalledWith('published');
   });
 
+  it('offers the held list while the organization is not paused', () => {
+    mockCalendar.pauseStatus = {
+      paused: false,
+      missedPosts: [
+        {
+          id: 'post-1',
+          kind: 'repeat',
+          content: 'Weekly series',
+          publishDate: '2030-01-01T00:00:00.000Z',
+          pausedAt: '2026-12-14T09:00:00.000Z',
+          intervalInDays: 7,
+          integration: {
+            name: 'Main',
+            providerIdentifier: 'x',
+            providerVersion: 'v1',
+          },
+        },
+      ],
+    };
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Held posts/ }));
+
+    expect(mockOpenModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Held posts' })
+    );
+  });
+
   it('keeps the drawer status control on the same shared handler', () => {
     mockCalendar.listState = 'published';
     mockCalendar.appliedFilterCount = 1;
@@ -341,5 +414,40 @@ describe('Filters — visible calendar navigation and quick filters', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Draft' }));
 
     expect(mockCalendar.setListState).toHaveBeenCalledWith('draft');
+  });
+
+  it('uses logical padding for applied filter chips in RTL', () => {
+    mockCalendar.listState = 'published';
+    render(
+      <div dir="rtl">
+        <Filters />
+      </div>
+    );
+
+    const chip = screen.getByRole('button', { name: 'Remove filter' })
+      .parentElement!;
+    expect(chip.className).toContain('ps-[12px]');
+    expect(chip.className).toContain('pe-[6px]');
+    expect(chip.className).not.toMatch(/\bpl-\[/);
+    expect(chip.className).not.toMatch(/\bpr-\[/);
+  });
+
+  it('uses logical start/end utilities for the drawer content search in RTL', () => {
+    render(
+      <div dir="rtl">
+        <Filters />
+      </div>
+    );
+
+    const input = screen.getByPlaceholderText('Search post content...');
+    expect(input.className).toContain('ps-[38px]');
+    expect(input.className).toContain('pe-[10px]');
+    expect(input.className).not.toMatch(/\bpl-\[/);
+    expect(input.className).not.toMatch(/\bpr-\[/);
+
+    const icon = input.parentElement?.querySelector('svg');
+    expect(icon).toBeTruthy();
+    expect(icon!.getAttribute('class')).toContain('start-[12px]');
+    expect(icon!.getAttribute('class')).not.toMatch(/\bleft-\[/);
   });
 });

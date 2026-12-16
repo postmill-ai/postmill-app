@@ -16,9 +16,11 @@ describe('CommsAgentActivity', () => {
   let organizationService: any;
   let aiModelProvider: any;
   let telemetry: any;
+  let roles: any;
   let generateMock: any;
   let saveMessagesMock: any;
   let gate: any;
+  let links: any;
 
   beforeEach(() => {
     budget = { checkBudget: vi.fn().mockResolvedValue({ allowed: true }) };
@@ -47,6 +49,15 @@ describe('CommsAgentActivity', () => {
       getPending: vi.fn().mockResolvedValue(null),
       executeConfirmed: vi.fn().mockResolvedValue({ output: ['post-1'] }),
     };
+    roles = {
+      getEffectivePermissions: vi.fn().mockResolvedValue({
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'posts:delete'],
+      }),
+    };
+    links = {
+      isOrgMember: vi.fn().mockResolvedValue({ userId: 'user-1' }),
+    };
     activity = new CommsAgentActivity(
       budget,
       mastraService,
@@ -54,6 +65,8 @@ describe('CommsAgentActivity', () => {
       aiModelProvider,
       telemetry,
       gate,
+      roles,
+      links,
     );
   });
 
@@ -69,7 +82,12 @@ describe('CommsAgentActivity', () => {
     expect(options.memory).toEqual({ resource: 'org-1', thread: 'comms:link-1:777' });
     const ctx = options.requestContext;
     expect(JSON.parse(ctx.get('user'))).toEqual({ id: 'user-1' });
-    expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms' });
+    expect(JSON.parse(ctx.get('access'))).toEqual({
+      mode: 'comms',
+      role: 'editor',
+      permissions: ['posts:create', 'posts:read', 'posts:update', 'posts:delete'],
+    });
+    expect(roles.getEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
     expect(ctx.get('ui')).toBe('false');
     // The confirmation gate parks outward actions against these two keys.
     expect(ctx.get('thread')).toBe('comms:link-1:777');
@@ -77,6 +95,35 @@ describe('CommsAgentActivity', () => {
     expect(ctx.get('pendingConfirmation')).toBeUndefined();
     expect(result.threadId).toBe('comms:link-1:777');
     expect(result.pendingConfirmation).toBeUndefined();
+  });
+
+  it('resolves the linked user\'s current role on every turn', async () => {
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'viewer',
+      permissions: ['posts:read', 'analytics:read', 'comments:read', 'media:read'],
+    });
+    await activity.generateReply(PARAMS);
+    const ctx = generateMock.mock.calls[0][1].requestContext;
+    expect(JSON.parse(ctx.get('access'))).toMatchObject({
+      mode: 'comms',
+      role: 'viewer',
+      permissions: ['posts:read', 'analytics:read', 'comments:read', 'media:read'],
+    });
+  });
+
+  it('fails closed with an empty permission set when the linked user is no longer a member', async () => {
+    roles.getEffectivePermissions.mockResolvedValue(null);
+    await activity.generateReply(PARAMS);
+    const ctx = generateMock.mock.calls[0][1].requestContext;
+    expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms', permissions: [] });
+  });
+
+  it('fails closed without failing the reply when the permission lookup errors', async () => {
+    roles.getEffectivePermissions.mockRejectedValue(new Error('db down'));
+    const result = await activity.generateReply(PARAMS);
+    expect(result.text).toBe('reply text');
+    const ctx = generateMock.mock.calls[0][1].requestContext;
+    expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms', permissions: [] });
   });
 
   it('tells the model about a confirmation that was already pending before the turn', async () => {
@@ -135,6 +182,20 @@ describe('CommsAgentActivity', () => {
       expect(messages[0].createdAt.getTime()).toBeLessThan(messages[1].createdAt.getTime());
     });
 
+    it('can record an assistant-only note when the user turn already reached the model', async () => {
+      await activity.recordExchange({
+        orgId: 'org-1',
+        threadId: 'comms:link-1:777',
+        assistantText: '[Approval not delivered: schedulePostTool] Nothing is pending.',
+      });
+      const { messages } = saveMessagesMock.mock.calls[0][0];
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        role: 'assistant',
+        content: { content: '[Approval not delivered: schedulePostTool] Nothing is pending.' },
+      });
+    });
+
     it('never throws when memory is unavailable', async () => {
       saveMessagesMock.mockRejectedValue(new Error('pg down'));
       await expect(
@@ -163,7 +224,12 @@ describe('CommsAgentActivity', () => {
       expect(outcome).toEqual({ ok: true, result: { output: ['post-1'] } });
       const [parked, ctx] = gate.executeConfirmed.mock.calls[0];
       expect(parked).toBe(pending);
-      expect(JSON.parse(ctx.get('access'))).toEqual({ mode: 'comms', confirmed: 'abc123abc123' });
+      expect(JSON.parse(ctx.get('access'))).toEqual({
+        mode: 'comms',
+        confirmed: 'abc123abc123',
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'posts:delete'],
+      });
       expect(ctx.get('thread')).toBe('comms:link-1:777');
       expect(JSON.parse(ctx.get('user'))).toEqual({ id: 'user-1' });
       expect(mastraService.mastra).toHaveBeenCalled(); // registry populated
@@ -192,6 +258,23 @@ describe('CommsAgentActivity', () => {
       expect(outcome.ok).toBe(false);
       expect(gate.executeConfirmed).not.toHaveBeenCalled();
     });
+
+    it('refuses a parked write when the linked user is no longer an active member', async () => {
+      links.isOrgMember.mockResolvedValue(null);
+      const outcome = await activity.runConfirmedAction({ ...base, pending });
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toContain('no longer active');
+      expect(gate.executeConfirmed).not.toHaveBeenCalled();
+      expect(budget.checkBudget).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses an agent turn when the linked user is no longer an active member', async () => {
+    links.isOrgMember.mockResolvedValue(null);
+    const result = await activity.generateReply(PARAMS);
+    expect(result.text).toContain('no longer active');
+    expect(generateMock).not.toHaveBeenCalled();
+    expect(budget.checkBudget).not.toHaveBeenCalled();
   });
 
   it('returns a budget message without generating when the budget is exhausted', async () => {

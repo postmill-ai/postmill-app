@@ -43,6 +43,14 @@ const secondChannel = {
   editor: 'normal',
 } as any;
 
+const linkedinChannel = {
+  id: 'channel-2',
+  identifier: 'linkedin',
+  name: 'LinkedIn channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
 const existingData = {
   group: 'group-1',
   integration: channel.id,
@@ -112,9 +120,14 @@ const mixedGroup = {
   ],
 };
 
-const renderComposer = () =>
+const renderComposer = (intervalInDays?: number) =>
   render(
-    <ExistingDataContextProvider value={existingData}>
+    <ExistingDataContextProvider
+      value={{
+        ...existingData,
+        posts: existingData.posts.map((post) => ({ ...post, intervalInDays })),
+      }}
+    >
       <Composer allIntegrations={[channel]} integrations={[channel]} />
     </ExistingDataContextProvider>
   );
@@ -126,6 +139,26 @@ const renderNewComposer = (date?: dayjs.Dayjs) =>
         allIntegrations={[channel]}
         integrations={[channel]}
         date={date}
+      />
+    </ExistingDataContextProvider>
+  );
+
+const renderTemplateComposer = (inter?: number) =>
+  render(
+    <ExistingDataContextProvider value={{} as any}>
+      <Composer
+        allIntegrations={[channel]}
+        integrations={[channel]}
+        set={{
+          ...(inter === undefined ? {} : { inter }),
+          posts: [
+            {
+              integration: { id: channel.id },
+              settings: {},
+              value: [{ content: 'Template body' }],
+            },
+          ],
+        }}
       />
     </ExistingDataContextProvider>
   );
@@ -154,9 +187,6 @@ describe('Composer existing-data initialization', () => {
 
   afterEach(() => {
     cleanup();
-    // `repeater` is not part of the store's initial state yet, so reset() does
-    // not clear it — clear it explicitly to keep tests isolated.
-    useLaunchStore.setState({ repeater: undefined });
     useLaunchStore.getState().reset();
   });
 
@@ -178,6 +208,27 @@ describe('Composer existing-data initialization', () => {
     await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
     expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(false);
   });
+
+  it('restores a positive repeat interval when opening a template', async () => {
+    renderTemplateComposer(7);
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBe(7);
+  });
+
+  it.each([0, -3])(
+    'loads a template with a nonpositive interval (%i days) as no repeat',
+    async (inter) => {
+      renderTemplateComposer(inter);
+
+      await waitFor(() =>
+        expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+      );
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
 
   it('preserves loaded posts when a stale selection mounts the editor first', async () => {
     useLaunchStore
@@ -362,7 +413,26 @@ describe('Composer existing-data initialization', () => {
     expect(useLaunchStore.getState().current).toBe(channel.id);
   });
 
-  it('restores a set\u2019s channels and repeat interval', async () => {
+  // Regression (KAN-748): after editing a repeating post and closing the
+  // composer, a brand-new post inherited the repeat interval. `ManageModal`
+  // only adds `inter` to the create payload when the store's `repeater` is
+  // truthy (manage.modal.tsx), so the new post was silently created repeating.
+  it('does not carry the previous post repeat interval into a new post', async () => {
+    const edited = renderComposer(7);
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
+
+    // Closing the composer unmounts it and runs the init effect's cleanup.
+    edited.unmount();
+
+    renderNewComposer();
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBeUndefined();
+  });
+
+  it('restores a set’s channels and repeat interval', async () => {
     render(
       <ExistingDataContextProvider value={{} as any}>
         <Composer
@@ -390,5 +460,91 @@ describe('Composer existing-data initialization', () => {
       expect(state.repeater).toBe(7);
       expect(state.global[0]?.content).toBe('<p>Weekly launch</p>');
     });
+  });
+
+  it('restores shared content and per-channel overrides from a v2 template', async () => {
+    const template = {
+      version: 2,
+      posts: [
+        {
+          integration: { id: channel.id },
+          settings: {},
+          value: [{ content: '<p>X only</p>', delay: 0, image: [] }],
+        },
+        {
+          integration: { id: linkedinChannel.id },
+          settings: {},
+          value: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+        },
+      ],
+      global: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+      internal: [
+        {
+          integration: { id: channel.id },
+          value: [
+            {
+              content: '<p>X only</p>',
+              delay: 10,
+              image: [{ id: 'media-1', path: 'x.jpg' }],
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel, linkedinChannel]}
+          integrations={[channel, linkedinChannel]}
+          set={template}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        useLaunchStore.getState().selectedIntegrations.map(
+          (item) => item.integration.id
+        )
+      ).toEqual([channel.id, linkedinChannel.id]);
+      expect(
+        useLaunchStore.getState().internal.map((item) => item.integration.id)
+      ).toEqual([channel.id]);
+    });
+
+    const state = useLaunchStore.getState();
+    expect(state.global.map((value) => value.content)).toEqual([
+      '<p>Shared</p>',
+    ]);
+    const override = state.internal[0];
+    expect(override.integrationValue).toHaveLength(1);
+    expect(override.integrationValue[0]).toMatchObject({
+      content: '<p>X only</p>',
+      delay: 10,
+      media: [expect.objectContaining({ id: 'media-1', path: 'x.jpg' })],
+    });
+    expect(
+      state.internal.some(
+        (item) => item.integration.id === linkedinChannel.id
+      )
+    ).toBe(false);
+  });
+
+  it.each([-3, 0])(
+    'loads a stored interval of %i days as no repeat',
+    async (intervalInDays) => {
+      renderComposer(intervalInDays);
+
+      await expectLoadedPost();
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
+
+  it('preserves a positive stored repeat interval', async () => {
+    renderComposer(7);
+
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
   });
 });

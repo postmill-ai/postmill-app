@@ -147,7 +147,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     imported when a channel is connected.
   - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
     `Subscription.expiryCheckedAt`.
-  - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
+  - `20261208120003_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
     new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
     rewritten.
   - `20261208125420_add_subscription_stale_stripe_checked_at` adds a nullable, indexed
@@ -160,7 +160,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     unique index),
     `20261208120001_file_org_last_used_concurrent_idx` (`File_organizationId_lastUsedAt_idx`),
     `20261208120002_file_org_usage_count_concurrent_idx` (`File_organizationId_usageCount_idx`),
-    `20261208120002_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
+    `20261208120004_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
     `20261208223000_inbox_handled_by_concurrent_idx` (`SocialComment_handledById_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
@@ -272,7 +272,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
   - `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default `1800000`, 30 minutes) fails a Sell Design submission
-    that no Inngest handler has claimed, with `handler_unavailable`.
+    that no Inngest handler has made progress on, with `handler_unavailable`. This covers an unconsumed
+    `queued` intent and a video intent still `rendering` after all its renders finished.
   - `FILE_USAGE_EVENT_RETENTION_DAYS` (default `30`) sets how long `retention-purge` keeps
     `FileUsageEvent` rows.
   - Template store (Sell Design): `TEMPLATE_STORE_URL` (default `https://templates.postmill.ai`),
@@ -296,6 +297,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - Setup import is now open to an organization's actual owners and admins. The upload routes require
     `organization:update` and the service requires a system `owner` or `admin` membership, so a
     platform super admin without one is rejected. Export stays owner-only.
+  - `owner`, `admin`, `editor`, `member` and `viewer` are reserved for the seeded system roles.
+    Creating a custom role or importing a setup archive with one of those keys is now rejected. The
+    upgrade migration renames any existing custom role with such a key to `custom-<key>` (adding a
+    numeric suffix on a per-organization collision); role IDs, memberships, names, permission grants
+    and assignments are unchanged, and the new key appears in role management and audits. Owner/admin
+    checks now require the system role, so a custom role keyed `admin` no longer receives owner/admin
+    privileges such as org API-key MCP write scopes.
   - The new pause controls (`POST /posts/pause`, `POST /posts/resume`) require `posts:manage`, which
     the owner, admin and editor system roles hold. Deleting published posts from platforms
     (`DELETE /posts/:group/remote`) requires `posts:delete`.
