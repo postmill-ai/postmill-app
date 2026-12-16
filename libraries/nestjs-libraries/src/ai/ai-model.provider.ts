@@ -573,6 +573,27 @@ export class AIModelProvider {
     return err instanceof BudgetExceeded || err instanceof GuardrailViolation;
   }
 
+  /** A missing provider capability is a configuration fact, not an outage. */
+  private _countsAsProviderFailure(err: unknown): boolean {
+    return !this._isGovernanceError(err) && !(err instanceof CapabilityNotAvailable);
+  }
+
+  /**
+   * Accounting for a deferred (`generate` / `doEmbed`) failure. Governance
+   * errors, a missing capability, and a deterministic request rejection
+   * (`invalid_request`: unknown/invalid model id, malformed request) are
+   * configuration facts, not provider outages. They must not feed the shared
+   * per-organization/per-provider health/breaker trackers, which also guard
+   * text generation. Timeouts, rate limits, 5xx and auth failures still count.
+   *
+   * Expects the error AFTER `toProviderError()` conversion, so an SDK
+   * `APICallError` is already classified as a `ProviderUpstreamError`.
+   */
+  private _countsAsDeferredFailure(err: unknown): boolean {
+    if (!this._countsAsProviderFailure(err)) return false;
+    return !(err instanceof ProviderUpstreamError && err.kind === 'invalid_request');
+  }
+
   private _circuitOpenError(config: ResolvedConfig): ProviderUpstreamError {
     // The breaker opened because the provider kept failing — still the
     // provider's problem (retryable), never a Postmill 500.
@@ -776,18 +797,91 @@ export class AIModelProvider {
   }
 
   /**
-   * Run a deferred provider operation (LanguageModel doGenerate/doStream or
-   * LangChain invoke/stream) with the same primary → fallback → accounting
-   * contract as immediate generation. `execute` must perform its own budget
-   * check and build the model for the config it is handed.
+   * Build the configured fallback provider for an operation that already
+   * resolved its primary config and names which setting supplies its fallback
+   * (text/embedding `fallbackProvider` vs image `fallbackImageProvider`).
+   * Returns null when there is no usable fallback: unset, same provider,
+   * unregistered, missing the operation's capability, missing org credentials,
+   * disabled provider, or breaker open.
+   *
+   * Credentials must come from the fallback provider's OWN org config — the
+   * active provider's key would 401, and `{}` would let an SDK read a
+   * deployment environment key. Fail closed instead.
+   */
+  private async _deferredFallbackConfig(
+    config: ResolvedConfig,
+    scope: AIScope,
+    orgId: string | undefined,
+    setting: 'fallbackProvider' | 'fallbackImageProvider',
+  ): Promise<ResolvedConfig | null> {
+    const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
+    const fallbackProvider = globalSettings?.[setting];
+    if (!fallbackProvider) return null;
+    const fallbackRef = this._parseProviderRef(fallbackProvider);
+    if (fallbackRef.providerId === config.providerId) return null;
+
+    const { isActiveProvider, config: fallbackOrgConfig, enabled: fallbackEnabled } =
+      await this._fallbackProviderConfig(orgId, fallbackRef);
+    if (!fallbackEnabled) return null;
+    const fallbackCreds = fallbackOrgConfig?.credentials || {};
+    const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
+      version: fallbackRef.version,
+      credentials: fallbackCreds,
+      orgId,
+    });
+    if (!fallbackAdapter) return null;
+    if (setting === 'fallbackImageProvider') {
+      if (!fallbackAdapter.createImageModel) return null;
+    } else if (!fallbackAdapter.createEmbeddingModel) {
+      return null;
+    }
+
+    const fallbackModelId =
+      setting === 'fallbackImageProvider'
+        ? (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
+          SURFACE_DEFAULTS[scope].imageModel ||
+          config.modelId
+        : fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
+
+    const fallbackConfig: ResolvedConfig = {
+      adapter: fallbackAdapter,
+      modelId: fallbackModelId,
+      creds: fallbackCreds,
+      providerId: fallbackRef.providerId,
+      version: fallbackRef.version,
+      defaultSurface: SURFACE_DEFAULTS[scope],
+      settings: globalSettings,
+    };
+    if (!this._hasRequiredCredentials(fallbackConfig)) {
+      this._logger.warn(
+        `Skipping AI fallback provider "${fallbackProvider}" for scope "${scope}": ` +
+        `the organization has not configured its required credentials.`,
+      );
+      return null;
+    }
+    if (!this._circuitBreaker.canAttempt(circuitBreakerKey(orgId, fallbackRef.providerId))) {
+      return null;
+    }
+    return fallbackConfig;
+  }
+
+  /**
+   * Run a deferred provider operation (LanguageModel doGenerate/doStream,
+   * LangChain invoke/stream, ImageModel doGenerate, or EmbeddingModel doEmbed)
+   * with the same primary → fallback → accounting contract as immediate
+   * generation. `execute` must perform its own budget check and build the model
+   * for the config it is handed.
    */
   private async _withDeferredFallback<T>(
     primaryConfig: ResolvedConfig,
     execute: (config: ResolvedConfig) => Promise<T>,
     scope: AIScope,
     orgId?: string,
-    deferSuccessAccounting = false,
+    deferOrSetting: boolean | 'fallbackProvider' | 'fallbackImageProvider' = false,
+    signal?: AbortSignal,
   ): Promise<T> {
+    const isSetting = typeof deferOrSetting === 'string';
+    const deferSuccessAccounting = deferOrSetting === true;
     let primaryErr: unknown;
 
     // BYOK keys are per organization: org A's revoked key or outage must not
@@ -806,6 +900,12 @@ export class AIModelProvider {
         // A caller abort (chat Stop / request cancellation) says nothing about
         // the provider and must not open the org's breaker or spend a fallback
         // call whose output nobody will read (KAN-1920).
+        if (isSetting && signal?.aborted) {
+          // Caller cancellation: not the provider's fault, and retrying the
+          // fallback with an already-aborted signal would only record a second
+          // bogus failure. Surface the converted error unchanged.
+          throw toProviderError(err, primaryConfig.providerId, primaryConfig.adapter, primaryConfig.version);
+        }
         if (isCallerCancellation(err)) throw err;
         primaryErr = this._recordDeferredFailure(err, primaryConfig, orgId);
       }
@@ -813,7 +913,11 @@ export class AIModelProvider {
       primaryErr = this._circuitOpenError(primaryConfig);
     }
 
-    const fallbackConfig = await this._fallbackConfigFor(primaryConfig, scope, orgId);
+    const fallbackConfig = isSetting
+      ? signal?.aborted
+        ? null
+        : await this._deferredFallbackConfig(primaryConfig, scope, orgId, deferOrSetting)
+      : await this._fallbackConfigFor(primaryConfig, scope, orgId);
     if (fallbackConfig) {
       try {
         const result = await execute(fallbackConfig);
@@ -848,6 +952,7 @@ export class AIModelProvider {
   private _recordDeferredFailure(err: unknown, config: ResolvedConfig, orgId?: string): unknown {
     const providerErr = toProviderError(err, config.providerId, config.adapter, config.version);
     if (isCallerCancellation(err)) return providerErr;
+    if (!this._countsAsDeferredFailure(providerErr)) return providerErr;
     this._health.recordError(config.providerId);
     if (countsTowardBreaker(providerErr)) {
       this._circuitBreaker.recordFailure(circuitBreakerKey(orgId, config.providerId));
@@ -949,130 +1054,136 @@ export class AIModelProvider {
   }
 
   async imageModel(scope: AIScope, orgId?: string): Promise<ImageModelHandle> {
-    return this._withFallback(async (config) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
-      if (!budgetCheck.allowed) {
-        throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
-      }
+    // Construction is not a provider request: resolve the config and the model
+    // (including the capability fallback for text-only providers) without
+    // touching health or the circuit breaker. Success/failure accounting and
+    // the configured fallback happen in the deferred `generate` call.
+    const config = await this._resolveWithRetry(scope, orgId);
 
-      return this._telemetry.startSpan('ai.imageModel', async (span) => {
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
-        if (orgId) span.setAttribute('ai.organizationId', orgId);
-        const imageModelId = await this._resolveImageModelId(config, orgId);
-        let imageModel: ImageModel | undefined;
-        if (config.adapter.createImageModel) {
-          imageModel = config.adapter.createImageModel(config.creds, imageModelId);
-        }
-        if (!imageModel) {
-          const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
-          const fallbackImageProvider = globalSettings?.fallbackImageProvider;
-          if (fallbackImageProvider && fallbackImageProvider !== config.providerId) {
-            const fallbackRef = this._parseProviderRef(fallbackImageProvider);
-            const { isActiveProvider, config: fallbackOrgConfig, enabled: fallbackEnabled } = await this._fallbackProviderConfig(orgId, fallbackRef);
-            const fallbackCreds = fallbackOrgConfig?.credentials || {};
-            const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
-              version: fallbackRef.version,
-              credentials: fallbackCreds,
-              orgId,
-            });
-            if (fallbackAdapter?.createImageModel && fallbackEnabled) {
-              const fallbackModelId =
-                (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
-                SURFACE_DEFAULTS[scope].imageModel ||
-                imageModelId;
-              const fallbackConfig: ResolvedConfig = {
-                adapter: fallbackAdapter,
-                modelId: fallbackModelId,
-                creds: fallbackCreds,
-                providerId: fallbackImageProvider,
-                defaultSurface: SURFACE_DEFAULTS[scope],
-              };
-              // Same fail-closed rule as text fallback: no org credentials means
-              // no SDK call, never the deployment's env key.
-              if (!this._hasRequiredCredentials(fallbackConfig)) {
-                this._logger.warn(
-                  `Skipping AI fallback image provider "${fallbackImageProvider}" for scope "${scope}": ` +
-                  `the organization has not configured its required credentials.`,
-                );
-              } else {
-                imageModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
-                if (imageModel) {
-                  this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
-                  return this._createImageGenerator(
-                    imageModel,
-                    span,
-                    scope,
-                    orgId,
-                    fallbackRef.providerId,
-                    fallbackModelId,
-                    fallbackAdapter.name,
-                  );
-                }
-              }
-            }
-          }
-          throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
-        }
-        this._health.recordSuccess(config.providerId);
-        return this._createImageGenerator(
-          imageModel,
-          span,
-          scope,
-          orgId,
-          config.providerId,
-          imageModelId,
-          config.adapter.name,
-        );
-      }, { 'ai.scope': scope });
-    }, scope, orgId);
+    return this._telemetry.startSpan('ai.imageModel', async (span) => {
+      span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+      span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
+      if (orgId) span.setAttribute('ai.organizationId', orgId);
+      const target = await this._resolveImageTarget(config, scope, orgId);
+      if (!target) {
+        throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
+      }
+      return this._createImageGenerator(target.config, target.model, span, scope, orgId);
+    }, { 'ai.scope': scope });
+  }
+
+  // Resolve the model that can actually generate an image. The active
+  // provider's adapter may be text-only (e.g. Anthropic); the configured
+  // image fallback provider is then the effective primary. That selection is
+  // a capability fact, not an upstream failure, so it records no accounting.
+  private async _resolveImageTarget(
+    config: ResolvedConfig,
+    scope: AIScope,
+    orgId?: string,
+  ): Promise<{ config: ResolvedConfig; model: ImageModel } | null> {
+    const imageModelId = await this._resolveImageModelId(config, orgId);
+    const imageModel = config.adapter.createImageModel?.(config.creds, imageModelId);
+    if (imageModel) {
+      return {
+        config: { ...config, modelId: imageModelId },
+        model: imageModel,
+      };
+    }
+
+    const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
+    const fallbackImageProvider = globalSettings?.fallbackImageProvider;
+    if (!fallbackImageProvider) return null;
+    const fallbackRef = this._parseProviderRef(fallbackImageProvider);
+    if (fallbackRef.providerId === config.providerId) return null;
+    const { isActiveProvider, config: fallbackOrgConfig, enabled: fallbackEnabled } =
+      await this._fallbackProviderConfig(orgId, fallbackRef);
+    if (!fallbackEnabled) return null;
+    const fallbackCreds = fallbackOrgConfig?.credentials || {};
+    const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
+      version: fallbackRef.version,
+      credentials: fallbackCreds,
+      orgId,
+    });
+    if (!fallbackAdapter?.createImageModel) return null;
+    const fallbackModelId =
+      (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
+      SURFACE_DEFAULTS[scope].imageModel ||
+      imageModelId;
+    const fallbackConfig: ResolvedConfig = {
+      adapter: fallbackAdapter,
+      modelId: fallbackModelId,
+      creds: fallbackCreds,
+      providerId: fallbackRef.providerId,
+      version: fallbackRef.version,
+      defaultSurface: SURFACE_DEFAULTS[scope],
+      settings: globalSettings,
+    };
+    if (!this._hasRequiredCredentials(fallbackConfig)) {
+      this._logger.warn(
+        `Skipping AI image fallback provider "${fallbackImageProvider}": ` +
+        `the organization has not configured its required credentials.`,
+      );
+      return null;
+    }
+    const fallbackModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
+    if (!fallbackModel) return null;
+    this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
+    return { config: fallbackConfig, model: fallbackModel };
   }
 
   private _createImageGenerator(
-    imageModel: ImageModel,
+    primaryConfig: ResolvedConfig,
+    primaryModel: ImageModel,
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
-    providerId: string,
-    modelId: string,
-    providerName?: string,
   ): ImageModelHandle {
     const generateWithMetadata = async (
       prompt: string,
-      _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal },
-    ): Promise<ImageGenerationResult> => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
-      if (!budgetCheck.allowed) {
-        throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
-      }
-      try {
-        let result: any;
-        try {
-          result = await (imageModel as any).doGenerate({
-            prompt,
-            n: 1,
-            size: _opts?.size || (_opts?.isVertical ? '1024x1536' : '1024x1024'),
-            aspectRatio: undefined,
-            abortSignal: _opts?.signal,
-          });
-        } catch (err) {
-          throw toProviderError(err, providerId, { name: providerName });
-        }
-        const images = result.images as Array<string>;
-        await this._recordUsage({
-          usage: result.usage,
-          span,
-          orgId,
-          providerId,
-          modelId,
-          scope,
-          reservationId: budgetCheck.reservationId,
-        });
-        return { image: images?.[0] || '', providerId, modelId };
-      } finally {
-        await this._budget.releaseReservation(budgetCheck.reservationId);
-      }
-    };
+      opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal },
+    ): Promise<ImageGenerationResult> =>
+      this._withDeferredFallback(
+        primaryConfig,
+        async (config) => {
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+          if (!budgetCheck.allowed) {
+            throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+          }
+          try {
+            const imageModel =
+              config === primaryConfig
+                ? primaryModel
+                : config.adapter.createImageModel?.(config.creds, config.modelId);
+            if (!imageModel) {
+              throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
+            }
+            const result: any = await (imageModel as any).doGenerate({
+              prompt,
+              n: 1,
+              size: opts?.size || (opts?.isVertical ? '1024x1536' : '1024x1024'),
+              aspectRatio: undefined,
+              abortSignal: opts?.signal,
+            });
+            await this._recordUsage({
+              usage: result.usage,
+              span,
+              orgId,
+              providerId: config.providerId,
+              modelId: config.modelId,
+              scope,
+              reservationId: budgetCheck.reservationId,
+            });
+            const images = result.images as Array<string>;
+            return { image: images?.[0] || '', providerId: config.providerId, modelId: config.modelId };
+          } finally {
+            await this._budget.releaseReservation(budgetCheck.reservationId);
+          }
+        },
+        scope,
+        orgId,
+        'fallbackImageProvider',
+        opts?.signal,
+      );
 
     return {
       generateWithMetadata,
@@ -1085,52 +1196,47 @@ export class AIModelProvider {
     orgId?: string,
     options?: { modelId?: string; dimension?: number },
   ): Promise<any> {
-    return this._withFallback(async (config) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
-      if (!budgetCheck.allowed) {
-        throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
-      }
+    // See imageModel(): construction records no provider success or failure.
+    const config = await this._resolveWithRetry(scope, orgId);
 
-      return this._telemetry.startSpan('ai.embeddingModel', async (span) => {
-        if (!config.adapter.createEmbeddingModel) {
-          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
-        }
-        // Never build an embedding model from the org's chat model id: the
-        // utility scope's modelId is a text model (e.g. gpt-4.1), and providers
-        // reject it on their embeddings endpoint. Resolve an embedding-kind
-        // model instead — an explicit override (RAG settings) wins, otherwise
-        // the provider's catalog default.
-        const selection = await this._pickEmbeddingModel(config, options);
-        if (!selection) {
-          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
-        }
-        // A vector store has one fixed dimension. Sending vectors of another
-        // width fails the INSERT, which would fail (and retry) an index job
-        // that can otherwise be indexed text-only. Treat it as "no embedding
-        // capability for this store" so callers degrade instead.
-        if (
-          options?.dimension &&
-          selection.dimension &&
-          selection.dimension !== options.dimension
-        ) {
-          throw new CapabilityNotAvailable(
-            `Embedding model "${selection.modelId}" emits ${selection.dimension}-dimension vectors, ` +
-              `but the RAG vector store expects ${options.dimension}. ` +
-              `Set the RAG embedding dimension to ${selection.dimension} (and rebuild the store) to use it.`,
-            'embedding',
-          );
-        }
-        const model = config.adapter.createEmbeddingModel(config.creds, selection.modelId);
-        if (!model) {
-          throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
-        }
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
-        span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, selection.modelId);
-        if (orgId) span.setAttribute('ai.organizationId', orgId);
-        this._health.recordSuccess(config.providerId);
-        return this._wrapEmbeddingModelWithBudget(model, span, scope, orgId, config.providerId, selection.modelId);
-      }, { 'ai.scope': scope });
-    }, scope, orgId);
+    return this._telemetry.startSpan('ai.embeddingModel', async (span) => {
+      span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+      span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
+      if (orgId) span.setAttribute('ai.organizationId', orgId);
+      if (!config.adapter.createEmbeddingModel) {
+        throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+      }
+      const selection = await this._pickEmbeddingModel(config, options);
+      if (!selection) {
+        throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+      }
+      if (
+        options?.dimension &&
+        selection.dimension &&
+        selection.dimension !== options.dimension
+      ) {
+        throw new CapabilityNotAvailable(
+          `Embedding model "${selection.modelId}" emits ${selection.dimension}-dimension vectors, ` +
+            `but the RAG vector store expects ${options.dimension}. ` +
+            `Set the RAG embedding dimension to ${selection.dimension} (and rebuild the store) to use it.`,
+          'embedding',
+        );
+      }
+      const model = config.adapter.createEmbeddingModel(config.creds, selection.modelId);
+      if (!model) {
+        throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+      }
+      span.setAttribute(TelemetryService.ATTR_GEN_AI_SYSTEM, config.providerId);
+      span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, selection.modelId);
+      if (orgId) span.setAttribute('ai.organizationId', orgId);
+      return this._wrapEmbeddingModelWithBudget(
+        model,
+        { ...config, modelId: selection.modelId },
+        span,
+        scope,
+        orgId,
+      );
+    }, { 'ai.scope': scope });
   }
 
   /**
@@ -1180,8 +1286,14 @@ export class AIModelProvider {
     config: ResolvedConfig,
     options?: { modelId?: string; dimension?: number },
   ): Promise<{ modelId: string; dimension?: number } | undefined> {
-    const models = await this._catalogEmbeddingModels(config);
     const explicit = options?.modelId?.trim();
+    if (!config.adapter.listModels) {
+      return { modelId: explicit || config.modelId };
+    }
+    const models = await this._catalogEmbeddingModels(config);
+    if (models.length === 0) {
+      return { modelId: explicit || config.modelId };
+    }
     if (explicit) {
       // The catalog entry (when present) supplies the model's vector width for
       // the store-dimension guard; an operator-chosen id may be absent from it.
@@ -1219,37 +1331,51 @@ export class AIModelProvider {
 
   private _wrapEmbeddingModelWithBudget(
     raw: any,
+    primaryConfig: ResolvedConfig,
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
-    providerId: string,
-    modelId: string,
   ): any {
     return new Proxy(raw as object, {
       get: (target, prop) => {
         if (prop === 'doEmbed') {
-          return async (opts: any) => {
-            const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
-            if (!budgetCheck.allowed) {
-              throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
-            }
-            try {
-              const result = await (target as any).doEmbed(opts);
-              await this._recordUsage({
-                usage: result?.usage,
-                span,
-                orgId,
-                providerId,
-                modelId,
-                scope,
-                reservationId: budgetCheck.reservationId,
-              });
-              return result;
-            } finally {
-              // No-op when recordSpend already settled the lease.
-              await this._budget.releaseReservation(budgetCheck.reservationId);
-            }
-          };
+          return async (opts: any) =>
+            this._withDeferredFallback(
+              primaryConfig,
+              async (config) => {
+                const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
+                if (!budgetCheck.allowed) {
+                  throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+                }
+                try {
+                  const model =
+                    config === primaryConfig
+                      ? target
+                      : config.adapter.createEmbeddingModel?.(config.creds, config.modelId);
+                  if (!model) {
+                    throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
+                  }
+                  const result = await (model as any).doEmbed(opts);
+                  await this._recordUsage({
+                    usage: result?.usage,
+                    span,
+                    orgId,
+                    providerId: config.providerId,
+                    modelId: config.modelId,
+                    scope,
+                    reservationId: budgetCheck.reservationId,
+                  });
+                  return result;
+                } finally {
+                  // No-op when recordSpend already settled the lease.
+                  await this._budget.releaseReservation(budgetCheck.reservationId);
+                }
+              },
+              scope,
+              orgId,
+              'fallbackProvider',
+              opts?.abortSignal,
+            );
         }
         return (target as any)[prop];
       },

@@ -2256,6 +2256,403 @@ describe('AIModelProvider', () => {
         'chatgpt-image-latest',
       );
     });
+
+    // KAN-1921: construction is not a provider request. A model that is built
+    // but never used must not mark the provider healthy in the breaker/health
+    // trackers, and a failure at generate() must be accounted for and fall
+    // back instead of only being converted to a ProviderUpstreamError.
+    it('does not record a provider success at construction', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.imageModel('utility', 'org-123');
+
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerSuccess).not.toHaveBeenCalled();
+      breakerSuccess.mockRestore();
+    });
+
+    it('records success only when generate() succeeds', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const result = await model.generate('test prompt');
+
+      expect(result).toBe('b64-image-data');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+      expect(breakerSuccess).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerSuccess.mockRestore();
+    });
+
+    it('falls back to the image fallback provider after a generate failure', async () => {
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const primaryDoGenerate = vi.fn().mockRejectedValue(upstreamError);
+      const fallbackDoGenerate = vi.fn().mockResolvedValue({ images: ['fallback-image'] });
+      const createFallbackImageModel = vi.fn().mockReturnValue({ doGenerate: fallbackDoGenerate });
+      const primaryAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+      };
+      const fallbackAdapter = {
+        identifier: 'gateway',
+        name: 'Vercel AI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') return primaryAdapter;
+        if (id === 'gateway') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'gateway'
+          ? { credentials: { apiKey: 'gw-own' }, defaultModel: 'openai/gpt-4o' }
+          : null,
+      );
+
+      const model = await provider.imageModel('utility', 'org-123');
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+
+      const result = await model.generate('test prompt');
+
+      expect(result).toBe('fallback-image');
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      // The fallback uses its OWN org credentials — never the active provider's.
+      expect(createFallbackImageModel).toHaveBeenCalledWith(
+        { apiKey: 'gw-own' },
+        'chatgpt-image-latest',
+      );
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(health.recordSuccess).toHaveBeenCalledWith('gateway');
+    });
+
+    it('surfaces the primary error and records a failure when there is no image fallback', async () => {
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const doGenerate = vi.fn().mockRejectedValue(upstreamError);
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({ doGenerate }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect((caught as ProviderUpstreamError).kind).toBe('unavailable');
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(breakerFailure).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerFailure.mockRestore();
+    });
+
+    it('opens the breaker after repeated generate failures and stops calling the provider', async () => {
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const doGenerate = vi.fn().mockRejectedValue(upstreamError);
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({ doGenerate }),
+      });
+
+      const model = await provider.imageModel('utility', 'org-123');
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await model.generate('test prompt').catch(() => undefined);
+      }
+      expect(doGenerate).toHaveBeenCalledTimes(5);
+
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect((caught as ProviderUpstreamError).kind).toBe('unavailable');
+      expect((caught as Error).message).toContain('circuit breaker open');
+      expect(doGenerate).toHaveBeenCalledTimes(5);
+    });
+
+    it('does not count a caller cancellation as a provider failure and does not retry the fallback', async () => {
+      const controller = new AbortController();
+      const primaryDoGenerate = vi.fn().mockImplementation(() => {
+        controller.abort();
+        const abortErr: any = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        return Promise.reject(abortErr);
+      });
+      const createFallbackImageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({ images: ['fallback-image'] }),
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+          };
+        }
+        if (id === 'gateway') {
+          return {
+            identifier: 'gateway',
+            name: 'Vercel AI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: createFallbackImageModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'gw-own' },
+        defaultModel: 'openai/gpt-4o',
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model
+        .generate('test prompt', { signal: controller.signal })
+        .catch((error: unknown) => error);
+
+      // The newer kernel leaves a caller abort unconverted so accounting can
+      // recognize the cancellation; it must not become a provider failure.
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).name).toBe('AbortError');
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      // The caller cancelled — no fallback with the already-aborted signal.
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
+    });
+
+    it('does not count a budget denial toward the breaker or health', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+      const model = await provider.imageModel('utility', 'org-123');
+
+      budgetAllowed = false;
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(BudgetExceeded);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
+    });
+
+    it('fails closed when the image fallback provider has no org credentials', async () => {
+      const primaryDoGenerate = vi.fn().mockRejectedValue(new Error('primary image provider is down'));
+      const createFallbackImageModel = vi.fn();
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+          };
+        }
+        if (id === 'gateway') {
+          return {
+            identifier: 'gateway',
+            name: 'Vercel AI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: createFallbackImageModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockResolvedValue(null);
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe('primary image provider is down');
+    });
+  });
+
+  describe('embeddingModel', () => {
+    const embeddingCallError = (statusCode: number, body: string) => {
+      const err: any = new Error(`Upstream ${statusCode}`);
+      err[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      err.statusCode = statusCode;
+      err.responseBody = body;
+      err.isRetryable = statusCode === 429 || statusCode >= 500;
+      return err;
+    };
+
+    it('does not record a provider success at construction', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.embeddingModel('utility', 'org-123');
+
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerSuccess).not.toHaveBeenCalled();
+      breakerSuccess.mockRestore();
+    });
+
+    it('records success only when doEmbed() succeeds', async () => {
+      const doEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const result = await model.doEmbed({ values: ['hello'] });
+
+      expect(result.embeddings).toEqual([[0.1, 0.2]]);
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+      expect(breakerSuccess).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerSuccess.mockRestore();
+    });
+
+    it('falls back to the configured fallback provider after a doEmbed failure', async () => {
+      const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.3, 0.4]] });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed: primaryDoEmbed }),
+          };
+        }
+        if (id === 'cohere') {
+          return {
+            identifier: 'cohere',
+            name: 'Cohere',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createEmbeddingModel: createFallbackEmbeddingModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere'
+          ? { credentials: { apiKey: 'cohere-own' }, defaultModel: 'embed-english-v3.0' }
+          : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const result = await model.doEmbed({ values: ['hello'] });
+
+      expect(result.embeddings).toEqual([[0.3, 0.4]]);
+      expect(primaryDoEmbed).toHaveBeenCalledTimes(1);
+      expect(createFallbackEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'cohere-own' },
+        'embed-english-v3.0',
+      );
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(health.recordSuccess).toHaveBeenCalledWith('cohere');
+    });
+
+    it('records a failure when doEmbed fails and there is no fallback', async () => {
+      const doEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(breakerFailure).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerFailure.mockRestore();
+    });
+
+    // KAN-1921 review: the embedding request still carries the scope's chat
+    // model id (KAN-1604), so the provider deterministically rejects it. That
+    // is a configuration error, not an outage, and must not pause text
+    // generation for every organization through the shared provider breaker.
+    it('does not count a deterministic request rejection toward the breaker or health', async () => {
+      const doEmbed = vi
+        .fn()
+        .mockRejectedValue(embeddingCallError(404, '{"error":{"message":"model not found"}}'));
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(ProviderUpstreamError);
+        expect((caught as ProviderUpstreamError).kind).toBe('invalid_request');
+      }
+
+      expect(doEmbed).toHaveBeenCalledTimes(5);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      expect(breaker.canAttempt(circuitBreakerKey('org-123', 'openai'))).toBe(true);
+      breakerFailure.mockRestore();
+    });
+
+    it('does not count a budget denial toward the breaker or health', async () => {
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      budgetAllowed = false;
+      const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(BudgetExceeded);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
+    });
   });
 
   // Upstream provider failures must reach callers as ProviderUpstreamError:
