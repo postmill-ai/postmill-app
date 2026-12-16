@@ -153,6 +153,7 @@ describe('Editor media uploads', () => {
         "Media can't be added to this field. Add it to your post instead."
       )
     ).toBeTruthy();
+    expect(screen.queryByText('Drop your files here to upload')).toBeNull();
   });
 
   it('explains the drag-over overlay when the append handler is missing', () => {
@@ -163,6 +164,7 @@ describe('Editor media uploads', () => {
         "Media can't be added to this field. Add it to your post instead."
       )
     ).toBeTruthy();
+    expect(screen.queryByText('Drop your files here to upload')).toBeNull();
   });
 
   it('keeps the drag-over upload prompt when the field supports media', () => {
