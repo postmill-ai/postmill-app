@@ -117,6 +117,31 @@ function splitTopLevelSpans(sql, delimiter) {
   return spans;
 }
 
+// PostgreSQL scans dollar-quote tags byte by byte: the first character may be an
+// ASCII letter, an underscore or ANY non-ASCII code point, and the remaining
+// characters may additionally be ASCII digits (`scan.l`: `dolq_start`,
+// `dolq_cont`). The non-ASCII range therefore also accepts symbols, emoji,
+// combining marks and non-ASCII digits (`$©$`, `$😀$`, `$e\u0301$`, `$٣$`),
+// which a `\p{L}\p{N}` class would reject. A tag cannot contain `$`: the closing
+// `$` ends it.
+const DOLLAR_QUOTE_TAG = /\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/uy;
+
+// True when the code unit before `index` would continue a PostgreSQL identifier,
+// so a `$` there belongs to it rather than opening a dollar quote. Multi-byte
+// code points are seen here as their UTF-16 code units, all of which fall inside
+// the non-ASCII range.
+const IDENTIFIER_BEFORE = /[A-Za-z0-9_$\u0080-\u{10FFFF}]/u;
+
+// The dollar-quote tag starting at `index` (e.g. `$$`, `$tag$`, `$café$`,
+// `$©$`), or null when no tagged literal starts there.
+function dollarTagAt(sql, index) {
+  if (sql[index] !== '$' || IDENTIFIER_BEFORE.test(sql[index - 1] ?? '')) return null;
+  // A sticky regex is reused so every `$` in a migration is not re-compiled.
+  // Each call resets `lastIndex`, and execution is synchronous.
+  DOLLAR_QUOTE_TAG.lastIndex = index;
+  return DOLLAR_QUOTE_TAG.exec(sql);
+}
+
 /**
  * Replace the contents of SQL comments and quoted string literals/identifiers
  * with spaces, preserving newlines so findings still report the original line.
@@ -211,38 +236,34 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
       blockCommentDepth = 1;
       continue;
     }
-    if (char === '$' && !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')) {
+    const tag = dollarTagAt(sql, i);
+    if (tag) {
       // Dollar-quoted body ($$...$$ / $tag$...$tag$). Its text is kept visible
       // to the DROP checks by default; `maskDollarQuoted` masks it instead for
       // keyword-only scans. Either way, quotes and comment markers inside it
       // must not open a masked region that hides SQL after the body.
-      const dollarTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;
-      dollarTag.lastIndex = i;
-      const tag = dollarTag.exec(sql);
-      if (tag) {
-        const end = sql.indexOf(tag[0], i + tag[0].length);
-        if (maskDollarQuoted) {
-          // Treat the body as data: mask it (including its quotes, comments,
-          // commas and semicolons) so keyword checks and clause splitting see
-          // only the SQL outside it.
-          const endExclusive = end === -1 ? sql.length : end + tag[0].length;
-          bodies?.push({
-            start: i + tag[0].length,
-            end: end === -1 ? sql.length : end,
-            stringLiteral: false,
-          });
-          for (let j = i; j < endExclusive; j++) {
-            if (chars[j] !== '\n') chars[j] = ' ';
-          }
-          i = endExclusive - 1;
-        } else {
-          // A DO block or function body can run a real DROP, so its text stays
-          // visible to the DROP checks, but quotes and comment markers inside it
-          // must not open a masked region that hides SQL after the body.
-          i = end === -1 ? sql.length : end + tag[0].length - 1;
+      const end = sql.indexOf(tag[0], i + tag[0].length);
+      if (maskDollarQuoted) {
+        // Treat the body as data: mask it (including its quotes, comments,
+        // commas and semicolons) so keyword checks and clause splitting see
+        // only the SQL outside it.
+        const endExclusive = end === -1 ? sql.length : end + tag[0].length;
+        bodies?.push({
+          start: i + tag[0].length,
+          end: end === -1 ? sql.length : end,
+          stringLiteral: false,
+        });
+        for (let j = i; j < endExclusive; j++) {
+          if (chars[j] !== '\n') chars[j] = ' ';
         }
-        continue;
+        i = endExclusive - 1;
+      } else {
+        // A DO block or function body can run a real DROP, so its text stays
+        // visible to the DROP checks, but quotes and comment markers inside it
+        // must not open a masked region that hides SQL after the body.
+        i = end === -1 ? sql.length : end + tag[0].length - 1;
       }
+      continue;
     }
     if (char === "'" || char === '"') {
       const escapes =
@@ -841,22 +862,20 @@ function maskForRenameScan(sql, inCodeBody = false) {
       }
       continue;
     }
-    if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
-      const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(i));
-      if (tag) {
-        const bodyStart = i + tag[0].length;
-        const close = sql.indexOf(tag[0], bodyStart);
-        const bodyEnd = close === -1 ? sql.length : close;
-        const endExclusive = close === -1 ? sql.length : close + tag[0].length;
-        if (opensCodeBody(chars, i)) {
-          bodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
-        }
-        for (let j = i; j < endExclusive; j++) {
-          if (sql[j] !== '\n') chars[j] = ' ';
-        }
-        i = endExclusive;
-        continue;
+    const tag = dollarTagAt(sql, i);
+    if (tag) {
+      const bodyStart = i + tag[0].length;
+      const close = sql.indexOf(tag[0], bodyStart);
+      const bodyEnd = close === -1 ? sql.length : close;
+      const endExclusive = close === -1 ? sql.length : close + tag[0].length;
+      if (opensCodeBody(chars, i)) {
+        bodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
       }
+      for (let j = i; j < endExclusive; j++) {
+        if (sql[j] !== '\n') chars[j] = ' ';
+      }
+      i = endExclusive;
+      continue;
     }
     if (char === "'") {
       let escapes = false;
