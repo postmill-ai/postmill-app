@@ -5136,7 +5136,7 @@
   "designer_style_strikethrough": "Strikethrough",
   "designer_label_decoration": "Decoration",
   "tool_opt_ratio_free": "Свободный",
-  "tool_pending_hint": "{{tool}} пока недоступен",
+  "tool_pending_hint": "Инструмент «{{tool}}» пока недоступен",
   "designer_video_split_clip": "Split clip at playhead",
   "designer_video_freeze_frame": "Freeze frame at playhead",
   "split_clip_hint": "Split the clip at the playhead (S)",
