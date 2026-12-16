@@ -56,6 +56,16 @@ export interface NotifyOptions {
   html?: string;
 }
 
+export interface NotifyResult {
+  /**
+   * True when at least one targeted recipient passed the in-app gate and the
+   * shared `Notifications` row was stored. Callers that promise a persistent
+   * notice (e.g. a transactional receipt) must check this: `notify` resolves
+   * without a row when every recipient has the channel disabled.
+   */
+  inApp: boolean;
+}
+
 @Injectable()
 export class NotificationService {
   constructor(
@@ -333,7 +343,7 @@ export class NotificationService {
     return prefs.masters[channel] && categoryToggles[channel];
   }
 
-  async notify(options: NotifyOptions): Promise<void> {
+  async notify(options: NotifyOptions): Promise<NotifyResult> {
     const {
       orgId,
       category,
@@ -446,6 +456,8 @@ export class NotificationService {
         );
       }
     }
+
+    return { inApp: Boolean(notification) };
   }
 
   /**

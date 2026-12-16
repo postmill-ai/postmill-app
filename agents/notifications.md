@@ -20,8 +20,11 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 
 ## `notify()` API
 
-`notify(options: NotifyOptions): Promise<void>` — `notification.service.ts:105`.
-`NotifyOptions` (:19-31):
+`notify(options: NotifyOptions): Promise<NotifyResult>` — `notification.service.ts:105`.
+`NotifyResult` is `{ inApp: boolean }`: it is `true` only when at least one targeted
+recipient passed the in-app gate and the shared row was actually stored. `notify` still
+resolves without a row (and `inApp: false`) when every recipient has the channel off, so
+a caller that promises a persistent receipt must check it. `NotifyOptions` (:19-31):
 
 | Field | Type | Required | Effect |
 |---|---|---|---|
@@ -33,7 +36,7 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `metadata` | `Record<string, any>` | no | Stored on the in-app row; stringified into push `data`. |
 | `channels` | `Partial<ChannelToggles> & { comms?: boolean }` | no | Caller cap per channel; merged over `{ email: true, push: true, inApp: true, comms: true }`. |
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
-| `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
+| `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`, the transactional cancellation email, and the confirmed-action comms receipt). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
 | `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | Trusted, already-escaped HTML body for the email (immediate or digest-queue). When omitted, `message` is escaped and used. |
@@ -64,6 +67,9 @@ Fan-out mechanics (`notify`, :105-194):
    `NotificationPreference` masters/categories deliberately play NO part; `override` bypasses
    the checkboxes (broadcasts). Delivery failures are logged redacted and swallowed — a dead
    bot never fails `notify()`. See `agents/providers/comms.md`.
+6. `notify` returns `{ inApp }` — whether step 4 actually stored the in-app row. Callers that
+   must guarantee a persistent notice (the confirmed-action comms receipt) check it instead of
+   assuming success because the call resolved.
 
 ### Recipient-scoped in-app state
 
@@ -484,7 +490,7 @@ rows merge over the new default automatically (`toData`).
 - [ ] Feature code calls `NotificationService.notify` (or a convenience sender) — never `EmailService` directly.
 - [ ] Category used is one of the 10 declared in `NOTIFICATION_CATEGORIES`.
 - [ ] `channels` cap set deliberately (e.g. push off for high-frequency categories).
-- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts and the dedicated transactional cancellation sender.
+- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts, the dedicated transactional cancellation sender, and the confirmed-action comms receipt.
 - [ ] User-controlled strings escaped before entering email HTML.
 - [ ] New category added in all three lockstep places (DTO, `DEFAULT_CATEGORY_TOGGLES`, frontend panel).
 - [ ] No quiet-hours/per-user-timezone behavior assumed — digests run on the fixed server cron.

@@ -228,12 +228,29 @@ export class CommsInboundService {
         const outcomeText = outcome.ok
           ? this._summarizeResult(pending.toolId, outcome.result)
           : `Sorry — that didn't go through: ${outcome.error}.`;
-        await this._reply(event, outcomeText);
+        // A tool can return an error payload inside a successful call; treat
+        // that as a failure for the fallback notice's wording. The action has
+        // already run, so if the chat app drops the outcome message (429,
+        // outage, token revoked mid-turn) the user must still be told —
+        // otherwise they retry a post or a paid media job that already
+        // executed. Fall back to a persistent in-app/agent notification.
+        const succeeded = outcome.ok && !this._isToolFailure(outcome.result);
+        const delivered = await this._reply(event, outcomeText);
+        const notified = delivered
+          ? false
+          : await this._notifyConfirmedOutcome({
+              orgId: organizationId,
+              userId: link.userId,
+              threadId,
+              toolId: pending.toolId,
+              ok: succeeded,
+              outcomeText,
+            });
         await this._agentActivity.recordExchange({
           orgId: organizationId,
           threadId,
           userText: trimmed,
-          assistantText: `[Confirmed: ${pending.summary}] ${outcomeText}`,
+          assistantText: `[Confirmed: ${pending.summary}] ${outcomeText}${this._deliveryNote(succeeded, delivered, notified)}`,
         });
         return { handled: outcome.ok ? 'confirmed_action' : 'confirmed_action_failed' };
       }
@@ -295,11 +312,17 @@ export class CommsInboundService {
     return { handled: 'agent_reply' };
   }
 
+  /** A successful tool call can still report a failure payload. */
+  private _isToolFailure(result: unknown): boolean {
+    const r = (result ?? {}) as Record<string, any>;
+    return Boolean(r.error || r.errors);
+  }
+
   /** Short, tool-specific outcome line for a confirmed action. */
   private _summarizeResult(toolId: string, result: unknown): string {
     const r = (result ?? {}) as Record<string, any>;
-    const failure = r.error || r.errors;
-    if (failure) {
+    if (this._isToolFailure(result)) {
+      const failure = r.error || r.errors;
       return `Not done — ${typeof failure === 'string' ? failure : JSON.stringify(failure).slice(0, 300)}`;
     }
     switch (toolId) {
@@ -336,6 +359,67 @@ export class CommsInboundService {
       default:
         return 'Done.';
     }
+  }
+
+  /**
+   * Persistent fallback for a confirmed-action outcome the chat app refused
+   * (429, outage, token revoked mid-turn). The action already ran, so a silent
+   * result would invite a duplicate post or a paid media job. Best-effort: a
+   * notification hiccup must not fail the already-completed action. Returns
+   * whether the notice was stored.
+   */
+  private async _notifyConfirmedOutcome(params: {
+    orgId: string;
+    userId: string;
+    threadId: string;
+    toolId: string;
+    ok: boolean;
+    outcomeText: string;
+  }): Promise<boolean> {
+    const { orgId, userId, threadId, toolId, ok, outcomeText } = params;
+    try {
+      const result = await this._notificationService.notify({
+        orgId,
+        category: 'agent',
+        title: ok ? 'Chat action completed' : 'Chat action failed',
+        message: ok
+          ? `The action you confirmed in chat completed, but the chat reply could not be delivered. ${outcomeText}`
+          : `The action you confirmed in chat did not go through, and the chat reply could not be delivered. ${outcomeText}`,
+        link: `/agents/${threadId}`,
+        metadata: { threadId, toolId },
+        // The chat app just rejected a message; don't echo the notice there.
+        // Address the in-app row to the linked user only — this is personal
+        // action outcome, not an org-wide notice.
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        // This is a transactional receipt for an action the user just
+        // confirmed, so it must not be silenced by the default-off `agent`
+        // category. Force ONLY the in-app bucket; email, push and comms stay
+        // off. `notify` reports whether the row was actually stored — a user
+        // who is not an active member still gets no row.
+        override: true,
+        channels: { inApp: true, email: false, push: false, comms: false },
+      });
+      return result.inApp;
+    } catch (err) {
+      this._logger.warn(
+        `Confirmed action notification failed (org=${orgId}, thread=${threadId}): ${(err as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Thread-memory suffix telling the model what the user actually received for
+   * a confirmed action, so the next turn does not assume a chat message landed
+   * when it did not.
+   */
+  private _deliveryNote(ok: boolean, delivered: boolean, notified: boolean): string {
+    if (delivered) return '';
+    if (notified) {
+      return ' The chat message could not be delivered; an in-app notification was sent instead.';
+    }
+    return ` The user was not notified: neither the chat message nor the in-app notification could be delivered. Tell them in your next reply that the action ${ok ? 'completed and they should not retry it' : 'did not go through'}.`;
   }
 
   private async _handleClaim(
@@ -385,6 +469,7 @@ export class CommsInboundService {
     return { handled: 'claimed' };
   }
 
+  /** True when the chat app accepted the message. Never throws upstream. */
   private async _reply(
     event: CommsInboundEvent,
     text: string,
