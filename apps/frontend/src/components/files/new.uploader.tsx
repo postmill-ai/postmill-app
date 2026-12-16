@@ -1925,10 +1925,16 @@ export function useUppyUploader(props: {
           order: +((file as any).meta?.addedOrder ?? 0),
         });
       }
+      // A batch may have been removed while this request was in flight (for
+      // example by an explicit host clear). Keep the response for `complete`
+      // instead of throwing on missing state, so the surviving batch is still
+      // delivered.
+      const fileState = uppy.getState().files[file.id];
+      if (!fileState) return;
       // @ts-ignore
       uppy.setFileState(file.id, {
         // @ts-ignore
-        progress: uppy.getState().files[file.id].progress,
+        progress: fileState.progress,
         // @ts-ignore
         uploadURL: response.body.Location,
         response: response,
