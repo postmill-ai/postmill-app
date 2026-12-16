@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockCreateNotification = vi.fn().mockResolvedValue({ id: 'notif-1' });
-const mockCreateReadRecords = vi.fn().mockResolvedValue(undefined);
 const mockGetTeam = vi.fn().mockResolvedValue({ users: [] });
 const mockGetCommentDigestLastNotifiedAt = vi.fn().mockResolvedValue(null);
 const mockSetCommentDigestLastNotifiedAt = vi.fn().mockResolvedValue(undefined);
@@ -11,7 +10,6 @@ const defaultPreferenceData = {
     announcements: { email: true, push: true, inApp: true },
   },
 };
-const mockEnsureDefaults = vi.fn().mockResolvedValue(defaultPreferenceData);
 const mockEnsureDefaultsForUsers = vi.fn().mockImplementation((ids: string[]) =>
   Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
 );
@@ -23,10 +21,13 @@ vi.mock(
   () => ({
     NotificationsRepository: class {
       createNotification = mockCreateNotification;
-      createReadRecords = mockCreateReadRecords;
       getMainPageCount = vi.fn();
       getNotificationsPaginated = vi.fn();
+      getNotificationsPaginatedForOrg = vi.fn();
       getNotifications = vi.fn();
+      markAsRead = vi.fn();
+      markAllAsRead = vi.fn();
+      deleteNotification = vi.fn();
     },
   })
 );
@@ -53,7 +54,6 @@ vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service',
   () => ({
     NotificationPreferenceService: class {
-      ensureDefaults = mockEnsureDefaults;
       ensureDefaultsForUsers = mockEnsureDefaultsForUsers;
       getPreferences = vi.fn();
       updatePreferences = vi.fn();
@@ -100,7 +100,6 @@ describe('NotificationService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockEnsureDefaults.mockResolvedValue(defaultPreferenceData);
     mockEnsureDefaultsForUsers.mockImplementation((ids: string[]) =>
       Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
     );
@@ -135,6 +134,7 @@ describe('NotificationService', () => {
         type: 'announcements',
         title: 'Subject',
         content: 'Message',
+        recipientUserIds: ['user-1'],
       })
     );
   });
@@ -153,6 +153,7 @@ describe('NotificationService', () => {
       expect.objectContaining({
         organizationId: 'org-1',
         targetUserId: 'user-1',
+        recipientUserIds: ['user-1'],
         type: 'media',
         title: 'Designer export finished',
         content:
@@ -162,6 +163,36 @@ describe('NotificationService', () => {
       })
     );
     expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('delivers in-app rows only to the targeted, preference-enabled members', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'owner-1', email: 'owner@b.com' }, roleRef: { key: 'owner' } },
+        { user: { id: 'member-1', email: 'member@b.com' }, roleRef: { key: 'member' } },
+      ],
+    });
+    mockEnsureDefaultsForUsers.mockResolvedValue({
+      'owner-1': defaultPreferenceData,
+      'member-1': {
+        masters: { email: true, push: true, inApp: false },
+        categories: {
+          announcements: { email: true, push: true, inApp: false },
+        },
+      },
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      targetUserIds: ['owner-1', 'member-1'],
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: ['owner-1'] })
+    );
   });
 
   it('sends digest emails immediately when frequency is instant', async () => {
@@ -186,6 +217,95 @@ describe('NotificationService', () => {
       undefined
     );
     expect(mockEnqueueMany).not.toHaveBeenCalled();
+  });
+
+  it('KAN-1401: escapes user-controlled title/message in the immediate email HTML but keeps the subject raw', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'New post on <img src="https://attacker.example/p">',
+      message: 'Post <img src="https://attacker.example/p"> & more',
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'New post on <img src="https://attacker.example/p">',
+      'Post &lt;img src=&quot;https://attacker.example/p&quot;&gt; &amp; more',
+      'top',
+      undefined
+    );
+  });
+
+  it('KAN-1401: escapes the message when a digest-eligible item is sent immediately', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Post <img src="https://attacker.example/p">',
+      digest: true,
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'Subject',
+      'Post &lt;img src=&quot;https://attacker.example/p&quot;&gt;',
+      'top',
+      undefined
+    );
+  });
+
+  it('KAN-1401: uses a caller-built html body verbatim instead of escaping message', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Plain <fallback>',
+      html: '<p>Trusted <strong>HTML</strong></p>',
+    });
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'a@b.com',
+      'Subject',
+      '<p>Trusted <strong>HTML</strong></p>',
+      'top',
+      undefined
+    );
+  });
+
+  it('KAN-1401: escapes a user-controlled channel name in a convenience sender email', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
+
+    await service.notifyPostPublished(
+      'org-1',
+      '<img src="https://attacker.example/p">',
+      'https://post.example/1',
+      'post-1'
+    );
+
+    const [, subject, html] = vi.mocked(emailService.sendEmail).mock.calls[0];
+    expect(subject).toBe(
+      'Your post has been published on <img src="https://attacker.example/p">'
+    );
+    expect(html).not.toContain('<img');
+    expect(html).toContain(
+      '&lt;img src=&quot;https://attacker.example/p&quot;&gt;'
+    );
   });
 
   it('enqueues digest emails when frequency is daily', async () => {
@@ -453,6 +573,49 @@ describe('NotificationService', () => {
     expect(payload.message).toContain('1 analytics alert flagged this week');
   });
 
+  it('renders percent metrics with a % value and a point-difference change', async () => {
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+    await service.notifyWeeklyAnalyticsSummary({
+      orgId: 'org-1',
+      metrics: [
+        {
+          label: 'Average View Percentage',
+          thisWeek: 60,
+          changePct: 10,
+          format: 'percent',
+        },
+        {
+          label: 'Upvote Ratio',
+          thisWeek: 50,
+          changePct: -5,
+          format: 'percent',
+        },
+      ],
+    });
+
+    const payload = notifySpy.mock.calls[0][0];
+    // Point difference (50% → 60%), not the relative change (+20%).
+    expect(payload.message).toContain('Average View Percentage 60% (+10 pp)');
+    expect(payload.message).toContain('Upvote Ratio 50% (-5 pp)');
+    expect(payload.metadata).toMatchObject({
+      metrics: [
+        {
+          label: 'Average View Percentage',
+          value: 60,
+          format: 'percent',
+          changePct: 10,
+        },
+        {
+          label: 'Upvote Ratio',
+          value: 50,
+          format: 'percent',
+          changePct: -5,
+        },
+      ],
+    });
+  });
+
   describe('notifyPostPublished', () => {
     it('includes the release URL and link when the platform URL is known', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
@@ -601,7 +764,6 @@ describe('NotificationService', () => {
     expect(mockEnsureDefaultsForUsers).toHaveBeenCalledWith(
       users.map((u) => u.user.id)
     );
-    expect(mockEnsureDefaults).not.toHaveBeenCalled();
   });
 
   it('NOTIF-12: skips creating the in-app notification row when inApp is disabled', async () => {
@@ -692,6 +854,8 @@ describe('NotificationService', () => {
       expect(english?.title).toContain('TEAM');
       expect(english?.message).toContain('January 15, 2031');
       expect(english?.message).toContain('cancellationFeedback=1');
+      expect(english?.html).toContain('<p>');
+      expect(english?.html).not.toContain('&lt;p&gt;');
       expect((await getTranslationCatalog('de')).cancellation_email_subject).toContain('gekündigt');
       expect(german?.title).toContain('gekündigt');
       expect(german?.message).toContain('15. Januar 2031');
@@ -752,6 +916,28 @@ describe('NotificationService', () => {
 
       await service.notifyMediaProviderQuota('org-1', 'fal');
       expect(notifySpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notifyGeneratedImageSaved', () => {
+    it('targets the requester with an in-app-only deep link to the saved file', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageSaved('org-1', 'user-1', {
+        id: 'file 1',
+        name: 'generated-123.png',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        link: '/files?fileId=file%201',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        metadata: { fileId: 'file 1', name: 'generated-123.png', source: 'generated-image' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      }));
+      expect(notifySpy.mock.calls[0][0].message).toContain('generated-123.png');
     });
   });
 

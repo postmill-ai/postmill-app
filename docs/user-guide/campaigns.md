@@ -23,7 +23,7 @@ Existing campaigns appear as cards with post count, engagement totals, and the l
 
 Click a campaign card to open its dashboard at `/campaigns/:id`. The page is organised into a header and six tabs; the selected tab (and any Posts filter or Settings section) is kept in the URL, so reloads and shared links reopen the same view.
 
-- **Header** — name, dates, status, colour, a **Share report** button, a **New post** button that opens the composer with the campaign preselected, and an actions menu (Edit, Copy, Replies, Archive/Unarchive, Delete Share, Download CSV, Download PDF, Delete).
+- **Header** — name, dates, status, colour, a **Share report** button, a **New post** button that opens the composer with the campaign preselected, and an actions menu (Edit, Copy, Inbox, Archive/Unarchive, Delete Share, Download CSV, Download PDF, Delete).
 
 ### Tabbed sections
 
@@ -50,7 +50,7 @@ Campaign analytics are **post-scoped** — they aggregate only the campaign's po
 
 ## Campaign Replies (Comments)
 
-Choose **Replies** from the dashboard header's actions menu to open the Inbox (`/replies`) filtered to the campaign's posts. Replying, liking, assigning, status changes, and bulk actions work as described in [Social Comments](./social-comments.md).
+Choose **Inbox** from the dashboard header's actions menu to open the Inbox (`/replies`) filtered to the campaign's posts. Replying, liking, assigning, status changes, and bulk actions work as described in [Social Comments](./social-comments.md).
 
 Replies are posted to the live platform, so a channel must support comment replies for the action to succeed.
 
@@ -69,7 +69,7 @@ The **Team notes** tab holds the **Discussion** thread — an internal, team-onl
 Drafts created inside a campaign start with approval status **Pending**. A draft must be marked **Approved** before it can be promoted to the real publishing schedule. Manage them from the Posts tab's **Draft** filter (all drafts) or **In review** filter (pending drafts only):
 
 - **Approve / Reject** per draft, or in bulk via row selection.
-- **Promote** moves approved drafts from `DRAFT` to `QUEUE`. Promote a single draft from its row actions, or promote many selected drafts with the bulk **Promote N** button.
+- **Promote** moves approved drafts from `DRAFT` to `QUEUE`. A draft whose date has passed, or whose content does not meet the channel's requirements (settings, required media, length), stays a draft, and the workspace shows why. Promote a single draft from its row actions, or promote many selected drafts with the bulk **Promote N** button.
 - Rejected drafts stay in the workspace and can be approved later.
 - If the campaign's posts are shared through a calendar client link with approvals turned on (see [Calendar & Posts](./calendar.md#sharing-with-clients)), the client can approve a pending draft or request changes on it. This sets the draft to Approved or Rejected and records the client's name in Activity; it never promotes or schedules the post.
 
@@ -96,7 +96,7 @@ From the dashboard or `/campaigns/:id/report`:
 
 ## Media and Comments Grouping
 
-Campaign-aware filters derive through the post's `campaignId`: the [Media Library](./media-library.md) groups a campaign's uploads, and the Inbox can be filtered to a campaign (the dashboard's **Replies** action opens it that way).
+Campaign-aware filters derive through the post's `campaignId`: the [Media Library](./media-library.md) groups a campaign's uploads, and the Inbox can be filtered to a campaign (the dashboard's **Inbox** action opens it that way).
 
 ## Purging Old Tags
 
