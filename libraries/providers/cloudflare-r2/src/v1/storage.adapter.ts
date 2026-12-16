@@ -33,6 +33,7 @@ import {
   ssrfSafeS3RequestOptions,
   storedArtifactFile,
   resolveStoredArtifactType,
+  STORED_ARTIFACT_ALLOWED_MIME,
   UploadValidationError,
   readRemoteUploadBody,
 } from '@postmill-ai/provider-kernel';
@@ -463,6 +464,11 @@ export class R2Storage implements StorageCapability {
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
     const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
+    // Same stored-artifact invariant as S3StorageBase.writeBuffer: never persist
+    // an active/unrecognized type (e.g. text/html from a malicious artifact URL).
+    if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
+      throw new UploadValidationError(`Unsupported stored artifact type: ${mime}`);
+    }
     const id = randomBytes(8).toString('hex');
     const key = `${id}.${ext}`;
 
