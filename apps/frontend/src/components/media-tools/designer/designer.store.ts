@@ -3197,6 +3197,9 @@ export const createDesignerStore = (
               ...animationSplit.second,
               id: genId(),
               startMs: splitPoint,
+              // Only the first half keeps the generating job's id; collaboration
+              // dedupes landed clips per job id, so the copy must not collide.
+              jobId: undefined,
               motionPath: motionSplit.second,
               trimInMs: sourceSplit.second.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
@@ -3515,6 +3518,9 @@ export const createDesignerStore = (
           ...source,
           id: genId(),
           groupId: source.groupId ? genId() : undefined,
+          // A copy is a new clip, not another landing of the source's job:
+          // keep it out of the per-job collaboration dedupe.
+          jobId: undefined,
           startMs,
           endMs: startMs + duration,
           // A frozen hold is not part of the copy: duplicating a half-frozen
@@ -3700,6 +3706,9 @@ export const createDesignerStore = (
             ...JSON.parse(JSON.stringify(p.entry.clip)),
             id: genId(),
             groupId: sourceGroupId ? groupRemap.get(sourceGroupId) : undefined,
+            // A pasted clip is a new clip, not another landing of the source's
+            // job: keep it out of the per-job collaboration dedupe.
+            jobId: undefined,
             startMs: p.startMs,
             endMs: p.endMs,
           };
