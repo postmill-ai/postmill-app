@@ -349,8 +349,11 @@ describe('useUppyUploader save-media settlement (KAN-2097)', () => {
     });
 
     expect(h.toast).toHaveBeenCalledWith(
-      'The upload finished, but the files could not be added. Check the Files page before trying again.',
-      'warning'
+      'Uploaded 1 file — Saved to Files',
+      'warning',
+      '/files',
+      'Open in Files',
+      true
     );
     expect(h.locked).toBe(false);
   });

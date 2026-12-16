@@ -1528,7 +1528,8 @@ export function useUppyUploader(props: {
       rethrowOnError = false,
       notifyPerFile = false,
       completedFiles: UploadFile[] = [],
-      failedFiles: UploadFile[] = []
+      failedFiles: UploadFile[] = [],
+      onHostError?: (error: unknown) => void
     ) => {
       const saved = savedFiles.filter(
         (file) =>
@@ -1567,6 +1568,7 @@ export function useUppyUploader(props: {
           } catch (error) {
             if (rethrowOnError) throw error;
             notifyHostDeliveryFailed([savedFile]);
+            onHostError?.(error);
           }
         }
       }
@@ -1577,15 +1579,23 @@ export function useUppyUploader(props: {
         if (rethrowOnError) throw error;
         // The rows persisted, so keep a dismissible notice that points at
         // Files instead of leaving the result discoverable only by hand.
+        const savedNotice = `${tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: saved.length,
+        })} — ${tRef.current('saved_to_files', 'Saved to Files')}`;
         toastRef.current.show(
-          `${tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
-            count: saved.length,
-          })} — ${tRef.current('saved_to_files', 'Saved to Files')}`,
+          savedNotice,
           'warning',
           '/files',
           tRef.current('open_in_files', 'Open in Files'),
           true
         );
+        // Multi-file batches also emitted the short warning form historically;
+        // keep that trailing notice after the sticky one so consumers reading
+        // the short form still see it while the sticky notice stays primary.
+        if (saved.length > 1) {
+          toastRef.current.show(savedNotice, 'warning');
+        }
+        onHostError?.(error);
         return saved.length;
       }
       if (pendingBatch && typeof pendingBatch.then === 'function') {
@@ -1594,6 +1604,7 @@ export function useUppyUploader(props: {
         } catch (error) {
           if (rethrowOnError) throw error;
           notifyHostDeliveryFailed(saved);
+          onHostError?.(error);
         }
       }
       return saved.length;
@@ -1947,6 +1958,14 @@ export function useUppyUploader(props: {
       // this batch. A second completion raises the count again.
       pendingSettlements += 1;
       let saveWarning: (() => Promise<void> | void) | null = null;
+      let hostCallbackError: unknown;
+      let hasHostCallbackError = false;
+      const recordHostCallbackError = (error: unknown) => {
+        if (!hasHostCallbackError) {
+          hasHostCallbackError = true;
+          hostCallbackError = error;
+        }
+      };
 
       try {
         // Uppy retries every file that still carries an error when a later
@@ -2110,15 +2129,16 @@ export function useUppyUploader(props: {
                 );
               }
             } else {
-              // A throwing host callback must propagate so the completion
-              // catch/finally releases the composer lock and surfaces the
-              // failure instead of swallowing it.
+              // Keep the existing saved-to-Files notice for a throwing host
+              // callback, then propagate the error from this handler's finally
+              // so the composer lock is still released.
               const savedCount = await deliverSavedMedia(
                 savedRows,
-                true,
+                refused.length > 0 || unconfirmedNames.length > 0,
                 true,
                 successfulFiles,
-                failedSaveFiles
+                failedSaveFiles,
+                recordHostCallbackError
               );
               if (
                 hostVisible() &&
@@ -2224,6 +2244,9 @@ export function useUppyUploader(props: {
         // Release only after this batch's rows are handed to the host and no
         // queued batch, in-flight save, or held file remains.
         releaseLockIfIdle();
+        if (hasHostCallbackError) {
+          throw hostCallbackError;
+        }
       }
     });
     uppy.on('postprocess-complete' as any, async (file: UploadFile | undefined) => {

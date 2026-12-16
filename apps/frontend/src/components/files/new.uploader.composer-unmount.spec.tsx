@@ -522,7 +522,7 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     ]);
   });
 
-  it('propagates a mounted host error and still unlocks the composer', async () => {
+  it('keeps a sticky warning when a mounted host throws while accepting saved media', async () => {
     h.transloadit = ['transloadit-key'];
     const { uppy, onUploadSuccess } = rendered();
     onUploadSuccess.mockImplementation(() => {
@@ -540,8 +540,11 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
     expect(h.toasts).toEqual([
       [
-        'The upload finished, but the files could not be added. Check the Files page before trying again.',
+        'Uploaded 1 file — Saved to Files',
         'warning',
+        '/files',
+        'Open in Files',
+        true,
       ],
     ]);
     expect(h.locked).toBe(false);

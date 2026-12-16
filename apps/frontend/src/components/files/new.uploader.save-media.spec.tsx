@@ -990,10 +990,14 @@ describe('useUppyUploader settled save-media batches (KAN-1871)', () => {
     addFiles(uppy, ['a.png']);
     await expect(runBatch(uppy, ['a.png'])).rejects.toBeInstanceOf(Error);
 
-    // The completion failure is surfaced and the composer lock is released.
+    // With every row saved, the uploader keeps the result recoverable via a
+    // sticky Files notice while the completion still rejects.
     expect(h.toast).toHaveBeenCalledWith(
-      'The upload finished, but the files could not be added. Check the Files page before trying again.',
-      'warning'
+      'Uploaded 1 file — Saved to Files',
+      'warning',
+      '/files',
+      'Open in Files',
+      true
     );
     expect(h.locked).toBe(false);
   });
