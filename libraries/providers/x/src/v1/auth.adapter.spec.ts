@@ -11,11 +11,13 @@ function mockResponse(body: any, status = 200) {
 function makeRedis(overrides?: Partial<{
   set: any;
   get: any;
+  getdel: any;
   del: any;
 }>) {
   return {
     set: vi.fn().mockResolvedValue('OK'),
     get: vi.fn().mockResolvedValue('stored-verifier'),
+    getdel: vi.fn().mockResolvedValue('stored-verifier'),
     del: vi.fn().mockResolvedValue(1),
     ...overrides,
   };
@@ -168,9 +170,12 @@ describe('xAuthModule', () => {
         .getToken('code-123', undefined, 'login.abcdefghijklmnop');
 
       expect(token).toBe('x-token');
-      expect(redis.get).toHaveBeenCalledWith('login:x:sso:pkce:abcdefghijklmnop');
-      // one-time use: verifier deleted after the exchange
-      expect(redis.del).toHaveBeenCalledWith('login:x:sso:pkce:abcdefghijklmnop');
+      expect(redis.getdel).toHaveBeenCalledWith(
+        'login:x:sso:pkce:abcdefghijklmnop'
+      );
+      // one-time use: GETDEL consumes the verifier atomically
+      expect(redis.get).not.toHaveBeenCalled();
+      expect(redis.del).not.toHaveBeenCalled();
 
       const [url, init] = fetchMock.mock.calls[0];
       expect(url).toBe('https://api.twitter.com/2/oauth2/token');
@@ -223,7 +228,7 @@ describe('xAuthModule', () => {
     });
 
     it('throws when the PKCE verifier is missing or expired', async () => {
-      const redis = makeRedis({ get: vi.fn().mockResolvedValue(null) });
+      const redis = makeRedis({ getdel: vi.fn().mockResolvedValue(null) });
       const { ctx } = makeCtx({ extras: { redis } });
 
       await expect(
@@ -242,7 +247,7 @@ describe('xAuthModule', () => {
         await expect(
           xAuthModule.create(ctx).getToken('code-123', undefined, state as any)
         ).rejects.toThrow('X login state missing');
-        expect(redis.get).not.toHaveBeenCalled();
+        expect(redis.getdel).not.toHaveBeenCalled();
       }
     );
   });
@@ -269,6 +274,7 @@ describe('xAuthModule', () => {
       expect(init.headers.Authorization).toBe('Bearer x-token');
       expect(user).toEqual({
         email: 'x_456@x.login.postmill.local',
+        emailVerified: false,
         id: '456',
         picture: 'https://pic.example.com/ann.jpg',
         name: 'Ann Example',
@@ -291,6 +297,7 @@ describe('xAuthModule', () => {
       const user = await xAuthModule.create(ctx).getUser('x-token');
 
       expect(user.email).toBe('ann@example.com');
+      expect(user.emailVerified).toBe(true);
       expect(user.picture).toBeNull();
     });
 

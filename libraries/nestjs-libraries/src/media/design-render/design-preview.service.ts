@@ -222,6 +222,7 @@ export class DesignPreviewService {
     orgId: string,
     buffer: Buffer
   ): Promise<{ id: string; path: string }> {
+    await this._storageService.assertWithinQuota(orgId, buffer.length);
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const path = await adapter.writeBuffer(buffer, 'image/png');
     const fileName = `design-preview-${Date.now()}.png`;

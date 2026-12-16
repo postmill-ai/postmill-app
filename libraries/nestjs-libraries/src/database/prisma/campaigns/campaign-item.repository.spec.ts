@@ -36,6 +36,27 @@ describe('CampaignItemRepository.setPostCampaign', () => {
 
     expect(result).toEqual({ count: 0 });
   });
+
+  it('clears campaign approval state when detaching a post', async () => {
+    const { repo, updateMany } = makeRepo();
+
+    await repo.setPostCampaign('org1', 'p1', null);
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: {
+        campaignId: null,
+        approvalStatus: null,
+        approvedById: null,
+        approvedAt: null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
+      },
+    });
+  });
 });
 
 function makeRepository(deleteMany: ReturnType<typeof vi.fn>) {

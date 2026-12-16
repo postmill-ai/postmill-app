@@ -41,7 +41,7 @@ WORKDIR /app
 COPY --chown=render:render . /app
 
 RUN pnpm install --frozen-lockfile
-RUN NODE_OPTIONS="--max-old-space-size=4096" pnpm run build:backend
+RUN NODE_OPTIONS="--max-old-space-size=8192" pnpm run build:backend
 
 USER render
 

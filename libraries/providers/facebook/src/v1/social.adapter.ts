@@ -5,6 +5,7 @@ import {
   ClientInformation,
   DeletePostDetails,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialCommentDTO,
   SocialProvider,
@@ -561,8 +562,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
     let finalId = '';
     let finalUrl = '';
+    let additionalReleases: PostRelease[] | undefined;
     if (isStory) {
-      let lastPostId = '';
+      const storyReleases: PostRelease[] = [];
       let published = false;
       for (const media of firstPost?.media || []) {
         const isVideoStory = hasExtension(media.path, 'mp4');
@@ -656,14 +658,20 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         // Only the first story may surface a retriable throttle: once a story
         // is live, a later retriable error would make Inngest replay the loop
         // and publish the earlier stories again.
-        lastPostId = published
+        const createdPostId = published
           ? await this.fetchAfterWrite(publishStory)
           : await publishStory();
         published = true;
+        storyReleases.push({
+          postId: createdPostId,
+          releaseURL: `https://www.facebook.com/stories/${createdPostId}`,
+        });
       }
 
-      finalId = lastPostId;
-      finalUrl = `https://www.facebook.com/stories/${lastPostId}`;
+      const finalRelease = storyReleases[storyReleases.length - 1];
+      finalId = finalRelease?.postId ?? '';
+      finalUrl = finalRelease?.releaseURL ?? '';
+      additionalReleases = storyReleases.slice(0, -1);
     } else if (hasExtension(firstPost?.media?.[0]?.path, 'mp4')) {
       const {
         id: videoId,
@@ -750,6 +758,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         postId: finalId,
         releaseURL: finalUrl,
         status: 'success',
+        ...(additionalReleases?.length ? { additionalReleases } : {}),
       },
     ];
   }
