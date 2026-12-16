@@ -527,6 +527,78 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     expect(createOrUpdateIntegration).not.toHaveBeenCalled();
   });
 
+  // KAN-473: the Home widget, Analytics channel health and post recovery
+  // reconnect entry points all send the channel row id as `refresh`.
+  it('OAuth refresh: resolves a row ID to the channel internalId and reconnects that row once', async () => {
+    const provider = makeProvider({
+      reConnect: vi.fn(async () => ({ ...authDetails })),
+    });
+    getSocialIntegration.mockResolvedValue(provider);
+    getIntegrationById.mockResolvedValue({ internalId: authDetails.id });
+    redisStore.set('login:state-oauth-row', 'verifier');
+    redisStore.set('organization:state-oauth-row', 'org-1');
+    redisStore.set('refresh:state-oauth-row', 'row-cuid-1');
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-oauth-row', { refresh: 'row-cuid-1' })
+    );
+
+    expect(getIntegrationById).toHaveBeenCalledWith('org-1', 'row-cuid-1');
+    expect(provider.reConnect).toHaveBeenCalledWith(
+      authDetails.id,
+      authDetails.id,
+      authDetails.accessToken
+    );
+    expect(createOrUpdateIntegration).toHaveBeenCalledTimes(1);
+    expect(createOrUpdateIntegration.mock.calls[0][6]).toBe(authDetails.id);
+  });
+
+  it('OAuth refresh: rejects a row ID when the provider account does not match', async () => {
+    const provider = makeProvider({
+      reConnect: vi.fn(async () => ({ ...authDetails })),
+    });
+    getSocialIntegration.mockResolvedValue(provider);
+    getIntegrationById.mockResolvedValue({ internalId: 'other-account' });
+    redisStore.set('login:state-oauth-mismatch', 'verifier');
+    redisStore.set('organization:state-oauth-mismatch', 'org-1');
+    redisStore.set('refresh:state-oauth-mismatch', 'row-cuid-1');
+
+    await expect(
+      controller.connectSocialMedia(
+        'testprovider',
+        body('state-oauth-mismatch', { refresh: 'row-cuid-1' })
+      )
+    ).rejects.toThrow('Please refresh the channel that needs to be refreshed');
+
+    expect(createOrUpdateIntegration).not.toHaveBeenCalled();
+  });
+
+  it('platform-ID refresh: falls through unchanged when no row matches', async () => {
+    const provider = makeProvider({
+      reConnect: vi.fn(async () => ({ ...authDetails })),
+    });
+    getSocialIntegration.mockResolvedValue(provider);
+    getIntegrationById.mockResolvedValue(null);
+    redisStore.set('login:state-platform-id', 'verifier');
+    redisStore.set('organization:state-platform-id', 'org-1');
+    redisStore.set('refresh:state-platform-id', authDetails.id);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-platform-id', { refresh: authDetails.id })
+    );
+
+    expect(getIntegrationById).toHaveBeenCalledWith('org-1', authDetails.id);
+    expect(provider.reConnect).toHaveBeenCalledWith(
+      authDetails.id,
+      authDetails.id,
+      authDetails.accessToken
+    );
+    expect(createOrUpdateIntegration).toHaveBeenCalledTimes(1);
+    expect(createOrUpdateIntegration.mock.calls[0][6]).toBe(authDetails.id);
+  });
+
   it('refresh of a v2-pinned channel through the platform env app keeps v2', async () => {
     const provider = makeProvider();
     getSocialIntegration.mockResolvedValue(provider);
