@@ -14,8 +14,8 @@ Play, or a provider you add. Sibling docs: `agents/billing.md` (the 402 gate, pl
 | Default web provider | `PAYMENTS_PROVIDER=<id>` (bare or `id@v1`). Unset + one web provider → it. Unset + several → `Logger.error` at boot + deterministic pick (table order, Stripe first). Native providers are rejected as a web default. Logic: `resolveDefaultWebPaymentProvider()`; boot log in `PaymentsConfigService.onModuleInit`. |
 | Org binding | `Subscription.provider` (which provider bills the active row; `'manual'` for lifetime/admin grants) and `Organization.paymentProvider` + `paymentId` (the vendor customer/account ref: Stripe customer, PayPal subscription id, Apple originalTransactionId, Google purchaseToken). **An org is locked to the provider it first subscribed through, even after lapsing** (product decision 2026-09-21); an operator clears `paymentProvider`/`paymentId` (and any old subscription row) to let it switch. Resolution order in `PaymentsService.resolveOrgProvider`: subscription's provider → org's `paymentProvider` → default web provider → default native provider (so a never-subscribed org on a native-only deployment sees the store copy, never web purchase buttons). `GET /billing/config` exposes the lock as `org.lockedTo`. |
 | Two families | `capabilities.checkoutMode`: `hosted`/`embedded` = the web app starts the purchase (`createCheckout`); `native` = a mobile app buys through the store and the server only verifies (`verifyPurchase`) + consumes store notifications. |
-| Webhooks | `POST /payments/webhooks/:provider` (public; the vendor signature is the auth). `POST /stripe` is a deprecated alias. Unknown/unconfigured provider → 404, bad signature → 401, apply error → 500 **unrecorded** (the vendor retries). |
-| Idempotency | `PaymentEvent` ledger (`@@map("StripeEvent")`, `id` = raw vendor event id + `provider`). Checked before applying, written only after success. `skipRecord` on a receipt acknowledges foreign traffic without a row (Stripe other-app events, Apple other-app/other-environment notifications, Google other-package pushes). `id` stays the sole PK: vendor id formats are disjoint by construction, and adapters derive fallback ids from the payload (sha256), never from the clock. Synthetic `reminder:{provider}:{subscriptionId}:{kind}:{chargeDate}` rows use an atomic claim before sending and are released on send failure; this is the exception to record-after-apply and dedupes webhook/cron delivery for one charge. |
+| Webhooks | `POST /payments/webhooks/:provider` (public; the vendor signature is the auth). `POST /stripe` is a deprecated alias. Unknown/unconfigured provider → 404, bad signature → 401, ledger claim failure → retryable 500, apply error → retryable 500 with the claim released, duplicate during an unexpired claim → retryable 409 (nothing runs). |
+| Idempotency | `PaymentEvent` ledger (`@@map("StripeEvent")`, `id` = raw vendor event id + `provider`, `leaseUntil?` = in-flight webhook lease; `null` = done). A webhook claims its id with a lease **before** any side effect: a completed event is acknowledged, a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing, an expired lease (crashed delivery) is taken over atomically, success clears the lease, and a failed apply releases the claim so redelivery retries. `skipRecord` on a receipt acknowledges foreign traffic without a row (Stripe other-app events, Apple other-app/other-environment notifications, Google other-package pushes). `id` stays the sole PK: vendor id formats are disjoint by construction, and adapters derive fallback ids from the payload (sha256), never from the clock. Synthetic `reminder:{provider}:{subscriptionId}:{kind}:{chargeDate}` rows claim with a null lease (done) before sending and are released on send failure; they dedupe webhook/cron delivery for one charge. |
 
 ## Division of labour — adapter vs orchestrator
 
@@ -64,7 +64,7 @@ fails the module when a flag is true and its method is missing, or a family is m
 `verifyPaymentMethod` returns `false` **only** for a definitive rejection (a decline, or a request
 the vendor will never accept for this payment method); the adapter must already have detached the
 card and cancelled the vendor subscription. Transient vendor/network failures must **throw**:
-`applyEvent` lets the error escape, `handleWebhook` answers 500 without recording the event, and the
+`applyEvent` lets the error escape, `handleWebhook` answers 500 and releases the claim so redelivery retries, and the
 vendor's redelivery retries the activation. Never acknowledge a transient failure as an invalid
 card — that permanently drops a legitimate trial.
 
@@ -173,7 +173,7 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Adapters never touch Prisma or `pricing.ts`; the orchestrator never calls a vendor SDK.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
-- Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- Claim the ledger event id **before** any side effect, with a webhook processing lease; success clears the lease and a failed apply releases the claim (a thrown error must stay retryable). A duplicate of an in-flight claim answers a retryable 409, and an expired lease may be taken over.
 - Native `verifyPurchase` derives entitlement state from the vendor's **current** transaction
   (Apple's status-item `signedTransactionInfo`), never from the receipt the app submitted. A
   replayed older receipt must not restore a tier, period, expiry, or pending schedule the store
