@@ -519,39 +519,104 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [commentPost] = postDetails;
 
-    // Reddit uses thing_id format like t3_xxx for posts
-    const thingId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
+    // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`). Comment
+    // under every post, not a single invalid `t3_aaa,bbb` target.
+    const postIds = splitReleaseIds(postId);
+    if (!postIds.length) {
+      // The submit websocket can fall back without an id. Splitting that empty
+      // string yields no target, so reporting the comment as published without
+      // calling Reddit would hide a follow-up that never went out.
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Reddit did not return the post id, so the comment has nowhere to go',
+        200
+      );
+    }
+    // Follow-ups reply to the previous comment, as other providers do. A
+    // multi-subreddit thread stores both lists in the same order, so pair them
+    // by index; if they don't line up, fall back to the root post.
+    const lastCommentIds = lastCommentId ? splitReleaseIds(lastCommentId) : [];
+    const pairLastComments = lastCommentIds.length === postIds.length;
+    const valueArray: PostResponse[] = [];
 
-    const {
-      json: {
-        data: {
-          things: [
-            {
-              data: { id: commentId, permalink },
+    for (const [index, singlePostId] of postIds.entries()) {
+      // Reddit uses thing_id format like t3_xxx for posts / t1_xxx for comments.
+      const previousCommentId = pairLastComments
+        ? lastCommentIds[index]
+        : undefined;
+      const thingId = previousCommentId
+        ? previousCommentId.startsWith('t1_') ||
+          previousCommentId.startsWith('t3_')
+          ? previousCommentId
+          : `t1_${previousCommentId}`
+        : singlePostId.startsWith('t3_')
+          ? singlePostId
+          : `t3_${singlePostId}`;
+
+      const createComment = async () => {
+        const response = await (
+          await this.fetch('https://oauth.reddit.com/api/comment', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
             },
-          ],
-        },
-      },
-    } = await (
-      await this.fetch('https://oauth.reddit.com/api/comment', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          text: commentPost.message,
-          thing_id: thingId,
-          api_type: 'json',
-        }),
-      })
-    ).json();
+            body: new URLSearchParams({
+              text: commentPost.message,
+              thing_id: thingId,
+              api_type: 'json',
+            }),
+          })
+        ).json();
+
+        // Reddit reports comment failures inside a 200 body, like submit.
+        // Nothing has been written yet, so a rate-limit rejection stays
+        // retriable while every other rejection fails with the platform's
+        // message.
+        const commentError = this.submitError(response);
+        if (commentError) {
+          throw commentError;
+        }
+
+        const {
+          json: {
+            data: {
+              things: [
+                {
+                  data: { id: commentId, permalink },
+                },
+              ],
+            },
+          },
+        } = response;
+
+        return {
+          postId: commentId,
+          releaseURL: 'https://www.reddit.com' + permalink,
+          id: commentPost.id,
+          status: 'published' as const,
+        };
+      };
+
+      // Only the first comment may surface a retriable throttle. Once one is
+      // live, a retry would comment on that subreddit again, so fence the rest.
+      valueArray.push(
+        valueArray.length
+          ? await this.fetchAfterWrite(
+              createComment,
+              'Reddit published the comment on an earlier subreddit, but a later one failed'
+            )
+          : await createComment()
+      );
+    }
 
     return [
       {
-        postId: commentId,
-        releaseURL: 'https://www.reddit.com' + permalink,
         id: commentPost.id,
+        postId: valueArray.map((p) => p.postId).join(','),
+        releaseURL: valueArray.map((p) => p.releaseURL).join(','),
         status: 'published',
       },
     ];
